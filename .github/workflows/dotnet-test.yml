@@ -249,11 +249,12 @@ jobs:
           artifacts/managed-plain-aot/ManagedAotSmoke
 
   # The Win32 and Cocoa paths (surfaces, watch trays, path handling) only run on their platforms.
-  # Both lanes build everything and run the CPU suite. macOS runners expose Metal, so that lane
-  # also runs the GPU suite on real hardware; Windows only has WARP, which is too slow to be useful
+  # Both lanes build everything and run the CPU suite. macOS runners expose Metal, so a third lane
+  # runs the GPU suite there on real hardware, beside the macOS CPU lane rather than after it: the
+  # PBR suite alone takes about four minutes. Windows only has WARP, which is too slow to be useful
   # next to lavapipe and Metal.
   platforms:
-    name: test (${{ matrix.os }})
+    name: test (${{ matrix.name }})
     needs: changes
     if: needs.changes.outputs.build == 'true'
     runs-on: ${{ matrix.os }}
@@ -261,8 +262,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, gpu: false }
-          - { os: macos-latest, gpu: true }
+          - { name: windows-latest, os: windows-latest, phase: cpu }
+          - { name: macos-latest, os: macos-latest, phase: cpu }
+          - { name: macos-latest gpu, os: macos-latest, phase: gpu }
     defaults:
       run:
         shell: bash
@@ -285,14 +287,21 @@ jobs:
         env:
           UNAFFECTED: ${{ needs.changes.outputs.unaffected }}
       - name: Build
+        if: matrix.phase == 'cpu'
         run: dotnet build "$SOLUTION" -p:TreatWarningsAsErrors=true
+      - name: Build GPU test projects
+        if: matrix.phase == 'gpu'
+        run: bash .github/scripts/run-tests.sh build-gpu
       - name: Test (CPU)
-        if: needs.changes.outputs.tests != ''
+        if: matrix.phase == 'cpu' && needs.changes.outputs.tests != ''
         run: bash .github/scripts/run-tests.sh cpu
       - name: Test (GPU, Metal)
-        if: ${{ matrix.gpu && !cancelled() && needs.changes.outputs.tests != '' }}
+        if: matrix.phase == 'gpu' && needs.changes.outputs.tests != ''
         run: bash .github/scripts/run-tests.sh gpu
         env:
           PARADISE_REQUIRE_GPU: "1"
+          # Metal renders on the GPU, so this lane runs more tests at once than the software
+          # adapters' default of 2: the PBR suite takes about 3m45s at 4 against 4m50s-5m15s at 2.
+          GPU_TEST_PARALLELISM: "4"
           NOESIS_LICENSE_NAME: ${{ secrets.NOESIS_LICENSE_NAME }}
           NOESIS_LICENSE_KEY: ${{ secrets.NOESIS_LICENSE_KEY }}

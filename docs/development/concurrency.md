@@ -26,7 +26,14 @@ dotnet run --project src/Simulation/Paradise.ECS.Jobs.CoyoteTest -c Release --no
   `CoyoteRewrite` target and sets `DOTNET_ROLL_FORWARD=Major` so `Microsoft.Coyote.CLI 1.7.11`
   (`net8.0`) runs on `.NET 11` hosts without a `.NET 8` runtime.
 - Separate managed coordination from native calls; `CaptureQueue` is the renderer example.
-- Await joins; `Task.WaitAll` can appear as a deadlock. Keep hang detection enabled.
+- Await joins. Pass `Task.WaitAll` and `Task.WhenAll` an array (`new[] { a, b }`), never separate
+  arguments or a collection expression: those bind to the `params ReadOnlySpan<Task>` overloads that
+  Coyote 1.7.11 does not rewrite, so the wait escapes the scheduler, each iteration stalls until the
+  deadlock timeout and its interleaving goes unexplored. Keep hang detection enabled.
+- Name a thread only if it has no name yet (`thread.Name ??= ...`): Coyote names the threads it
+  controls and finds them by that name, so a renamed thread runs uncontrolled and every `Join` on it
+  polls. The ECS and ECS.Jobs runners disallow partially controlled concurrency and report potential
+  deadlocks, so either mistake fails them instead of slowing them down.
 - For interleaving regressions, a temporary defect reintroduction can confirm that the systematic
   test exercises the failure; restore the fix afterward.
 - Zio `CopyFileCross` resolves to the physical filesystem and bypasses wrapper `OpenFileImpl`.

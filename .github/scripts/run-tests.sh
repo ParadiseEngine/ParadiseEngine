@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs the test suites in two phases and appends every summary to test-output.txt.
 #
-#   run-tests.sh cpu   every test project in the solution except the GPU ones, in parallel
-#   run-tests.sh gpu   the GPU projects in the solution, one at a time, with bounded test parallelism
+#   run-tests.sh cpu         every test project in the solution except the GPU ones, in parallel
+#   run-tests.sh gpu         the GPU projects in the solution, one at a time, with bounded test parallelism
+#   run-tests.sh build-gpu   builds just the GPU projects gpu runs, for a lane that runs nothing else
 #
 # SOLUTION names the solution to test (ParadiseEngine.slnx by default); pull requests pass one
 # narrowed to the projects they affect (see select-tests.py). GPU_SKIP_PROJECTS names GPU projects
@@ -31,6 +32,10 @@ in_solution() {
   projects_in "$solution" | grep -qxF "$1"
 }
 
+skipped_on_lane() {
+  [[ " ${GPU_SKIP_PROJECTS:-} " == *" $(basename "$1" .csproj) "* ]]
+}
+
 case "$mode" in
   cpu)
     cp "$solution" ParadiseEngine.cpu.slnx
@@ -49,6 +54,21 @@ case "$mode" in
     fi
     dotnet test --solution ParadiseEngine.cpu.slnx --no-build --output normal 2>&1 | tee -a test-output.txt
     ;;
+  build-gpu)
+    present=()
+    for project in "${gpu_projects[@]}"; do
+      if in_solution "$project" && ! skipped_on_lane "$project"; then present+=("$project"); fi
+    done
+    if ((${#present[@]} == 0)); then
+      echo "No GPU test projects in $solution"
+      exit 0
+    fi
+    # One build of a solution holding them and what they reference, so MSBuild builds the shared
+    # projects once and in parallel, and builds nothing the GPU suites do not need.
+    dotnet new sln --format slnx --name ParadiseEngine.gpu --force
+    dotnet sln ParadiseEngine.gpu.slnx add --in-root "${present[@]}"
+    dotnet build ParadiseEngine.gpu.slnx -p:TreatWarningsAsErrors=true
+    ;;
   gpu)
     status=0
     for project in "${gpu_projects[@]}"; do
@@ -57,7 +77,7 @@ case "$mode" in
         echo "Skipping $name: not in $solution"
         continue
       fi
-      if [[ " ${GPU_SKIP_PROJECTS:-} " == *" $name "* ]]; then
+      if skipped_on_lane "$project"; then
         echo "Skipping $name on this lane (GPU_SKIP_PROJECTS)"
         continue
       fi
