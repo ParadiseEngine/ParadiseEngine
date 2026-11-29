@@ -300,5 +300,12 @@ jobs:
         run: bash .github/scripts/run-tests.sh gpu
         env:
           PARADISE_REQUIRE_GPU: "1"
+          GPU_TEST_PARALLELISM: "4"
           NOESIS_LICENSE_NAME: ${{ secrets.NOESIS_LICENSE_NAME }}
           NOESIS_LICENSE_KEY: ${{ secrets.NOESIS_LICENSE_KEY }}
+      - name: Upload test reports (experiment)
+        if: ${{ always() && matrix.phase == 'gpu' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpu-test-reports
+          path: TestResults/
