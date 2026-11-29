@@ -136,7 +136,7 @@ public static class JobWorkerPoolTests
             releaseCallback = true;
             Monitor.PulseAll(gate);
         }
-        await Task.WhenAll(execution, disposal).ConfigureAwait(false);
+        await Task.WhenAll(new[] { execution, disposal }).ConfigureAwait(false);
     }
 
     [Test]
@@ -183,7 +183,7 @@ public static class JobWorkerPoolTests
                 return DisposeAndObserveJoin();
             }));
 
-            await Task.WhenAll(secondStarted.Task, thirdStarted.Task).ConfigureAwait(false);
+            await Task.WhenAll(new[] { secondStarted.Task, thirdStarted.Task }).ConfigureAwait(false);
             // Explore contenders entering Dispose while the first disposer is held.
             // Return snapshots, not this yield, detect a premature return.
             await Task.Yield();

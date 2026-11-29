@@ -33,12 +33,18 @@ public static class Program
             if (testName is not null && name != testName)
                 continue;
 
-            var configuration = Configuration.Create().WithTestingIterations((uint)iterations);
+            // Uncontrolled concurrency is a failure, not something to poll for: a pool worker Coyote
+            // lost track of (a renamed thread) or a wait it does not intercept (Task.WhenAll(a, b)
+            // binds to the params ReadOnlySpan<Task> overload Coyote 1.7 does not rewrite) leaves
+            // that interleaving unexplored and makes each iteration spin while it waits.
+            var configuration = Configuration.Create().WithTestingIterations((uint)iterations)
+                .WithPartiallyControlledConcurrencyAllowed(false);
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
             using var engine = TestingEngine.Create(configuration, action);
             engine.Run();
             if (engine.TestReport.NumOfFoundBugs == 0)
             {
-                Console.WriteLine($"passed  {name}  ({iterations} iterations explored)");
+                Console.WriteLine($"passed  {name}  ({iterations} iterations explored, {stopwatch.Elapsed.TotalSeconds:F1}s)");
                 continue;
             }
 

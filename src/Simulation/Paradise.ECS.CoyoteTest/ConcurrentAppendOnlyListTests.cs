@@ -60,31 +60,50 @@ public static class Program
             ("ConcurrentReserve_FreeAndFreshIdsStayDistinct", EntityIdAllocatorTests.ConcurrentReserve_FreeAndFreshIdsStayDistinct),
         };
 
+        // Optional second argument selects one exact test name for focused checks.
+        string? testName = args.Length > 1 ? args[1] : null;
+        if (testName is not null && !Array.Exists(tests, test => test.Name == testName))
+        {
+            Console.Error.WriteLine($"Unknown test: {testName}");
+            return 1;
+        }
+
         int passed = 0;
         int failed = 0;
 
         foreach (var (name, action) in tests)
         {
-            Console.Write($"  {name}... ");
+            if (testName is not null && name != testName)
+                continue;
 
+            Console.Write($"  {name}... ");
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+            // Every wait must go through Coyote: a blocking call it does not intercept (such as
+            // Task.WaitAll(a, b), which binds to the params ReadOnlySpan<Task> overload Coyote 1.7
+            // does not rewrite) stalls the iteration until the deadlock timeout and ends it
+            // unexplored. Fully controlled, a potential deadlock can only mean such a call, so
+            // both are failures rather than silently skipped iterations.
             var configuration = Configuration.Create()
                 .WithTestingIterations((uint)iterations)
-                .WithDeadlockTimeout(5000) // 5 seconds timeout for spin-wait patterns
-                .WithPotentialDeadlocksReportedAsBugs(false); // Suppresses potential-deadlock reports for these spin-wait tests; it does not prove progress.
+                .WithPartiallyControlledConcurrencyAllowed(false)
+                .WithDeadlockTimeout(5000)
+                .WithPotentialDeadlocksReportedAsBugs(true);
 
             using var engine = TestingEngine.Create(configuration, action);
             engine.Run();
 
             if (engine.TestReport.NumOfFoundBugs == 0)
             {
-                Console.WriteLine("PASSED");
+                Console.WriteLine($"PASSED ({stopwatch.Elapsed.TotalSeconds:F1}s)");
                 passed++;
             }
             else
             {
                 Console.WriteLine("FAILED");
                 Console.WriteLine($"    Found {engine.TestReport.NumOfFoundBugs} bugs");
-                Console.WriteLine($"    {engine.TestReport.BugReports}");
+                foreach (string bug in engine.TestReport.BugReports)
+                    Console.WriteLine($"    {bug}");
                 failed++;
             }
         }
@@ -353,7 +372,10 @@ public static class ConcurrentAppendOnlyListTests
             }
         });
 
-        Task.WaitAll(writerTask, readerTask);
+        // An array, not Task.WaitAll(a, b): C# binds two arguments to the params ReadOnlySpan<Task>
+        // overload, which Coyote 1.7 does not rewrite, so the wait blocks outside the scheduler and
+        // each such iteration stalls until the deadlock timeout and ends unexplored.
+        Task.WaitAll(new Task[] { writerTask, readerTask });
     }
 
     #endregion

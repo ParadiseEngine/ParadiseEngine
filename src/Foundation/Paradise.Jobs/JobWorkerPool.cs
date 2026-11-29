@@ -90,11 +90,10 @@ public sealed class JobWorkerPool : IDisposable
         _workers = new Thread[_workerCount];
         for (int i = 0; i < _workerCount; i++)
         {
-            var worker = new Thread(WorkerLoop)
-            {
-                Name = $"Paradise.ECS Worker {i}",
-                IsBackground = true,
-            };
+            var worker = new Thread(WorkerLoop) { IsBackground = true };
+            // Coyote names the threads it controls and finds them by that name; renaming one
+            // turns it into an uncontrolled thread that each Join then polls for.
+            worker.Name ??= $"Paradise.ECS Worker {i}";
             _workers[i] = worker;
             worker.Start();
         }

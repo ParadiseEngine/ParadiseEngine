@@ -10,19 +10,28 @@ version="$1"
 output="$2"
 configuration="${CONFIGURATION:-Release}"
 
+mkdir -p "$output"
+output=$(cd "$output" && pwd)
+solution=ParadiseEngine.pack.slnx
+queries=$(mktemp)
+trap 'rm -f "$solution" "$queries"' EXIT
+
 # Every project MSBuild reports as packable, so a new library cannot be forgotten. Tests,
 # benchmarks, samples and generators opt out with IsPackable=false. Source generators ship
 # inside Paradise.BT, Paradise.ECS and Paradise.Authoring (analyzers/dotnet/cs); Paradise.Cli
-# packs as a dotnet tool (PackAsTool).
+# packs as a dotnet tool (PackAsTool). Each query starts its own MSBuild, so they run in parallel.
+query() {
+  dotnet msbuild "$1" -getProperty:IsPackable -getProperty:PackageId \
+    | jq -r --arg project "$1" 'select(.Properties.IsPackable == "true") | "\($project)\t\(.Properties.PackageId)"'
+}
+export -f query
+git ls-files 'src/*.csproj' | xargs -P "$(nproc)" -I{} bash -c 'query "$1"' _ {} | sort > "$queries"
 projects=()
 ids=()
-while IFS= read -r project; do
-  properties=$(dotnet msbuild "$project" -getProperty:IsPackable -getProperty:PackageId)
-  if [[ $(jq -r .Properties.IsPackable <<< "$properties") == "true" ]]; then
-    projects+=("$project")
-    ids+=("$(jq -r .Properties.PackageId <<< "$properties")")
-  fi
-done < <(git ls-files 'src/*.csproj' | sort)
+while IFS=$'\t' read -r project id; do
+  projects+=("$project")
+  ids+=("$id")
+done < "$queries"
 echo "Packing ${#projects[@]} projects: ${ids[*]}"
 
 # A package nobody can find is a package nobody uses: each one needs a README row.
@@ -35,13 +44,18 @@ for id in "${ids[@]}"; do
 done
 [[ $missing -eq 0 ]] || exit 1
 
-for project in "${projects[@]}"; do
-  dotnet pack "$project" \
-    -c "$configuration" \
-    -o "$output" \
-    -p:ContinuousIntegrationBuild=true \
-    -p:Version="$version"
-done
+# One pack of a solution holding these projects: MSBuild restores once and builds the shared
+# dependencies once, in parallel, where a pack per project re-checked them 45 times over. The
+# solution also takes in what they reference (sln add's default): a project outside it would build
+# in its default Debug configuration, and the generators ship from bin/Release. Pack skips those
+# that are not packable. PackageOutputPath, not -o, which a solution build does not take.
+dotnet new sln --format slnx --name "${solution%.slnx}" --force
+dotnet sln "$solution" add --in-root "${projects[@]}"
+dotnet pack "$solution" \
+  -c "$configuration" \
+  -p:PackageOutputPath="$output/" \
+  -p:ContinuousIntegrationBuild=true \
+  -p:Version="$version"
 
 count=$(ls "$output"/*.nupkg | wc -l)
 if [[ "$count" -ne "${#projects[@]}" ]]; then
