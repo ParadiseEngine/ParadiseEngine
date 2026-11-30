@@ -73,26 +73,29 @@ internal ref struct OzzReader
 
     public short ReadInt16() => BinaryPrimitives.ReadInt16LittleEndian(Take(2));
 
-    public ReadOnlySpan<byte> ReadBytes(int count) => Take(count);
+    public ReadOnlySpan<byte> ReadBytes(long count) => Take(count);
 
-    public float[] ReadSingles(int count)
+    public float[] ReadSingles(long count)
     {
+        Require(count, sizeof(float));
         var values = new float[count];
-        for (var i = 0; i < count; i++) values[i] = ReadSingle();
+        for (var i = 0; i < values.Length; i++) values[i] = ReadSingle();
         return values;
     }
 
-    public ushort[] ReadUInt16s(int count)
+    public ushort[] ReadUInt16s(long count)
     {
+        Require(count, sizeof(ushort));
         var values = new ushort[count];
-        for (var i = 0; i < count; i++) values[i] = ReadUInt16();
+        for (var i = 0; i < values.Length; i++) values[i] = ReadUInt16();
         return values;
     }
 
-    public uint[] ReadUInt32s(int count)
+    public uint[] ReadUInt32s(long count)
     {
+        Require(count, sizeof(uint));
         var values = new uint[count];
-        for (var i = 0; i < count; i++) values[i] = ReadUInt32();
+        for (var i = 0; i < values.Length; i++) values[i] = ReadUInt32();
         return values;
     }
 
@@ -101,11 +104,19 @@ internal ref struct OzzReader
         if (Remaining != 0) throw new InvalidDataException($"The ozz {what} archive has {Remaining} bytes past its payload.");
     }
 
-    private ReadOnlySpan<byte> Take(int count)
+    /// <summary>Refuses a field the archive is too short to hold, before anything is allocated for it.</summary>
+    /// <remarks>Counts come from the archive itself, so a corrupt one could otherwise ask for
+    /// gigabytes, or overflow the arithmetic, before the read noticed the bytes were not there.</remarks>
+    private readonly void Require(long count, int elementSize)
     {
-        if (count < 0 || _at + count > _bytes.Length) throw new InvalidDataException("The ozz archive ends inside a field.");
-        var slice = _bytes.Slice(_at, count);
-        _at += count;
+        if (count < 0 || count > Remaining / elementSize) throw new InvalidDataException("The ozz archive ends inside a field.");
+    }
+
+    private ReadOnlySpan<byte> Take(long count)
+    {
+        Require(count, 1);
+        var slice = _bytes.Slice(_at, (int)count);
+        _at += (int)count;
         return slice;
     }
 }
