@@ -12,12 +12,31 @@ namespace Paradise.Ui.ImGui.Test;
 [NotInParallel]
 public class UiFontsTests
 {
-    /// <summary>An sfnt header with <paramref name="tag"/> as its version, padded out so a reader
-    /// that expects a table directory has something to read.</summary>
-    private static byte[] Sfnt(uint tag)
+    /// <summary>The tables stb_truetype needs to load a TrueType face.</summary>
+    private static readonly string[] s_requiredTables = ["cmap", "glyf", "head", "hhea", "hmtx", "loca", "maxp"];
+
+    private const int TableBytes = 16;
+
+    /// <summary>An sfnt face with <paramref name="tag"/> as its version and a table directory of
+    /// <paramref name="tables"/>, each <see cref="TableBytes"/> long, laid out after the directory at
+    /// <paramref name="faceOffset"/> in a file of <paramref name="fileLength"/> bytes. Its contents are
+    /// zero: enough for the sniff, not for stb.</summary>
+    private static byte[] Sfnt(uint tag, string[]? tables = null, int faceOffset = 0, int? fileLength = null, long tableOffsetShift = 0)
     {
-        var bytes = new byte[64];
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(bytes, tag);
+        tables ??= s_requiredTables;
+        int directory = 12 + 16 * tables.Length;
+        var bytes = new byte[fileLength ?? faceOffset + directory + TableBytes * tables.Length];
+        var face = bytes.AsSpan(faceOffset);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(face, tag);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(face[4..], (ushort)tables.Length);
+        for (int i = 0; i < tables.Length; i++)
+        {
+            var record = face[(12 + 16 * i)..];
+            System.Text.Encoding.ASCII.GetBytes(tables[i], record);
+            // Table offsets count from the start of the file, in a collection too.
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(record[8..], (uint)(faceOffset + directory + TableBytes * i + tableOffsetShift));
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(record[12..], TableBytes);
+        }
         return bytes;
     }
 
@@ -26,11 +45,10 @@ public class UiFontsTests
     private static byte[] Collection(uint firstFaceTag)
     {
         const int firstFaceOffset = 32;
-        var bytes = new byte[64];
+        var bytes = Sfnt(firstFaceTag, faceOffset: firstFaceOffset);
         var span = bytes.AsSpan();
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(span, 0x74746366u);
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(span[12..], firstFaceOffset);
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(span[firstFaceOffset..], firstFaceTag);
         return bytes;
     }
 
@@ -66,6 +84,43 @@ public class UiFontsTests
 
         using var trueType = Mount("/fonts/tt.ttc", Collection(firstFaceTag: 0x00010000u));
         await Assert.That(UiFonts.IsStbLoadableTrueType(trueType, "/fonts/tt.ttc")).IsTrue();
+    }
+
+    /// <summary>A header that claims TrueType is not a loadable font: the table directory must fit,
+    /// every table must lie inside the file, and the tables stb needs must be there (#235).</summary>
+    [Test]
+    public async Task a_truetype_header_over_a_broken_table_directory_is_refused()
+    {
+        var zeroTables = Sfnt(0x00010000u, tables: []);
+        var truncated = Sfnt(0x00010000u)[..60];
+        var pastTheEnd = Sfnt(0x00010000u, tableOffsetShift: 4096);
+        var missingGlyphs = Sfnt(0x00010000u, tables: ["cmap", "head", "hhea", "hmtx", "loca", "maxp"]);
+
+        foreach (var font in new[] { zeroTables, truncated, pastTheEnd, missingGlyphs })
+        {
+            using var fs = Mount("/fonts/font.ttf", font);
+            await Assert.That(UiFonts.IsStbLoadableTrueType(fs, "/fonts/font.ttf")).IsFalse();
+        }
+    }
+
+    /// <summary>A font that passes the sniff but that stb refuses falls back to the default font. The
+    /// atlas frees the refused buffer itself, so freeing it again aborted the process (#235).</summary>
+    [Test]
+    public async Task a_font_stb_refuses_after_the_sniff_falls_back_without_crashing()
+    {
+        using var fs = Mount("/fonts/font.ttf", Sfnt(0x00010000u));
+        var font = new UiFontConfig(fs, "/fonts/font.ttf", 18f);
+        await Assert.That(UiFonts.IsStbLoadableTrueType(fs, "/fonts/font.ttf")).IsTrue();
+
+        using var core = new ImGuiUiCore(320, 240, font);
+        core.DisableIniFile();
+        core.AddDraw(() => ImGuiTestContext.Panel("hello"));
+        var ops = new List<ImGuiTextureOp>();
+        core.Input.Tick(0.0);
+        core.AcquireSnapshotForRender(ops, out _);
+
+        await Assert.That(ops.Count).IsEqualTo(1);
+        await Assert.That(ops[0].Kind).IsEqualTo(ImGuiTextureOpKind.Create);
     }
 
     [Test]
