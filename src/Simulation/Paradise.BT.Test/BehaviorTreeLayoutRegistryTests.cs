@@ -3,7 +3,7 @@ using Paradise.BT.Nodes.Builder;
 
 namespace Paradise.BT.Test;
 
-/// <summary>Tuning an argument-built tree reads at world build.</summary>
+/// <summary>The tuning <see cref="ProfiledRepeatTree"/> is built from.</summary>
 public sealed record RepeatProfile(int Times);
 
 /// <summary>A tree built from a <see cref="RepeatProfile"/>, as a weapon or item tree is built from its profile.</summary>

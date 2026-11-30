@@ -2,16 +2,13 @@ namespace Paradise.BT.Builder;
 
 /// <summary>Compiles each tree layout once and keeps it until the registry is disposed.</summary>
 /// <remarks>
-/// <para>A <c>FixedBehaviorTree</c> stores a raw pointer into its layout in component bytes, and
-/// <c>World.CopyFrom</c> copies those bytes into every snapshot, so a layout must outlive every world
-/// and snapshot whose trees use it. The registry gives a host one owner for all of them: a tree is
-/// compiled the first time it is asked for, keyed by its type and, for an argument-built tree, by
-/// its arguments' equality, and the same layout is returned from then on. Level travel and rebuilt
-/// worlds reuse it, and a snapshot taken before travel keeps ticking against it.</para>
-/// <para>Layouts are disposed only with the registry. Dispose it after the host has released every
-/// world and snapshot that references its layouts (for a <c>SnapshotStream</c>, after the stream is
-/// disposed); a tree ticked after that reads freed memory. Callers must not dispose a layout the
-/// registry returned. Lookups take a lock, so a render thread may ask while the simulation builds.</para>
+/// <para>A <c>FixedBehaviorTree</c> keeps a raw pointer into its layout in component bytes, which
+/// <c>World.CopyFrom</c> copies into every snapshot, so a layout must outlive every world and snapshot
+/// that uses it. Keyed by tree type and, for an argument-built tree, by argument equality, the
+/// registry hands rebuilt worlds and level travel the same layout, and older snapshots keep ticking.</para>
+/// <para>Dispose the registry only after the host has released every world and snapshot using its
+/// layouts (for a <c>SnapshotStream</c>, after the stream is disposed); a tree ticked later reads freed
+/// memory. Never dispose a layout it returned. Lookups are locked, so any thread may ask.</para>
 /// </remarks>
 public sealed class BehaviorTreeLayoutRegistry : IDisposable
 {
