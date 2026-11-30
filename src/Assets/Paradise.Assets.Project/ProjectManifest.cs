@@ -45,6 +45,9 @@ public sealed class ProjectManifest
     /// <summary>The game's launcher for <c>paradise host</c>; <see cref="HostSettings.None"/> when the project declares none.</summary>
     public HostSettings Host { get; }
 
+    /// <summary><c>[convert]</c>: how model sources convert to GLB through Blender; <see cref="ConvertSettings.Default"/> when the project sets nothing.</summary>
+    public ConvertSettings Convert { get; init; } = ConvertSettings.Default;
+
     /// <summary>Case-sensitive, as TOML keys are.</summary>
     public IReadOnlyDictionary<string, BuildProfile> Profiles => _profiles;
 
@@ -97,6 +100,7 @@ public sealed class ProjectManifest
         RejectUnknown(sourceName, document.Build?.Unknown, "in [build]");
         RejectUnknown(sourceName, document.Host?.Unknown, "in [host]");
         RejectUnknown(sourceName, document.Extensions?.Unknown, "in [extensions]");
+        RejectUnknown(sourceName, document.Convert?.Unknown, "in [convert]");
 
         if (string.IsNullOrWhiteSpace(document.Name))
         {
@@ -210,6 +214,7 @@ public sealed class ProjectManifest
             Extensions = assemblies.ConvertAll(path => path.Trim()),
             ExtensionProjects = projects,
             DefaultProfile = defaultProfile,
+            Convert = new ConvertSettings(document.Convert?.DeformBonesOnly ?? ConvertSettings.Default.DeformBonesOnly),
         };
     }
 
@@ -335,6 +340,16 @@ public sealed class ProjectManifestException : Exception
 public sealed record HostSettings(string? Project, IReadOnlyList<string> Arguments, string? Scene = null)
 {
     public static HostSettings None { get; } = new(null, []);
+}
+
+/// <summary>The <c>[convert]</c> section: how the pipeline converts model sources to GLB through Blender.</summary>
+/// <param name="DeformBonesOnly">Export only deformation bones of a <c>.blend</c>'s armatures
+/// (<c>deform_bones_only</c>), pruning control, IK and mechanism bones from the skeleton, the skin and
+/// every clip. Every verb that converts honours it; <c>paradise assets convert --all-bones</c> or
+/// <c>--deform-bones</c> overrides it for one run. Other source formats ignore it.</param>
+public sealed record ConvertSettings(bool DeformBonesOnly)
+{
+    public static ConvertSettings Default { get; } = new(false);
 }
 
 /// <summary>

@@ -74,6 +74,21 @@ are unchanged, so fixing a `.mtl` under a running watch converts again; a run th
 listing anything (a `.blend` Blender could not open, a crash) is keyed on source and Blender alone.
 `AssetMover` moves `.editor/converted/` entries with their sources (the whole-source GLB and the
 per-asset directory), and deletes those of a source that changed extension.
+
+`[convert] deform_bones_only = true` in `project.toml` exports a `.blend`'s armatures with
+deformation bones only (the glTF exporter's `export_def_bones`): bones with `use_deform` off —
+control, IK and mechanism bones — leave the converted skeleton, the skin's joints, the cooked ozz
+skeleton, the palette and every clip. `ModelSource` reads it from the source's project, so `build`,
+`watch`, `extract` and `convert` share one answer, and `paradise assets convert --deform-bones` or
+`--all-bones` overrides it for one run. It applies to every asset collection of a file, and a `.blend`
+with no armature converts as before. Other formats ignore it. The choice is stamp input
+(`paradiseDeformBonesOnly`, written only when true, so GLBs from before the option still read as
+full skeletons): a GLB made the other way converts again, and the manifest's hash in the build
+environment rebuilds what was cooked from it. A joint the runtime needs beyond skinning must itself
+deform under this setting: the root-motion bone (`root_bone`, see [root motion](#root-motion)) and
+every joint an attachment reads through `JointPoses` (weapon sockets, hand mounts). Mark such bones
+`use_deform` in Blender, with no vertex weights if nothing should follow them; a non-deform bone is
+absent from the export, and the clip cook reports a `root_bone` it cannot find.
 `MeshContainer` names no files for a converted source (its GLB embeds every image). For every
 source, extracted images are files beside it while it keeps embedding them, and materials bind them
 through the extraction record; an external image binds through the identity the sidecar records for

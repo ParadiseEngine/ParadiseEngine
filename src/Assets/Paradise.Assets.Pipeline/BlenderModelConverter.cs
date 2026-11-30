@@ -43,6 +43,10 @@ public static class BlenderModelConverter
     internal const string AssetNameExtra = "paradiseAssetName";
     internal const string AssetsExtra = "paradiseAssets";
 
+    /// <summary>The stamp extra written true on a GLB exported with deformation bones only.</summary>
+    /// <remarks>Absent for a full skeleton, so GLBs from before the option still read as full ones.</remarks>
+    internal const string DeformBonesOnlyExtra = "paradiseDeformBonesOnly";
+
     private const int BlenderTimeoutMilliseconds = 30 * 60 * 1000;
 
     /// <summary>
@@ -85,7 +89,7 @@ public static class BlenderModelConverter
     /// <summary>What a converted GLB was made from; <paramref name="Asset"/> and <paramref name="Assets"/> are set exactly for one asset of a <c>.blend</c> with asset collections.</summary>
     internal readonly record struct SourceStamp(
         string SourceSha256, int ConverterVersion, string BlenderVersion, IReadOnlyList<Dependency> Dependencies,
-        ModelAsset? Asset = null, IReadOnlyList<ModelAsset>? Assets = null);
+        ModelAsset? Asset = null, IReadOnlyList<ModelAsset>? Assets = null, bool DeformBonesOnly = false);
 
     /// <summary>One GLB an export produced: the whole source (<paramref name="Asset"/> null) or one asset collection of a <c>.blend</c>.</summary>
     internal readonly record struct ExportedModel(ModelAsset? Asset, byte[] Glb);
@@ -94,7 +98,8 @@ public static class BlenderModelConverter
     /// <param name="Models">The export: the whole source alone, or one GLB per asset collection in ordinal name order; null exactly when <paramref name="Failure"/> says why there is none.</param>
     /// <param name="Dependencies">What the import read; a failed run lists what it read before failing, or nothing when it failed before listing (Blender could not open a <c>.blend</c>, or crashed).</param>
     /// <param name="Failure">Blender's own failure, named with its output.</param>
-    internal readonly record struct Export(IReadOnlyList<ExportedModel>? Models, IReadOnlyList<string> Dependencies, string? Failure);
+    /// <param name="DeformBonesOnly">Whether it exported deformation bones only, which its stamp records.</param>
+    internal readonly record struct Export(IReadOnlyList<ExportedModel>? Models, IReadOnlyList<string> Dependencies, string? Failure, bool DeformBonesOnly = false);
 
     /// <summary>
     /// The Blender to run, or null. A set <see cref="BlenderPathEnvironmentVariable"/> is the only
@@ -145,9 +150,10 @@ public static class BlenderModelConverter
     /// converter and every recorded dependency must match (<paramref name="dependencySha256"/>
     /// answers null for one that is gone), and so must the Blender version when there is a Blender
     /// to ask — with none, the GLB already made is the best there is. It must also be the model
-    /// asked for: the GLB of the asset with GUID <paramref name="asset"/>, or with null the whole source's.
+    /// asked for: the GLB of the asset with GUID <paramref name="asset"/>, or with null the whole source's,
+    /// exported with the skeleton asked for: deformation bones only, or every bone.
     /// </summary>
-    internal static bool IsCurrent(byte[] glb, string sourceSha256, string? blenderVersion, Func<string, string?> dependencySha256, Guid? asset = null)
+    internal static bool IsCurrent(byte[] glb, string sourceSha256, string? blenderVersion, Func<string, string?> dependencySha256, Guid? asset = null, bool deformBonesOnly = false)
     {
         if (!GlbBinary.TryRead(glb, out var gltf, out _)) return false;
         if ((gltf["asset"] as JsonObject)?["extras"] is not JsonObject extras) return false;
@@ -160,8 +166,12 @@ public static class BlenderModelConverter
                 || (extras[BlenderVersionExtra] is JsonValue blender && blender.TryGetValue(out string? storedBlender)
                     && string.Equals(storedBlender, blenderVersion, StringComparison.Ordinal)))
             && StampedAsset(extras) == asset
+            && StampedDeformBonesOnly(extras) == deformBonesOnly
             && DependenciesMatch(extras, dependencySha256);
     }
+
+    private static bool StampedDeformBonesOnly(JsonObject extras)
+        => extras[DeformBonesOnlyExtra] is JsonValue value && value.TryGetValue(out bool deformOnly) && deformOnly;
 
     /// <summary>Every asset of the source a per-asset GLB was converted from; null for a whole-source GLB or one that is not stamped.</summary>
     internal static IReadOnlyList<ModelAsset>? StampedAssets(byte[] glb)
@@ -277,6 +287,8 @@ public static class BlenderModelConverter
         extras.Remove(AssetExtra);
         extras.Remove(AssetNameExtra);
         extras.Remove(AssetsExtra);
+        extras.Remove(DeformBonesOnlyExtra);
+        if (stamp.DeformBonesOnly) extras[DeformBonesOnlyExtra] = true;
         if (stamp.Asset is { } own)
         {
             extras[AssetExtra] = DocumentGuid.Format(own.Guid);
@@ -294,10 +306,11 @@ public static class BlenderModelConverter
     /// <summary>
     /// Converts the source at <paramref name="sourceFullPath"/>; nothing is written beside the source.
     /// <paramref name="extension"/> overrides the one the path ends in, so a <c>.blend</c> staged
-    /// under another name is still opened as one.
+    /// under another name is still opened as one. <paramref name="deformBonesOnly"/> exports only
+    /// the deformation bones of a <c>.blend</c>'s armatures (Blender's <c>export_def_bones</c>).
     /// </summary>
     /// <exception cref="InvalidDataException">Blender exported, but did not list the files it read, or listed them as something other than paths.</exception>
-    internal static Export Convert(string blenderPath, string sourceFullPath, string? extension = null)
+    internal static Export Convert(string blenderPath, string sourceFullPath, string? extension = null, bool deformBonesOnly = false)
     {
         extension ??= Path.GetExtension(sourceFullPath).ToLowerInvariant();
         var temporary = Path.Combine(Path.GetTempPath(), "ParadiseModelConvert", Guid.NewGuid().ToString("N"));
@@ -323,6 +336,7 @@ public static class BlenderModelConverter
                 "--python", ProcessTools.QuoteArgument(script), "--",
                 ProcessTools.QuoteArgument(sourceFullPath), ProcessTools.QuoteArgument(staged), ProcessTools.QuoteArgument(dependencies),
                 ProcessTools.QuoteArgument(assets), ProcessTools.QuoteArgument(listed), extension,
+                deformBonesOnly ? "deform" : "all",
             ]);
 
             var run = ProcessTools.Run(blenderPath, string.Join(' ', arguments), BlenderTimeoutMilliseconds);
@@ -340,9 +354,9 @@ public static class BlenderModelConverter
             IReadOnlyList<ExportedModel> models = File.Exists(staged)
                 ? [new ExportedModel(null, File.ReadAllBytes(staged))]
                 : [.. perAsset.Select(asset => new ExportedModel(asset, File.ReadAllBytes(Path.Combine(assets, DocumentGuid.Format(asset.Guid) + ".glb"))))];
-            return new Export(models, ReadDependencies(dependencies, sourceFullPath), null);
+            return new Export(models, ReadDependencies(dependencies, sourceFullPath), null, deformBonesOnly);
 
-            Export Failed(string failure) => new(null, ListedDependencies(dependencies, sourceFullPath), failure);
+            Export Failed(string failure) => new(null, ListedDependencies(dependencies, sourceFullPath), failure, deformBonesOnly);
         }
         finally
         {
@@ -455,7 +469,9 @@ public static class BlenderModelConverter
             sys.exit(f"paradise: converting needs Blender {MINIMUM[0]}.{MINIMUM[1]} or newer (bpy.data.file_path_map); "
                      f"this is Blender {bpy.app.version_string}")
 
-        source, glb_out, dependencies_out, assets_out, assets_list_out, extension = sys.argv[sys.argv.index('--') + 1:][:6]
+        source, glb_out, dependencies_out, assets_out, assets_list_out, extension, bones = sys.argv[sys.argv.index('--') + 1:][:7]
+        # Deformation bones only: control, IK and mechanism bones leave the skeleton, the skin and the clips.
+        DEFORM_BONES_ONLY = bones == 'deform'
 
         IMPORTERS = {
         #IMPORTERS#
@@ -516,6 +532,7 @@ public static class BlenderModelConverter
                 export_animations=True,
                 # Explicit tangents avoid GltfSceneReader's constant fallback, which cannot support normal maps correctly.
                 export_tangents=True,
+                export_def_bones=DEFORM_BONES_ONLY,
                 **options,
             )
 
