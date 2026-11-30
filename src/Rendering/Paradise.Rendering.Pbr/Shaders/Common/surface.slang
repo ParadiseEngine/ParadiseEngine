@@ -11,6 +11,8 @@
 #include "shading.slang"
 
 // Base-color UV transform: scale, rotate by (c*x+s*y, -s*x+c*y), then add the offset.
+// The rotation's signs match Khronos's glTF Sample Renderer and three.js for KHR_texture_transform,
+// not the extension README's GLSL sample, which read column-major turns the other way.
 float2 transformBaseColorUv(float2 uv)
 {
     float2 scaled = uv * material.uvOffsetScale.zw;
