@@ -81,7 +81,7 @@ void resolve(uint3 dispatchId : SV_DispatchThreadID)
             float tapDepth = previousViewDepth(tapUv, depth);
             bool matches = abs(tapDepth) < 1e20 && abs(tapDepth - expectedDepth)
                 <= max(1e-4, abs(expectedDepth) * temporal.parameters.z);
-            if (!matches && depth < 1.0) continue;
+            if (!matches && depth > 0.0) continue;
             float weight = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
             history += saneColor(historyColor.Load(int3(tap, 0)).rgb) * weight;
             weightSum += weight;

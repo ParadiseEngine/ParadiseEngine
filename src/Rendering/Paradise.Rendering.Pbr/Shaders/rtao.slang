@@ -60,7 +60,7 @@ void rtaoMain(uint3 id: SV_DispatchThreadID)
     int2 source = int2(uv * rtao.screen.zw);
     float4 normalSample = prepassNormalTexture.Load(int3(source, 0));
     float depth = prepassDepthTexture.Load(int3(source, 0)).r;
-    if (normalSample.w < 0.5 || depth >= 1.0)
+    if (normalSample.w < 0.5 || depth <= 0.0)
     {
         rtaoTexture.Store(pixel, float4(1.0, 1.0, 1.0, 1.0));
         return;

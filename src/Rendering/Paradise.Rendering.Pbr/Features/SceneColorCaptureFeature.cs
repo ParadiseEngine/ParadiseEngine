@@ -47,7 +47,8 @@ public sealed class SceneColorCaptureFeature : IRenderFeature
     }
 
     /// <summary>Exposes target-sized opaque and sky HDR color with device depth in alpha.</summary>
-    /// <remarks>Use textureLoad for depth: filtered discontinuities invent nonexistent surfaces.
+    /// <remarks>Depth is reversed Z: 1 at the near plane, 0 at the far plane and sky, so nearer is
+    /// greater. Use textureLoad for depth: filtered discontinuities invent nonexistent surfaces.
     /// FP16 alpha is a coarse depth signal; reject refracted samples nearer than the surface. The
     /// view is invalid when disabled and changes on resize; rebind custom material entries through
     /// ViewChanged.</remarks>

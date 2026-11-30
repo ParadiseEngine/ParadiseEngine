@@ -14,8 +14,18 @@ public static class PbrTargets
     /// <summary>Linear tonemapped color before display effects and the output transfer function.</summary>
     public const string DisplayColor = "PbrDisplayColor";
 
-    /// <summary>The scene depth buffer.</summary>
+    /// <summary>The scene depth buffer, reversed-Z: 1 at the near plane, 0 at the far plane.</summary>
     public const string Depth = "PbrDepth";
+
+    /// <summary>What the camera's depth buffers clear to: the far plane under reversed Z.</summary>
+    public const float FarDepth = 0f;
+
+    /// <summary>The test a camera draw passes when it is nearer than the stored depth.</summary>
+    /// <remarks>Shadow maps keep the conventional [0, 1] direction with <see cref="CompareFunction.Less"/>.</remarks>
+    public const CompareFunction NearerDepth = CompareFunction.Greater;
+
+    /// <summary><see cref="NearerDepth"/> that also passes equal depth, for overlays.</summary>
+    public const CompareFunction NearerOrEqualDepth = CompareFunction.GreaterEqual;
 
     public const string OccluderDepth = "PbrOccluderDepth";
 
@@ -27,8 +37,8 @@ public static class PbrTargets
     /// (Rgba16Float: xyz unit normal, w coverage).</summary>
     public const string PrepassNormal = "PbrPrepassNormal";
 
-    /// <summary>The pre-pass's depth: the opaque scene's Depth32Float before the main pass, read
-    /// as an unfilterable float by screen-space effects.</summary>
+    /// <summary>The pre-pass's depth: the opaque scene's reversed-Z Depth32Float before the main
+    /// pass, read as an unfilterable float by screen-space effects.</summary>
     public const string PrepassDepth = "PbrPrepassDepth";
 
     /// <summary>The shared shadow atlas, exposed as a one-layer array for shader compatibility.</summary>

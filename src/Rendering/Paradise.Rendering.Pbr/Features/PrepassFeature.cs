@@ -106,7 +106,7 @@ public sealed class PrepassFeature : IRenderFeature
         var depth = frame.Graph.Texture(PbrTargets.PrepassDepth);
         frame.Graph.AddRasterPass("Prepass.DepthNormal", RenderPassEvent.Prepass)
             .Color(0, normal, LoadOp.Clear, clear: new ColorRgba(0f, 0f, 0f, 0f))
-            .Depth(depth, LoadOp.Clear, clear: 1f)
+            .Depth(depth, LoadOp.Clear, clear: PbrTargets.FarDepth)
             .Record(this, RecordPrepass);
 
         // Published whenever a consumer wants it; a frame with nothing opaque publishes nothing,
@@ -222,7 +222,7 @@ public sealed class PrepassFeature : IRenderFeature
             program, NormalFormat,
             depthStencilFormat: TextureFormat.Depth32Float,
             depthWriteEnabled: true,
-            depthCompare: CompareFunction.Less,
+            depthCompare: PbrTargets.NearerDepth,
             vertexEntryPoint: skinned ? "vertexMainSkinned" : "vertexMain",
             cullMode: cull);
 

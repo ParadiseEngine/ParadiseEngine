@@ -14,7 +14,7 @@ struct SkyUniforms
     float4 cameraPos;     // xyz: world camera position, w: tonemap white
     float4 sunDirection;  // xyz: to-sun (unit), w: enabled flag
     float4 sunColor;      // rgb: linear colour × energy, w: sun size cosine (cos of angular radius)
-    float4x4 invViewProj; // NDC (far plane) → world, for the eye ray
+    float4x4 invViewProj; // NDC (far plane at z = 0) → world, for the eye ray
 };
 
 [[vk::binding(0, 0)]]
@@ -44,7 +44,7 @@ SkyVaryings skyVertex(uint vertexId : SV_VertexID)
 float3 skyColor(float2 uv)
 {
     float2 ndcxy = uv * 2.0 - 1.0;
-    float4 worldH = mul(sky.invViewProj, float4(ndcxy, 1.0, 1.0)); // far-plane point in world
+    float4 worldH = mul(sky.invViewProj, float4(ndcxy, 0.0, 1.0)); // far-plane point in world
     float3 eyeDir = normalize(worldH.xyz / worldH.w - sky.cameraPos.xyz);
 
     float vAngle = clamp(eyeDir.y, -1.0, 1.0);

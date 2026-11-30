@@ -4,10 +4,24 @@ namespace Paradise.Rendering.Pbr;
 
 /// <summary>Camera and projection math using System.Numerics row-vector conventions.</summary>
 /// <remarks>Coordinates are right-handed, Y-up and −Z-forward; matrices compose as world × view ×
-/// projection. The projection factories use WebGPU's [0, 1] depth range. See PbrUniforms for the
-/// raw-byte upload convention.</remarks>
+/// projection. The projection factories use WebGPU's [0, 1] depth range, near at 0. The renderer
+/// draws the camera with <see cref="ReverseDepth"/> applied, so its depth buffers hold 1 at the
+/// near plane and 0 at the far plane. See PbrUniforms for the raw-byte upload convention.</remarks>
 public static class PbrMath
 {
+    /// <summary>Maps clip z to w − z: device depth becomes 1 at the near plane and 0 at the far plane.</summary>
+    public static Matrix4x4 ReverseZ { get; } = new(
+        1f, 0f, 0f, 0f,
+        0f, 1f, 0f, 0f,
+        0f, 0f, -1f, 0f,
+        0f, 0f, 1f, 1f);
+
+    /// <summary>The reversed-Z form of a [0, 1] projection, as the renderer draws the camera.</summary>
+    /// <remarks>A perspective divide crowds distant depths together; reversed, they fall near 0,
+    /// where floats are densest, so distant surfaces close together stop fighting. Pair it with a
+    /// depth clear of 0 and a Greater test.</remarks>
+    public static Matrix4x4 ReverseDepth(in Matrix4x4 projection) => projection * ReverseZ;
+
     /// <summary>Right-handed perspective, depth [0,1]. <paramref name="fovYRadians"/> vertical.</summary>
     public static Matrix4x4 Perspective(float fovYRadians, float aspect, float near, float far) =>
         Matrix4x4.CreatePerspectiveFieldOfView(fovYRadians, aspect, near, far);
@@ -38,6 +52,8 @@ public static class PbrMath
     /// <summary>Unproject a screen pixel to a world-space ray. <paramref name="screen"/> is in
     /// pixels with the origin at the TOP-LEFT (window convention); the viewport maps to NDC
     /// x∈[−1,1] right, y∈[−1,1] up.</summary>
+    /// <remarks>Takes a [0, 1] projection with near at 0, as authored, not its
+    /// <see cref="ReverseDepth"/> form.</remarks>
     public static bool TryScreenPointToRay(
         Vector2 screen, Vector2 viewportSize, in Matrix4x4 viewProjection,
         out Vector3 origin, out Vector3 direction)

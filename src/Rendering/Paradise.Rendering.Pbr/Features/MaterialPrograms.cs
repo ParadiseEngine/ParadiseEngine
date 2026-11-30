@@ -224,7 +224,7 @@ internal sealed class MaterialPrograms : IDisposable
         var (program, vertexEntry, fragmentEntry) = GetInstanced(programId, skinned);
         pipeline = _renderer.CreatePipeline(program, PbrTargets.HdrFormat,
             depthStencilFormat: TextureFormat.Depth32Float, blend: blend,
-            depthWriteEnabled: blend == BlendMode.Opaque,
+            depthWriteEnabled: blend == BlendMode.Opaque, depthCompare: PbrTargets.NearerDepth,
             vertexEntryPoint: vertexEntry, fragmentEntryPoint: fragmentEntry, cullMode: cull);
         _instancedPipelines.Add((programId, skinned, blend, cull), pipeline);
         return pipeline;
@@ -251,6 +251,7 @@ internal sealed class MaterialPrograms : IDisposable
             depthStencilFormat: TextureFormat.Depth32Float,
             blend: blend,
             depthWriteEnabled: blend == BlendMode.Opaque, // blended surfaces read but don't write depth
+            depthCompare: PbrTargets.NearerDepth,
             fragmentEntryPoint: fragmentEntry, // always linear (the sRGB decision lives in composite)
             vertexEntryPoint: vertexEntry,
             cullMode: cull);
@@ -271,6 +272,7 @@ internal sealed class MaterialPrograms : IDisposable
             depthStencilFormat: TextureFormat.Depth32Float,
             blend: blend,
             depthWriteEnabled: blend == BlendMode.Opaque,
+            depthCompare: PbrTargets.NearerDepth,
             fragmentEntryPoint: "fragmentMain",
             vertexEntryPoint: "vertexMainSkinned",
             cullMode: cull);
@@ -293,7 +295,7 @@ internal sealed class MaterialPrograms : IDisposable
             Layout = program.Layout with { Groups = [.. program.Layout.Groups.Where(group => group.GroupIndex <= 1)] },
         };
         pipeline = _renderer.CreateDepthOnlyPipeline(transformOnly, TextureFormat.Depth32Float, vertexLayouts,
-            CompareFunction.Less, entry, cull);
+            PbrTargets.NearerDepth, entry, cull);
         _depthPrimePipelines.Add((instanced, skinned, cull), pipeline);
         return pipeline;
     }
