@@ -60,7 +60,8 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// vertex entry (rigid vs skinned). Selecting the module also selects its reflected vertex
     /// layout: the two must move together, or one entry point's stride is fed to another's
     /// attributes and the draw produces nothing without erroring.</param>
-    /// <param name="cullMode">Faces to discard; front faces wind counter-clockwise.</param>
+    /// <param name="cullMode">Faces to discard.</param>
+    /// <param name="frontFace">The winding of a front face; clockwise for a mirrored draw.</param>
     PipelineHandle CreatePipeline(
         in ShaderProgramDesc program,
         TextureFormat colorFormat,
@@ -72,13 +73,15 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
         CompareFunction depthCompare = CompareFunction.Less,
         string? fragmentEntryPoint = null,
         string? vertexEntryPoint = null,
-        CullMode cullMode = CullMode.None);
+        CullMode cullMode = CullMode.None,
+        FrontFace frontFace = FrontFace.CounterClockwise);
 
     /// <summary>Build a depth-only pipeline, with no color target, such as a shadow caster's.</summary>
     /// <param name="vertexLayouts">Overrides the program's reflected vertex layout, so a caster whose
     /// shader declares only position can read it from the full interleaved mesh buffer.</param>
     /// <param name="fragmentEntryPoint">A fragment stage that only discards, for alpha-tested casters;
     /// null builds the pipeline without one.</param>
+    /// <param name="frontFace">The winding of a front face; clockwise for a mirrored draw.</param>
     PipelineHandle CreateDepthOnlyPipeline(
         in ShaderProgramDesc program,
         TextureFormat depthStencilFormat,
@@ -86,7 +89,8 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
         CompareFunction depthCompare = CompareFunction.Less,
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
-        string? fragmentEntryPoint = null);
+        string? fragmentEntryPoint = null,
+        FrontFace frontFace = FrontFace.CounterClockwise);
 
     /// <summary>Destroy a pipeline.</summary>
     void DestroyPipeline(PipelineHandle handle);

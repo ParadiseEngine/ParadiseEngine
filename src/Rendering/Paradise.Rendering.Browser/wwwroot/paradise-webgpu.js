@@ -346,10 +346,9 @@ export function createPipeline(slot, descJson) {
                 })),
             },
             primitive: {
-                // Counter-clockwise front faces (glTF's winding) and the contract's cull mode, exactly
-                // as the Dawn backend sets them.
+                // The contract's winding and cull mode, exactly as the Dawn backend sets them.
                 topology: d.topology,
-                frontFace: 'ccw',
+                frontFace: d.frontFace ?? 'ccw',
                 cullMode: d.cullMode ?? 'none',
                 ...(d.stripIndexFormat ? { stripIndexFormat: d.stripIndexFormat } : {}),
             },

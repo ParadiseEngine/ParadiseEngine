@@ -24,7 +24,8 @@ public sealed partial class BrowserRenderer
         CompareFunction depthCompare = CompareFunction.Less,
         string? fragmentEntryPoint = null,
         string? vertexEntryPoint = null,
-        CullMode cullMode = CullMode.None)
+        CullMode cullMode = CullMode.None,
+        FrontFace frontFace = FrontFace.CounterClockwise)
     {
         ThrowIfDisposed();
 
@@ -57,7 +58,7 @@ public sealed partial class BrowserRenderer
             AppendJsonString(json, fsModule.EntryPoint);
             json.Append(",\"colorFormat\":\"").Append(FormatName(colorFormat)).Append('"')
                 .Append(",\"blend\":").Append((int)blend);
-            AppendPrimitive(json, topology, stripIndexFormat, cullMode);
+            AppendPrimitive(json, topology, stripIndexFormat, cullMode, frontFace);
             AppendDepthState(json, depthStencilFormat, depthWriteEnabled, depthCompare);
             AppendVertexLayouts(json, vertexLayouts);
             AppendPipelineLayout(json, program.Layout);
@@ -80,7 +81,8 @@ public sealed partial class BrowserRenderer
         CompareFunction depthCompare = CompareFunction.Less,
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
-        string? fragmentEntryPoint = null)
+        string? fragmentEntryPoint = null,
+        FrontFace frontFace = FrontFace.CounterClockwise)
     {
         ThrowIfDisposed();
 
@@ -111,7 +113,7 @@ public sealed partial class BrowserRenderer
                 AppendJsonString(json, fsModule.EntryPoint);
             }
             json.Append(",\"colorFormat\":null,\"blend\":0");
-            AppendPrimitive(json, PrimitiveTopology.TriangleList, IndexFormat.Uint16, cullMode);
+            AppendPrimitive(json, PrimitiveTopology.TriangleList, IndexFormat.Uint16, cullMode, frontFace);
             AppendDepthState(json, depthStencilFormat, depthWriteEnabled: true, depthCompare);
             AppendVertexLayouts(json, vertexLayouts.Span);
             AppendPipelineLayout(json, program.Layout);
@@ -248,10 +250,11 @@ public sealed partial class BrowserRenderer
         shaders.Clear();
     }
 
-    private static void AppendPrimitive(StringBuilder json, PrimitiveTopology topology, IndexFormat stripIndexFormat, CullMode cullMode)
+    private static void AppendPrimitive(StringBuilder json, PrimitiveTopology topology, IndexFormat stripIndexFormat, CullMode cullMode, FrontFace frontFace)
     {
         json.Append(",\"topology\":\"").Append(TopologyName(topology)).Append('"');
         json.Append(",\"cullMode\":\"").Append(PipelineJson.CullModeName(cullMode)).Append('"');
+        json.Append(",\"frontFace\":\"").Append(PipelineJson.FrontFaceName(frontFace)).Append('"');
         // A strip index format is only legal on a strip topology and is needed for indexed strip draws.
         json.Append(",\"stripIndexFormat\":");
         if (topology is PrimitiveTopology.LineStrip or PrimitiveTopology.TriangleStrip)

@@ -416,6 +416,9 @@ public sealed class MaterialResourceCache : IDisposable
     /// <summary>The faces every pass that shares the scene's visibility discards for this material.</summary>
     internal CullMode CullOf(int materialId) => GetMaterial(materialId).Cull;
 
+    /// <summary>The faces <paramref name="draw"/> culls, wound for its model matrix.</summary>
+    internal Facing FacingOf(in FrameDraw draw) => new(CullOf(draw.Primitive.MaterialId), draw.Mirrored);
+
     /// <summary>Whether depth and shadow passes cut the material out, as an alpha-masked material on the stock program.</summary>
     public bool IsCutout(int materialId) => GetMaterial(materialId).Cutout;
 

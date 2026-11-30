@@ -30,8 +30,11 @@ public readonly struct PipelineDesc : IEquatable<PipelineDesc>
     /// <summary>Color-target blend preset for attachment 0.</summary>
     public BlendMode Blend { get; init; }
 
-    /// <summary>Which faces rasterization discards; front faces wind counter-clockwise.</summary>
+    /// <summary>Which faces rasterization discards.</summary>
     public CullMode Cull { get; init; }
+
+    /// <summary>The winding of a front face, for culling and <c>SV_IsFrontFace</c>.</summary>
+    public FrontFace FrontFace { get; init; }
 
     /// <summary>Whether the fragment stage writes <see cref="ColorFormat"/>; false for a depth-only
     /// pass whose fragment stage only discards, such as an alpha-tested shadow caster.</summary>
@@ -62,6 +65,7 @@ public readonly struct PipelineDesc : IEquatable<PipelineDesc>
         if (DepthCompare != other.DepthCompare) return false;
         if (Blend != other.Blend) return false;
         if (Cull != other.Cull) return false;
+        if (FrontFace != other.FrontFace) return false;
         if (WritesColor != other.WritesColor) return false;
         if (!PipelineLayoutContentEquals(Layout, other.Layout)) return false;
         return VertexLayoutsContentEquals(VertexLayouts.Span, other.VertexLayouts.Span);
@@ -86,6 +90,7 @@ public readonly struct PipelineDesc : IEquatable<PipelineDesc>
         h.Add(DepthCompare);
         h.Add(Blend);
         h.Add(Cull);
+        h.Add(FrontFace);
         h.Add(WritesColor);
         // Structural hash over PipelineLayoutDesc — `ShaderProgramLoader.BuildProgramDesc` mints a
         // fresh PipelineLayoutDesc per load, so reference identity defeated the cache for callers
