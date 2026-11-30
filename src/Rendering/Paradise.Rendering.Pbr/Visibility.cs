@@ -3,6 +3,8 @@ using System.Numerics;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>CPU reference for conservative homogeneous frustum and screen-depth bounds.</summary>
+/// <remarks>Screen depth is the renderer's reversed Z (<see cref="PbrMath.ReverseDepth"/>): 1 at
+/// the near plane, 0 at the far plane, so nearer is greater.</remarks>
 public static class Visibility
 {
     public const int TileSize = 8;
@@ -27,11 +29,12 @@ public static class Visibility
     }
 
     /// <summary>Project a box in front of the near plane to an expanded pixel rectangle and nearest depth.</summary>
+    /// <param name="transform">Model × view × a reversed-Z projection.</param>
     public static bool TryProject(Vector3 min, Vector3 max, in Matrix4x4 transform,
         uint width, uint height, out Vector4 rectangle, out float nearest)
     {
         rectangle = default;
-        nearest = 1f;
+        nearest = 0f;
         if (!Valid(min, max) || width == 0 || height == 0) return false;
         var lo = new Vector2(float.MaxValue);
         var hi = new Vector2(float.MinValue);
@@ -39,21 +42,21 @@ public static class Visibility
         {
             var p = Vector4.Transform(new Vector4(Corner(min, max, i), 1f), transform);
             // Clipping through the eye or near plane needs clipped edges, so leave such draws visible.
-            if (!Finite(p) || p.W <= 1e-5f || p.Z <= 0f) return false;
+            if (!Finite(p) || p.W <= 1e-5f || p.Z >= p.W) return false;
             var xy = new Vector2((p.X / p.W * 0.5f + 0.5f) * width, (0.5f - p.Y / p.W * 0.5f) * height);
             lo = Vector2.Min(lo, xy);
             hi = Vector2.Max(hi, xy);
-            nearest = MathF.Min(nearest, p.Z / p.W);
+            nearest = MathF.Max(nearest, p.Z / p.W);
         }
         if (hi.X < 0f || hi.Y < 0f || lo.X >= width || lo.Y >= height) return false;
         lo = Vector2.Clamp(new Vector2(MathF.Floor(lo.X - 1f), MathF.Floor(lo.Y - 1f)), Vector2.Zero, new Vector2(width - 1, height - 1));
         hi = Vector2.Clamp(new Vector2(MathF.Ceiling(hi.X + 1f), MathF.Ceiling(hi.Y + 1f)), Vector2.Zero, new Vector2(width - 1, height - 1));
         rectangle = new Vector4(lo, hi.X, hi.Y);
-        nearest -= DepthBias;
+        nearest += DepthBias;
         return true;
     }
 
-    /// <summary>Max reduction keeps a background or uncovered pixel from acting as an occluder.</summary>
+    /// <summary>Min reduction keeps a background or uncovered pixel from acting as an occluder.</summary>
     public static void ReduceDepth(ReadOnlySpan<float> depth, int width, int height, Span<float> tiles)
     {
         var tilesX = (width + TileSize - 1) / TileSize;
@@ -63,10 +66,10 @@ public static class Visibility
         for (var y = 0; y < tilesY; y++)
         for (var x = 0; x < tilesX; x++)
         {
-            var farthest = 0f;
+            var farthest = 1f;
             for (var py = y * TileSize; py < Math.Min((y + 1) * TileSize, height); py++)
             for (var px = x * TileSize; px < Math.Min((x + 1) * TileSize, width); px++)
-                farthest = MathF.Max(farthest, depth[py * width + px]);
+                farthest = MathF.Min(farthest, depth[py * width + px]);
             tiles[y * tilesX + x] = farthest;
         }
     }
@@ -76,7 +79,7 @@ public static class Visibility
     {
         for (var y = (int)rectangle.Y / TileSize; y <= (int)rectangle.W / TileSize; y++)
         for (var x = (int)rectangle.X / TileSize; x <= (int)rectangle.Z / TileSize; x++)
-            if (nearest <= tiles[y * tilesX + x]) return false;
+            if (nearest >= tiles[y * tilesX + x]) return false;
         return true;
     }
 

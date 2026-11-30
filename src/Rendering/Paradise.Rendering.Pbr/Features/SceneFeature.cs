@@ -94,7 +94,7 @@ public sealed partial class SceneFeature : IRenderFeature
         var primed = DeclareDepthPrime(graph, depth, shadows);
         var main = graph.AddRasterPass(split ? "Main.Opaque" : "Main", RenderPassEvent.Opaque)
             .Color(0, hdr, LoadOp.Clear, clear: scene.ClearColor)
-            .Depth(depth, primed ? LoadOp.Load : LoadOp.Clear, clear: 1f);
+            .Depth(depth, primed ? LoadOp.Load : LoadOp.Clear, clear: PbrTargets.FarDepth);
         if (_occlusion.Active) main.Reads(_occlusion.Arguments);
         DeclareGroups(main, shadows, prepassNormal, prepassDepth, rtao, ssr, giIrradiance, giVisibility);
         DeclareMaterialReads(graph, main, _ctx.Opaque);
@@ -107,7 +107,7 @@ public sealed partial class SceneFeature : IRenderFeature
             // depth, so this is exactly the state they expect mid-pass.
             var blend = graph.AddRasterPass("Main.Blend", RenderPassEvent.Transparent)
                 .Color(0, hdr, LoadOp.Load, clear: scene.ClearColor)
-                .Depth(depth, LoadOp.Load, clear: 1f);
+                .Depth(depth, LoadOp.Load, clear: PbrTargets.FarDepth);
             DeclareGroups(blend, shadows, prepassNormal, prepassDepth, rtao, ssr, giIrradiance, giVisibility);
             DeclareMaterialReads(graph, blend, _ctx.Blend);
             blend.Record(this, RecordBlend);

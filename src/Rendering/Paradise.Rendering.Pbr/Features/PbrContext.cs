@@ -127,10 +127,16 @@ internal sealed class PbrContext : IDisposable
     // Frame-local: set by RenderFrame before any feature runs, read by every recorder.
     public PbrScene Scene { get; private set; } = null!;
     public Matrix4x4 View { get; private set; }
+
+    /// <summary>The frame's [0, 1] projection, jittered when temporal AA runs.</summary>
     public Matrix4x4 Projection { get; private set; }
+
+    /// <summary>The reversed-Z <see cref="Projection"/> the camera is drawn with; inverts the depth buffers.</summary>
+    public Matrix4x4 DeviceProjection { get; private set; }
     private Vector2 _previousProjectionJitterUv;
     public Vector2 ProjectionJitterUv { get; private set; }
     public Vector2 MotionJitterDelta => ProjectionJitterUv - _previousProjectionJitterUv;
+    /// <summary>View × <see cref="DeviceProjection"/>.</summary>
     public Matrix4x4 ViewProjection { get; private set; }
 
     public void BeginFrame(PbrScene scene)
@@ -148,7 +154,8 @@ internal sealed class PbrContext : IDisposable
     {
         Projection = projection;
         ProjectionJitterUv = jitterUv;
-        ViewProjection = PbrMath.ViewProjection(View, Projection);
+        DeviceProjection = PbrMath.ReverseDepth(projection);
+        ViewProjection = PbrMath.ViewProjection(View, DeviceProjection);
     }
 
     public void Resize(uint width, uint height)

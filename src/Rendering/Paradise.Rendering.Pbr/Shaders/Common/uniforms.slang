@@ -114,11 +114,11 @@ Texture2D<float4> rtAoTexture;
 Texture2D<float4> ssrTexture;
 
 /// World position of the pre-pass surface under pixel `pixel`, or w = 0 where the pre-pass wrote
-/// nothing (depth still at the clear value). WebGPU clip-Z is [0,1] and NDC y points up.
+/// nothing (depth still at the far-plane clear, 0 under reversed Z). NDC y points up.
 float4 prepassWorldPosition(int2 pixel, float2 screenSize)
 {
     float depth = prepassDepthTexture.Load(int3(pixel, 0)).r;
-    if (depth >= 1.0) return float4(0.0, 0.0, 0.0, 0.0);
+    if (depth <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     float2 ndc = (float2(pixel) + 0.5) / screenSize * float2(2.0, -2.0) + float2(-1.0, 1.0);
     float4 world = mul(frame.invViewProj, float4(ndc, depth, 1.0));
     return float4(world.xyz / world.w, 1.0);

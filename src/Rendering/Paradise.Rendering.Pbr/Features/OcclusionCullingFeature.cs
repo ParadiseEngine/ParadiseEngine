@@ -50,7 +50,8 @@ public sealed class OcclusionCullingFeature : IRenderFeature
         _ctx = ctx;
         _depthProgram = ShaderPrograms.WithDynamicDrawRing(ShaderPrograms.Load("Shaders.occluderDepth"));
         UniformLayoutValidator.ValidateDraw(_depthProgram);
-        _depthPipelines[(int)CullMode.None] = ctx.Renderer.CreateDepthOnlyPipeline(_depthProgram, TextureFormat.Depth32Float, _depthProgram.VertexBuffers);
+        _depthPipelines[(int)CullMode.None] = ctx.Renderer.CreateDepthOnlyPipeline(_depthProgram, TextureFormat.Depth32Float, _depthProgram.VertexBuffers,
+            PbrTargets.NearerDepth);
         var reduce = ShaderPrograms.Load("Shaders.occlusionDepth");
         _reducePipeline = ctx.Renderer.CreateComputePipeline(reduce);
         _reduceGroup = ShaderPrograms.FindGroup(reduce, 0);
@@ -180,7 +181,7 @@ public sealed class OcclusionCullingFeature : IRenderFeature
         // undisplaced geometry as solid would hide visible surfaces behind them.
         var depth = frame.Graph.Texture(PbrTargets.OccluderDepth);
         frame.Graph.AddRasterPass("Visibility.OccluderDepth", RenderPassEvent.AfterPrepass)
-            .Depth(depth, LoadOp.Clear, clear: 1f)
+            .Depth(depth, LoadOp.Clear, clear: PbrTargets.FarDepth)
             .Record(this, RecordDepth);
         var tiles = frame.Graph.ImportBuffer(_depthTiles, GraphResourceScope.GraphOnly);
         frame.Graph.AddComputePass("Visibility.ReduceDepth", RenderPassEvent.BeforeOpaque, -20)
@@ -245,7 +246,7 @@ public sealed class OcclusionCullingFeature : IRenderFeature
         ref var pipeline = ref _depthPipelines[(int)cull];
         if (!pipeline.IsValid)
             pipeline = _ctx.Renderer.CreateDepthOnlyPipeline(_depthProgram, TextureFormat.Depth32Float,
-                _depthProgram.VertexBuffers, cullMode: cull);
+                _depthProgram.VertexBuffers, PbrTargets.NearerDepth, cullMode: cull);
         return pipeline;
     }
 

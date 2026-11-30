@@ -164,7 +164,7 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature
     public void BeforeSubmit()
     {
         if (!_recorded) return;
-        _previousInverseProjection = Matrix4x4.Invert(_ctx.Projection, out var inverse) ? inverse : Matrix4x4.Identity;
+        _previousInverseProjection = Matrix4x4.Invert(_ctx.DeviceProjection, out var inverse) ? inverse : Matrix4x4.Identity;
         _historyValid = true;
         _sample = (_sample + 1) % AntiAliasingMath.SampleCount;
         _writeIndex = 1 - _writeIndex;

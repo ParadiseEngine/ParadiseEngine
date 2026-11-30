@@ -1,5 +1,6 @@
-// Copies opaque/sky linear HDR color for refraction, packing opaque device depth into alpha. Reject
-// refracted samples nearer than the surface. Tone mapping belongs to composite.slang.
+// Copies opaque/sky linear HDR color for refraction, packing opaque device depth into alpha
+// (reversed Z: 1 near, 0 far and sky). Reject refracted samples nearer than the surface, which
+// hold greater depth. Tone mapping belongs to composite.slang.
 
 [[vk::binding(0, 0)]]
 Texture2D<float4> sourceTexture;

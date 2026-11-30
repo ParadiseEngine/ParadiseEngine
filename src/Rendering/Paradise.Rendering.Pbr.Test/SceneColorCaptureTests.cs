@@ -343,7 +343,7 @@ public class SceneColorCaptureTests
             for (var i = 0; i < 3; i++) pbr.RenderFrame(scene);
             var pixels = renderer.ReadbackColor(out var w, out var h);
 
-            // The probe amplifies (1 - depth): over the cube it reads white, over the cleared
+            // The probe amplifies reversed depth: over the cube it reads white, over the cleared
             // background black — a contrast no tonemap flattens.
             var center = pixels[(int)((h / 2) * w + (w / 2)) * 4 + 2];
             var corner = pixels[(int)(2 * w + 2) * 4 + 2];

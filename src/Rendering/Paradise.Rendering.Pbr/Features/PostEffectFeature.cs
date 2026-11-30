@@ -94,7 +94,7 @@ public abstract class PostEffectFeature : IRenderFeature
         var target = frame.Graph.Texture(_target);
         var uniforms = Parameters();
         uniforms.Screen = new Vector4(Context.Width, Context.Height, 1f / Context.Width, 1f / Context.Height);
-        uniforms.InverseProjection = Matrix4x4.Invert(Context.Projection, out var inverse)
+        uniforms.InverseProjection = Matrix4x4.Invert(Context.DeviceProjection, out var inverse)
             ? inverse : Matrix4x4.Identity;
         Context.Renderer.UpdateBuffer<PostUniformsGpu>(_uniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
         frame.Graph.AddRasterPass(_passName, (RenderPassEvent)_event)

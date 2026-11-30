@@ -326,7 +326,7 @@ float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
         float2 screenUv = input.position.xy * ssao.screen.xy;
         float4 ssrSample = ssrTexture.SampleLevel(skySpecularSampler, screenUv, 0.0);
         float opaqueDepth = prepassDepthTexture.Load(int3(int2(input.position.xy), 0)).r;
-        float onSurface = input.position.z >= opaqueDepth - 1e-4 ? 1.0 : 0.0;
+        float onSurface = input.position.z <= opaqueDepth + 1e-4 ? 1.0 : 0.0;
         ssrWeight = ssrSample.a * saturate(1.0 - roughness / max(ssao.rtao.z, 1e-3)) * onSurface;
         ssrColor = ssrSample.rgb;
     }

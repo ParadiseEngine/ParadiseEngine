@@ -28,7 +28,7 @@ consumer in the graph. The pass appears as `MotionVectors.Geometry` in `LastPass
 | Channel | Meaning |
 | --- | --- |
 | XY | `currentUv - previousUv`, in normalized UV units, with the origin at the top left |
-| Z | Previous device depth of this surface point, in WebGPU's `[0, 1]` range |
+| Z | Previous device depth of this surface point, reversed Z: 1 at the near plane, 0 at the far plane |
 | W | `1` when previous geometry is available; `0` when history must be rejected |
 
 The projection matrices used to render each frame also produce its motion. Projection jitter

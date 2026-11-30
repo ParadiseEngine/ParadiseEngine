@@ -54,7 +54,7 @@ float sceneViewDepth(float2 uv)
 {
     int2 source = int2(clamp(uv * ssrUniforms.screen.zw, float2(0.0, 0.0), ssrUniforms.screen.zw - 1.0));
     float depth = prepassDepthTexture.Load(int3(source, 0)).r;
-    if (depth >= 1.0) return -1.0;
+    if (depth <= 0.0) return -1.0;
     return mul(ssrUniforms.viewProj, float4(worldAt(uv, depth), 1.0)).w;
 }
 
@@ -83,7 +83,7 @@ void ssrMain(uint3 id: SV_DispatchThreadID)
     int2 source = int2(uv * ssrUniforms.screen.zw);
     float4 normalSample = prepassNormalTexture.Load(int3(source, 0));
     float depth = prepassDepthTexture.Load(int3(source, 0)).r;
-    if (normalSample.w < 0.5 || depth >= 1.0)
+    if (normalSample.w < 0.5 || depth <= 0.0)
     {
         ssrTexture.Store(pixel, float4(0.0, 0.0, 0.0, 0.0));
         return;

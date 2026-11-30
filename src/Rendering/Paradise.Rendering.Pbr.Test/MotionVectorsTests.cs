@@ -153,13 +153,14 @@ public class MotionVectorsTests
         var local = origin + direction * ((0.5f - origin.Z) / direction.Z);
         var previousClip = Vector4.Transform(new Vector4(local, 1f), previousModel * scene.Camera.Projection);
         var previousUv = new Vector2(previousClip.X, -previousClip.Y) / previousClip.W * 0.5f + new Vector2(0.5f);
+        var previousDevice = Vector4.Transform(new Vector4(local, 1f), previousModel * PbrMath.ReverseDepth(scene.Camera.Projection));
+        var previousDepth = previousDevice.Z / previousDevice.W * 255f;
         var expected = ((pixelCenter / Size - previousUv) * 2f + new Vector2(0.5f)) * 255f;
         var actual = Pixel(backend, Size / 2 + 6, Size / 2);
         await Assert.That(actual.X).IsBetween(expected.X - 2f, expected.X + 2f);
         await Assert.That(actual.Y).IsBetween(expected.Y - 2f, expected.Y + 2f);
         await Assert.That(actual.Z).IsEqualTo(255f);
-        await Assert.That(actual.W).IsBetween(previousClip.Z / previousClip.W * 255f - 1f,
-            previousClip.Z / previousClip.W * 255f + 1f);
+        await Assert.That(actual.W).IsBetween(previousDepth - 1f, previousDepth + 1f);
     }
 
     [Test]

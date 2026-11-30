@@ -150,7 +150,7 @@ float4 fragmentMain(Varyings input) : SV_Target
     float4 color = sourceColor.SampleLevel(sourceSampler, input.uv, 0);
     float depth = captureDepthTexture.Load(int3(int2(input.position.xy), 0));
     float2 ndc = input.uv * float2(2, -2) + float2(-1, 1);
-    float4 nearPoint = mul(frame.invViewProj, float4(ndc, 0, 1));
+    float4 nearPoint = mul(frame.invViewProj, float4(ndc, 1, 1));
     float4 farPoint = mul(frame.invViewProj, float4(ndc, 0.5, 1));
     nearPoint.xyz /= nearPoint.w;
     farPoint.xyz /= farPoint.w;
@@ -161,7 +161,7 @@ float4 fragmentMain(Varyings input) : SV_Target
     if (rayLength <= 0.00001) return color;
     float3 direction = ray / rayLength;
     float distance = fog.heightDistance.w;
-    if (depth < 1)
+    if (depth > 0)
     {
         float4 surface = mul(frame.invViewProj, float4(ndc, depth, 1));
         distance = min(length(surface.xyz / surface.w - origin), distance);
