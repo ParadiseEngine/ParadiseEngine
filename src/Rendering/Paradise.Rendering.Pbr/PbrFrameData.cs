@@ -15,7 +15,7 @@ internal readonly record struct FrameDraw(
     }
 
     public static implicit operator FrameDraw((PbrInstance Instance, PbrPrimitive Primitive, float ViewDepth) draw) =>
-        new(draw.Instance, draw.Primitive, draw.ViewDepth);
+        new(draw.Instance, draw.Primitive, draw.ViewDepth, Mirrored: draw.Instance.Model.GetDeterminant() < 0f);
 }
 
 /// <summary>Captures frame transforms and stages direct or optionally packed draw uniforms.</summary>

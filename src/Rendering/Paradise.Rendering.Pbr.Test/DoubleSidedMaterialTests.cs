@@ -196,6 +196,18 @@ public class DoubleSidedMaterialTests
         await Assert.That(instanceCounts.All(count => count == 3)).IsTrue();
     }
 
+    /// <summary>A draw built from the (instance, primitive, depth) shorthand takes its winding from the model too.</summary>
+    [Test]
+    public async Task a_draw_from_the_tuple_shorthand_knows_whether_it_is_mirrored()
+    {
+        var mesh = new PbrMesh([]);
+        FrameDraw mirrored = (new PbrInstance { Mesh = mesh, Model = Matrix4x4.CreateScale(-1f, 1f, 1f) }, null!, 0f);
+        FrameDraw plain = (new PbrInstance { Mesh = mesh, Model = Matrix4x4.CreateScale(2f, 1f, 1f) }, null!, 0f);
+
+        await Assert.That(mirrored.Mirrored).IsTrue();
+        await Assert.That(plain.Mirrored).IsFalse();
+    }
+
     [Test]
     public async Task materials_are_double_sided_unless_they_say_otherwise()
     {
