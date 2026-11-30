@@ -40,6 +40,9 @@ public class GraphTextureRegistryTests
 
         factory.FailNextTexture = true;
         await Assert.That(() => registry.Ensure("hdr", Target(128, 128))).Throws<InvalidOperationException>();
+        // The failed target is undeclared, so a consumer falls back rather than binding a dead texture.
+        await Assert.That(registry.Contains("hdr")).IsFalse();
+        await Assert.That(factory.Textures.Count).IsEqualTo(0);
 
         await Assert.That(registry.Ensure("hdr", Target(128, 128))).IsTrue();
         var texture = registry.Texture("hdr");

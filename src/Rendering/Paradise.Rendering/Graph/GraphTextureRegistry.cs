@@ -32,9 +32,16 @@ public sealed class GraphTextureRegistry : IDisposable
         {
             if (existing.Desc == desc) return false;
             existing.Destroy(_factory);
-            // Until creation succeeds nothing matches, so a failure here is retried by the next Ensure.
-            existing.Desc = default;
-            existing.Texture = _factory.CreateTexture(in desc);
+            try
+            {
+                existing.Texture = _factory.CreateTexture(in desc);
+            }
+            catch
+            {
+                // Undeclared again: Contains is false, and the next Ensure creates it afresh.
+                _entries.Remove(name);
+                throw;
+            }
             existing.Desc = desc;
             return true;
         }
