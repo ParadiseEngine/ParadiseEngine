@@ -221,6 +221,44 @@ Keep bulk numeric data in unmanaged components. Managed structural operations an
 slot allocation follow the world's single-owner model; the concurrent-world extension is
 outside this package's scope.
 
+## Managed payloads on the event bus
+
+System events are unmanaged end to end (`SystemEventWriter.Append<T>`, `SystemEventReader.Read<T>`,
+`WorldEventStore`), and snapshots copy them as bytes, so a string or other object cannot ride an
+event. Name the entity that carries the value instead, and resolve it where the event is read:
+
+```csharp
+public readonly record struct StoryRequested(Entity Volume);
+
+public ref partial struct StoryRequester : IEntitySystem
+{
+    public Entity Entity;
+    public ref readonly StoryVolume Volume;
+    public SystemEventWriter Events;
+    public void Execute() => Events.Append(new StoryRequested(Entity));
+}
+
+public ref partial struct StoryReader : IWorldSystem
+{
+    public SystemEventReader Events;
+    public ReadOnlyManagedLookup<StoryLine> Lines;
+    public void Execute()
+    {
+        foreach (var request in Events.Read<StoryRequested>())
+            if (Lines.TryGet(request.Volume, out var line)) Show(line);
+    }
+}
+```
+
+Under `[assembly: SnapshotReadSystems]`, events and the read-only lookup both come from the read
+world. A snapshot holds the events and the entity's managed value together, so the payload
+resolves even if the live world has since replaced the value or despawned the entity. Without a
+snapshot, or with `[CurrentTick]` on the lookup, the value is read from the current world and is
+valid only while that entity still carries it there. Each reader declares the lookup, which
+schedules it after writers of that type. A value that belongs to no entity needs one to carry it,
+such as a message entity spawned through the command buffer and despawned once read. A dedicated
+managed event channel is not provided; see #400.
+
 ## In-place mutation warnings
 
 `ManagedComponentMutationAnalyzer` ships with the source generator in `Paradise.ECS` and activates when
