@@ -201,9 +201,12 @@ public sealed class World<TMask, TConfig> : IWorld<TMask, TConfig>
         var mask = TMask.Empty;
         builder.CollectTypes(ref mask);
 
-        RemoveFromCurrentArchetype(location);
-
+        // Refuse a full target before the entity leaves its current row; staying put frees that row first.
         var archetype = _archetypeRegistry.GetOrCreate((HashedKey<TMask>)mask);
+        if (archetype.Id != location.ArchetypeId)
+            ThrowHelper.ThrowIfArchetypeFull(archetype.EntityCount);
+
+        RemoveFromCurrentArchetype(location);
 
         PlaceEntityWithComponents(entity, archetype, builder);
 
@@ -752,7 +755,6 @@ public sealed class World<TMask, TConfig> : IWorld<TMask, TConfig>
         if (source._archetypeRegistry.SharedMetadata != _archetypeRegistry.SharedMetadata)
             throw new InvalidOperationException("Worlds must share the same SharedArchetypeMetadata.");
 
-        _entityManager.Clear();
         _entityManager.CopyFrom(source._entityManager);
 
         _archetypeRegistry.CopyFrom(source._archetypeRegistry);

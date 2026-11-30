@@ -309,6 +309,26 @@ public sealed class WorldEntityTests : IDisposable
         await Assert.That(_world.IsAlive(_world.Spawn())).IsTrue();
     }
 
+    /// <summary>Overwriting an entity into a full archetype is refused while the entity still holds its
+    /// own row and components.</summary>
+    [Test]
+    public async Task OverwriteEntity_IntoAFullArchetype_IsRefusedBeforeTheEntityMoves()
+    {
+        var mask = SmallBitSet<ulong>.Empty.Set(TestPosition.TypeId);
+        for (int i = 0; i <= EntityLocation.MaxGlobalIndex; i++)
+            _world.CreateEntity(mask);
+        var other = _world.Spawn();
+        _world.AddComponent(other, new TestHealth { Current = 7, Max = 9 });
+        var before = _world.GetLocation(other);
+
+        await Assert.That(() => _world.OverwriteEntity(other, EntityBuilder.Create().Add(new TestPosition { X = 1 })))
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(_world.GetLocation(other)).IsEqualTo(before);
+        await Assert.That(_world.GetComponent<TestHealth>(other).Current).IsEqualTo(7);
+        await Assert.That(_world.HasComponent<TestPosition>(other)).IsFalse();
+    }
+
     [Test]
     public async Task Clear_ThenSpawn_HasComponentReturnsFalse()
     {
