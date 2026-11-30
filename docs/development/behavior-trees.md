@@ -15,6 +15,15 @@ builds the runtime on it; `Paradise.BT.Sample` in ParadiseSamples demonstrates u
    emits per-assembly registration in a module initializer.
 5. Generated `IBlackboardFor<TTree>` bindings make mismatched tree/blackboard types compile errors.
 
+A `FixedBehaviorTree` keeps a raw pointer to its layout in component bytes, and `CopyFrom` copies
+it into every snapshot, so a layout must outlive every world and snapshot whose trees use it.
+`BehaviorTreeLayoutRegistry` (in `Paradise.BT.Builder`) gives a host one owner for them: `Get<TTree>()`
+and `Get<TTree, TArgs>(args)` compile on first request, keyed by tree type and argument equality,
+and return the same layout afterwards, so level travel never recompiles and a pre-travel snapshot
+keeps ticking. Layouts live until the registry is disposed; dispose it after the host has released
+every world and snapshot (for a `SnapshotStream`, after the stream), and never dispose a layout it
+returned.
+
 Custom nodes are unmanaged structs implementing `INode`, identified by `[Guid]`, optionally
 with `[Builder]`. `Tick<TBehaviorTree, TBlackboard>` permits `ref struct` arguments; `Reset` is
 optional. Read node data through `blob.GetNodeData<MyNode>(index)` and shared state through

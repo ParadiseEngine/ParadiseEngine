@@ -985,24 +985,37 @@ public class QueryableGenerator : IIncrementalGenerator
         sb.AppendLine($"{indent}    where TConfig : global::Paradise.ECS.IConfig, new()");
         sb.AppendLine($"{indent}{{");
         sb.AppendLine($"{indent}    private readonly global::Paradise.ECS.ChunkManager _chunkManager;");
+        sb.AppendLine($"{indent}    private readonly global::Paradise.ECS.IEntityManager? _entityManager;");
         sb.AppendLine($"{indent}    private readonly global::System.ReadOnlySpan<global::Paradise.ECS.ComponentSegment> _writeSegments;");
         sb.AppendLine($"{indent}    private readonly global::System.ReadOnlySpan<global::Paradise.ECS.ComponentSegment> _readSegments;");
         sb.AppendLine();
-        sb.AppendLine($"{indent}    /// <summary>Creates segment views over pre-built chunk tables (write + read).</summary>");
+        sb.AppendLine($"{indent}    /// <summary>Creates segment views over pre-built chunk tables (write + read), without <c>Entities</c>.</summary>");
         sb.AppendLine($"{indent}    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
         sb.AppendLine($"{indent}    public static Segments<TMask, TConfig> Create(");
         sb.AppendLine($"{indent}        global::Paradise.ECS.ChunkManager chunkManager,");
         sb.AppendLine($"{indent}        global::System.ReadOnlySpan<global::Paradise.ECS.ComponentSegment> writeSegments,");
         sb.AppendLine($"{indent}        global::System.ReadOnlySpan<global::Paradise.ECS.ComponentSegment> readSegments)");
-        sb.AppendLine($"{indent}        => new(chunkManager, writeSegments, readSegments);");
+        sb.AppendLine($"{indent}        => new(chunkManager, null, writeSegments, readSegments);");
+        sb.AppendLine();
+        sb.AppendLine($"{indent}    /// <summary>Creates segment views over pre-built chunk tables (write + read), naming each row's");
+        sb.AppendLine($"{indent}    /// entity through the write world's <paramref name=\"entityManager\"/>.</summary>");
+        sb.AppendLine($"{indent}    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine($"{indent}    public static Segments<TMask, TConfig> Create(");
+        sb.AppendLine($"{indent}        global::Paradise.ECS.ChunkManager chunkManager,");
+        sb.AppendLine($"{indent}        global::Paradise.ECS.IEntityManager entityManager,");
+        sb.AppendLine($"{indent}        global::System.ReadOnlySpan<global::Paradise.ECS.ComponentSegment> writeSegments,");
+        sb.AppendLine($"{indent}        global::System.ReadOnlySpan<global::Paradise.ECS.ComponentSegment> readSegments)");
+        sb.AppendLine($"{indent}        => new(chunkManager, entityManager, writeSegments, readSegments);");
         sb.AppendLine();
         sb.AppendLine($"{indent}    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
         sb.AppendLine($"{indent}    internal Segments(");
         sb.AppendLine($"{indent}        global::Paradise.ECS.ChunkManager chunkManager,");
+        sb.AppendLine($"{indent}        global::Paradise.ECS.IEntityManager? entityManager,");
         sb.AppendLine($"{indent}        global::System.ReadOnlySpan<global::Paradise.ECS.ComponentSegment> writeSegments,");
         sb.AppendLine($"{indent}        global::System.ReadOnlySpan<global::Paradise.ECS.ComponentSegment> readSegments)");
         sb.AppendLine($"{indent}    {{");
         sb.AppendLine($"{indent}        _chunkManager = chunkManager;");
+        sb.AppendLine($"{indent}        _entityManager = entityManager;");
         sb.AppendLine($"{indent}        _writeSegments = writeSegments;");
         sb.AppendLine($"{indent}        _readSegments = readSegments;");
         sb.AppendLine($"{indent}    }}");
@@ -1012,6 +1025,14 @@ public class QueryableGenerator : IIncrementalGenerator
         sb.AppendLine($"{indent}    {{");
         sb.AppendLine($"{indent}        [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
         sb.AppendLine($"{indent}        get => _writeSegments.Length == 0 ? 0 : _writeSegments[^1].Start + _writeSegments[^1].Count;");
+        sb.AppendLine($"{indent}    }}");
+        sb.AppendLine();
+        sb.AppendLine($"{indent}    /// <summary>Each row's entity in the write world, index-correlated with the component views.</summary>");
+        sb.AppendLine($"{indent}    /// <exception cref=\"global::System.InvalidOperationException\">The views were created without an entity manager.</exception>");
+        sb.AppendLine($"{indent}    public global::Paradise.ECS.EntitySegments<TMask, TConfig> Entities");
+        sb.AppendLine($"{indent}    {{");
+        sb.AppendLine($"{indent}        [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine($"{indent}        get => new(_chunkManager, _entityManager ?? throw new global::System.InvalidOperationException(\"These segments were created without an entity manager; use the Create overload that takes one.\"), _writeSegments);");
         sb.AppendLine($"{indent}    }}");
 
         foreach (var comp in queryable.WithComponentsAccess)
@@ -1067,11 +1088,20 @@ public class QueryableGenerator : IIncrementalGenerator
         sb.AppendLine($"{indent}    where TConfig : global::Paradise.ECS.IConfig, new()");
         sb.AppendLine($"{indent}{{");
         sb.AppendLine($"{indent}    private readonly Data<TMask, TConfig> _data;");
+        sb.AppendLine($"{indent}    private readonly global::Paradise.ECS.Entity _entity;");
         sb.AppendLine();
         sb.AppendLine($"{indent}    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
-        sb.AppendLine($"{indent}    internal Singleton(Data<TMask, TConfig> data)");
+        sb.AppendLine($"{indent}    internal Singleton(Data<TMask, TConfig> data, global::Paradise.ECS.Entity entity)");
         sb.AppendLine($"{indent}    {{");
         sb.AppendLine($"{indent}        _data = data;");
+        sb.AppendLine($"{indent}        _entity = entity;");
+        sb.AppendLine($"{indent}    }}");
+        sb.AppendLine();
+        sb.AppendLine($"{indent}    /// <summary>The singleton's entity in the write world.</summary>");
+        sb.AppendLine($"{indent}    public global::Paradise.ECS.Entity Entity");
+        sb.AppendLine($"{indent}    {{");
+        sb.AppendLine($"{indent}        [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine($"{indent}        get => _entity;");
         sb.AppendLine($"{indent}    }}");
         sb.AppendLine();
         sb.AppendLine($"{indent}    /// <summary>Resolves the singleton by running this queryable's query against");
@@ -1148,7 +1178,9 @@ public class QueryableGenerator : IIncrementalGenerator
         sb.AppendLine($"{indent}                \"Singleton queryable '{queryable.FullyQualifiedName}' must resolve to exactly one entity, but the query matched \" + count + \" entities.\");");
         sb.AppendLine($"{indent}        }}");
         sb.AppendLine($"{indent}        global::Paradise.ECS.SnapshotChunkPairing.Resolve(world, readWorld, archetypeId, chunkIndex, chunk, writeEntityCount, out var readChunkManager, out var readChunk);");
-        sb.AppendLine($"{indent}        return new Singleton<TMask, TConfig>(new Data<TMask, TConfig>(world.ChunkManager, new global::Paradise.ECS.ImmutableArchetypeLayout<TMask, TConfig>(layoutData), chunk, readChunkManager, readChunk, indexInChunk));");
+        sb.AppendLine($"{indent}        int entityId = global::Paradise.ECS.ImmutableArchetypeLayout<TMask, TConfig>.ReadEntityId(world.ChunkManager.GetBytes(chunk), indexInChunk);");
+        sb.AppendLine($"{indent}        var entity = new global::Paradise.ECS.Entity(entityId, world.EntityManager.GetLocation(entityId).Version);");
+        sb.AppendLine($"{indent}        return new Singleton<TMask, TConfig>(new Data<TMask, TConfig>(world.ChunkManager, new global::Paradise.ECS.ImmutableArchetypeLayout<TMask, TConfig>(layoutData), chunk, readChunkManager, readChunk, indexInChunk), entity);");
         sb.AppendLine($"{indent}    }}");
 
         // Forward component properties to the wrapped Data view (unless QueryOnly)
@@ -1335,6 +1367,13 @@ public class QueryableGenerator : IIncrementalGenerator
         AppendAggressiveInlining(sb, indent + "        ");
         sb.AppendLine($"{indent}        get => _inner.Length;");
         sb.AppendLine($"{indent}    }}");
+        sb.AppendLine();
+        sb.AppendLine($"{indent}    /// <summary>Each row's entity in the write world, index-correlated with the component views.</summary>");
+        sb.AppendLine($"{indent}    public global::Paradise.ECS.EntitySegments<{maskType}, {configType}> Entities");
+        sb.AppendLine($"{indent}    {{");
+        AppendAggressiveInlining(sb, indent + "        ");
+        sb.AppendLine($"{indent}        get => _inner.Entities;");
+        sb.AppendLine($"{indent}    }}");
 
         foreach (var comp in queryable.WithComponentsAccess)
         {
@@ -1427,6 +1466,13 @@ public class QueryableGenerator : IIncrementalGenerator
         sb.AppendLine($"{indent}        global::Paradise.ECS.IWorld<{maskType}, {configType}>? readWorld,");
         sb.AppendLine($"{indent}        bool ignoreTags = false)");
         sb.AppendLine($"{indent}        => new({inner}.Resolve(world, readWorld, ignoreTags));");
+        sb.AppendLine();
+        sb.AppendLine($"{indent}    /// <summary>The singleton's entity in the write world.</summary>");
+        sb.AppendLine($"{indent}    public global::Paradise.ECS.Entity Entity");
+        sb.AppendLine($"{indent}    {{");
+        AppendAggressiveInlining(sb, indent + "        ");
+        sb.AppendLine($"{indent}        get => _inner.Entity;");
+        sb.AppendLine($"{indent}    }}");
         GenerateDataPropertyForwards(sb, queryable, indent + "    ", "_inner");
         sb.AppendLine($"{indent}}}");
     }

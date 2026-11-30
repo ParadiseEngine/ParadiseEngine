@@ -89,7 +89,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
         var output = frame.Graph.Texture(PbrTargets.MotionVectors);
         frame.Graph.AddRasterPass("MotionVectors.Geometry", RenderPassEvent.AfterPrepass, offset: 1)
             .Color(0, output, LoadOp.Clear, clear: new ColorRgba(0f, 0f, 0f, 0f))
-            .Depth(frame.Graph.Texture(PbrTargets.MotionDepth), LoadOp.Clear, clear: 1f)
+            .Depth(frame.Graph.Texture(PbrTargets.MotionDepth), LoadOp.Clear, clear: PbrTargets.FarDepth)
             .Record(this, Record);
         frame.Blackboard.Publish(PbrResults.MotionVectors, output);
     }
@@ -132,7 +132,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
 
     private PipelineHandle CreatePipeline(bool skinned, CullMode cull) => _ctx.Renderer.CreatePipeline(
         _program!, TextureFormat.Rgba16Float, depthStencilFormat: TextureFormat.Depth32Float,
-        depthWriteEnabled: true, depthCompare: CompareFunction.Less,
+        depthWriteEnabled: true, depthCompare: PbrTargets.NearerDepth,
         vertexEntryPoint: skinned ? "vertexMainSkinned" : "vertexMain", cullMode: cull);
 
     private PipelineHandle Pipeline(bool skinned, CullMode cull)

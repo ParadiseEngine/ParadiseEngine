@@ -17,7 +17,7 @@ void cullDraws(uint3 id : SV_DispatchThreadID)
         uint4 tile = (uint4)b.rectangle / 8;
         for (uint y = tile.y; y <= tile.w; y++)
         for (uint x = tile.x; x <= tile.z; x++)
-            if (b.nearest <= depthTiles[y * (uint)occlusion.screen.z + x]) visible = true;
+            if (b.nearest >= depthTiles[y * (uint)occlusion.screen.z + x]) visible = true;
     }
     uint offset = id.x * 5;
     indirectArgs[offset] = b.indexCount;

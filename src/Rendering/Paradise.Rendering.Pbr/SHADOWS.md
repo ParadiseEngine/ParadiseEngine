@@ -45,7 +45,8 @@ One to four slices use practical PSSM splits: `lambda = 0` gives uniform camera-
 fits a quantized bounding sphere projected into a square, snapped to the light's texel grid.
 Growing the scene does not reduce its XY texel density. Light-space depth still covers all
 opaque caster bounds, including casters outside the camera slice. Perspective, orthographic,
-and infinite-far perspective cameras use the engine's right-handed, zero-to-one depth convention.
+and infinite-far perspective cameras are authored in the engine's right-handed, zero-to-one depth
+convention; the camera draws them reversed (see the rendering guide), while shadow maps keep it.
 
 `CascadeBlend` reserves an overlapping interval at each boundary and blends visibility through
 it. The final cascade fades to unshadowed at `MaxDistance`. The old `DirectionalRadius` property

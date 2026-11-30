@@ -18,6 +18,7 @@ public sealed class FogFeature : IRenderFeature
         public Vector4 HeightDistance;
         public Vector4 Scattering;
         public Vector4 Albedo;
+        public Vector4 Floor;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -63,6 +64,7 @@ public sealed class FogFeature : IRenderFeature
             .Field("heightDistance", ref uniforms.HeightDistance)
             .Field("scattering", ref uniforms.Scattering)
             .Field("albedo", ref uniforms.Albedo)
+            .Field("floor", ref uniforms.Floor)
             .End();
         var volume = default(FogVolumeGpu);
         ShaderMirror.Storage(program, "fogVolumes", ref volume)
@@ -113,6 +115,7 @@ public sealed class FogFeature : IRenderFeature
                 settings.LightScattering ? 1f : 0f, VolumeCount),
             Albedo = new Vector4(Vector3.Min(FinitePositive(settings.Albedo), Vector3.One),
                 MathF.Abs(_ctx.Projection.M44) < 1e-6f ? 1f : 0f),
+            Floor = settings.FloorHeight is { } floor && float.IsFinite(floor) ? new Vector4(floor, 1f, 0f, 0f) : default,
         };
         _ctx.Renderer.UpdateBuffer<FogUniforms>(_uniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
         if (VolumeCount > 0) _ctx.Renderer.UpdateBuffer<FogVolumeGpu>(_volumeBuffer, 0, _volumes.AsSpan(0, VolumeCount));

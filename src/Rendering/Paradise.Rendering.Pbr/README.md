@@ -18,9 +18,9 @@ shadow maps and probe/ray-traced lighting. Transparent draws retain their origin
 back-to-front sorting and all draws retain their uniform-ring slots.
 
 GPU occlusion uses the current camera and transforms each frame. A dedicated depth pass
-renders solid stock rigid materials, then compute reduces depth to conservative 8×8 max-depth
-tiles. A second compute pass tests expanded projected bounds and writes the 20-byte
-`DrawIndexedIndirectCommand` arguments consumed by the opaque pass. Hidden draws get zero
+renders solid stock rigid materials, then compute reduces depth to conservative 8×8
+farthest-depth tiles (the minimum, under reversed Z). A second compute pass tests expanded
+projected bounds and writes the 20-byte `DrawIndexedIndirectCommand` arguments consumed by the opaque pass. Hidden draws get zero
 instances without a CPU readback. Moving objects and camera cuts therefore need no history
 invalidation or delayed visibility recovery. The graph tracks depth, tile and argument
 buffer dependencies; the visibility passes disappear when their scene consumer disappears.
@@ -52,9 +52,9 @@ GPU every opaque layer a pixel's draws cover is otherwise shaded until the neare
 primed, a fragment behind the nearest opaque surface fails the depth test before its fragment
 shader runs. Stock materials, and custom programs that declare `OpaqueCoverage`, prime through
 the stock transform (`Shaders/Common/depthPrime.slang`); displaced or discarding programs are
-left to their own draws. The primed depth sits a few ulps behind the surface, so the shading
-draws' own `Less` test still decides each pixel, equal-depth ties included, and the image is the
-one an unprimed frame draws. The cost is a second vertex pass and its draw encoding over the
+left to their own draws. The primed depth sits slightly behind the surface, so the shading
+draws' own `Greater` test still decides each pixel, equal-depth ties included, and the image is
+the one an unprimed frame draws. The cost is a second vertex pass and its draw encoding over the
 opaque occluders; a scene with almost no overdraw can turn it off.
 
 ## Resource lifetime

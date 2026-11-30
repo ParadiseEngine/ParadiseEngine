@@ -30,6 +30,27 @@ public readonly struct ComponentSegment
     }
 }
 
+internal static class SegmentSearch
+{
+    /// <summary>Binary search on cumulative Start (segments are ascending and contiguous):
+    /// O(log segments) per flat access instead of a linear scan. Returns -1 when out of range.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int Find(ReadOnlySpan<ComponentSegment> segments, int index)
+    {
+        int lo = 0, hi = segments.Length - 1;
+        while (lo < hi)
+        {
+            int mid = (lo + hi + 1) >> 1;
+            if (segments[mid].Start <= index) lo = mid;
+            else hi = mid - 1;
+        }
+
+        if (segments.Length == 0) return -1;
+        int local = index - segments[lo].Start;
+        return (uint)local < (uint)segments[lo].Count ? lo : -1;
+    }
+}
+
 /// <summary>
 /// ArraySegment-like flat view over one component column across ALL chunks matched by a query —
 /// the world-system (<see cref="IWorldSystem"/>) access primitive. Indices are correlated across
@@ -75,23 +96,8 @@ public readonly ref struct ComponentSegments<T, TMask, TConfig>
         }
     }
 
-    /// <summary>Binary search on cumulative Start (segments are ascending and contiguous):
-    /// O(log segments) per flat access instead of a linear scan. Returns -1 when out of range.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static int FindSegment(ReadOnlySpan<ComponentSegment> segments, int index)
-    {
-        int lo = 0, hi = segments.Length - 1;
-        while (lo < hi)
-        {
-            int mid = (lo + hi + 1) >> 1;
-            if (segments[mid].Start <= index) lo = mid;
-            else hi = mid - 1;
-        }
-
-        if (segments.Length == 0) return -1;
-        int local = index - segments[lo].Start;
-        return (uint)local < (uint)segments[lo].Count ? lo : -1;
-    }
+    internal static int FindSegment(ReadOnlySpan<ComponentSegment> segments, int index) => SegmentSearch.Find(segments, index);
 
     /// <summary>One chunk's contiguous span, for tight inner loops.</summary>
     public Span<T> Segment(int segmentIndex)

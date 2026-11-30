@@ -6,6 +6,7 @@ struct FogUniforms
     float4 heightDistance; // base height, falloff, start distance, max distance
     float4 scattering; // steps, anisotropy, direct-light enabled, local-volume count
     float4 albedo;
+    float4 floor; // x: height below which the medium holds no fog, y: enabled
 };
 struct FogVolume
 {
@@ -150,7 +151,7 @@ float4 fragmentMain(Varyings input) : SV_Target
     float4 color = sourceColor.SampleLevel(sourceSampler, input.uv, 0);
     float depth = captureDepthTexture.Load(int3(int2(input.position.xy), 0));
     float2 ndc = input.uv * float2(2, -2) + float2(-1, 1);
-    float4 nearPoint = mul(frame.invViewProj, float4(ndc, 0, 1));
+    float4 nearPoint = mul(frame.invViewProj, float4(ndc, 1, 1));
     float4 farPoint = mul(frame.invViewProj, float4(ndc, 0.5, 1));
     nearPoint.xyz /= nearPoint.w;
     farPoint.xyz /= farPoint.w;
@@ -161,12 +162,25 @@ float4 fragmentMain(Varyings input) : SV_Target
     if (rayLength <= 0.00001) return color;
     float3 direction = ray / rayLength;
     float distance = fog.heightDistance.w;
-    if (depth < 1)
+    if (depth > 0)
     {
         float4 surface = mul(frame.invViewProj, float4(ndc, depth, 1));
         distance = min(length(surface.xyz / surface.w - origin), distance);
     }
     float start = min(fog.heightDistance.z, distance);
+    // Only the stretch above the floor holds fog; stepping just that keeps every step in it.
+    if (fog.floor.y > 0.5)
+    {
+        float floorHeight = fog.floor.x;
+        float crossing = direction.y != 0 ? (floorHeight - origin.y) / direction.y : -1;
+        if (origin.y < floorHeight)
+        {
+            if (direction.y <= 0) return color;
+            start = max(start, crossing);
+        }
+        else if (direction.y < 0)
+            distance = min(distance, crossing);
+    }
     if (distance <= start) return color;
     float2 intervals[16];
     for (int volume = 0; volume < (int)fog.scattering.w; volume++)

@@ -22,6 +22,30 @@ Bulk cleanup retires all entries before callbacks, attempts every release, and a
 The browser shader adapter owns WGSL keys and JS slot recycling; only successfully released slots
 return to its free list. Cache and lease operations stay on the owning render thread.
 
+### Depth convention
+
+The PBR camera draws with reversed Z to prevent z-fighting on distant surfaces. Cameras are
+authored with ordinary [0, 1] projections (`PbrMath.Perspective`, near at 0), and
+`PbrContext.SetProjection` derives `DeviceProjection = PbrMath.ReverseDepth(Projection)`, which
+maps clip z to w − z. A perspective divide crowds a [0, 1] buffer's values toward 1, where
+float32 is coarsest; reversed, they crowd toward 0, where floats are densest, so precision
+stays nearly constant with distance. At 400 m behind a 5 cm near plane, surfaces 5 cm apart
+round to the same [0, 1] depth but differ by thousands of ulps reversed (`ReversedDepthTests`).
+
+Preserve these contracts:
+
+- Camera depth targets (`PbrTargets.Depth`, the prepass, motion and occluder depth) clear to
+  `PbrTargets.FarDepth` (0) and test with `PbrTargets.NearerDepth` (`Greater`), or
+  `NearerOrEqualDepth` for overlays. A feature that draws into them must do the same.
+- `PbrContext.ViewProjection`, `invViewProj` and every inverse projection a pass uploads use
+  `DeviceProjection`, so unprojecting a stored depth needs no flip. Background is `depth <= 0`,
+  the far plane is NDC z 0 and the near plane z 1. `ViewDepthMapping`, light culling, cascade
+  fitting and TAA jitter use the [0, 1] `Projection`.
+- Nearer means greater: occlusion tiles reduce to their minimum, a bounds' nearest depth is its
+  maximum, and the depth prime pushes depth down. The scene-color capture's alpha and the motion
+  vectors' z carry reversed device depth.
+- Shadow maps keep [0, 1] depth with `Less` and comparison samplers; the SDF renderer is unchanged.
+
 ### Feature data
 
 PBR features exchange frame results through `FrameBlackboard`, without references or callbacks

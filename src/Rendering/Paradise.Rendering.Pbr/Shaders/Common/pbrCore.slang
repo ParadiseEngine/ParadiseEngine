@@ -28,7 +28,11 @@ VertexOutput pbrTransformVertex(float3 localPosition, float3 localNormal, float2
     output.objectPos = localPosition;
     output.worldNormal = mul((float3x3)instance.normalMatrix, localNormal);
     output.texcoord = texcoord;
-    output.worldTangent = float4(mul((float3x3)instance.normalMatrix, localTangent.xyz), localTangent.w);
+    // A tangent lies in the surface, so it follows the model matrix itself; only the normal needs
+    // the inverse transpose. A mirroring model reverses the frame, so the bitangent sign flips.
+    float3x3 modelLinear = (float3x3)instance.model;
+    float handedness = determinant(modelLinear) < 0.0 ? -localTangent.w : localTangent.w;
+    output.worldTangent = float4(mul(modelLinear, localTangent.xyz), handedness);
     output.instanceHighlight = instance.highlight;
     output.instanceDrawIndex = 0;
     return output;

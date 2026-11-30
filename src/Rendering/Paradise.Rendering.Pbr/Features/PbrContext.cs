@@ -127,15 +127,25 @@ internal sealed class PbrContext : IDisposable
     // Frame-local: set by RenderFrame before any feature runs, read by every recorder.
     public PbrScene Scene { get; private set; } = null!;
     public Matrix4x4 View { get; private set; }
+
+    /// <summary>The frame's [0, 1] projection, jittered when temporal AA runs.</summary>
     public Matrix4x4 Projection { get; private set; }
+
+    /// <summary>The reversed-Z form of <see cref="Projection"/> the camera is drawn with.</summary>
+    public Matrix4x4 DeviceProjection { get; private set; }
     private Vector2 _previousProjectionJitterUv;
     public Vector2 ProjectionJitterUv { get; private set; }
     public Vector2 MotionJitterDelta => ProjectionJitterUv - _previousProjectionJitterUv;
     public Matrix4x4 ViewProjection { get; private set; }
 
+    /// <summary>Which temporal sample this frame is, from 1, while TAA accumulates; zero otherwise.</summary>
+    /// <remarks>Screen-space noise varies with it, so TAA averages a pattern that would otherwise stay fixed.</remarks>
+    public uint TemporalSample { get; set; }
+
     public void BeginFrame(PbrScene scene)
     {
         Scene = scene;
+        TemporalSample = 0;
         TraceGlobalIllumination = false;
         Frame.DrawStatistics.Reset();
         View = scene.Camera.View;
@@ -148,7 +158,8 @@ internal sealed class PbrContext : IDisposable
     {
         Projection = projection;
         ProjectionJitterUv = jitterUv;
-        ViewProjection = PbrMath.ViewProjection(View, Projection);
+        DeviceProjection = PbrMath.ReverseDepth(projection);
+        ViewProjection = PbrMath.ViewProjection(View, DeviceProjection);
     }
 
     public void Resize(uint width, uint height)

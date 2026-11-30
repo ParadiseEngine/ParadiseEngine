@@ -18,7 +18,32 @@ public class VisibilityTests
             await Assert.That(Visibility.IntersectsFrustum(center - extents, center + extents, projection)).IsFalse();
         await Assert.That(Visibility.IntersectsFrustum(new Vector3(-1, -1, -2), new Vector3(1, 1, -1), projection)).IsTrue();
         await Assert.That(Visibility.IntersectsFrustum(new Vector3(-1), new Vector3(1), projection)).IsTrue();
-        await Assert.That(Visibility.TryProject(new Vector3(-1), new Vector3(1), projection, Size, Size, out _, out _)).IsFalse();
+        await Assert.That(Visibility.TryProject(new Vector3(-1), new Vector3(1), PbrMath.ReverseDepth(projection),
+            Size, Size, out _, out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task reversed_depth_keeps_the_clip_volume_and_puts_near_at_one()
+    {
+        var projection = PbrMath.Perspective(MathF.PI / 2f, 1f, 0.1f, 10f);
+        var reversed = PbrMath.ReverseDepth(projection);
+        var extents = new Vector3(0.02f);
+        foreach (var center in new[] { new Vector3(0, 0, -0.05f), new Vector3(0, 0, -11), new Vector3(4, 0, -2) })
+            await Assert.That(Visibility.IntersectsFrustum(center - extents, center + extents, reversed)).IsFalse();
+        await Assert.That(Visibility.IntersectsFrustum(new Vector3(-0.5f, -0.5f, -2f), new Vector3(0.5f, 0.5f, -1f), reversed)).IsTrue();
+
+        static float Depth(in Matrix4x4 m, float z)
+        {
+            var p = Vector4.Transform(new Vector4(0f, 0f, z, 1f), m);
+            return p.Z / p.W;
+        }
+        await Assert.That(Depth(reversed, -0.1f)).IsEqualTo(1f).Within(1e-6f);
+        await Assert.That(Depth(reversed, -10f)).IsEqualTo(0f).Within(1e-6f);
+        await Assert.That(Depth(reversed, -2f)).IsGreaterThan(Depth(reversed, -3f));
+
+        await Assert.That(Visibility.TryProject(new Vector3(-0.2f, -0.2f, -3f), new Vector3(0.2f, 0.2f, -2f), reversed,
+            Size, Size, out _, out var nearest)).IsTrue();
+        await Assert.That(nearest).IsGreaterThanOrEqualTo(Depth(reversed, -2f));
     }
 
     [Test]
@@ -48,16 +73,16 @@ public class VisibilityTests
     }
 
     [Test]
-    public async Task max_depth_reduction_preserves_holes_and_partial_edge_tiles()
+    public async Task farthest_depth_reduction_preserves_holes_and_partial_edge_tiles()
     {
-        var depth = Enumerable.Repeat(0.3f, 17 * 11).ToArray();
-        depth[8 * 17 + 16] = 1f;
+        var depth = Enumerable.Repeat(0.7f, 17 * 11).ToArray();
+        depth[8 * 17 + 16] = 0f;
         var tiles = new float[6];
         Visibility.ReduceDepth(depth, 17, 11, tiles);
-        await Assert.That(tiles[5]).IsEqualTo(1f);
-        await Assert.That(Visibility.IsOccluded(new Vector4(0, 0, 7, 7), 0.4f, tiles, 3)).IsTrue();
-        await Assert.That(Visibility.IsOccluded(new Vector4(16, 8, 16, 10), 0.4f, tiles, 3)).IsFalse();
-        await Assert.That(Visibility.IsOccluded(new Vector4(0, 0, 7, 7), 0.3f, tiles, 3)).IsFalse();
+        await Assert.That(tiles[5]).IsEqualTo(0f);
+        await Assert.That(Visibility.IsOccluded(new Vector4(0, 0, 7, 7), 0.6f, tiles, 3)).IsTrue();
+        await Assert.That(Visibility.IsOccluded(new Vector4(16, 8, 16, 10), 0.6f, tiles, 3)).IsFalse();
+        await Assert.That(Visibility.IsOccluded(new Vector4(0, 0, 7, 7), 0.7f, tiles, 3)).IsFalse();
     }
 
     private static WebGpuRenderer? Backend()
@@ -250,7 +275,7 @@ public class VisibilityTests
         })
         {
             await Assert.That(Visibility.IntersectsFrustum(min, max, projection)).IsTrue();
-            await Assert.That(Visibility.TryProject(min, max, projection, Size, Size, out _, out _)).IsFalse();
+            await Assert.That(Visibility.TryProject(min, max, PbrMath.ReverseDepth(projection), Size, Size, out _, out _)).IsFalse();
         }
     }
 

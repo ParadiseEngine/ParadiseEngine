@@ -9,6 +9,13 @@ public sealed record PbrFog
     public float Density { get; set; } = 0.02f;
     public float HeightFalloff { get; set; } = 0.1f;
     public float BaseHeight { get; set; }
+
+    /// <summary>The height below which neither height fog nor local volumes hold fog, or null for none.</summary>
+    /// <remarks>Fog integrates to opaque depth, so a ray through a blended medium boundary such as water
+    /// would otherwise gather fog from the bed below it, where height fog is densest. Set it to the
+    /// water level.</remarks>
+    public float? FloorHeight { get; set; }
+
     public Vector3 Color { get; set; } = new(0.4f, 0.5f, 0.6f);
     public float StartDistance { get; set; }
     public float MaxDistance { get; set; } = 100f;

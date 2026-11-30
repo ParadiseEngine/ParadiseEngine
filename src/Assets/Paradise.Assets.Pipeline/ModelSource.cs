@@ -56,7 +56,10 @@ public static partial class ModelSource
     /// <c>.blend</c>, or crashed — or what it wrote could not be read, there are none, and only a
     /// new source or Blender retries.
     /// </remarks>
-    private sealed record Conversion(string SourceSha256, string? BlenderVersion, IReadOnlyList<BlenderModelConverter.ExportedModel>? Held, string? Failure, IReadOnlyList<FailureInput> FailureInputs);
+    private sealed record Conversion(string SourceSha256, string? BlenderVersion, IReadOnlyList<BlenderModelConverter.ExportedModel>? Held, string? Failure, IReadOnlyList<FailureInput> FailureInputs, bool DeformBonesOnly);
+
+    /// <summary>Each manifest's last-read text and its <c>[convert] deform_bones_only</c>, so a read parses it again only after an edit.</summary>
+    private static readonly ConcurrentDictionary<string, (string Text, bool DeformBonesOnly)> s_deformBonesOnly = new(StringComparer.Ordinal);
 
     /// <summary>A file a failed conversion read, relative to the source's directory, and its SHA-256 then (null when it was already gone).</summary>
     private readonly record struct FailureInput(string Path, string? Sha256);
@@ -120,12 +123,13 @@ public static partial class ModelSource
     /// that is one model, which every source but a <c>.blend</c> with asset collections is. Answered
     /// from the current conversion, converting when it is stale or missing.
     /// </summary>
+    /// <param name="deformBonesOnly">Overrides the project's <c>[convert] deform_bones_only</c> for this read; see <see cref="ReadGlb"/>.</param>
     /// <exception cref="InvalidDataException">The source needs converting and Blender is missing, or the conversion failed.</exception>
-    public static IReadOnlyList<ModelAsset> Assets(IFileSystem fileSystem, UPath source, ILogger? logger = null)
+    public static IReadOnlyList<ModelAsset> Assets(IFileSystem fileSystem, UPath source, ILogger? logger = null, bool? deformBonesOnly = null)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         if (!CanHoldAssets(source)) return [];
-        return Converted(fileSystem, source, fileSystem.ReadAllBytes(source), logger ?? NullLogger.Instance, asset: null).Assets;
+        return Converted(fileSystem, source, fileSystem.ReadAllBytes(source), logger ?? NullLogger.Instance, asset: null, deformBonesOnly).Assets;
     }
 
     /// <summary>
@@ -135,8 +139,10 @@ public static partial class ModelSource
     /// be null for any other.
     /// </summary>
     /// <param name="index">The tree a <c>.gltf</c>'s recorded buffer identities resolve against; without one, a buffer is found at the path its sidecar last recorded.</param>
+    /// <param name="deformBonesOnly">Whether a <c>.blend</c> converts with deformation bones only, or null for
+    /// the project's <c>[convert] deform_bones_only</c>; a GLB stamped with the other choice converts again.</param>
     /// <exception cref="InvalidDataException">A <c>.gltf</c> or one of its buffers cannot be read, or the source needs converting and Blender is missing, or the conversion failed, or the source holds no model <paramref name="asset"/> names.</exception>
-    public static byte[] ReadGlb(IFileSystem fileSystem, UPath source, ILogger? logger = null, Guid? asset = null, AssetIndex? index = null)
+    public static byte[] ReadGlb(IFileSystem fileSystem, UPath source, ILogger? logger = null, Guid? asset = null, AssetIndex? index = null, bool? deformBonesOnly = null)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         if (asset is not null && !CanHoldAssets(source)) throw new InvalidDataException(AssetProblem([], asset));
@@ -145,8 +151,32 @@ public static partial class ModelSource
         var bytes = fileSystem.ReadAllBytes(source);
         if (!IsConverted(source)) return bytes;
 
-        var model = Converted(fileSystem, source, bytes, logger ?? NullLogger.Instance, asset);
+        var model = Converted(fileSystem, source, bytes, logger ?? NullLogger.Instance, asset, deformBonesOnly);
         return model.Glb ?? throw new InvalidDataException(AssetProblem(model.Assets, asset));
+    }
+
+    /// <summary>Whether <paramref name="source"/> converts with deformation bones only: the override when
+    /// there is one, else its project's <c>[convert] deform_bones_only</c>; never for a format other than <c>.blend</c>.</summary>
+    /// <exception cref="InvalidDataException">The project manifest cannot be read.</exception>
+    private static bool DeformBonesOnly(IFileSystem fileSystem, UPath source, bool? overridden)
+    {
+        if (!HasExtension(source, ".blend")) return false;
+        if (overridden is { } chosen) return chosen;
+        if (!AssetProjectLayout.TryLocate(fileSystem, source.GetDirectory(), out var layout) || !fileSystem.FileExists(layout!.Manifest)) return false;
+
+        var manifest = layout.Manifest.FullName;
+        var text = fileSystem.ReadAllText(layout.Manifest);
+        if (s_deformBonesOnly.TryGetValue(manifest, out var known) && string.Equals(known.Text, text, StringComparison.Ordinal)) return known.DeformBonesOnly;
+        try
+        {
+            var deformOnly = ProjectManifest.Parse(text, manifest).Convert.DeformBonesOnly;
+            s_deformBonesOnly[manifest] = (text, deformOnly);
+            return deformOnly;
+        }
+        catch (ProjectManifestException error)
+        {
+            throw new InvalidDataException($"converting it needs the project's [convert] settings: {error.Message}", error);
+        }
     }
 
     /// <summary>Why a source holding <paramref name="assets"/> has no model with GUID <paramref name="asset"/> (null: the whole source); null when it has one.</summary>
@@ -178,8 +208,9 @@ public static partial class ModelSource
     /// <summary>Assets as a message lists them.</summary>
     public static string Listed(IReadOnlyList<ModelAsset> assets) => string.Join(", ", assets.Select(asset => asset.ToString()));
 
-    private static Model Converted(IFileSystem fileSystem, UPath source, byte[] bytes, ILogger log, Guid? asset)
+    private static Model Converted(IFileSystem fileSystem, UPath source, byte[] bytes, ILogger log, Guid? asset, bool? deformBonesOnly)
     {
+        var deform = DeformBonesOnly(fileSystem, source, deformBonesOnly);
         var host = HostPathsOf(fileSystem, source);
         var key = host?.Glb ?? source.FullName;
         var hostDirectory = host is { } located ? Path.GetDirectoryName(located.Source) : null;
@@ -195,9 +226,9 @@ public static partial class ModelSource
 
             // Checked on every read, not just the first: the check is what reads each dependency
             // through the caller's file system, so a build records it however warm this process is.
-            if (Stored(host, key, sha, version, Dependency, asset) is { } previous) return previous;
+            if (Stored(host, key, sha, version, Dependency, asset, deform) is { } previous) return previous;
             if (s_latest.TryGetValue(key, out var latest) && latest.Failure is not null
-                && latest.SourceSha256 == sha && latest.BlenderVersion == version
+                && latest.SourceSha256 == sha && latest.BlenderVersion == version && latest.DeformBonesOnly == deform
                 && latest.FailureInputs.All(input => Dependency(input.Path) == input.Sha256))
             {
                 throw new InvalidDataException(latest.Failure);
@@ -226,14 +257,14 @@ public static partial class ModelSource
                 try
                 {
                     export = host is { } paths
-                        ? BlenderModelConverter.Convert(blender, paths.Source)
-                        : ConvertCopy(blender, source, bytes);
+                        ? BlenderModelConverter.Convert(blender, paths.Source, deformBonesOnly: deform)
+                        : ConvertCopy(blender, source, bytes, deform);
 
                     if (export.Models is not null) models = Stamped(export, sha, version, Dependency);
                 }
                 catch (InvalidDataException failure)
                 {
-                    s_latest[key] = new Conversion(sha, version, null, failure.Message, []);
+                    s_latest[key] = new Conversion(sha, version, null, failure.Message, [], deform);
                     throw;
                 }
 
@@ -256,14 +287,14 @@ public static partial class ModelSource
                 if (models is null)
                 {
                     FailureInput[] inputs = [.. export.Dependencies.Select(relative => new FailureInput(relative, Dependency(relative)))];
-                    s_latest[key] = new Conversion(sha, version, null, export.Failure, inputs);
+                    s_latest[key] = new Conversion(sha, version, null, export.Failure, inputs, deform);
                     throw new InvalidDataException(export.Failure);
                 }
 
                 if (host is { } target) Persist(target, models);
 
                 // A persisted GLB is its own cache; only what nothing persists is held.
-                s_latest[key] = new Conversion(sha, version, host is null ? models : null, null, []);
+                s_latest[key] = new Conversion(sha, version, host is null ? models : null, null, [], deform);
                 return Select(models, asset);
             }
         }
@@ -282,7 +313,7 @@ public static partial class ModelSource
         return [.. export.Models!.Select(model => model with
         {
             Glb = BlenderModelConverter.Stamp(model.Glb, new BlenderModelConverter.SourceStamp(
-                sha, BlenderModelConverter.ConverterVersion, blenderVersion, dependencies, model.Asset, model.Asset is null ? null : assets)),
+                sha, BlenderModelConverter.ConverterVersion, blenderVersion, dependencies, model.Asset, model.Asset is null ? null : assets, export.DeformBonesOnly)),
         })];
     }
 
@@ -299,12 +330,12 @@ public static partial class ModelSource
     /// them, each listed GLB must be current: a conversion writes them one at a time and any may be
     /// deleted since. An incomplete conversion runs again.
     /// </remarks>
-    private static Model? Stored(HostPaths? host, string key, string sha, string? version, Func<string, string?> dependency, Guid? asset)
+    private static Model? Stored(HostPaths? host, string key, string sha, string? version, Func<string, string?> dependency, Guid? asset, bool deform)
     {
         if (host is not { } paths)
         {
             if (!s_latest.TryGetValue(key, out var latest) || latest.SourceSha256 != sha || latest.Held is not { Count: > 0 } held) return null;
-            return held.All(model => BlenderModelConverter.IsCurrent(model.Glb, sha, version, dependency, model.Asset?.Guid)) ? Select(held, asset) : null;
+            return held.All(model => BlenderModelConverter.IsCurrent(model.Glb, sha, version, dependency, model.Asset?.Guid, deform)) ? Select(held, asset) : null;
         }
 
         // Every asset GLB of a conversion names the same dependencies; each is hashed once per check.
@@ -316,7 +347,7 @@ public static partial class ModelSource
             return new Model(named, own);
         }
 
-        if (ReadHost(paths.Glb) is { } whole && BlenderModelConverter.IsCurrent(whole, sha, version, dependency))
+        if (ReadHost(paths.Glb) is { } whole && BlenderModelConverter.IsCurrent(whole, sha, version, dependency, deformBonesOnly: deform))
         {
             return new Model([], asset is null ? whole : null);
         }
@@ -337,7 +368,7 @@ public static partial class ModelSource
 
         // Listed in the stamp's GUID order; answered in the conversion's name order.
         IReadOnlyList<ModelAsset>? CurrentAssets(byte[] glb, Guid guid)
-            => BlenderModelConverter.IsCurrent(glb, sha, version, Hashed, guid)
+            => BlenderModelConverter.IsCurrent(glb, sha, version, Hashed, guid, deform)
                 && BlenderModelConverter.StampedAssets(glb) is { } listed && listed.Any(each => each.Guid == guid)
                     ? [.. listed.OrderBy(each => each.Name, StringComparer.Ordinal)]
                     : null;
@@ -490,7 +521,7 @@ public static partial class ModelSource
         }
     }
 
-    private static BlenderModelConverter.Export ConvertCopy(string blender, UPath source, byte[] bytes)
+    private static BlenderModelConverter.Export ConvertCopy(string blender, UPath source, byte[] bytes, bool deformBonesOnly)
     {
         var directory = Path.Combine(Path.GetTempPath(), "ParadiseModelSource", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -498,7 +529,7 @@ public static partial class ModelSource
         {
             var copy = Path.Combine(directory, source.GetName());
             File.WriteAllBytes(copy, bytes);
-            return BlenderModelConverter.Convert(blender, copy);
+            return BlenderModelConverter.Convert(blender, copy, deformBonesOnly: deformBonesOnly);
         }
         finally
         {

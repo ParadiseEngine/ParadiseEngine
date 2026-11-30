@@ -211,6 +211,24 @@ Writable lookups require an `IWorldSystem`: one invocation per run prevents para
 jobs from racing on a type's slot allocator. Systems writing the same managed type are
 ordered by the scheduler. Read-only lookups can also be injected into entity and chunk systems.
 
+A lookup needs an entity. Entity systems declare an `Entity` field and chunk systems a
+`ReadOnlySpan<Entity>`; a world system takes each row's from `TQueryable.Segments.Entities[i]`,
+index-correlated with the component views, and a singleton's from `TQueryable.Singleton.Entity`.
+No component needs to hold a copy of its own entity to reach its managed values:
+
+```csharp
+public ref partial struct InteractionSystem : IWorldSystem
+{
+    public TriggerVolumes.Segments Volumes;
+    public ReadOnlyManagedLookup<StoryNode> StoryNodes;
+    public void Execute()
+    {
+        for (int i = 0; i < Volumes.Length; i++)
+            if (StoryNodes.TryGet(Volumes.Entities[i], out var node)) Show(node);
+    }
+}
+```
+
 With `[assembly: SnapshotReadSystems]`, read-only lookups bind to the read world; `[CurrentTick]`
 binds them to the current world and declares the corresponding scheduling dependency.
 Read-only access does not make a mutable class immutable. Under `Reference`, snapshots share
@@ -220,6 +238,44 @@ Managed classes cannot be requested as component refs, spans, chunk columns or s
 Keep bulk numeric data in unmanaged components. Managed structural operations and direct
 slot allocation follow the world's single-owner model; the concurrent-world extension is
 outside this package's scope.
+
+## Managed payloads on the event bus
+
+System events are unmanaged end to end (`SystemEventWriter.Append<T>`, `SystemEventReader.Read<T>`,
+`WorldEventStore`), and snapshots copy them as bytes, so a string or other object cannot ride an
+event. Name the entity that carries the value instead, and resolve it where the event is read:
+
+```csharp
+public readonly record struct StoryRequested(Entity Volume);
+
+public ref partial struct StoryRequester : IEntitySystem
+{
+    public Entity Entity;
+    public ref readonly StoryVolume Volume;
+    public SystemEventWriter Events;
+    public void Execute() => Events.Append(new StoryRequested(Entity));
+}
+
+public ref partial struct StoryReader : IWorldSystem
+{
+    public SystemEventReader Events;
+    public ReadOnlyManagedLookup<StoryLine> Lines;
+    public void Execute()
+    {
+        foreach (var request in Events.Read<StoryRequested>())
+            if (Lines.TryGet(request.Volume, out var line)) Show(line);
+    }
+}
+```
+
+Under `[assembly: SnapshotReadSystems]`, events and the read-only lookup both come from the read
+world. A snapshot holds the events and the entity's managed value together, so the payload
+resolves even if the live world has since replaced the value or despawned the entity. Without a
+snapshot, or with `[CurrentTick]` on the lookup, the value is read from the current world and is
+valid only while that entity still carries it there. Each reader declares the lookup, which
+schedules it after writers of that type. A value that belongs to no entity needs one to carry it,
+such as a message entity spawned through the command buffer and despawned once read. A dedicated
+managed event channel is not provided; see #400.
 
 ## In-place mutation warnings
 

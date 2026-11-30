@@ -61,7 +61,7 @@ public sealed class FrameLightingFeature : IRenderFeature
         // only when the scene carries SH coefficients, and its [0].w is the flag that switches the
         // shader onto the SH ambient path — a stale one keeps that path on after a scene drops it.
         frame = default;
-        frame.Time = new Vector4(scene.ElapsedSeconds, 0f, 0f, 0f);
+        frame.Time = new Vector4(scene.ElapsedSeconds, _ctx.TemporalSample, 0f, 0f);
         frame.CameraPos = new Vector4(scene.Camera.Position, 0f);
         frame.Ambient = new Vector4(scene.Ambient.Sky, scene.Ambient.Exposure);
         frame.AmbientEquator = new Vector4(scene.Ambient.Equator, Math.Min(scene.Lights.Count, FrameUniformsGpu.MaxSceneLights));

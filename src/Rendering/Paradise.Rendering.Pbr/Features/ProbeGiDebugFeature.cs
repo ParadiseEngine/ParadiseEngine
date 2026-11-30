@@ -50,7 +50,7 @@ public sealed class ProbeGiDebugFeature : IRenderFeature
                 .End();
             _debugPipeline = _ctx.Renderer.CreatePipeline(_debugProgram, PbrTargets.HdrFormat,
                 depthStencilFormat: TextureFormat.Depth32Float,
-                depthWriteEnabled: false, depthCompare: CompareFunction.LessEqual);
+                depthWriteEnabled: false, depthCompare: PbrTargets.NearerOrEqualDepth);
             _debugUniformBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc(
                 "PbrProbeDebug", (ulong)Unsafe.SizeOf<DebugUniforms>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         }

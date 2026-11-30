@@ -57,6 +57,13 @@ lights and local volumes. Ray–box intersections preserve thin-volume extinctio
 samples. Height density and lighting use midpoint samples; more steps improve rapidly varying
 density and shadow detail. Local lighting is approximated at the segment midpoint. Blended
 surfaces use opaque depth; their per-layer fog distances are not resolved independently.
+
+That matters most for water: a ray through a blended water plane would gather fog down to the
+bed, and height fog is densest there. `FloorHeight` sets a height below which the medium holds
+no fog, so with it at the water level a ray stops gathering where it crosses the surface. It
+clips local volumes too, and from a camera below it only the stretch above the floor fogs. Null,
+the default, has no floor.
+
 The default is disabled and incurs no fog pass or fog GPU resources.
 
 ## Run the sample
