@@ -270,8 +270,8 @@ internal static class DiagnosticDescriptors
         "Paradise.ECS", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
     public static readonly DiagnosticDescriptor ManagedLookupRequiresWorldSystem = new(
-        "PECS037", "Writable managed lookups require a world system",
-        "Writable managed lookup field '{0}' in system '{1}' requires IWorldSystem because managed stores are owner-thread-only",
+        "PECS037", "Writable managed lookups and singletons require a world system",
+        "Writable managed field '{0}' in system '{1}' requires IWorldSystem because managed stores are owner-thread-only",
         "Paradise.ECS", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
     public static readonly DiagnosticDescriptor ManagedComponentInvalidSnapshot = new(

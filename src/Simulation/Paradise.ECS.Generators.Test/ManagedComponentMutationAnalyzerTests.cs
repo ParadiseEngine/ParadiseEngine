@@ -31,6 +31,18 @@ public sealed class ManagedComponentMutationAnalyzerTests
     }
 
     [Test]
+    [Arguments("Single.Value!.Health++;", 1)]
+    [Arguments("var value = Single.Value!; value.Values.Add(1);", 1)]
+    [Arguments("WritableSingle.Value!.Health = 1;", 1)]
+    [Arguments("WritableSingle.Value = new Payload();", 0)]
+    [Arguments("var health = Single.Value!.Health; _ = Single.Entity;", 0)]
+    public async Task SingletonValues_AreBorrowedLikeLookupReads(string body, int expected)
+    {
+        var source = CreateSource(body, extraMembers: "public ReadOnlyManagedSingleton<Payload> Single; public ManagedSingleton<Payload> WritableSingle;");
+        await Assert.That((await AnalyzeSource(source)).Length).IsEqualTo(expected);
+    }
+
+    [Test]
     [Arguments("var value = Read[entity]!; var alias = value; alias.Health++;")]
     [Arguments("if (Read.TryGet(entity, out var value)) value!.Health++;")]
     [Arguments("var child = Read[entity]!.Child; child.Value++;")]

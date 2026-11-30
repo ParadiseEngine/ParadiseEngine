@@ -229,8 +229,29 @@ public ref partial struct InteractionSystem : IWorldSystem
 }
 ```
 
-With `[assembly: SnapshotReadSystems]`, read-only lookups bind to the read world; `[CurrentTick]`
-binds them to the current world and declares the corresponding scheduling dependency.
+A per-world managed object, such as a catalog or a module composition, lives on one context
+entity. A `ReadOnlyManagedSingleton<T>` or `ManagedSingleton<T>` field reaches it without a
+query or a stored handle. It resolves the one entity that carries managed `T`, null value
+included, when the system is bound, and throws unless exactly one entity carries it, as
+`[Queryable(Singleton = true)]` does. `Value` reads the object, `Entity` names its carrier, and
+the writable form's `Value` setter and `Set` replace it. A singleton field takes part in access
+masks, `[SingleWriter]`, `[SnapshotReadSystems]` and `[CurrentTick]` exactly as a lookup of the
+same type does, and the writable form also requires an `IWorldSystem`. Outside a system,
+`IManagedWorld.GetManagedSingleton<T>()` returns the carrier:
+
+```csharp
+public ref partial struct InventorySystem : IWorldSystem
+{
+    public ReadOnlyManagedSingleton<ItemBehaviorCatalog> Behaviors;
+    public void Execute()
+    {
+        var cap = Behaviors.Value!.MaxStackOf(kind);
+    }
+}
+```
+
+With `[assembly: SnapshotReadSystems]`, read-only lookups and singletons bind to the read world;
+`[CurrentTick]` binds them to the current world and declares the corresponding scheduling dependency.
 Read-only access does not make a mutable class immutable. Under `Reference`, snapshots share
 the same object and the application must coordinate mutations across readers and publishers.
 
