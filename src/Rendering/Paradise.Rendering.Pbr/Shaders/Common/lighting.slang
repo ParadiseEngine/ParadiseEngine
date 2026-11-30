@@ -42,7 +42,7 @@ struct FrameUniforms
     SceneLight sceneLights[MaxSceneLights];
     float4   shadowSettings; // x: 1/atlasSize, y: tonemap mode, z: exposure, w: white
     float4x4 sceneLightShadowMatrices[MaxShadowViews]; // one per shadow view; index = light.spotAngles.z + face
-    float4   time;           // x: elapsed seconds (procedural material animation), yzw unused
+    float4   time;           // x: elapsed seconds (procedural material animation), y: TAA sample (0 without TAA), zw unused
     float4   shadowFilter;   // x: maximum PCSS radius in texels, y: cascade blend fraction
     // Inverse of the camera view-projection: how a screen-space effect turns a pre-pass depth
     // back into a world position, instead of storing positions at 32-bit float per pixel.

@@ -124,9 +124,23 @@ float4 prepassWorldPosition(int2 pixel, float2 screenSize)
     return float4(world.xyz / world.w, 1.0);
 }
 
+/// How far along the view axis one pixel of the receiver's own surface spans, at its depth and slope.
+/// A depth sample closer than this to the ray can be the receiver itself, quantized to a pixel centre.
+float contactShadowSlopeBias(float3 worldPos, float3 normal)
+{
+    float4 clip = mul(frame.viewProj, float4(worldPos, 1));
+    float3 ndc = clip.xyz / clip.w;
+    float4 neighbour = mul(frame.invViewProj, float4(ndc.xy + float2(2.0 / ssao.screen.z, 0), ndc.z, 1));
+    float pixelWorld = length(neighbour.xyz / neighbour.w - worldPos);
+    float facing = abs(dot(normal, normalize(frame.cameraPos.xyz - worldPos)));
+    float slope = sqrt(saturate(1 - facing * facing)) / max(facing, 0.05);
+    return pixelWorld * slope;
+}
+
 // March a short world-space ray toward the light through the visible depth buffer. Occlusion
 // changes only direct light; missing/off-screen samples remain lit. The thin depth slab rejects
-// distant background surfaces, while the normal offset prevents a receiver shadowing itself.
+// distant background surfaces, while the normal offset and the slope bias keep a receiver from
+// shadowing itself.
 float sampleContactShadow(SceneLight light, float3 worldPos, float3 normal, float3 toLight, float2 fragCoord)
 {
     float4 settings = frame.contactShadowSettings;
@@ -135,7 +149,10 @@ float sampleContactShadow(SceneLight light, float3 worldPos, float3 normal, floa
     if (light.positionAndType.w > 0.5) rayLength = min(rayLength, length(light.positionAndType.xyz - worldPos));
     int steps = int(settings.z);
     float stride = rayLength / float(steps);
-    float jitter = shadowDiskHash(fragCoord);
+    // frame.time.y counts TAA samples (zero without TAA): stepping the per-pixel start by the golden
+    // ratio each frame turns the fixed dither into noise the history averages away.
+    float jitter = frac(shadowDiskHash(fragCoord) + frame.time.y * 0.618034);
+    float minimumDelta = max(0.001, contactShadowSlopeBias(worldPos, normal));
     float3 start = worldPos + normal * max(settings.y * 0.1, 0.001);
     for (int i = 0; i < steps; i++)
     {
@@ -151,7 +168,7 @@ float sampleContactShadow(SceneLight light, float3 worldPos, float3 normal, floa
         float4 surface = prepassWorldPosition(pixel, ssao.screen.zw);
         if (surface.w == 0) continue;
         float delta = dot(ray - surface.xyz, frame.cameraForward.xyz);
-        if (delta > 0.001 && delta < settings.y)
+        if (delta > minimumDelta && delta < settings.y)
         {
             // Fade where the ray leaves screen space and near its maximum length.
             float edge = saturate(min(min(uv.x, 1-uv.x), min(uv.y, 1-uv.y)) * 20);
