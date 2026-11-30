@@ -466,6 +466,94 @@ public class FogTests
         }
     }
 
+    [Test]
+    public async Task a_descending_ray_stops_gathering_fog_at_the_floor()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = Scene();
+        scene.Camera = new PbrCamera
+        {
+            View = PbrMath.LookAt(new Vector3(0, 2, 0), Vector3.Zero, -Vector3.UnitZ),
+            Projection = PbrMath.Orthographic(4, 1, 0.1f, 20),
+            Position = new Vector3(0, 2, 0),
+        };
+
+        pbr.RenderFrame(scene);
+        var open = Pixel(Pixels(backend), Size / 2, Size / 2);
+        scene.Fog = scene.Fog with { FloorHeight = 0.5f };
+        pbr.RenderFrame(scene);
+        var floored = Pixel(Pixels(backend), Size / 2, Size / 2);
+
+        // The orthographic ray starts at the near plane, 1.9 m up, and the floor ends it at 0.5 m.
+        await Assert.That((float)open).IsEqualTo(ToSrgb(FogMath.Transmittance(0.2f, 4f)) * 255).Within(2);
+        await Assert.That((float)floored).IsEqualTo(ToSrgb(FogMath.Transmittance(0.2f, 1.4f)) * 255).Within(2);
+    }
+
+    [Test]
+    public async Task with_the_floor_at_the_water_level_a_deep_bed_fogs_as_if_it_lay_at_the_surface()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var eye = new Vector3(0, 10, 12);
+        var scene = new PbrScene
+        {
+            Camera = new PbrCamera
+            {
+                View = PbrMath.LookAt(eye, new Vector3(0, -3, 0), Vector3.UnitY),
+                Projection = PbrMath.Perspective(MathF.PI / 4, 1, 0.1f, 200),
+                Position = eye,
+            },
+            ClearColor = new ColorRgba(0, 0, 0, 1),
+            Ambient = new PbrAmbient { Flat = true, Sky = Vector3.Zero },
+            Tonemap = new PbrTonemap { Mode = PbrTonemapMode.Linear },
+            Fog = new PbrFog
+            {
+                Enabled = true, Density = 0.05f, HeightFalloff = 0.07f, BaseHeight = 0f, MaxDistance = 200,
+                Color = new Vector3(0.85f, 0.77f, 0.66f), LightScattering = false, Steps = 64,
+            },
+        };
+        var (vertices, indices) = Procedural.UnitCube();
+        var bed = new PbrInstance
+        {
+            Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddDefaultMaterial(new Vector4(0, 0, 0, 1)))]),
+        };
+        scene.Instances.Add(bed);
+        Matrix4x4 BedTopAt(float height) => Matrix4x4.CreateScale(400, 0.1f, 400) * Matrix4x4.CreateTranslation(0, height - 0.05f, 0);
+
+        bed.Model = BedTopAt(-9f);
+        pbr.RenderFrame(scene);
+        var deepWithoutFloor = Pixel(Pixels(backend), Size / 2, Size / 2);
+        scene.Fog = scene.Fog with { FloorHeight = -3f };
+        pbr.RenderFrame(scene);
+        var deepWithFloor = Pixel(Pixels(backend), Size / 2, Size / 2);
+        bed.Model = BedTopAt(-3f);
+        scene.Fog = scene.Fog with { FloorHeight = null };
+        pbr.RenderFrame(scene);
+        var atTheSurface = Pixel(Pixels(backend), Size / 2, Size / 2);
+
+        await Assert.That((int)deepWithFloor).IsEqualTo(atTheSurface).Within(2);
+        await Assert.That(deepWithoutFloor - deepWithFloor).IsGreaterThan(20);
+    }
+
+    [Test]
+    public async Task rays_below_the_floor_gather_no_fog_and_rays_above_keep_theirs()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = Scene();
+        scene.Fog = scene.Fog with { FloorHeight = 0f };
+
+        pbr.RenderFrame(scene);
+        var pixels = Pixels(backend);
+
+        await Assert.That((float)Pixel(pixels, Size / 2, Size / 4)).IsEqualTo(ToSrgb(FogMath.Transmittance(0.2f, 4f)) * 255).Within(2);
+        await Assert.That(Pixel(pixels, Size / 2, Size * 3 / 4)).IsEqualTo((byte)255);
+    }
+
     private static float ToLinear(byte value)
     {
         var x = value / 255f;

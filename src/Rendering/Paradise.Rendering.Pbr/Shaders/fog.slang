@@ -6,6 +6,7 @@ struct FogUniforms
     float4 heightDistance; // base height, falloff, start distance, max distance
     float4 scattering; // steps, anisotropy, direct-light enabled, local-volume count
     float4 albedo;
+    float4 floor; // x: height below which the medium holds no fog, y: enabled
 };
 struct FogVolume
 {
@@ -166,6 +167,10 @@ float4 fragmentMain(Varyings input) : SV_Target
         float4 surface = mul(frame.invViewProj, float4(ndc, depth, 1));
         distance = min(length(surface.xyz / surface.w - origin), distance);
     }
+    // A ray from above that crosses the floor gathers nothing past it, so its steps all fall in air.
+    bool hasFloor = fog.floor.y > 0.5;
+    if (hasFloor && origin.y > fog.floor.x && direction.y < 0)
+        distance = min(distance, (fog.floor.x - origin.y) / direction.y);
     float start = min(fog.heightDistance.z, distance);
     if (distance <= start) return color;
     float2 intervals[16];
@@ -178,6 +183,8 @@ float4 fragmentMain(Varyings input) : SV_Target
     for (int step = 0; step < steps; step++)
     {
         float3 position = origin + direction * (start + (step + 0.5) * stepLength);
+        // From below the floor, only the stretch above it holds fog.
+        if (hasFloor && position.y < fog.floor.x) continue;
         float density = fog.colorDensity.w * exp(clamp(-(position.y - fog.heightDistance.x) * fog.heightDistance.y, -20, 20));
         float3 albedoDensity = fog.albedo.rgb * density;
         for (int volume = 0; volume < (int)fog.scattering.w; volume++)
