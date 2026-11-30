@@ -124,19 +124,17 @@ float4 prepassWorldPosition(int2 pixel, float2 screenSize)
     return float4(world.xyz / world.w, 1.0);
 }
 
-/// How far along the view axis one pixel of the receiver's own surface spans, at its depth and slope.
-/// A depth sample closer than this to the ray can be the receiver itself, quantized to a pixel centre.
+/// How far along the view axis one pixel of the receiver's own surface spans, at its depth and slope:
+/// a depth sample nearer the ray than this can be the receiver itself, quantized to a pixel centre.
 float contactShadowSlopeBias(float3 worldPos, float3 normal)
 {
     float4 clip = mul(frame.viewProj, float4(worldPos, 1));
     float3 ndc = clip.xyz / clip.w;
     float4 neighbour = mul(frame.invViewProj, float4(ndc.xy + float2(2.0 / ssao.screen.z, 0), ndc.z, 1));
     float pixelWorld = length(neighbour.xyz / neighbour.w - worldPos);
-    // The slope is measured against the ray that sees this point. An orthographic projection keeps
-    // clip w constant along the camera axis, and all its rays run along that axis; a perspective
-    // ray runs to the camera's position.
-    float wAlongAxis = mul(frame.viewProj, float4(worldPos + frame.cameraForward.xyz, 1)).w - clip.w;
-    float3 toViewer = abs(wAlongAxis) < 1e-5 ? -frame.cameraForward.xyz : normalize(frame.cameraPos.xyz - worldPos);
+    // Every orthographic ray runs along the camera axis, and only there does clip w not change along it.
+    bool orthographic = abs(mul(frame.viewProj, float4(worldPos + frame.cameraForward.xyz, 1)).w - clip.w) < 1e-5;
+    float3 toViewer = orthographic ? -frame.cameraForward.xyz : normalize(frame.cameraPos.xyz - worldPos);
     float facing = abs(dot(normal, toViewer));
     float slope = sqrt(saturate(1 - facing * facing)) / max(facing, 0.05);
     return pixelWorld * slope;

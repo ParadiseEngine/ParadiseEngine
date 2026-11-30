@@ -84,9 +84,8 @@ public class ContactShadowStabilityTests
         await Assert.That(falseShadow.Values.Sum()).IsEqualTo(0);
     }
 
-    /// <summary>A long wall on a floor, lit from behind, seen through an orthographic camera
-    /// <paramref name="distance"/> metres back along its axis: the view is identical at any distance,
-    /// and the wall's contact shadow runs along its whole base, across the frame.</summary>
+    /// <summary>A long wall lit from behind, seen through an orthographic camera <paramref name="distance"/>
+    /// metres back along its axis, which frames the same view at any distance.</summary>
     private static PbrScene OrthographicWallScene(PbrMesh box, float distance)
     {
         var axis = Vector3.Normalize(new Vector3(0, 1, 1));
@@ -114,9 +113,8 @@ public class ContactShadowStabilityTests
         return scene;
     }
 
-    /// <summary>Every ray of an orthographic view runs along the camera's axis, so the slope bias must
-    /// take its angle from that axis. Taken from the camera's position instead, a camera close to the
-    /// scene overstates the slope off-centre until no real blocker fits inside the thickness.</summary>
+    /// <remarks>A slope bias angled from the camera's position, rather than its axis, overstates the
+    /// slope off-centre of a close camera until no real blocker fits inside the thickness.</remarks>
     [Test]
     public async Task an_orthographic_cameras_distance_along_its_axis_does_not_change_contact_shadows()
     {
