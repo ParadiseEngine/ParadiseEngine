@@ -32,8 +32,10 @@ public sealed class GraphTextureRegistry : IDisposable
         {
             if (existing.Desc == desc) return false;
             existing.Destroy(_factory);
-            existing.Desc = desc;
+            // Until creation succeeds nothing matches, so a failure here is retried by the next Ensure.
+            existing.Desc = default;
             existing.Texture = _factory.CreateTexture(in desc);
+            existing.Desc = desc;
             return true;
         }
 
@@ -148,7 +150,7 @@ public sealed class GraphTextureRegistry : IDisposable
             }
             if (ArrayView.IsValid) factory.DestroyTextureView(ArrayView);
             ArrayView = default;
-            factory.DestroyTexture(Texture);
+            if (Texture.IsValid) factory.DestroyTexture(Texture);
             Texture = default;
         }
     }

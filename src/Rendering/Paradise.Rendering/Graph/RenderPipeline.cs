@@ -206,11 +206,27 @@ public sealed class RenderPipeline : IDisposable
     }
 
     /// <summary>Features are disposed in reverse order, so a consumer goes before what it consumed.</summary>
+    /// <remarks>Every feature is disposed even if some throw; one failure is rethrown as itself, several
+    /// together as an <see cref="AggregateException"/>.</remarks>
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        for (var i = _entries.Count - 1; i >= 0; i--) _entries[i].Feature.Dispose();
+        List<Exception>? failures = null;
+        for (var i = _entries.Count - 1; i >= 0; i--)
+        {
+            try
+            {
+                _entries[i].Feature.Dispose();
+            }
+            catch (Exception error)
+            {
+                (failures ??= []).Add(error);
+            }
+        }
         _entries.Clear();
+        if (failures is null) return;
+        if (failures.Count == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failures[0]);
+        throw new AggregateException("Disposing render features failed.", failures);
     }
 }
