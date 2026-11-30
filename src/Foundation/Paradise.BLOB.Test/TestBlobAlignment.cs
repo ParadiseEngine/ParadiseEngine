@@ -514,4 +514,32 @@ public class TestBlobAlignment
         // Header (8 + 8 + 4 = 20), then "abcde" padded to 8, three ints, one float: no extra padding.
         Assert.AreEqual(20 + 8 + 12 + 4, bytes.Length);
     }
+
+    struct AnyAfterText
+    {
+        public BlobString Text;
+        public BlobArrayAny Mixed;
+    }
+
+    /// <summary>The offset table lands where the array records it even when the stream's own alignment is
+    /// below an int's, so the patch position is unaligned as the array starts.</summary>
+    [Test]
+    public void an_any_array_writes_its_offset_table_where_it_records_it_under_a_loose_stream_alignment()
+    {
+        var builder = new StructBuilder<AnyAfterText>();
+        builder.SetBuilder(ref builder.Value.Text, new BlobStringBuilder("abc"));
+        var mixed = new AnyArrayBuilder();
+        mixed.Add(5L);
+        mixed.Add(7);
+        builder.SetBuilder(ref builder.Value.Mixed, mixed);
+
+        using var stream = new BlobMemoryStream { Alignment = 1 };
+        builder.Build(stream);
+        using var blob = new ManagedBlobAssetReference<AnyAfterText>(stream.ToArray());
+
+        Assert.AreEqual("abc", blob.Value.Text.ToString());
+        Assert.AreEqual(2, blob.Value.Mixed.Length);
+        Assert.AreEqual(5L, blob.Value.Mixed.GetValue<long>(0));
+        Assert.AreEqual(7, blob.Value.Mixed.GetValue<int>(1));
+    }
 }

@@ -48,7 +48,7 @@ public class AnyArrayBuilder : Builder<BlobArrayAny>
     {
         var offsetLength = _builderList.Count + 1;
         data.Offsets.Length = offsetLength;
-        stream.AlignPatchFor<int>();
+        int tablePosition = stream.AlignPatchFor<int>().PatchPosition;
         data.Offsets.Offset = stream.PatchOffset() - data.GetFieldOffset(ref data.Offsets.Offset);
 
         var offsets = new int[offsetLength];
@@ -70,7 +70,7 @@ public class AnyArrayBuilder : Builder<BlobArrayAny>
         offsets[_builderList.Count] = patchSize;
 
         // Backfill the table after every payload offset is known.
-        stream.ToPosition(PatchPosition).WriteArrayData(offsets);
+        stream.ToPosition(tablePosition).WriteArrayData(offsets);
 
         // Children and the offsets write may replace the stream's backing buffer.
         data = ref stream.As<BlobArrayAny>(DataPosition);
