@@ -131,12 +131,11 @@ internal sealed class PbrContext : IDisposable
     /// <summary>The frame's [0, 1] projection, jittered when temporal AA runs.</summary>
     public Matrix4x4 Projection { get; private set; }
 
-    /// <summary>The reversed-Z <see cref="Projection"/> the camera is drawn with; inverts the depth buffers.</summary>
+    /// <summary>The reversed-Z form of <see cref="Projection"/> the camera is drawn with.</summary>
     public Matrix4x4 DeviceProjection { get; private set; }
     private Vector2 _previousProjectionJitterUv;
     public Vector2 ProjectionJitterUv { get; private set; }
     public Vector2 MotionJitterDelta => ProjectionJitterUv - _previousProjectionJitterUv;
-    /// <summary>View × <see cref="DeviceProjection"/>.</summary>
     public Matrix4x4 ViewProjection { get; private set; }
 
     public void BeginFrame(PbrScene scene)

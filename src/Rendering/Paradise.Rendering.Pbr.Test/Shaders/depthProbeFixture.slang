@@ -20,9 +20,8 @@ float4 fragmentMain(FragmentInput input) : SV_Target
     // packed depth via textureLoad — bilinear across a depth edge interpolates a depth that
     // belongs to no surface (see SceneColorCaptureFeature.View).
     float capturedDepth = sceneColorTexture.SampleLevel(baseColorSampler, screenUv, 0.0).a;
-    // Reversed-Z device depth is small away from the near plane (~0.04 for a mid-distance cube)
-    // and an 8-bit tonemapped readback flattens it — amplify: geometry (depth > 0) reads WHITE,
-    // the cleared background (depth == 0) reads BLACK.
+    // Reversed-Z depth is small away from the near plane (~0.04 for a mid-distance cube) and an
+    // 8-bit readback flattens it, so amplify: geometry (depth > 0) reads white, background black.
     float nearFactor = saturate(capturedDepth * 40.0);
     return float4(nearFactor, nearFactor, nearFactor, 1.0);
 }

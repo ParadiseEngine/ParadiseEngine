@@ -7,7 +7,7 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>Without it an immediate-mode GPU shades every opaque layer a pixel's draws cover until
 /// the nearest one is drawn. With it a shading fragment behind the nearest opaque surface fails
 /// the depth test before it is shaded, so each visible opaque pixel is shaded once. The primed
-/// depth sits a few ulps behind the surface (Shaders/Common/depthPrime.slang), so the shading
+/// depth sits slightly behind the surface (Shaders/Common/depthPrime.slang), so the shading
 /// draws' own Greater test against what they write still decides every pixel, equal-depth ties
 /// included: the image is the one an unprimed pass draws.</remarks>
 public sealed partial class SceneFeature

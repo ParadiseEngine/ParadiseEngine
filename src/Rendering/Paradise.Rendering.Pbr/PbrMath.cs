@@ -9,7 +9,7 @@ namespace Paradise.Rendering.Pbr;
 /// near plane and 0 at the far plane. See PbrUniforms for the raw-byte upload convention.</remarks>
 public static class PbrMath
 {
-    /// <summary>Maps clip z to w − z, which reverses device depth to 1 at near and 0 at far.</summary>
+    /// <summary>Maps clip z to w − z: device depth becomes 1 at the near plane and 0 at the far plane.</summary>
     public static Matrix4x4 ReverseZ { get; } = new(
         1f, 0f, 0f, 0f,
         0f, 1f, 0f, 0f,
@@ -17,9 +17,9 @@ public static class PbrMath
         0f, 0f, 1f, 1f);
 
     /// <summary>The reversed-Z form of a [0, 1] projection, as the renderer draws the camera.</summary>
-    /// <remarks>Floating-point depth is densest near zero, which a perspective divide spends on
-    /// distance once the far plane sits there, so distant coplanar-looking surfaces stop fighting.
-    /// Use it with a depth buffer cleared to 0 and a Greater test.</remarks>
+    /// <remarks>A perspective divide crowds distant depths together; reversed, they fall near 0,
+    /// where floats are densest, so distant surfaces close together stop fighting. Pair it with a
+    /// depth clear of 0 and a Greater test.</remarks>
     public static Matrix4x4 ReverseDepth(in Matrix4x4 projection) => projection * ReverseZ;
 
     /// <summary>Right-handed perspective, depth [0,1]. <paramref name="fovYRadians"/> vertical.</summary>

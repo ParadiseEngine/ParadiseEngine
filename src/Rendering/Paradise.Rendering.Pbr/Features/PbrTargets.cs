@@ -24,7 +24,7 @@ public static class PbrTargets
     /// <remarks>Shadow maps keep the conventional [0, 1] direction with <see cref="CompareFunction.Less"/>.</remarks>
     public const CompareFunction NearerDepth = CompareFunction.Greater;
 
-    /// <summary><see cref="NearerDepth"/> including equal depth, for an overlay drawn on surfaces already in the buffer.</summary>
+    /// <summary><see cref="NearerDepth"/> that also passes equal depth, for overlays.</summary>
     public const CompareFunction NearerOrEqualDepth = CompareFunction.GreaterEqual;
 
     public const string OccluderDepth = "PbrOccluderDepth";

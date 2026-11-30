@@ -114,7 +114,7 @@ Texture2D<float4> rtAoTexture;
 Texture2D<float4> ssrTexture;
 
 /// World position of the pre-pass surface under pixel `pixel`, or w = 0 where the pre-pass wrote
-/// nothing (depth still at the far-plane clear, 0 under reversed Z). NDC y points up.
+/// nothing (depth still cleared to 0, the far plane). NDC y points up.
 float4 prepassWorldPosition(int2 pixel, float2 screenSize)
 {
     float depth = prepassDepthTexture.Load(int3(pixel, 0)).r;

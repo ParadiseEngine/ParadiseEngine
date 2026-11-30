@@ -14,7 +14,7 @@ struct SkyUniforms
     float4 cameraPos;     // xyz: world camera position, w: tonemap white
     float4 sunDirection;  // xyz: to-sun (unit), w: enabled flag
     float4 sunColor;      // rgb: linear colour × energy, w: sun size cosine (cos of angular radius)
-    float4x4 invViewProj; // NDC (far plane, z = 0 under reversed Z) → world, for the eye ray
+    float4x4 invViewProj; // NDC (far plane at z = 0) → world, for the eye ray
 };
 
 [[vk::binding(0, 0)]]
