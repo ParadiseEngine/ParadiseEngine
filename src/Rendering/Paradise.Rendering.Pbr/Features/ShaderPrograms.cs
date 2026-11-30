@@ -22,10 +22,10 @@ internal static class ShaderPrograms
         return program with { Layout = new PipelineLayoutDesc(groups, program.Layout.PushConstants) };
     }
 
-    /// <summary>The program with <paramref name="material"/> as its group 2, for an alpha-tested depth
-    /// program that binds the stock material groups the shading passes bind.</summary>
-    /// <remarks>The depth program reads only the base color, and its reflection need not list the
-    /// material's other bindings; a bind group is usable only under a layout equal to its own.</remarks>
+    /// <summary>The program with <paramref name="material"/> as its group 2.</summary>
+    /// <remarks>An alpha-tested depth program reads only the base color, so its reflected group 2 omits
+    /// the material's other bindings; the shading passes' material bind groups are usable only under
+    /// a layout equal to their own.</remarks>
     public static ShaderProgramDesc WithMaterialGroup(ShaderProgramDesc program, BindGroupLayoutDesc material)
     {
         var groups = new List<BindGroupLayoutDesc>(program.Layout.Groups.Length + 1);

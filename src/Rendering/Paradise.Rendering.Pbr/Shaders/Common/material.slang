@@ -1,7 +1,5 @@
-// The material bind group (group 2) and what depth passes need from it. uniforms.slang includes it
-// for the shading passes; the alpha-tested depth passes include it alone, since their groups 0 and 1
-// differ from the shading passes'. Both bind the same material groups, so the declarations must
-// stay identical.
+// The material bind group (group 2), shared by the shading passes through uniforms.slang and by the
+// alpha-tested depth passes, which include it alone because their groups 0 and 1 differ.
 #ifndef PARADISE_PBR_MATERIAL_SLANG
 #define PARADISE_PBR_MATERIAL_SLANG
 

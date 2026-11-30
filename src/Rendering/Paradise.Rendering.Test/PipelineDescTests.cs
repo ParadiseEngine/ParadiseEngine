@@ -49,8 +49,8 @@ public class PipelineDescTests
         await Assert.That(a).IsNotEqualTo(b);
     }
 
-    /// <summary>A depth-only fragment stage and a colour-writing one over the same modules are different
-    /// native pipelines: one has no colour target. The cache must keep them apart (#410).</summary>
+    /// <summary>The cache keeps a depth-only fragment stage and a colour-writing one over the same modules apart (#410).</summary>
+    /// <remarks>They are different native pipelines: one has no colour target.</remarks>
     [Test]
     public async Task writing_color_is_part_of_pipeline_identity()
     {

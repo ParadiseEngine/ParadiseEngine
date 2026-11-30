@@ -416,8 +416,7 @@ public sealed class MaterialResourceCache : IDisposable
     /// <summary>The faces every pass that shares the scene's visibility discards for this material.</summary>
     internal CullMode CullOf(int materialId) => GetMaterial(materialId).Cull;
 
-    /// <summary>Whether depth and shadow passes cut the material out where its base color is below
-    /// its alpha cutoff: an alpha-masked material on the stock program.</summary>
+    /// <summary>Whether depth and shadow passes cut the material out, as an alpha-masked material on the stock program.</summary>
     public bool IsCutout(int materialId) => GetMaterial(materialId).Cutout;
 
     internal bool IsOccluder(int materialId) => GetMaterial(materialId).Occluder;

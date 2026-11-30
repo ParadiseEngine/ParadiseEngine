@@ -799,7 +799,7 @@ public class InstancingTests
     private static IEnumerable<DrawIndexedCommand> DrawsWithMaterial(RecordingRenderer recording, BindGroupHandle material) =>
         MaterialDraws(recording).Where(draw => draw.Material == material).Select(draw => draw.Draw);
 
-    /// <summary>The shading draws by material; alpha-tested depth passes bind materials too, and are skipped.</summary>
+    /// <summary>The shading passes' draws by material, leaving out alpha-tested depth passes, which bind materials too.</summary>
     private static IEnumerable<(BindGroupHandle Material, DrawIndexedCommand Draw)> MaterialDraws(RecordingRenderer recording)
     {
         var depthModules = new[]

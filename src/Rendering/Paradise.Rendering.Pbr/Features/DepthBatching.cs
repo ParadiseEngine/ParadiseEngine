@@ -5,8 +5,8 @@ namespace Paradise.Rendering.Pbr;
 
 // Depth passes bind a material only to cut it out, but buffer ranges, the effective vertex path and
 // the cull mode still have to agree. A rigid and a skinned stream never share a batch, and neither do
-// a single-sided and a double-sided material (shadow casters pass None for both). A cutout batch
-// binds its own material, so it shares with draws of that material alone; Cutout is -1 for the rest.
+// a single-sided and a double-sided material (shadow casters pass None for both). Cutout is the
+// material a cutout batch binds, so only draws of that material share it, and -1 otherwise.
 internal readonly record struct DepthGeometry(
     BufferHandle VertexBuffer, BufferHandle IndexBuffer, uint IndexCount,
     ulong VertexByteLength, ulong IndexByteLength, bool SkinnedStream, bool Skinned, CullMode Cull = CullMode.None,
