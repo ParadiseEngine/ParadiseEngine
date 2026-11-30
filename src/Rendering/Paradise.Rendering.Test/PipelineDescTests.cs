@@ -49,6 +49,19 @@ public class PipelineDescTests
         await Assert.That(a).IsNotEqualTo(b);
     }
 
+    /// <summary>A depth-only fragment stage and a colour-writing one over the same modules are different
+    /// native pipelines: one has no colour target. The cache must keep them apart (#410).</summary>
+    [Test]
+    public async Task writing_color_is_part_of_pipeline_identity()
+    {
+        var color = BuildSample();
+        var depthOnly = BuildSample() with { WritesColor = false };
+
+        await Assert.That(color.WritesColor).IsTrue();
+        await Assert.That(depthOnly).IsNotEqualTo(color);
+        await Assert.That(depthOnly.ContentHash()).IsNotEqualTo(color.ContentHash());
+    }
+
     /// <summary>A single-sided and a double-sided material need different native pipelines, so the
     /// pipeline cache must never hand one the other's (#355).</summary>
     [Test]

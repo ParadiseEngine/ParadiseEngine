@@ -10,17 +10,6 @@
 #include "procedural.slang"
 #include "shading.slang"
 
-// Base-color UV transform: scale, rotate by (c*x+s*y, -s*x+c*y), then add the offset.
-float2 transformBaseColorUv(float2 uv)
-{
-    float2 scaled = uv * material.uvOffsetScale.zw;
-    float r = material.uvRotation.x;
-    float c = cos(r);
-    float s = sin(r);
-    float2 rotated = float2(c * scaled.x + s * scaled.y, -s * scaled.x + c * scaled.y);
-    return rotated + material.uvOffsetScale.xy;
-}
-
 float3 sampleNormal(float2 texcoord, float3 worldNormal, float4 worldTangent)
 {
     // Normal maps are two-channel (BC5, or the RGBA fallback's swizzled equivalent): only R/G
@@ -94,6 +83,11 @@ PbrSurface resolvePbrSurface(FragmentInput input)
 
     surface.emissive = emissiveTexture.Sample(baseColorSampler, input.texcoord).rgb * material.emissiveFactor.rgb
                      + procEmissive;
+
+    // Last, after every implicit-derivative sample: an alpha-masked material's cutout, the same
+    // test its depth and shadow passes make.
+    if (!materialCovers(surface.baseColor.a))
+        discard;
 
     return surface;
 }

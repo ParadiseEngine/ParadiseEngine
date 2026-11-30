@@ -74,17 +74,20 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None);
 
-    /// <summary>Build a DEPTH-ONLY pipeline (vertex + depth-stencil, no fragment stage / no color
-    /// target) — the shadow-caster path. <paramref name="vertexLayouts"/> overrides the program's
-    /// reflected vertex layout so the caster can read position from the full interleaved mesh
-    /// buffer (its shadow shader declares only location 0).</summary>
+    /// <summary>Build a DEPTH-ONLY pipeline (vertex + depth-stencil, no color target) — the
+    /// shadow-caster path. <paramref name="vertexLayouts"/> overrides the program's reflected
+    /// vertex layout so the caster can read position from the full interleaved mesh buffer (its
+    /// shadow shader declares only location 0).</summary>
+    /// <param name="fragmentEntryPoint">A fragment stage that writes no color, only discards, for
+    /// alpha-tested casters; null builds the pipeline without a fragment stage.</param>
     PipelineHandle CreateDepthOnlyPipeline(
         in ShaderProgramDesc program,
         TextureFormat depthStencilFormat,
         ReadOnlyMemory<VertexBufferLayoutDesc> vertexLayouts,
         CompareFunction depthCompare = CompareFunction.Less,
         string? vertexEntryPoint = null,
-        CullMode cullMode = CullMode.None);
+        CullMode cullMode = CullMode.None,
+        string? fragmentEntryPoint = null);
 
     /// <summary>Destroy a pipeline.</summary>
     void DestroyPipeline(PipelineHandle handle);

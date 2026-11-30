@@ -48,7 +48,7 @@ public sealed class MaterialResourceCache : IDisposable
 
     private sealed record MaterialEntry(BufferHandle Ubo, BindGroupHandle Group, bool Blend, int ProgramId,
         BindGroupEntryDesc[] Entries, BindGroupLayoutDesc Layout, TextureKey[] Textures,
-        TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull);
+        TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull, bool Cutout);
 
     /// <summary>The built-in group-2 entries every material carries: the material UBO, five
     /// textures and the shared sampler (bindings 0..6). Custom programs add theirs from 7 up.</summary>
@@ -175,7 +175,9 @@ public sealed class MaterialResourceCache : IDisposable
             UvOffsetScale = new Vector4(
                 material.BaseColorUvTransform.Offset.X, material.BaseColorUvTransform.Offset.Y,
                 material.BaseColorUvTransform.Scale.X, material.BaseColorUvTransform.Scale.Y),
-            UvRotation = new Vector4(material.BaseColorUvTransform.Rotation, 0f, 0f, 0f),
+            UvRotation = new Vector4(material.BaseColorUvTransform.Rotation,
+                float.IsFinite(material.AlphaCutoff) ? material.AlphaCutoff : 0.5f,
+                material.AlphaMode == PbrAlphaMode.Mask ? 1f : 0f, 0f),
             ProcColorA = new Vector4(material.ProcColorA, 0f),
             ProcColorB = new Vector4(material.ProcColorB, 0f),
             ProcParams = new Vector4(material.ProcKind, material.ProcNoiseScale, material.ProcFlowSpeed, material.ProcEmissiveStrength),
@@ -212,7 +214,9 @@ public sealed class MaterialResourceCache : IDisposable
                 new TraceSurface(material.BaseColorFactor, material.EmissiveFactor, material.MetallicFactor),
                 opaque && (programId == 0 || _programOptions[programId].OpaqueCoverage),
                 opaque && (programId == 0 || _programOptions[programId].AllowsOpaqueReordering),
-                material.DoubleSided ? CullMode.None : CullMode.Back);
+                material.DoubleSided ? CullMode.None : CullMode.Back,
+                // Depth passes bind the stock material layout, so only stock materials cut out there.
+                material.AlphaMode == PbrAlphaMode.Mask && !blend && programId == 0);
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
             _materialCount++;
@@ -411,6 +415,10 @@ public sealed class MaterialResourceCache : IDisposable
 
     /// <summary>The faces every pass that shares the scene's visibility discards for this material.</summary>
     internal CullMode CullOf(int materialId) => GetMaterial(materialId).Cull;
+
+    /// <summary>Whether depth and shadow passes cut the material out where its base color is below
+    /// its alpha cutoff: an alpha-masked material on the stock program.</summary>
+    public bool IsCutout(int materialId) => GetMaterial(materialId).Cutout;
 
     internal bool IsOccluder(int materialId) => GetMaterial(materialId).Occluder;
 

@@ -799,15 +799,27 @@ public class InstancingTests
     private static IEnumerable<DrawIndexedCommand> DrawsWithMaterial(RecordingRenderer recording, BindGroupHandle material) =>
         MaterialDraws(recording).Where(draw => draw.Material == material).Select(draw => draw.Draw);
 
+    /// <summary>The shading draws by material; alpha-tested depth passes bind materials too, and are skipped.</summary>
     private static IEnumerable<(BindGroupHandle Material, DrawIndexedCommand Draw)> MaterialDraws(RecordingRenderer recording)
     {
+        var depthModules = new[]
+            {
+                "Shaders.depthNormalPrepass", "Shaders.depthNormalPrepassInstanced",
+                "Shaders.depthNormalPrepassCutout", "Shaders.depthNormalPrepassCutoutInstanced",
+                "Shaders.shadow", "Shaders.shadowInstanced", "Shaders.shadowCutout", "Shaders.shadowCutoutInstanced",
+            }
+            .SelectMany(name => ShaderPrograms.Load(name).Modules.Select(module => module.Wgsl)).ToHashSet();
         var material = default(BindGroupHandle);
+        var shading = true;
         foreach (var command in recording.LastPresentedFrame.Commands)
         {
             if (command.Kind == RenderCommandKind.BeginPass) material = default;
+            else if (command.Kind == RenderCommandKind.SetPipeline)
+                shading = !recording.Programs.TryGetValue(command.SetPipeline.Pipeline, out var program)
+                    || !program.Modules.Any(module => depthModules.Contains(module.Wgsl));
             else if (command.Kind == RenderCommandKind.SetBindGroup && command.SetBindGroup.GroupIndex == 2)
                 material = command.SetBindGroup.Group;
-            else if (command.Kind == RenderCommandKind.DrawIndexed && material.IsValid)
+            else if (command.Kind == RenderCommandKind.DrawIndexed && material.IsValid && shading)
                 yield return (material, command.DrawIndexed);
         }
     }

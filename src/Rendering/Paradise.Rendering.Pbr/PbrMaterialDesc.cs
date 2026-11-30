@@ -6,8 +6,9 @@ namespace Paradise.Rendering.Pbr;
 public enum PbrAlphaMode : byte
 {
     Opaque,
-    // Conservatively excludes cutout materials from opaque occlusion and reordering;
-    // fragment discard itself belongs to a custom material program.
+    /// <summary>Cut out where the base color's alpha is below <see cref="PbrMaterialDesc.AlphaCutoff"/>,
+    /// in the main pass and, for stock materials, in the depth prepass and shadow casters too.</summary>
+    /// <remarks>Kept out of opaque occlusion and reordering, as a cutout cannot hide what is behind it.</remarks>
     Mask,
     Blend,
 }
@@ -20,8 +21,7 @@ public readonly record struct PbrUvTransform(Vector2 Offset, Vector2 Scale, floa
 
 /// <summary>Renderer-owned material parameters, independent of source containers and asset documents.</summary>
 /// <remarks>Loaders map cooked material documents to this description and resolve texture dependencies
-/// separately through PbrMaterialTextures. Custom programs implement fragment discard for masked
-/// materials.</remarks>
+/// separately through PbrMaterialTextures.</remarks>
 public sealed record PbrMaterialDesc
 {
     public string? Name { get; init; }
@@ -42,6 +42,12 @@ public sealed record PbrMaterialDesc
     public float OcclusionStrength { get; init; } = 1f;
     public float TransmissionFactor { get; init; }
     public PbrAlphaMode AlphaMode { get; init; }
+
+    /// <summary>The base-color alpha below which a <see cref="PbrAlphaMode.Mask"/> material is cut out.</summary>
+    /// <remarks>glTF's <c>alphaCutoff</c>, 0.5 by default. A custom material program that resolves its
+    /// surface through the stock path cuts out in the main pass; its depth and shadow passes still
+    /// draw the full triangle, since they bind only the stock material layout.</remarks>
+    public float AlphaCutoff { get; init; } = 0.5f;
     public PbrUvTransform BaseColorUvTransform { get; init; } = PbrUvTransform.Identity;
     public int ProcKind { get; init; }
     public float ProcNoiseScale { get; init; } = 1f;

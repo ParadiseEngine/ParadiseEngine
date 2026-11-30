@@ -20,6 +20,11 @@ public sealed class PrepassFeature : IRenderFeature
     // Indexed by PipelineVariants.Index(skinned, cull): the prepass culls the faces the main pass
     // culls, so its depth and normals describe the surfaces the scene actually shows.
     private readonly PipelineHandle[] _instancedPipelines = new PipelineHandle[PipelineVariants.Count];
+    // Alpha-tested twins of both tables, for cutout materials: they bind the material in group 2.
+    private ShaderProgramDesc? _cutoutProgram;
+    private ShaderProgramDesc? _cutoutInstancedProgram;
+    private readonly PipelineHandle[] _cutoutPipelines = new PipelineHandle[PipelineVariants.Count];
+    private readonly PipelineHandle[] _cutoutInstancedPipelines = new PipelineHandle[PipelineVariants.Count];
     private FrameBlackboard? _frameBlackboard;
     private SsaoUniformsGpu _uniforms;
     private readonly ShaderProgramDesc _program;
@@ -142,16 +147,24 @@ public sealed class PrepassFeature : IRenderFeature
         ref var encoder = ref pass.Encoder;
         var ctx = self._ctx;
         encoder.SetBindGroup(1, self._jointGroup.Group);
-        var activeVariant = -1;
+        var activePipeline = -1;
+        var boundMaterial = -1;
         for (var i = 0; i < ctx.Opaque.Count; i++)
         {
             if (!self._visibility.OpaqueVisible(i)) continue;
             var primitive = ctx.Opaque[i].Primitive;
             var variant = PipelineVariants.Index(primitive.Skinned, ctx.Materials.CullOf(primitive.MaterialId));
-            if (activeVariant != variant)
+            var cutout = ctx.Materials.IsCutout(primitive.MaterialId);
+            var pipelineKey = cutout ? variant + PipelineVariants.Count : variant;
+            if (activePipeline != pipelineKey)
             {
-                encoder.SetPipeline(self.Pipeline(variant));
-                activeVariant = variant;
+                encoder.SetPipeline(cutout ? self.CutoutPipeline(variant) : self.Pipeline(variant));
+                activePipeline = pipelineKey;
+            }
+            if (cutout && boundMaterial != primitive.MaterialId)
+            {
+                encoder.SetBindGroup(2, ctx.Materials.GetBindGroup(primitive.MaterialId));
+                boundMaterial = primitive.MaterialId;
             }
             encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(i * ctx.DrawStride));
             encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
@@ -176,21 +189,24 @@ public sealed class PrepassFeature : IRenderFeature
             var draw = _ctx.Opaque[i];
             // The main pass already established legal opaque order. Keep that exact order so
             // equal-depth normal winners agree across passes, including custom/masked barriers.
+            var materialId = draw.Primitive.MaterialId;
             _batches.Add(i, DepthGeometry.From(draw.Primitive, _ctx.Frame.IsSkinned(draw),
-                _ctx.Materials.CullOf(draw.Primitive.MaterialId)), reorder: false);
+                _ctx.Materials.CullOf(materialId), _ctx.Materials.IsCutout(materialId) ? materialId : -1), reorder: false);
         }
         ref var encoder = ref pass.Encoder;
         encoder.SetBindGroup(1, _jointGroup.Group);
-        var activeVariant = -1;
+        var activePipeline = -1;
         foreach (var batch in _batches.Batches)
         {
             var geometry = batch.Geometry;
             var variant = PipelineVariants.Index(geometry.SkinnedStream, geometry.Cull);
-            if (activeVariant != variant)
+            var pipelineKey = geometry.IsCutout ? variant + PipelineVariants.Count : variant;
+            if (activePipeline != pipelineKey)
             {
-                encoder.SetPipeline(InstancedPipeline(variant));
-                activeVariant = variant;
+                encoder.SetPipeline(geometry.IsCutout ? CutoutInstancedPipeline(variant) : InstancedPipeline(variant));
+                activePipeline = pipelineKey;
             }
+            if (geometry.IsCutout) encoder.SetBindGroup(2, _ctx.Materials.GetBindGroup(geometry.Cutout));
             var first = _instances.Count;
             for (var index = batch.First; index >= 0; index = _batches.Next(index))
                 _instances.Staging[_instances.Count++] = _ctx.Frame.GetUniforms(_ctx.Opaque[index]);
@@ -217,6 +233,24 @@ public sealed class PrepassFeature : IRenderFeature
         return pipeline;
     }
 
+    private PipelineHandle CutoutPipeline(int variant)
+    {
+        _cutoutProgram ??= ShaderPrograms.WithMaterialGroup(
+            ShaderPrograms.WithDynamicDrawRing(ShaderPrograms.Load("Shaders.depthNormalPrepassCutout")), _ctx.Programs.Group(2));
+        ref var pipeline = ref _cutoutPipelines[variant];
+        if (!pipeline.IsValid) pipeline = CreateVariant(_cutoutProgram, PipelineVariants.IsSkinned(variant), PipelineVariants.Cull(variant));
+        return pipeline;
+    }
+
+    private PipelineHandle CutoutInstancedPipeline(int variant)
+    {
+        _cutoutInstancedProgram ??= ShaderPrograms.WithMaterialGroup(
+            ShaderPrograms.Load("Shaders.depthNormalPrepassCutoutInstanced"), _ctx.Programs.Group(2));
+        ref var pipeline = ref _cutoutInstancedPipelines[variant];
+        if (!pipeline.IsValid) pipeline = CreateVariant(_cutoutInstancedProgram, PipelineVariants.IsSkinned(variant), PipelineVariants.Cull(variant));
+        return pipeline;
+    }
+
     private PipelineHandle CreateVariant(ShaderProgramDesc program, bool skinned, CullMode cull) =>
         _ctx.Renderer.CreatePipeline(
             program, NormalFormat,
@@ -230,6 +264,10 @@ public sealed class PrepassFeature : IRenderFeature
     {
         var renderer = _ctx.Renderer;
         foreach (var pipeline in _instancedPipelines)
+            if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
+        foreach (var pipeline in _cutoutPipelines)
+            if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
+        foreach (var pipeline in _cutoutInstancedPipelines)
             if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
         _instances.Dispose();
         foreach (var pipeline in _pipelines)

@@ -24,6 +24,10 @@ public sealed class ShadowFeature : IRenderFeature
     private readonly ShaderProgramDesc _program;
     private readonly PipelineHandle _pipeline;
     private PipelineHandle _skinnedPipeline;
+    // Alpha-tested casters, by [instanced, skinned]: they bind the material in group 2 and discard.
+    private ShaderProgramDesc? _cutoutProgram;
+    private ShaderProgramDesc? _cutoutInstancedProgram;
+    private readonly PipelineHandle[] _cutoutPipelines = new PipelineHandle[4];
     private readonly DrawRing _drawUniforms;
     private readonly JointBinding _jointGroup;
     private uint _mapSize = DefaultMapSize;
@@ -274,7 +278,8 @@ public sealed class ShadowFeature : IRenderFeature
         // border and shader tap clamping keep hardware PCF from reaching adjacent tiles.
         encoder.SetViewport(item.Tile.X + 1, item.Tile.Y + 1, item.Tile.Size - 2, item.Tile.Size - 2);
         encoder.SetBindGroup(1, self._jointGroup.Group);
-        var skinnedActive = (bool?)null;
+        var activePipeline = -1;
+        var boundMaterial = -1;
         var objects = CollectionsMarshal.AsSpan(self._ctx.Frame.Objects);
         for (var i = 0; i < self.CasterCount; i++)
         {
@@ -283,10 +288,18 @@ public sealed class ShadowFeature : IRenderFeature
             ref readonly var data = ref objects[draw.ObjectIndex];
             if (!self.CasterVisible(primitive, data.Model * vp)) continue;
             var skinned = primitive.Skinned;
-            if (skinnedActive != skinned)
+            var cutout = self._ctx.Materials.IsCutout(primitive.MaterialId);
+            var pipelineKey = (cutout ? 2 : 0) + (skinned ? 1 : 0);
+            if (activePipeline != pipelineKey)
             {
-                encoder.SetPipeline(skinned ? self.SkinnedPipeline() : self._pipeline);
-                skinnedActive = skinned;
+                encoder.SetPipeline(cutout ? self.CutoutPipeline(instanced: false, skinned)
+                    : skinned ? self.SkinnedPipeline() : self._pipeline);
+                activePipeline = pipelineKey;
+            }
+            if (cutout && boundMaterial != primitive.MaterialId)
+            {
+                encoder.SetBindGroup(2, self._ctx.Materials.GetBindGroup(primitive.MaterialId));
+                boundMaterial = primitive.MaterialId;
             }
             // RecordAtlas reserves every view's worst-case ring space before encoding.
             var uniforms = new ShadowDrawUniformsGpu
@@ -348,21 +361,26 @@ public sealed class ShadowFeature : IRenderFeature
             if (!CasterVisible(draw.Primitive, data.Model * item.Vp)) continue;
             // Casters render both sides whatever the material says: a single-sided wall still
             // blocks light arriving from behind it.
-            _batches.Add(i, DepthGeometry.From(draw.Primitive, _ctx.Frame.IsSkinned(draw), CullMode.None), reorder: true);
+            var materialId = draw.Primitive.MaterialId;
+            _batches.Add(i, DepthGeometry.From(draw.Primitive, _ctx.Frame.IsSkinned(draw), CullMode.None,
+                _ctx.Materials.IsCutout(materialId) ? materialId : -1), reorder: true);
         }
 
         ref var encoder = ref pass.Encoder;
         encoder.SetViewport(item.Tile.X + 1, item.Tile.Y + 1, item.Tile.Size - 2, item.Tile.Size - 2);
         encoder.SetBindGroup(1, _jointGroup.Group);
-        var skinnedActive = (bool?)null;
+        var activePipeline = -1;
         foreach (var batch in _batches.Batches)
         {
             var geometry = batch.Geometry;
-            if (skinnedActive != geometry.SkinnedStream)
+            var pipelineKey = (geometry.IsCutout ? 2 : 0) + (geometry.SkinnedStream ? 1 : 0);
+            if (activePipeline != pipelineKey)
             {
-                encoder.SetPipeline(InstancedPipeline(geometry.SkinnedStream));
-                skinnedActive = geometry.SkinnedStream;
+                encoder.SetPipeline(geometry.IsCutout ? CutoutPipeline(instanced: true, geometry.SkinnedStream)
+                    : InstancedPipeline(geometry.SkinnedStream));
+                activePipeline = pipelineKey;
             }
+            if (geometry.IsCutout) encoder.SetBindGroup(2, _ctx.Materials.GetBindGroup(geometry.Cutout));
             var first = _instances.Count;
             for (var index = batch.First; index >= 0; index = _batches.Next(index))
             {
@@ -391,6 +409,22 @@ public sealed class ShadowFeature : IRenderFeature
             : ShaderPrograms.PositionOnlyLayout(_ctx.Programs.MeshStride);
         pipeline = _ctx.Renderer.CreateDepthOnlyPipeline(_instancedProgram!, TextureFormat.Depth32Float,
             layout, vertexEntryPoint: skinned ? "vertexMainSkinned" : "vertexMain");
+        return pipeline;
+    }
+
+    /// <summary>The alpha-tested caster pipeline. It reads the full vertex stream for texture
+    /// coordinates and keeps a fragment stage that only discards.</summary>
+    private PipelineHandle CutoutPipeline(bool instanced, bool skinned)
+    {
+        ref var pipeline = ref _cutoutPipelines[(instanced ? 2 : 0) + (skinned ? 1 : 0)];
+        if (pipeline.IsValid) return pipeline;
+        var program = instanced
+            ? _cutoutInstancedProgram ??= ShaderPrograms.WithMaterialGroup(ShaderPrograms.Load("Shaders.shadowCutoutInstanced"), _ctx.Programs.Group(2))
+            : _cutoutProgram ??= ShaderPrograms.WithMaterialGroup(
+                ShaderPrograms.WithDynamicDrawRing(ShaderPrograms.Load("Shaders.shadowCutout")), _ctx.Programs.Group(2));
+        var entry = skinned ? "vertexMainSkinned" : "vertexMain";
+        pipeline = _ctx.Renderer.CreateDepthOnlyPipeline(program, TextureFormat.Depth32Float,
+            program.VertexBuffersByEntryPoint[entry], vertexEntryPoint: entry, fragmentEntryPoint: "fragmentCutout");
         return pipeline;
     }
 
@@ -478,6 +512,8 @@ public sealed class ShadowFeature : IRenderFeature
         var renderer = _ctx.Renderer;
         if (_instancedPipeline.IsValid) renderer.DestroyPipeline(_instancedPipeline);
         if (_instancedSkinnedPipeline.IsValid) renderer.DestroyPipeline(_instancedSkinnedPipeline);
+        foreach (var pipeline in _cutoutPipelines)
+            if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
         _instances.Dispose();
         if (_skinnedPipeline.IsValid) renderer.DestroyPipeline(_skinnedPipeline);
         renderer.DestroyPipeline(_pipeline);

@@ -1,5 +1,11 @@
 // Depth-only shadow caster using precombined light-view/model matrices. Matches the full PBR vertex
-// stride while reading position only.
+// stride while reading position only. With PARADISE_DEPTH_CUTOUT it also carries texture
+// coordinates and binds the material in group 2, so fragmentCutout can discard where an
+// alpha-masked material's base color is below its cutoff.
+
+#ifdef PARADISE_DEPTH_CUTOUT
+#include "Common/material.slang"
+#endif
 
 struct ShadowDrawUniforms
 {
@@ -20,10 +26,33 @@ ConstantBuffer<ShadowDrawUniforms> draw;
 [[vk::binding(0, 1)]]
 StructuredBuffer<float4x4> jointMatrices;
 
+#ifdef PARADISE_DEPTH_CUTOUT
+// Every attribute of the rigid stream: the cutout reads texture coordinates, and the reflected
+// layout of these fields is the stride the pipeline feeds.
+struct VertexInput
+{
+    [[vk::location(0)]] float3 position : POSITION;
+    [[vk::location(1)]] float3 normal   : NORMAL;
+    [[vk::location(2)]] float2 texcoord : TEXCOORD0;
+    [[vk::location(3)]] float4 tangent  : TANGENT;
+};
+
+struct CasterOutput
+{
+    float4 position : SV_Position;
+    float2 texcoord : TEXCOORD0;
+};
+#else
 struct VertexInput
 {
     [[vk::location(0)]] float3 position : POSITION;
 };
+
+struct CasterOutput
+{
+    float4 position : SV_Position;
+};
+#endif
 
 // Declares every attribute of the skinned mesh stream, not just the ones it reads: the vertex
 // layout is reflected from these fields, so omitting the unused middle ones would compute a
@@ -39,24 +68,29 @@ struct VertexInputSkinned
 };
 
 [shader("vertex")]
-float4 vertexMain(VertexInput input
+CasterOutput vertexMain(VertexInput input
 #ifdef PARADISE_DEPTH_INSTANCED
     , uint instanceId : SV_InstanceID
 #endif
-) : SV_Position
+)
 {
 #ifdef PARADISE_DEPTH_INSTANCED
     ShadowDrawUniforms draw = instances[instanceId];
 #endif
-    return mul(draw.lightMvp, float4(input.position, 1.0));
+    CasterOutput output;
+    output.position = mul(draw.lightMvp, float4(input.position, 1.0));
+#ifdef PARADISE_DEPTH_CUTOUT
+    output.texcoord = input.texcoord;
+#endif
+    return output;
 }
 
 [shader("vertex")]
-float4 vertexMainSkinned(VertexInputSkinned input
+CasterOutput vertexMainSkinned(VertexInputSkinned input
 #ifdef PARADISE_DEPTH_INSTANCED
     , uint instanceId : SV_InstanceID
 #endif
-) : SV_Position
+)
 {
 #ifdef PARADISE_DEPTH_INSTANCED
     ShadowDrawUniforms draw = instances[instanceId];
@@ -72,5 +106,20 @@ float4 vertexMainSkinned(VertexInputSkinned input
                       + jointMatrices[base + (uint)input.joints.w] * input.weights.w;
         position = mul(skin, float4(input.position, 1.0)).xyz;
     }
-    return mul(draw.lightMvp, float4(position, 1.0));
+    CasterOutput output;
+    output.position = mul(draw.lightMvp, float4(position, 1.0));
+#ifdef PARADISE_DEPTH_CUTOUT
+    output.texcoord = input.texcoord;
+#endif
+    return output;
 }
+
+#ifdef PARADISE_DEPTH_CUTOUT
+// Writes no color: the caster's depth survives only where the material covers it.
+[shader("fragment")]
+void fragmentCutout(CasterOutput input)
+{
+    if (!materialCovers(materialCoverageAlpha(input.texcoord)))
+        discard;
+}
+#endif

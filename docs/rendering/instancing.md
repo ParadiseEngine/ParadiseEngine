@@ -81,7 +81,8 @@ noninstanced path continues to use the main uniform-ring slots.
 
 The shadow atlas groups compatible geometry across materials independently for each light view.
 Shadow rendering uses the common caster shader, so custom fragment discard remains absent from
-the shadow pass. Both auxiliary paths retain full rigid/skinned vertex strides, per-instance
+the shadow pass. Stock alpha-masked materials use its cutout twin, which binds the material and
+discards below the cutoff; their batches, here and in the prepass, never span two materials. Both auxiliary paths retain full rigid/skinned vertex strides, per-instance
 transforms and individual joint-palette offsets. A skinned stream without an assigned palette
 renders in bind pose using its full stream stride.
 

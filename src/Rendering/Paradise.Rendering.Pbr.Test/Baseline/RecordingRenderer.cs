@@ -113,9 +113,16 @@ internal sealed class RecordingRenderer : IRenderer
         CompareFunction depthCompare = CompareFunction.Less,
         string? fragmentEntryPoint = null,
         string? vertexEntryPoint = null,
-        CullMode cullMode = CullMode.None) =>
-        _inner.CreatePipeline(in program, colorFormat, topology, stripIndexFormat, depthStencilFormat,
+        CullMode cullMode = CullMode.None)
+    {
+        var handle = _inner.CreatePipeline(in program, colorFormat, topology, stripIndexFormat, depthStencilFormat,
             blend, depthWriteEnabled, depthCompare, fragmentEntryPoint, vertexEntryPoint, cullMode);
+        Programs[handle] = program;
+        return handle;
+    }
+
+    /// <summary>The program each pipeline was built from, so assertions can tell passes apart.</summary>
+    internal Dictionary<PipelineHandle, ShaderProgramDesc> Programs { get; } = [];
 
     public PipelineHandle CreateDepthOnlyPipeline(
         in ShaderProgramDesc program,
@@ -123,8 +130,13 @@ internal sealed class RecordingRenderer : IRenderer
         ReadOnlyMemory<VertexBufferLayoutDesc> vertexLayouts,
         CompareFunction depthCompare = CompareFunction.Less,
         string? vertexEntryPoint = null,
-        CullMode cullMode = CullMode.None) =>
-        _inner.CreateDepthOnlyPipeline(in program, depthStencilFormat, vertexLayouts, depthCompare, vertexEntryPoint, cullMode);
+        CullMode cullMode = CullMode.None,
+        string? fragmentEntryPoint = null)
+    {
+        var handle = _inner.CreateDepthOnlyPipeline(in program, depthStencilFormat, vertexLayouts, depthCompare, vertexEntryPoint, cullMode, fragmentEntryPoint);
+        Programs[handle] = program;
+        return handle;
+    }
 
     public void DestroyPipeline(PipelineHandle handle) => _inner.DestroyPipeline(handle);
 

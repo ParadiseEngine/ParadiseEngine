@@ -5,6 +5,7 @@
 #define PARADISE_PBR_UNIFORMS_SLANG
 
 #include "lighting.slang"
+#include "material.slang"
 
 struct DrawUniforms
 {
@@ -12,24 +13,6 @@ struct DrawUniforms
     float4x4 model;        // Model matrix (for world-space normals/positions)
     float4x4 normalMatrix; // Inverse-transpose model matrix (for world-space normals)
     float4 highlight;      // x: highlight weight, y: joint palette base (skinned), z: probe GI disabled for this draw, w: decals disabled for this draw
-};
-
-struct MaterialUniforms
-{
-    float4 baseColorFactor;   // glTF pbrMetallicRoughness.baseColorFactor (rgba)
-    float  metallicFactor;    // glTF pbrMetallicRoughness.metallicFactor
-    float  roughnessFactor;   // glTF pbrMetallicRoughness.roughnessFactor
-    float  normalScale;       // glTF normalTexture.scale
-    float  occlusionStrength; // glTF occlusionTexture.strength
-    float4 emissiveFactor;    // glTF emissiveFactor (rgb), w: KHR_materials_transmission factor
-    float4 uvOffsetScale;     // KHR_texture_transform (baseColor): xy offset, zw scale
-    float4 uvRotation;        // x: rotation radians, yzw unused
-    // Procedural material (see procedural.slang): a noise-driven, time-animated surface
-    // overriding albedo/roughness/metallic/emissive when kind >= 1. Object-space so the pattern
-    // rides a rolling ball. procColorA/B tint the tintable recipes.
-    float4 procColorA;        // recipe color A (rgb)
-    float4 procColorB;        // recipe color B (rgb)
-    float4 procParams;        // x: kind (0 = off), y: noise scale, z: flow speed, w: emissive strength
 };
 
 [[vk::binding(0, 0)]]
@@ -47,27 +30,6 @@ StructuredBuffer<uint> clusterMasks;
 // mul(matrix,vector), like rigid transforms.
 [[vk::binding(4, 1)]]
 StructuredBuffer<float4x4> jointMatrices;
-
-[[vk::binding(0, 2)]]
-ConstantBuffer<MaterialUniforms> material;
-
-[[vk::binding(1, 2)]]
-Texture2D<float4> baseColorTexture;
-
-[[vk::binding(2, 2)]]
-SamplerState baseColorSampler;
-
-[[vk::binding(3, 2)]]
-Texture2D<float4> metallicRoughnessTexture;
-
-[[vk::binding(4, 2)]]
-Texture2D<float4> normalTexture;
-
-[[vk::binding(5, 2)]]
-Texture2D<float4> occlusionTexture;
-
-[[vk::binding(6, 2)]]
-Texture2D<float4> emissiveTexture;
 
 // Prepass normals are Rgba16Float (xyz unit world normal, w coverage); depth is Depth32Float. Use
 // textureLoad and frame.invViewProj to reconstruct position. SSAO affects ambient only; zero

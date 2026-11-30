@@ -71,7 +71,8 @@ internal sealed class RecordingRenderer : IRenderer
 
     public PipelineHandle CreateDepthOnlyPipeline(
         in ShaderProgramDesc program, TextureFormat depthStencilFormat, ReadOnlyMemory<VertexBufferLayoutDesc> vertexLayouts,
-        CompareFunction depthCompare = CompareFunction.Less, string? vertexEntryPoint = null, CullMode cullMode = CullMode.None) => throw new NotSupportedException();
+        CompareFunction depthCompare = CompareFunction.Less, string? vertexEntryPoint = null, CullMode cullMode = CullMode.None,
+        string? fragmentEntryPoint = null) => throw new NotSupportedException();
 
     public void DestroyPipeline(PipelineHandle handle) => LivePipelines.Remove(handle);
 

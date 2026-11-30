@@ -79,7 +79,8 @@ public sealed partial class BrowserRenderer
         ReadOnlyMemory<VertexBufferLayoutDesc> vertexLayouts,
         CompareFunction depthCompare = CompareFunction.Less,
         string? vertexEntryPoint = null,
-        CullMode cullMode = CullMode.None)
+        CullMode cullMode = CullMode.None,
+        string? fragmentEntryPoint = null)
     {
         ThrowIfDisposed();
 
@@ -88,6 +89,8 @@ public sealed partial class BrowserRenderer
             throw new InvalidOperationException(vertexEntryPoint is null
                 ? "Depth-only program has no vertex module."
                 : $"Depth-only program has no vertex module named '{vertexEntryPoint}'.");
+        var fsModule = fragmentEntryPoint is null ? null : SelectModule(program, ShaderStage.Fragment, fragmentEntryPoint)
+            ?? throw new InvalidOperationException($"Depth-only program has no fragment module named '{fragmentEntryPoint}'.");
 
         List<IDisposable> shaders = [];
         try
@@ -96,9 +99,18 @@ public sealed partial class BrowserRenderer
             json.Append("{\"label\":\"DepthOnlyPipeline\",\"vs\":").Append(AcquireShaderModule(vsModule, shaders))
                 .Append(",\"vsEntry\":");
             AppendJsonString(json, vsModule.EntryPoint);
-            // No fragment stage and therefore no color target: the shadow-caster shape. WebGPU accepts
-            // it as long as a depth-stencil state is present.
-            json.Append(",\"fs\":-1,\"fsEntry\":\"\",\"colorFormat\":null,\"blend\":0");
+            // No color target: the shadow-caster shape, which WebGPU accepts with a depth-stencil
+            // state. An alpha-tested caster adds a fragment stage that only discards.
+            if (fsModule is null)
+            {
+                json.Append(",\"fs\":-1,\"fsEntry\":\"\"");
+            }
+            else
+            {
+                json.Append(",\"fs\":").Append(AcquireShaderModule(fsModule, shaders)).Append(",\"fsEntry\":");
+                AppendJsonString(json, fsModule.EntryPoint);
+            }
+            json.Append(",\"colorFormat\":null,\"blend\":0");
             AppendPrimitive(json, PrimitiveTopology.TriangleList, IndexFormat.Uint16, cullMode);
             AppendDepthState(json, depthStencilFormat, depthWriteEnabled: true, depthCompare);
             AppendVertexLayouts(json, vertexLayouts.Span);
