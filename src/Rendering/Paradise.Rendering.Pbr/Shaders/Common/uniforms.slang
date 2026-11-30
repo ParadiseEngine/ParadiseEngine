@@ -132,7 +132,12 @@ float contactShadowSlopeBias(float3 worldPos, float3 normal)
     float3 ndc = clip.xyz / clip.w;
     float4 neighbour = mul(frame.invViewProj, float4(ndc.xy + float2(2.0 / ssao.screen.z, 0), ndc.z, 1));
     float pixelWorld = length(neighbour.xyz / neighbour.w - worldPos);
-    float facing = abs(dot(normal, normalize(frame.cameraPos.xyz - worldPos)));
+    // The slope is measured against the ray that sees this point. An orthographic projection keeps
+    // clip w constant along the camera axis, and all its rays run along that axis; a perspective
+    // ray runs to the camera's position.
+    float wAlongAxis = mul(frame.viewProj, float4(worldPos + frame.cameraForward.xyz, 1)).w - clip.w;
+    float3 toViewer = abs(wAlongAxis) < 1e-5 ? -frame.cameraForward.xyz : normalize(frame.cameraPos.xyz - worldPos);
+    float facing = abs(dot(normal, toViewer));
     float slope = sqrt(saturate(1 - facing * facing)) / max(facing, 0.05);
     return pixelWorld * slope;
 }

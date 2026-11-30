@@ -84,6 +84,64 @@ public class ContactShadowStabilityTests
         await Assert.That(falseShadow.Values.Sum()).IsEqualTo(0);
     }
 
+    /// <summary>A long wall on a floor, lit from behind, seen through an orthographic camera
+    /// <paramref name="distance"/> metres back along its axis: the view is identical at any distance,
+    /// and the wall's contact shadow runs along its whole base, across the frame.</summary>
+    private static PbrScene OrthographicWallScene(PbrMesh box, float distance)
+    {
+        var axis = Vector3.Normalize(new Vector3(0, 1, 1));
+        var eye = axis * distance;
+        var scene = new PbrScene
+        {
+            Camera = new PbrCamera
+            {
+                Position = eye,
+                View = PbrMath.LookAt(eye, Vector3.Zero, Vector3.UnitY),
+                Projection = PbrMath.Orthographic(6, 1, distance - 30, distance + 30),
+            },
+            Ambient = new PbrAmbient { Sky = new Vector3(0.03f), Equator = new Vector3(0.03f), Ground = new Vector3(0.03f), Flat = true },
+            Tonemap = new PbrTonemap { Mode = PbrTonemapMode.Linear },
+        };
+        scene.Instances.Add(new PbrInstance { Mesh = box, Model = Matrix4x4.CreateScale(40, 0.1f, 40) * Matrix4x4.CreateTranslation(0, -0.05f, 0) });
+        scene.Instances.Add(new PbrInstance { Mesh = box, Model = Matrix4x4.CreateScale(12, 1.2f, 0.4f) * Matrix4x4.CreateTranslation(0, 0.6f, -0.5f) });
+        scene.Lights.Add(new PbrLight
+        {
+            Direction = Vector3.Normalize(new Vector3(0.2f, 0.7f, -1)),
+            Intensity = 2,
+            CastsShadows = true,
+            SoftShadows = true,
+        });
+        return scene;
+    }
+
+    /// <summary>Every ray of an orthographic view runs along the camera's axis, so the slope bias must
+    /// take its angle from that axis. Taken from the camera's position instead, a camera close to the
+    /// scene overstates the slope off-centre until no real blocker fits inside the thickness.</summary>
+    [Test]
+    public async Task an_orthographic_cameras_distance_along_its_axis_does_not_change_contact_shadows()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        var switches = new FeatureSwitches();
+        switches.Set(PbrFeatures.Shadows.Id, false);
+        using var pbr = new PbrRenderer(backend, switches, Size, Size);
+        var (vertices, indices) = Procedural.UnitCube();
+        var material = pbr.Materials.AddDefaultMaterial(new Vector4(0.7f, 0.7f, 0.7f, 1), roughness: 1);
+        var box = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]);
+
+        var darkened = new List<int>();
+        foreach (var distance in new[] { 0.4f, 40f })
+        {
+            var scene = OrthographicWallScene(box, distance);
+            var clear = Capture(pbr, backend, scene);
+            scene.ContactShadows = new PbrContactShadows { Enabled = true, Length = 0.5f, Thickness = 0.2f };
+            darkened.Add(DarkenedPixels(clear, Capture(pbr, backend, scene)));
+        }
+
+        await Assert.That(darkened[1]).IsGreaterThan(100);
+        await Assert.That(Math.Abs(darkened[0] - darkened[1])).IsLessThanOrEqualTo(darkened[1] / 20);
+    }
+
     [Test]
     public async Task the_frame_carries_the_taa_sample_and_zero_without_taa()
     {
