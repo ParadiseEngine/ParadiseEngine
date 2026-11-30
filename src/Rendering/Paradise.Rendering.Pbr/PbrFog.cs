@@ -10,11 +10,10 @@ public sealed record PbrFog
     public float HeightFalloff { get; set; } = 0.1f;
     public float BaseHeight { get; set; }
 
-    /// <summary>The height below which the medium holds no fog, or null for none.</summary>
-    /// <remarks>Fog integrates to opaque depth, so a ray through a blended surface standing for a
-    /// medium boundary, such as water, would otherwise gather fog behind it, and height fog is
-    /// densest there. With the floor at the water level a ray stops gathering where it crosses it.
-    /// It also clips local volumes.</remarks>
+    /// <summary>The height below which neither height fog nor local volumes hold fog, or null for none.</summary>
+    /// <remarks>Fog integrates to opaque depth, so a ray through a blended medium boundary such as water
+    /// would otherwise gather fog from the bed below it, where height fog is densest. Set it to the
+    /// water level.</remarks>
     public float? FloorHeight { get; set; }
 
     public Vector3 Color { get; set; } = new(0.4f, 0.5f, 0.6f);

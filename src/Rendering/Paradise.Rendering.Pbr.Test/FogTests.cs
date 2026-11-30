@@ -539,6 +539,28 @@ public class FogTests
     }
 
     [Test]
+    public async Task a_rising_ray_gathers_fog_from_exactly_where_it_crosses_the_floor()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = Scene();
+        scene.Camera = new PbrCamera
+        {
+            View = PbrMath.LookAt(new Vector3(0, -2, 0), Vector3.Zero, Vector3.UnitZ),
+            Projection = PbrMath.Orthographic(4, 1, 0.1f, 20),
+            Position = new Vector3(0, -2, 0),
+        };
+        scene.Fog = scene.Fog with { FloorHeight = 0.9f, Steps = 2 };
+
+        pbr.RenderFrame(scene);
+
+        // The 4 m ray rises from the near plane at -1.9 m, so 1.2 m of it lies above the floor: less
+        // than one of its two steps, which a step-sized crossing would count whole.
+        await Assert.That((float)Pixel(Pixels(backend), Size / 2, Size / 2)).IsEqualTo(ToSrgb(FogMath.Transmittance(0.2f, 1.2f)) * 255).Within(2);
+    }
+
+    [Test]
     public async Task rays_below_the_floor_gather_no_fog_and_rays_above_keep_theirs()
     {
         using var backend = Backend();
