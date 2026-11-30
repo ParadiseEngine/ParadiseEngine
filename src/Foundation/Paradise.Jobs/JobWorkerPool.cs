@@ -52,8 +52,7 @@ public sealed class JobWorkerPool : IDisposable
     private Thread? _callingThread;
     private Thread? _disposingThread;
 
-    // Cached adapter for zero-allocation item dispatch
-    private object? _cachedAdapter;
+    private readonly ItemsAdapterCache _adapters = new();
 
     /// <summary>The number of worker threads (excludes the main thread); zero on a runtime without threads.</summary>
     public int WorkerCount => _workerCount;
@@ -136,13 +135,7 @@ public sealed class JobWorkerPool : IDisposable
                     return;
             }
 
-            var adapter = _cachedAdapter as ItemsAdapter<T>;
-            if (adapter == null)
-            {
-                adapter = new ItemsAdapter<T>();
-                _cachedAdapter = adapter;
-            }
-
+            var adapter = _adapters.Get<T>();
             adapter.Items = items;
             try
             {
@@ -413,18 +406,5 @@ public sealed class JobWorkerPool : IDisposable
                 Monitor.PulseAll(_gate);
             }
         }
-    }
-
-    private sealed class ItemsAdapter<T> where T : IWorkItem
-    {
-        public IReadOnlyList<T> Items = null!;
-        public readonly Action<int> Invoker;
-
-        public ItemsAdapter()
-        {
-            Invoker = Invoke;
-        }
-
-        private void Invoke(int index) => Items[index].Invoke();
     }
 }
