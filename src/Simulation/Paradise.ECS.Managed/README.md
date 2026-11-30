@@ -211,6 +211,24 @@ Writable lookups require an `IWorldSystem`: one invocation per run prevents para
 jobs from racing on a type's slot allocator. Systems writing the same managed type are
 ordered by the scheduler. Read-only lookups can also be injected into entity and chunk systems.
 
+A lookup needs an entity. Entity systems declare an `Entity` field and chunk systems a
+`ReadOnlySpan<Entity>`; a world system takes each row's from `TQueryable.Segments.Entities[i]`,
+index-correlated with the component views, and a singleton's from `TQueryable.Singleton.Entity`.
+No component needs to hold a copy of its own entity to reach its managed values:
+
+```csharp
+public ref partial struct InteractionSystem : IWorldSystem
+{
+    public TriggerVolumes.Segments Volumes;
+    public ReadOnlyManagedLookup<StoryNode> StoryNodes;
+    public void Execute()
+    {
+        for (int i = 0; i < Volumes.Length; i++)
+            if (StoryNodes.TryGet(Volumes.Entities[i], out var node)) Show(node);
+    }
+}
+```
+
 With `[assembly: SnapshotReadSystems]`, read-only lookups bind to the read world; `[CurrentTick]`
 binds them to the current world and declares the corresponding scheduling dependency.
 Read-only access does not make a mutable class immutable. Under `Reference`, snapshots share

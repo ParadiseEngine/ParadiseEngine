@@ -1256,7 +1256,7 @@ public class SystemGenerator : IIncrementalGenerator
             sb.AppendLine($"{body}    }}");
             sb.AppendLine($"{body}}}");
             var readTable = snapshotReadSystems ? $"__read{k}" : $"__write{k}";
-            sb.AppendLine($"{body}var {varName} = {queryableFQN}.Segments<{maskType}, {configType}>.Create(world.ChunkManager, __write{k}, {readTable});");
+            sb.AppendLine($"{body}var {varName} = {queryableFQN}.Segments<{maskType}, {configType}>.Create(world.ChunkManager, world.EntityManager, __write{k}, {readTable});");
             sb.AppendLine();
         }
 
