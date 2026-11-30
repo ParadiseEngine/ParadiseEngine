@@ -29,12 +29,24 @@ public sealed unsafe class ChunkArray<T> : IDisposable where T : unmanaged
     /// <param name="blockByteSize">The size of each block in bytes; its quotient by sizeof(T) must be a positive power of two.</param>
     /// <param name="maxBlocks">The maximum number of blocks.</param>
     /// <param name="initialBlocks">The number of blocks to pre-allocate (0 for lazy allocation).</param>
+    /// <exception cref="ArgumentOutOfRangeException">The block holds no element, or a number of elements that is
+    /// not a power of two, or <paramref name="maxBlocks"/> is negative or too large for an int capacity.</exception>
     public ChunkArray(IAllocator allocator, int blockByteSize, int maxBlocks, int initialBlocks = 0)
     {
-        _allocator = allocator ?? throw new ArgumentNullException(nameof(allocator));
+        ArgumentNullException.ThrowIfNull(allocator);
+        // Indexing shifts and masks by the entries per block, so any other count silently aliases elements.
+        int entriesPerBlock = blockByteSize > 0 ? blockByteSize / sizeof(T) : 0;
+        if (entriesPerBlock <= 0 || !BitOperations.IsPow2(entriesPerBlock))
+            throw new ArgumentOutOfRangeException(nameof(blockByteSize), blockByteSize,
+                $"A block must hold a positive power-of-two number of {sizeof(T)}-byte elements.");
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBlocks);
+        if ((long)maxBlocks * entriesPerBlock > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(maxBlocks), maxBlocks,
+                $"{maxBlocks} blocks of {entriesPerBlock} elements exceed an int capacity.");
+        _allocator = allocator;
         _blocks = new nint[maxBlocks];
         _blockByteSize = blockByteSize;
-        _entriesPerBlock = blockByteSize / sizeof(T);
+        _entriesPerBlock = entriesPerBlock;
         _entriesPerBlockShift = BitOperations.Log2((uint)_entriesPerBlock);
         _entriesPerBlockMask = _entriesPerBlock - 1;
 

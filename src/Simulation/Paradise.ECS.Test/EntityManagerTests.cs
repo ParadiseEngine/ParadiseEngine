@@ -260,16 +260,22 @@ public sealed class EntityManagerTests
     }
 
     [Test]
-    public async Task Clear_ResetsState()
+    public async Task Clear_DestroysEverythingAndRestartsIdsAtAdvancedVersions()
     {
         var manager = new EntityManager(1024);
-        manager.Create();
+        var first = manager.Create();
         manager.Create();
 
         manager.Clear();
 
         await Assert.That(manager.AliveCount).IsEqualTo(0);
-        await Assert.That(manager.Capacity).IsEqualTo(0);
+        // The slots stay, holding the versions that keep old handles dead.
+        await Assert.That(manager.Capacity).IsEqualTo(2);
+        await Assert.That(manager.IsAlive(first)).IsFalse();
+        await Assert.That(manager.PeekNextId()).IsEqualTo(0);
+        var reused = manager.Create();
+        await Assert.That(reused.Id).IsEqualTo(first.Id);
+        await Assert.That(reused.Version).IsEqualTo(EntityLocation.NextVersion(first.Version));
     }
 
     [Test]

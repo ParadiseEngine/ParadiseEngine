@@ -439,6 +439,31 @@ public sealed class ManagedRuntimeTests
             world.SetSystemRunInProgress(false);
         }
     }
+
+    /// <summary>Disposing the shared owner mid-run is refused before anything is freed, so the running
+    /// world keeps its chunks, metadata and managed slots, and disposal succeeds after the run (#349).</summary>
+    [Test]
+    public async Task SharedDisposalDuringARunIsRefusedWithoutFreeingAnything()
+    {
+        var shared = SharedWorldFactory.Create();
+        var world = shared.CreateWorld();
+        var entity = world.Spawn();
+        var payload = new RuntimePayload { Value = 7 };
+        world.AddManaged(entity, payload);
+        world.AddComponent(entity, new RuntimeNumber { Value = 3 });
+
+        world.SetSystemRunInProgress(true);
+        await Assert.That(shared.Dispose).Throws<InvalidOperationException>();
+        world.SetSystemRunInProgress(false);
+
+        await Assert.That(world.IsAlive(entity)).IsTrue();
+        await Assert.That(world.GetComponent<RuntimeNumber>(entity).Value).IsEqualTo(3);
+        await Assert.That(ReferenceEquals(payload, world.GetManaged<RuntimePayload>(entity))).IsTrue();
+        await Assert.That(shared.CreateWorld().EntityCount).IsEqualTo(0);
+
+        shared.Dispose();
+        await Assert.That(shared.CreateWorld).Throws<ObjectDisposedException>();
+    }
 #endif
 
     private static int ReadHandle(World world, Entity entity, ComponentId slotId)

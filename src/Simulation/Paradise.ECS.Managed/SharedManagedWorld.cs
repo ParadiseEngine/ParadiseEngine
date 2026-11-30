@@ -66,10 +66,11 @@ public sealed class SharedManagedWorld<TMask, TConfig, TInner> : IDisposable
         _threadAffinity.Assert();
         if (_disposed)
             return;
+        // Refuse before freeing anything: a world mid-run still reads the shared chunks and metadata.
+        foreach (var world in _worlds)
+            world.AssertStructuralChangesAllowed(nameof(Dispose));
         try
         {
-            foreach (var world in _worlds)
-                world.AssertStructuralChangesAllowed(nameof(Dispose));
             foreach (var world in _worlds)
                 world.Clear();
         }

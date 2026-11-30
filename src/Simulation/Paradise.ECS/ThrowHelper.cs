@@ -111,18 +111,36 @@ internal static class ThrowHelper
     public static void ThrowArgumentException(string message, string? paramName = null)
         => throw new ArgumentException(message, paramName);
 
+    /// <summary>The largest archetype ID both graph edges and a packed <see cref="EntityLocation"/> can hold.</summary>
+    public const int MaxArchetypeId = EntityLocation.MaxArchetypeId < IConfig.MaxArchetypeId
+        ? EntityLocation.MaxArchetypeId : IConfig.MaxArchetypeId;
+
     /// <summary>Throws if the archetype ID exceeds the maximum allowed.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void ThrowIfArchetypeIdExceedsLimit(int archetypeId)
     {
-        if (archetypeId > IConfig.MaxArchetypeId)
+        if (archetypeId > MaxArchetypeId)
             ThrowArchetypeIdExceedsLimit();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowArchetypeIdExceedsLimit()
         => throw new InvalidOperationException(
-            $"Archetype count exceeded maximum of {IConfig.MaxArchetypeId}.");
+            $"Archetype count exceeded maximum of {MaxArchetypeId + 1}.");
+
+    /// <summary>Throws if an archetype holding <paramref name="entityCount"/> entities has no index left
+    /// that a packed <see cref="EntityLocation"/> can hold.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void ThrowIfArchetypeFull(int entityCount)
+    {
+        if (entityCount > EntityLocation.MaxGlobalIndex)
+            ThrowArchetypeFull();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowArchetypeFull()
+        => throw new InvalidOperationException(
+            $"An archetype cannot hold more than {EntityLocation.MaxGlobalIndex + 1} entities.");
 
     /// <summary>Throws if the entity ID exceeds what can be stored in EntityIdByteSize bytes.</summary>
     /// <param name="entityId">The entity ID to validate.</param>
