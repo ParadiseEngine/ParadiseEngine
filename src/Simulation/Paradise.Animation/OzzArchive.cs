@@ -198,12 +198,12 @@ public static class OzzArchive
 
     private static KeyframeStreamData ReadStream(ref OzzReader reader, int keyCount, int ratioBytes, int iframeEntryCount, int iframeDescCount)
     {
-        var ratios = reader.ReadBytes(keyCount * ratioBytes).ToArray();
+        var ratios = reader.ReadBytes((long)keyCount * ratioBytes).ToArray();
         var previouses = reader.ReadUInt16s(keyCount);
         var iframeEntries = reader.ReadBytes(iframeEntryCount).ToArray();
         var iframeDesc = reader.ReadUInt32s(iframeDescCount);
         var interval = reader.ReadSingle();
-        var values = reader.ReadUInt16s(keyCount * 3);
+        var values = reader.ReadUInt16s((long)keyCount * 3);
         return new KeyframeStreamData(ratios, previouses, values, iframeEntries, iframeDesc, interval);
     }
 

@@ -95,19 +95,17 @@ public static class ClipFormat
     public static bool IsClip(ReadOnlySpan<byte> bytes) => bytes.Length >= 8 && BitConverter.ToUInt32(bytes) == ClipBlob.ExpectedMagic;
 
     /// <exception cref="InvalidDataException">The bytes are not a clip blob this build reads.</exception>
-    public static NativeBlobAssetReference<ClipBlob> Open(ReadOnlySpan<byte> bytes)
+    public static unsafe NativeBlobAssetReference<ClipBlob> Open(ReadOnlySpan<byte> bytes)
     {
         if (!IsClip(bytes)) throw new InvalidDataException("Not a Paradise clip blob (bad magic).");
+        var version = BitConverter.ToUInt32(bytes[4..]);
+        if (version != ClipBlob.ExpectedVersion) throw new InvalidDataException($"Clip blob version {version} is not readable by this build (supports {ClipBlob.ExpectedVersion}).");
+        if (bytes.Length < sizeof(ClipBlob)) throw new InvalidDataException($"A clip blob is at least {sizeof(ClipBlob)} bytes; this one is {bytes.Length}.");
         var reference = new NativeBlobAssetReference<ClipBlob>(bytes);
         try
         {
-            ref var blob = ref reference.Value;
-            if (blob.Version != ClipBlob.ExpectedVersion) throw new InvalidDataException($"Clip blob version {blob.Version} is not readable by this build (supports {ClipBlob.ExpectedVersion}).");
-            for (var i = 0; i < blob.Channels.Length; i++)
-            {
-                ref var channel = ref blob.Channels[i];
-                if (channel.Values.Length != channel.Times.Length * channel.FloatsPerKey) throw new InvalidDataException($"Channel {i} has {channel.Times.Length} keys and {channel.Values.Length} values.");
-            }
+            CheckStorage(reference);
+            Check(ref reference.Value);
         }
         catch
         {
@@ -116,6 +114,45 @@ public static class ClipFormat
         }
 
         return reference;
+    }
+
+    /// <summary>
+    /// Refuses a blob whose name, channel array or key arrays reach outside its bytes, before
+    /// anything follows their relative offsets. Each channel's key arrays are checked only once the
+    /// channel array holding their headers is known to be inside.
+    /// </summary>
+    private static unsafe void CheckStorage(NativeBlobAssetReference<ClipBlob> reference)
+    {
+        var start = reference.UnsafePtr;
+        long length = reference.Length;
+        ref var blob = ref reference.Value;
+        if (!blob.Name.IsWithin(start, length)) throw new InvalidDataException($"The clip name ({blob.Name.Length} bytes) lies outside the {length}-byte blob.");
+        Within(ref blob.Channels, start, length, "channel array");
+        for (var i = 0; i < blob.Channels.Length; i++)
+        {
+            ref var channel = ref blob.Channels[i];
+            Within(ref channel.Times, start, length, $"channel {i}'s key times");
+            Within(ref channel.Values, start, length, $"channel {i}'s key values");
+        }
+    }
+
+    private static unsafe void Within<T>(ref BlobArray<T> array, void* start, long length, string what) where T : unmanaged
+    {
+        if (!array.IsWithin(start, length)) throw new InvalidDataException($"The {what} ({array.Length} elements) lie outside the {length}-byte blob.");
+
+        // Every element type here is built from 4-byte fields, and the builder aligns them so.
+        if (array.Length > 0 && (nuint)array.UnsafePtr % 4 != 0) throw new InvalidDataException($"The {what} are not 4-byte aligned.");
+    }
+
+    private static void Check(ref ClipBlob blob)
+    {
+        for (var i = 0; i < blob.Channels.Length; i++)
+        {
+            ref var channel = ref blob.Channels[i];
+            if (channel.Joint < 0) throw new InvalidDataException($"Channel {i} drives joint {channel.Joint}.");
+            if (channel.Path is not (ChannelPath.Translation or ChannelPath.Rotation or ChannelPath.Scale)) throw new InvalidDataException($"Channel {i} has unknown path {(byte)channel.Path}.");
+            if (channel.Values.Length != (long)channel.Times.Length * channel.FloatsPerKey) throw new InvalidDataException($"Channel {i} has {channel.Times.Length} keys and {channel.Values.Length} values.");
+        }
     }
 
     /// <summary>The blob back as managed data — for tests and tools, not the hot path.</summary>
