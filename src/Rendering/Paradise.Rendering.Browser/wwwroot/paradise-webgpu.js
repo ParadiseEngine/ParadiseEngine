@@ -356,12 +356,15 @@ export function createPipeline(slot, descJson) {
             multisample: { count: 1, mask: 0xFFFFFFFF },
         };
         // No fragment stage means a depth-only pipeline (the shadow caster): legal in WebGPU as long as
-        // a depth-stencil state is present.
+        // a depth-stencil state is present. A depth-only fragment stage (an alpha-tested caster) has
+        // no color format and writes no target.
         if (d.fs >= 0) {
             desc.fragment = {
                 module: G.modules[d.fs],
                 entryPoint: d.fsEntry,
-                targets: [{ format: d.colorFormat, blend: blendState(d.blend), writeMask: GPUColorWrite.ALL }],
+                targets: d.colorFormat
+                    ? [{ format: d.colorFormat, blend: blendState(d.blend), writeMask: GPUColorWrite.ALL }]
+                    : [],
             };
         }
         if (d.depth) {

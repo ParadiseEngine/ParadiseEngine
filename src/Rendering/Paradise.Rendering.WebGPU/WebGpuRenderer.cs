@@ -685,13 +685,17 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
         CompareFunction depthCompare = CompareFunction.Less,
         // As in CreatePipeline: a depth-only program may author a rigid and a skinned caster.
         string? vertexEntryPoint = null,
-        CullMode cullMode = CullMode.None)
+        CullMode cullMode = CullMode.None,
+        string? fragmentEntryPoint = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         ShaderModuleDesc? vsModule = null;
+        ShaderModuleDesc? fsModule = null;
         foreach (var m in program.Modules)
         {
+            if ((m.Stage & ShaderStage.Fragment) != 0 && fragmentEntryPoint is not null
+                && string.Equals(m.EntryPoint, fragmentEntryPoint, StringComparison.Ordinal)) fsModule = m;
             if ((m.Stage & ShaderStage.Vertex) == 0) continue;
             // Use the same default entry point as CreatePipeline.
             if (vertexEntryPoint is null && vsModule is null) vsModule = m;
@@ -701,17 +705,24 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
             throw new InvalidOperationException(vertexEntryPoint is null
                 ? "Depth-only program has no vertex module."
                 : $"Depth-only program has no vertex module named '{vertexEntryPoint}'.");
+        if (fragmentEntryPoint is not null && fsModule is null)
+            throw new InvalidOperationException($"Depth-only program has no fragment module named '{fragmentEntryPoint}'.");
 
         ShaderHandle vsHandle = default;
+        ShaderHandle fsHandle = default;
         try
         {
             vsHandle = _device.CreateShaderModule(vsModule);
+            if (fsModule is not null) fsHandle = _device.CreateShaderModule(fsModule);
             var pipelineDesc = new PipelineDesc
             {
                 Name = "DepthOnlyPipeline",
                 VertexShader = vsHandle,
                 VertexEntryPoint = vsModule.EntryPoint,
-                FragmentShader = default,          // no fragment → depth-only
+                // Without a fragment module there is no fragment stage; with one, it only discards.
+                FragmentShader = fsHandle,
+                FragmentEntryPoint = fsModule?.EntryPoint ?? string.Empty,
+                WritesColor = false,
                 VertexLayouts = vertexLayouts,
                 Topology = PrimitiveTopology.TriangleList,
                 StripIndexFormat = IndexFormat.Uint16,
@@ -728,6 +739,7 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
         finally
         {
             if (vsHandle.IsValid) DestroyShader(vsHandle);
+            if (fsHandle.IsValid) DestroyShader(fsHandle);
         }
     }
 

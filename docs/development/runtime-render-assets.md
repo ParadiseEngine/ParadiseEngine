@@ -73,10 +73,13 @@ emscripten.
 
 Custom programs, extra bindings and target-following entries use the same `AddMaterial` method:
 `programId`, `extraEntries` and `targets` are optional named arguments. Extra GPU resources remain
-caller-owned. PBR alpha modes preserve blending and conservative coverage classification;
-`Mask` does not add stock shader discard. Custom material programs implement cutout behavior.
-The stock pipelines remain double-sided. No previously unused source alpha-cutoff or
-source double-sided fields are carried into the runtime description.
+caller-owned. PBR alpha modes preserve blending and conservative coverage classification.
+`Mask` cuts a material out where its base-color alpha is below `PbrMaterialDesc.AlphaCutoff`
+(glTF's `alphaCutoff`, 0.5 by default) in the main pass, and for stock materials in the depth
+prepass and the shadow casters too, so SSAO, contact shadows and shadows see the cutout. A custom
+program that resolves its surface through the stock path cuts out in the main pass only; its depth
+passes still draw full triangles, as they bind the stock material layout. Loaders map the source's
+`alphaCutoff` and `doubleSided` onto the description.
 
 ## Cooked geometry
 

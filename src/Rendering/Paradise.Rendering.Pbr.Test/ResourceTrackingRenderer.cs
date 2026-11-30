@@ -149,7 +149,8 @@ internal sealed class ResourceTrackingRenderer : IRenderer
 
     public PipelineHandle CreateDepthOnlyPipeline(in ShaderProgramDesc program, TextureFormat depthStencilFormat,
         ReadOnlyMemory<VertexBufferLayoutDesc> vertexLayouts, CompareFunction depthCompare = CompareFunction.Less,
-        string? vertexEntryPoint = null, CullMode cullMode = CullMode.None) => CreatePipeline(program, ColorFormat, cullMode: cullMode);
+        string? vertexEntryPoint = null, CullMode cullMode = CullMode.None, string? fragmentEntryPoint = null) =>
+        CreatePipeline(program, ColorFormat, cullMode: cullMode);
 
     public void DestroyPipeline(PipelineHandle handle)
     {

@@ -1,6 +1,11 @@
 // Opaque depth/normal prepass: Depth32Float and Rgba16Float (world normal, coverage=1; clear=0).
 // Effects reconstruct world position through frame.invViewProj. Reuses the main draw uniform
-// layout.
+// layout. With PARADISE_DEPTH_CUTOUT it binds the material in group 2 and discards where an
+// alpha-masked material's base color is below its cutoff, as the main pass does.
+
+#ifdef PARADISE_DEPTH_CUTOUT
+#include "Common/material.slang"
+#endif
 
 struct DrawUniforms
 {
@@ -49,6 +54,9 @@ struct Varyings
 {
     float4 position : SV_Position;
     float3 worldNormal : NORMAL;
+#ifdef PARADISE_DEPTH_CUTOUT
+    float2 texcoord : TEXCOORD0;
+#endif
 };
 
 [shader("vertex")]
@@ -64,6 +72,9 @@ Varyings vertexMain(VertexInput input
     Varyings output;
     output.position = mul(draw.mvp, float4(input.position, 1.0));
     output.worldNormal = mul((float3x3)draw.normalMatrix, input.normal);
+#ifdef PARADISE_DEPTH_CUTOUT
+    output.texcoord = input.texcoord;
+#endif
     return output;
 }
 
@@ -94,6 +105,9 @@ Varyings vertexMainSkinned(VertexInputSkinned input
     Varyings output;
     output.position = mul(draw.mvp, float4(position, 1.0));
     output.worldNormal = mul((float3x3)draw.normalMatrix, normal);
+#ifdef PARADISE_DEPTH_CUTOUT
+    output.texcoord = input.texcoord;
+#endif
     return output;
 }
 
@@ -103,6 +117,10 @@ Varyings vertexMainSkinned(VertexInputSkinned input
 [shader("fragment")]
 float4 fragmentMain(Varyings input, bool isFrontFace: SV_IsFrontFace) : SV_Target
 {
+#ifdef PARADISE_DEPTH_CUTOUT
+    if (!materialCovers(materialCoverageAlpha(input.texcoord)))
+        discard;
+#endif
     float3 n = normalize(input.worldNormal);
     return float4(isFrontFace ? n : -n, 1.0);
 }

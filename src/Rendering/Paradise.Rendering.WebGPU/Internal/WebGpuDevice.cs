@@ -745,7 +745,8 @@ internal sealed partial class WebGpuDevice : IDisposable
             {
                 Module = fragment!, // non-null when hasFragment
                 EntryPoint = string.IsNullOrEmpty(desc.FragmentEntryPoint) ? "fs_main" : desc.FragmentEntryPoint,
-                Targets = new WebGpuSharp.WebGpuManagedSpan<WgColorTargetState>(colorTargets),
+                // A depth-only fragment stage (an alpha-tested caster) discards and writes no color.
+                Targets = new WebGpuSharp.WebGpuManagedSpan<WgColorTargetState>(desc.WritesColor ? colorTargets : []),
             };
         }
         // else: depth-only pipeline (no fragment stage, no color targets) — valid in WebGPU when a

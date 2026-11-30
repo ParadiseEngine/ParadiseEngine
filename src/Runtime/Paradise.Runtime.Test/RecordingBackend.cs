@@ -43,7 +43,8 @@ internal sealed class RecordingBackend : IRenderer
 
     public PipelineHandle CreateDepthOnlyPipeline(
         in ShaderProgramDesc program, TextureFormat depthStencilFormat, ReadOnlyMemory<VertexBufferLayoutDesc> vertexLayouts,
-        CompareFunction depthCompare = CompareFunction.Less, string? vertexEntryPoint = null, CullMode cullMode = CullMode.None) => new(Next(), 1);
+        CompareFunction depthCompare = CompareFunction.Less, string? vertexEntryPoint = null, CullMode cullMode = CullMode.None,
+        string? fragmentEntryPoint = null) => new(Next(), 1);
 
     public void DestroyPipeline(PipelineHandle handle) { }
     public ComputePipelineHandle CreateComputePipeline(in ShaderProgramDesc program, string? entryPoint = null) => new(Next(), 1);

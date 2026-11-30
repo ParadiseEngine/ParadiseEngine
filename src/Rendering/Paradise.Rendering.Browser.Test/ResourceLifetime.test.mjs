@@ -94,6 +94,20 @@ test('render pipelines take the cull mode they are given and wind counter-clockw
     } finally { shim.dispose(); }
 });
 
+test('a depth-only fragment stage writes no colour target, and a colour pipeline keeps its one', async () => {
+    const { shim } = await createFixture();
+    try {
+        const fragment = { ...JSON.parse(renderDescriptor), fs: 0, fsEntry: 'fragment', blend: 0 };
+        shim.createPipeline(0, JSON.stringify({ ...fragment, colorFormat: null }));
+        shim.createPipeline(1, JSON.stringify({ ...fragment, colorFormat: 'rgba16float' }));
+
+        assert.equal(shim.state.pipelines[0].descriptor.fragment.entryPoint, 'fragment');
+        assert.deepEqual(shim.state.pipelines[0].descriptor.fragment.targets, []);
+        assert.equal(shim.state.pipelines[1].descriptor.fragment.targets.length, 1);
+        assert.equal(shim.state.pipelines[1].descriptor.fragment.targets[0].format, 'rgba16float');
+    } finally { shim.dispose(); }
+});
+
 for (const kind of ['pipelineLayout', 'renderPipeline', 'computePipeline', 'bindGroup']) {
     test(`failed ${kind} creation rolls back layout ownership while another group remains live`, async () => {
         const { shim, setFailure } = await createFixture();
