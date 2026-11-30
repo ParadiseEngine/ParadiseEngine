@@ -31,7 +31,7 @@ public class AuthoredReaderTests
     private const string PlacedId = "d0000000-0000-4000-8000-000000000007";
     private const string HolderId = "d0000000-0000-4000-8000-000000000007";
 
-    private static (object? Registry, ImmutableArray<Diagnostic> Diagnostics) Run(string source)
+    internal static (object? Registry, ImmutableArray<Diagnostic> Diagnostics) Run(string source)
     {
         var references = new List<MetadataReference>
         {

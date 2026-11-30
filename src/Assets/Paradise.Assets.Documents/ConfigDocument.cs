@@ -24,14 +24,23 @@ public static class ConfigDocument
         }
     }
 
-    /// <summary>Renders a config as JSON through <see cref="CanonicalJson"/> (integral floats become integers; <c>inf</c>/<c>nan</c> are refused).</summary>
-    /// <exception cref="FormatException">The text is not a readable config document, or holds a float JSON cannot carry.</exception>
-    public static string ToJson(string toml, string sourceName)
+    /// <summary>Parses a schema-free TOML document into the canonical model.</summary>
+    /// <remarks>Wrap a table of it in <see cref="CanonicalAuthoredValue"/> to read an <c>[Authored]</c> record
+    /// straight from TOML through a generated registry.</remarks>
+    /// <exception cref="FormatException">The text is not a readable config document; the message names the problem.</exception>
+    public static CanonicalTomlTable Parse(string toml, string sourceName)
     {
         ArgumentNullException.ThrowIfNull(toml);
 
         var table = TomlDocumentReader.Parse(toml, problem => new FormatException($"{sourceName}: {problem}"));
-        var model = TomlDocumentReader.ToCanonical(table, "in the document", problem => new FormatException($"{sourceName}: {problem}"));
+        return TomlDocumentReader.ToCanonical(table, "in the document", problem => new FormatException($"{sourceName}: {problem}"));
+    }
+
+    /// <summary>Renders a config as JSON through <see cref="CanonicalJson"/> (integral floats become integers; <c>inf</c>/<c>nan</c> are refused).</summary>
+    /// <exception cref="FormatException">The text is not a readable config document, or holds a float JSON cannot carry.</exception>
+    public static string ToJson(string toml, string sourceName)
+    {
+        var model = Parse(toml, sourceName);
 
         try
         {

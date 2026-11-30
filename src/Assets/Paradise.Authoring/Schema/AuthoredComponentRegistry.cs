@@ -31,4 +31,15 @@ public interface IAuthoredComponentRegistry
     /// it preferentially would reintroduce exactly the rename fragility the GUID replaced.
     /// </summary>
     bool TryReadByType(string fullTypeName, JsonElement data, out object? component);
+
+    /// <summary><see cref="TryRead(Guid, JsonElement, out object?)"/> for a payload in any format, such as
+    /// canonical TOML.</summary>
+    /// <remarks>Generated registries read the value directly. This default converts it to JSON first, so a
+    /// hand-written registry that only reads JSON still accepts every format.</remarks>
+    bool TryRead<TValue>(Guid id, TValue data, out object? component) where TValue : IAuthoredValue<TValue>
+        => TryRead(id, AuthoredValues.ToJson(data), out component);
+
+    /// <summary><see cref="TryReadByType(string, JsonElement, out object?)"/> for a payload in any format.</summary>
+    bool TryReadByType<TValue>(string fullTypeName, TValue data, out object? component) where TValue : IAuthoredValue<TValue>
+        => TryReadByType(fullTypeName, AuthoredValues.ToJson(data), out component);
 }
