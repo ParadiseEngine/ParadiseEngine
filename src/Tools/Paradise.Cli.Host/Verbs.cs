@@ -359,9 +359,10 @@ internal static class Verbs
     /// Makes a model source's GLB current and prints its host path as the last line: the Blender
     /// addon reads a converted source through exactly the GLB the pipeline extracts. A <c>.blend</c>
     /// with asset collections prints every asset's GLB, one per line, or only that of the asset
-    /// <paramref name="asset"/> names by GUID or by collection name.
+    /// <paramref name="asset"/> names by GUID or by collection name. <paramref name="deformBonesOnly"/>
+    /// overrides the project's <c>[convert] deform_bones_only</c> for a <c>.blend</c> for this run.
     /// </summary>
-    public static int Convert(IFileSystem fileSystem, AssetProjectLayout layout, UPath source, string? asset = null)
+    public static int Convert(IFileSystem fileSystem, AssetProjectLayout layout, UPath source, string? asset = null, bool? deformBonesOnly = null)
     {
         if (!source.IsInDirectory(layout.Assets, recursive: true) || !fileSystem.FileExists(source))
         {
@@ -381,7 +382,7 @@ internal static class Verbs
         try
         {
             var log = PipelineLog.For(fileSystem, layout);
-            var assets = ModelSource.Assets(fileSystem, source, log);
+            var assets = ModelSource.Assets(fileSystem, source, log, deformBonesOnly);
             if (asset is not null)
             {
                 if (ModelSource.FindAsset(assets, asset) is not { } found)
@@ -392,7 +393,7 @@ internal static class Verbs
                     return 1;
                 }
 
-                ModelSource.ReadGlb(fileSystem, source, log, found.Guid);
+                ModelSource.ReadGlb(fileSystem, source, log, found.Guid, deformBonesOnly: deformBonesOnly);
                 models = [found.Guid];
             }
             else if (assets.Count > 0)
@@ -401,7 +402,7 @@ internal static class Verbs
             }
             else
             {
-                ModelSource.ReadGlb(fileSystem, source, log);
+                ModelSource.ReadGlb(fileSystem, source, log, deformBonesOnly: deformBonesOnly);
                 models = [null];
             }
         }

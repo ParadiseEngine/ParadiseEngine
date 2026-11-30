@@ -10,6 +10,28 @@ public class ProjectManifestTests
         """;
 
     [Test]
+    public async Task convert_settings_default_to_every_bone_and_read_deform_bones_only()
+    {
+        var unset = ProjectManifest.Parse(Minimal, "project.toml");
+        var deformOnly = ProjectManifest.Parse($"{Minimal}\n[convert]\ndeform_bones_only = true\n", "project.toml");
+        var everyBone = ProjectManifest.Parse($"{Minimal}\n[convert]\ndeform_bones_only = false\n", "project.toml");
+
+        await Assert.That(unset.Convert).IsEqualTo(ConvertSettings.Default);
+        await Assert.That(unset.Convert.DeformBonesOnly).IsFalse();
+        await Assert.That(deformOnly.Convert.DeformBonesOnly).IsTrue();
+        await Assert.That(everyBone.Convert.DeformBonesOnly).IsFalse();
+    }
+
+    [Test]
+    public async Task an_unknown_convert_setting_is_rejected()
+    {
+        var error = Rejects($"{Minimal}\n[convert]\ndeform_bone_only = true\n");
+
+        await Assert.That(error.Message).Contains("deform_bone_only");
+        await Assert.That(error.Message).Contains("[convert]");
+    }
+
+    [Test]
     public async Task pack_roots_distinguish_omitted_empty_and_explicit_selections()
     {
         var manifest = ProjectManifest.Parse($"""

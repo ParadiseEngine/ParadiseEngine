@@ -83,6 +83,7 @@ public static class BuildHost
         var transitive = false;
         var all = false;
         string? asset = null;
+        bool? deformBonesOnly = null;
         var resolution = ConflictResolution.Refuse;
         var positional = new List<string>();
 
@@ -103,6 +104,8 @@ public static class BuildHost
                 case "--transitive": transitive = true; break;
                 case "--all": all = true; break;
                 case "--asset" when i + 1 < arguments.Length: asset = arguments[++i]; break;
+                case "--deform-bones": deformBonesOnly = true; break;
+                case "--all-bones": deformBonesOnly = false; break;
                 case "--take-source": resolution = ConflictResolution.TakeSource; break;
                 case "--take-document": resolution = ConflictResolution.TakeDocument; break;
                 default:
@@ -125,6 +128,8 @@ public static class BuildHost
         }
 
         if (asset is not null && assetVerb != "convert") return Unknown("--asset names the model 'convert' makes current; no other verb takes it");
+        if (deformBonesOnly is not null && assetVerb != "convert")
+            return Unknown("--deform-bones and --all-bones override one 'convert'; every other verb takes [convert] deform_bones_only from project.toml");
 
         // Before the game's extensions load: a conversion needs no importers, and the Blender addon
         // waits on this verb while its author waits on the addon.
@@ -132,8 +137,8 @@ public static class BuildHost
         {
             if (dryRun) return Unknown("'convert' has no --dry-run: it runs Blender and writes the converted GLB");
             return positional.Count == 1
-                ? Verbs.Convert(physical, layout, Absolute(physical, layout, positional[0]), asset)
-                : Unknown($"'convert' needs one path: paradise assets convert <model> [--asset <guid-or-name>] ({string.Join(", ", ModelSource.Extensions)})");
+                ? Verbs.Convert(physical, layout, Absolute(physical, layout, positional[0]), asset, deformBonesOnly)
+                : Unknown($"'convert' needs one path: paradise assets convert <model> [--asset <guid-or-name>] [--deform-bones|--all-bones] ({string.Join(", ", ModelSource.Extensions)})");
         }
 
         using var extensions = ExtensionLoader.Load(physical, layout, importers,
@@ -398,6 +403,9 @@ public static class BuildHost
                                             .blend with asset collections prints one GLB per asset
                                             --asset <guid-or-name> makes and prints just that
                                             asset's GLB (.editor/converted/<source>/<guid>.glb)
+                                            --deform-bones / --all-bones export a .blend's
+                                            deformation bones only, or every bone, overriding
+                                            [convert] deform_bones_only for this run
             assets catalogue              regenerate the Asset Browser catalogue of prefabs (needs Blender)
             assets invoke-action <document.prefab> <component-id> <action>
                                            run one [AuthoredButton], [AuthoredToggle], [AuthoredPreview] or
