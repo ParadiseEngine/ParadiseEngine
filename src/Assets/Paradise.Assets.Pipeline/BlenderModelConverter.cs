@@ -43,7 +43,8 @@ public static class BlenderModelConverter
     internal const string AssetNameExtra = "paradiseAssetName";
     internal const string AssetsExtra = "paradiseAssets";
 
-    /// <summary>Written true when the GLB was exported with deformation bones only; absent for a full skeleton, so GLBs from before the option still read as full ones.</summary>
+    /// <summary>The stamp extra written true on a GLB exported with deformation bones only.</summary>
+    /// <remarks>Absent for a full skeleton, so GLBs from before the option still read as full ones.</remarks>
     internal const string DeformBonesOnlyExtra = "paradiseDeformBonesOnly";
 
     private const int BlenderTimeoutMilliseconds = 30 * 60 * 1000;
@@ -97,7 +98,8 @@ public static class BlenderModelConverter
     /// <param name="Models">The export: the whole source alone, or one GLB per asset collection in ordinal name order; null exactly when <paramref name="Failure"/> says why there is none.</param>
     /// <param name="Dependencies">What the import read; a failed run lists what it read before failing, or nothing when it failed before listing (Blender could not open a <c>.blend</c>, or crashed).</param>
     /// <param name="Failure">Blender's own failure, named with its output.</param>
-    internal readonly record struct Export(IReadOnlyList<ExportedModel>? Models, IReadOnlyList<string> Dependencies, string? Failure);
+    /// <param name="DeformBonesOnly">Whether it exported deformation bones only, which its stamp records.</param>
+    internal readonly record struct Export(IReadOnlyList<ExportedModel>? Models, IReadOnlyList<string> Dependencies, string? Failure, bool DeformBonesOnly = false);
 
     /// <summary>
     /// The Blender to run, or null. A set <see cref="BlenderPathEnvironmentVariable"/> is the only
@@ -352,9 +354,9 @@ public static class BlenderModelConverter
             IReadOnlyList<ExportedModel> models = File.Exists(staged)
                 ? [new ExportedModel(null, File.ReadAllBytes(staged))]
                 : [.. perAsset.Select(asset => new ExportedModel(asset, File.ReadAllBytes(Path.Combine(assets, DocumentGuid.Format(asset.Guid) + ".glb"))))];
-            return new Export(models, ReadDependencies(dependencies, sourceFullPath), null);
+            return new Export(models, ReadDependencies(dependencies, sourceFullPath), null, deformBonesOnly);
 
-            Export Failed(string failure) => new(null, ListedDependencies(dependencies, sourceFullPath), failure);
+            Export Failed(string failure) => new(null, ListedDependencies(dependencies, sourceFullPath), failure, deformBonesOnly);
         }
         finally
         {

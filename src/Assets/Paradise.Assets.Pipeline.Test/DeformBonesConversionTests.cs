@@ -7,12 +7,8 @@ using Zio.FileSystems;
 
 namespace Paradise.Assets.Pipeline.Test;
 
-/// <summary>
-/// <c>[convert] deform_bones_only</c> and <c>convert --deform-bones</c> (#354): a <c>.blend</c>'s control,
-/// IK and mechanism bones leave the converted skeleton, and the choice is part of the converted GLB's
-/// stamp, so a GLB made the other way never passes for current. The Blender cases skip where no
-/// Blender is installed.
-/// </summary>
+/// <summary><c>[convert] deform_bones_only</c> and <c>convert --deform-bones</c> drop a <c>.blend</c>'s control bones, and the GLB's stamp records the choice (#354).</summary>
+/// <remarks>The Blender cases skip where no Blender is installed.</remarks>
 [NotInParallel]
 public class DeformBonesConversionTests
 {
@@ -72,6 +68,30 @@ public class DeformBonesConversionTests
     }
 
     [Test]
+    public async Task a_stored_conversion_is_stamped_with_the_bones_it_was_made_with_not_the_project_default()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"paradise_deform_store_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(root, "assets", "models"));
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "assets", "project.toml"), "name = \"game\"\nschema_version = 1\n");
+            File.WriteAllBytes(Path.Combine(root, "assets", "models", "rig.blend"), [1, 2, 3]);
+            var fileSystem = new PhysicalFileSystem();
+            var blend = new AssetProjectLayout(fileSystem.ConvertPathFromInternal(root)).Assets / "models/rig.blend";
+            var export = new BlenderModelConverter.Export([new(null, new GlbTestBuilder().Build())], [], null, DeformBonesOnly: true);
+
+            ModelSource.Store(fileSystem, blend, export, "Blender 4.4.0");
+
+            var stored = File.ReadAllBytes(Path.Combine(root, ".editor", "converted", "models", "rig.blend.glb"));
+            await Assert.That(Extras(stored)[BlenderModelConverter.DeformBonesOnlyExtra]?.GetValue<bool>()).IsTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
     public async Task deform_bones_only_prunes_control_bones_from_the_skin_and_every_bone_keeps_them()
     {
         using var rig = Rig();
@@ -82,6 +102,8 @@ public class DeformBonesConversionTests
 
         await Assert.That(deformOnly.Failure).IsNull();
         await Assert.That(everyBone.Failure).IsNull();
+        await Assert.That(deformOnly.DeformBonesOnly).IsTrue();
+        await Assert.That(everyBone.DeformBonesOnly).IsFalse();
         await Assert.That(SkinJoints(deformOnly.Models!.Single().Glb)).IsEquivalentTo(s_deformBones);
         await Assert.That(SkinJoints(everyBone.Models!.Single().Glb)).IsEquivalentTo(s_everyBone);
     }

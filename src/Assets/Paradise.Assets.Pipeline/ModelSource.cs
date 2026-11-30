@@ -58,8 +58,8 @@ public static partial class ModelSource
     /// </remarks>
     private sealed record Conversion(string SourceSha256, string? BlenderVersion, IReadOnlyList<BlenderModelConverter.ExportedModel>? Held, string? Failure, IReadOnlyList<FailureInput> FailureInputs, bool DeformBonesOnly);
 
-    /// <summary>Each manifest text's <c>[convert] deform_bones_only</c>, so a read does not parse the manifest again.</summary>
-    private static readonly ConcurrentDictionary<string, bool> s_deformBonesOnly = new(StringComparer.Ordinal);
+    /// <summary>Each manifest's last-read text and its <c>[convert] deform_bones_only</c>, so a read parses it again only after an edit.</summary>
+    private static readonly ConcurrentDictionary<string, (string Text, bool DeformBonesOnly)> s_deformBonesOnly = new(StringComparer.Ordinal);
 
     /// <summary>A file a failed conversion read, relative to the source's directory, and its SHA-256 then (null when it was already gone).</summary>
     private readonly record struct FailureInput(string Path, string? Sha256);
@@ -139,9 +139,8 @@ public static partial class ModelSource
     /// be null for any other.
     /// </summary>
     /// <param name="index">The tree a <c>.gltf</c>'s recorded buffer identities resolve against; without one, a buffer is found at the path its sidecar last recorded.</param>
-    /// <param name="deformBonesOnly">Whether a <c>.blend</c> converts with deformation bones only;
-    /// null takes the project's <c>[convert] deform_bones_only</c>. The choice is part of the converted
-    /// GLB's stamp, so a GLB made the other way converts again. Other formats ignore it.</param>
+    /// <param name="deformBonesOnly">Whether a <c>.blend</c> converts with deformation bones only, or null for
+    /// the project's <c>[convert] deform_bones_only</c>; a GLB stamped with the other choice converts again.</param>
     /// <exception cref="InvalidDataException">A <c>.gltf</c> or one of its buffers cannot be read, or the source needs converting and Blender is missing, or the conversion failed, or the source holds no model <paramref name="asset"/> names.</exception>
     public static byte[] ReadGlb(IFileSystem fileSystem, UPath source, ILogger? logger = null, Guid? asset = null, AssetIndex? index = null, bool? deformBonesOnly = null)
     {
@@ -165,12 +164,13 @@ public static partial class ModelSource
         if (overridden is { } chosen) return chosen;
         if (!AssetProjectLayout.TryLocate(fileSystem, source.GetDirectory(), out var layout) || !fileSystem.FileExists(layout!.Manifest)) return false;
 
+        var manifest = layout.Manifest.FullName;
         var text = fileSystem.ReadAllText(layout.Manifest);
-        if (s_deformBonesOnly.TryGetValue(text, out var known)) return known;
+        if (s_deformBonesOnly.TryGetValue(manifest, out var known) && string.Equals(known.Text, text, StringComparison.Ordinal)) return known.DeformBonesOnly;
         try
         {
-            var deformOnly = ProjectManifest.Parse(text, layout.Manifest.FullName).Convert.DeformBonesOnly;
-            s_deformBonesOnly[text] = deformOnly;
+            var deformOnly = ProjectManifest.Parse(text, manifest).Convert.DeformBonesOnly;
+            s_deformBonesOnly[manifest] = (text, deformOnly);
             return deformOnly;
         }
         catch (ProjectManifestException error)
@@ -260,7 +260,7 @@ public static partial class ModelSource
                         ? BlenderModelConverter.Convert(blender, paths.Source, deformBonesOnly: deform)
                         : ConvertCopy(blender, source, bytes, deform);
 
-                    if (export.Models is not null) models = Stamped(export, sha, version, Dependency, deform);
+                    if (export.Models is not null) models = Stamped(export, sha, version, Dependency);
                 }
                 catch (InvalidDataException failure)
                 {
@@ -301,7 +301,7 @@ public static partial class ModelSource
     }
 
     /// <summary>Each exported model stamped with what it was made from: the source's hash, the converter and Blender, every dependency that still hashes, and for an asset itself and all of its siblings.</summary>
-    private static List<BlenderModelConverter.ExportedModel> Stamped(BlenderModelConverter.Export export, string sha, string blenderVersion, Func<string, string?> dependencySha256, bool deformBonesOnly)
+    private static List<BlenderModelConverter.ExportedModel> Stamped(BlenderModelConverter.Export export, string sha, string blenderVersion, Func<string, string?> dependencySha256)
     {
         var dependencies = new List<BlenderModelConverter.Dependency>();
         foreach (var relative in export.Dependencies)
@@ -313,7 +313,7 @@ public static partial class ModelSource
         return [.. export.Models!.Select(model => model with
         {
             Glb = BlenderModelConverter.Stamp(model.Glb, new BlenderModelConverter.SourceStamp(
-                sha, BlenderModelConverter.ConverterVersion, blenderVersion, dependencies, model.Asset, model.Asset is null ? null : assets, deformBonesOnly)),
+                sha, BlenderModelConverter.ConverterVersion, blenderVersion, dependencies, model.Asset, model.Asset is null ? null : assets, export.DeformBonesOnly)),
         })];
     }
 
@@ -513,8 +513,7 @@ public static partial class ModelSource
         if (export.Models is null) throw new InvalidDataException(export.Failure ?? "the export made no GLB");
 
         var directory = Path.GetDirectoryName(host.Source);
-        var models = Stamped(export, Sha256(fileSystem.ReadAllBytes(source)), blenderVersion, relative => DependencySha256(fileSystem, source, directory, relative),
-            DeformBonesOnly(fileSystem, source, overridden: null));
+        var models = Stamped(export, Sha256(fileSystem.ReadAllBytes(source)), blenderVersion, relative => DependencySha256(fileSystem, source, directory, relative));
         lock (s_gates.GetOrAdd(host.Glb, static _ => new object()))
         {
             Persist(host, models);
