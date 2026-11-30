@@ -84,6 +84,7 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature
         _settings = settings;
         var scale = AntiAliasingMath.FiniteClamp(scene.Taa.JitterScale, 0f, 2f, 1f);
         JitterPixels = AntiAliasingMath.Jitter(_sample) * scale;
+        _ctx.TemporalSample = _sample + 1;
         _ctx.SetProjection(AntiAliasingMath.JitterProjection(_ctx.Projection, JitterPixels, _ctx.Width, _ctx.Height),
             JitterPixels / new Vector2(_ctx.Width, _ctx.Height));
     }

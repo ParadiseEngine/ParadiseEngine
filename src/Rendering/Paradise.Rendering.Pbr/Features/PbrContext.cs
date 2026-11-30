@@ -138,9 +138,14 @@ internal sealed class PbrContext : IDisposable
     public Vector2 MotionJitterDelta => ProjectionJitterUv - _previousProjectionJitterUv;
     public Matrix4x4 ViewProjection { get; private set; }
 
+    /// <summary>Which temporal sample this frame is, from 1, while TAA accumulates; zero otherwise.</summary>
+    /// <remarks>Screen-space noise varies with it, so TAA averages a pattern that would otherwise stay fixed.</remarks>
+    public uint TemporalSample { get; set; }
+
     public void BeginFrame(PbrScene scene)
     {
         Scene = scene;
+        TemporalSample = 0;
         TraceGlobalIllumination = false;
         Frame.DrawStatistics.Reset();
         View = scene.Camera.View;
