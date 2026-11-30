@@ -30,6 +30,17 @@ public static partial class BlobStreamExtension
         return stream;
     }
 
+    /// <summary>Aligns the patch position for the start of a payload that needs <paramref name="valueAlignment"/>,
+    /// and at least the stream's alignment, before its offset is recorded.</summary>
+    /// <remarks>Writes pad a payload's end, which only aligns the next start as far as that payload's own
+    /// alignment: an 8-byte value after a 4-aligned one would otherwise start 4 bytes off.</remarks>
+    public static IBlobStream AlignPatchTo(this IBlobStream stream, int valueAlignment)
+        => stream.AlignPatch(Math.Max(stream.GetAlignment(0), valueAlignment));
+
+    /// <inheritdoc cref="AlignPatchTo"/>
+    public static IBlobStream AlignPatchFor<T>(this IBlobStream stream) where T : unmanaged
+        => stream.AlignPatchTo(Utilities.AlignOf<T>());
+
     public static unsafe IBlobStream WriteValue<T>(this IBlobStream stream, T value, int alignment = 0) where T : unmanaged
     {
         var valuePtr = &value;
@@ -46,6 +57,7 @@ public static partial class BlobStreamExtension
 
     public static IBlobStream WriteArray<T>(this IBlobStream stream, T[] array, int alignment = 0) where T : unmanaged
     {
+        if (array.Length > 0) stream.AlignPatchFor<T>();
         return stream.WriteArrayMeta(array.Length).ToPatchPosition().WriteArrayData(array, alignment);
     }
 
@@ -54,6 +66,7 @@ public static partial class BlobStreamExtension
         IReadOnlyList<IBuilder<T>> itemBuilders
     ) where T : unmanaged
     {
+        if (itemBuilders.Count > 0) stream.AlignPatchFor<T>();
         return stream.WriteArray(itemBuilders, sizeof(T), stream.Alignment);
     }
 

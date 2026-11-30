@@ -22,9 +22,10 @@ public class AnyPtrBuilder<T> : Builder<BlobPtrAny> where T : unmanaged
 
     protected override void BuildImpl(IBlobStream stream, ref BlobPtrAny data)
     {
+        int start = stream.AlignPatchFor<T>().PatchPosition;
         data.Data.Offset = stream.PatchOffset() - data.GetFieldOffset(ref data.Data.Offset);
         stream.ToPatchPosition().WriteValue(_builder);
-        stream.As<BlobPtrAny>(DataPosition).Data.Length = stream.PatchPosition - PatchPosition;
+        stream.As<BlobPtrAny>(DataPosition).Data.Length = stream.PatchPosition - start;
     }
 }
 
@@ -50,8 +51,9 @@ public class AnyPtrBuilder : Builder<BlobPtrAny>
     protected override void BuildImpl(IBlobStream stream, ref BlobPtrAny data)
     {
         IBuilder builder = _builder ?? throw new InvalidOperationException("Pointer target must be set before building.");
+        int start = stream.AlignPatchTo(builder.ValueAlignment).PatchPosition;
         data.Data.Offset = stream.PatchOffset() - data.GetFieldOffset(ref data.Data.Offset);
         stream.ToPatchPosition().WriteValue(builder);
-        stream.As<BlobPtrAny>(DataPosition).Data.Length = stream.PatchPosition - PatchPosition;
+        stream.As<BlobPtrAny>(DataPosition).Data.Length = stream.PatchPosition - start;
     }
 }

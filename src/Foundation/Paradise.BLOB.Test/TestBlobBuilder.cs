@@ -225,7 +225,9 @@ public class TestBlobBuilder
         var builder = new PtrBuilderWithNewValue<T>(value);
         var blob = builder.CreateManagedBlobAssetReference();
         Assert.AreEqual(value, blob.Value.Value);
-        MemCmp(ref value, SubBlob(blob.Blob, sizeof(BlobPtr<T>), sizeof(T)));
+        // The value follows the pointer at its own alignment, and at least the stream's four bytes.
+        var valueOffset = (int)Utilities.Align(sizeof(BlobPtr<T>), Math.Max(4, Utilities.AlignOf<T>()));
+        MemCmp(ref value, SubBlob(blob.Blob, valueOffset, sizeof(T)));
     }
 
     static unsafe void AssertStringEqual<TEncoding>(string str) where TEncoding : Encoding, new()

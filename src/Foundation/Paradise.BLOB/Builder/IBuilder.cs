@@ -11,6 +11,9 @@ public interface IBuilder
     
     public int PatchPosition { get; }
     public int PatchSize { get; }
+
+    /// <summary>The alignment the built value's start needs; a parent aligns to it before recording the value's offset.</summary>
+    public int ValueAlignment => 1;
 }
 
 public interface IBuilder<T> : IBuilder where T : unmanaged {}
@@ -25,6 +28,8 @@ public abstract class Builder<T> : IBuilder<T> where T : unmanaged
     
     public int PatchPosition { get; private set; }
     public int PatchSize { get; private set; }
+
+    public int ValueAlignment => Utilities.AlignOf<T>();
 
     public virtual unsafe void Build(IBlobStream stream)
     {

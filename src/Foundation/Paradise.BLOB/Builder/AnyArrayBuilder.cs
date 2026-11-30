@@ -48,6 +48,7 @@ public class AnyArrayBuilder : Builder<BlobArrayAny>
     {
         var offsetLength = _builderList.Count + 1;
         data.Offsets.Length = offsetLength;
+        stream.AlignPatchFor<int>();
         data.Offsets.Offset = stream.PatchOffset() - data.GetFieldOffset(ref data.Offsets.Offset);
 
         var offsets = new int[offsetLength];
@@ -60,6 +61,7 @@ public class AnyArrayBuilder : Builder<BlobArrayAny>
         var position = stream.PatchPosition;
         for (var i = 0; i < _builderList.Count; i++)
         {
+            stream.AlignPatchTo(_builderList[i].ValueAlignment);
             offsets[i] = stream.PatchPosition - position;
             stream.ToPatchPosition();
             _builderList[i].Build(stream);

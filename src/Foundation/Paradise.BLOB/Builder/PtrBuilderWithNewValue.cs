@@ -22,7 +22,7 @@ public unsafe class PtrBuilderWithNewValue<TValue, TPtr> : Builder<TPtr>
 
     protected override void BuildImpl(IBlobStream stream, ref TPtr data)
     {
-        stream.WritePatchOffset().ToPatchPosition().WriteValue(_builder);
+        stream.AlignPatchFor<TValue>().WritePatchOffset().ToPatchPosition().WriteValue(_builder);
     }
 }
 
