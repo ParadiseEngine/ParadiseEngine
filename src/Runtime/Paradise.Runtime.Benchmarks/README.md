@@ -16,10 +16,10 @@ Results, the changes that reached zero and how CI keeps it there:
 [docs/development/gc-allocation.md](../../../docs/development/gc-allocation.md).
 
 ```bash
-dotnet run -c Release --project src/Runtime/Paradise.Runtime.Benchmarks
-dotnet run -c Release --project src/Runtime/Paradise.Runtime.Benchmarks -- --workload showcase --entities 64
-dotnet run -c Release --project src/Runtime/Paradise.Runtime.Benchmarks -- --backend webgpu --frames 3000
-dotnet run -c Release --project src/Runtime/Paradise.Runtime.Benchmarks -- --entities 256 --churn 16 --types --no-probes --frames 20000
+dotnet run -c Release --project src/Runtime/Paradise.Runtime.Benchmarks -f net11.0
+dotnet run -c Release --project src/Runtime/Paradise.Runtime.Benchmarks -f net11.0 -- --workload showcase --entities 64
+dotnet run -c Release --project src/Runtime/Paradise.Runtime.Benchmarks -f net11.0 -- --backend webgpu --frames 3000
+dotnet run -c Release --project src/Runtime/Paradise.Runtime.Benchmarks -f net11.0 -- --entities 256 --churn 16 --types --no-probes --frames 20000
 ```
 
 | Option | Default | Meaning |

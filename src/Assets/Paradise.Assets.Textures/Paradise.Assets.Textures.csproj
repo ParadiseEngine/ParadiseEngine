@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.Assets.Textures</AssemblyName>
     <RootNamespace>Paradise.Assets.Textures</RootNamespace>
     <PackageId>Paradise.Assets.Textures</PackageId>

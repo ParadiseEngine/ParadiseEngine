@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.Features.Toml</AssemblyName>
     <RootNamespace>Paradise.Features</RootNamespace>
     <PackageId>Paradise.Features.Toml</PackageId>

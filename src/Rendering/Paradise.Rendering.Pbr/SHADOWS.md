@@ -110,7 +110,7 @@ Capture the GPU comparison images with:
 
 ```bash
 PARADISE_SHADOW_ARTIFACTS=/tmp/paradise-shadow-review \
-  dotnet run --project src/Rendering/Paradise.Rendering.Pbr.Test -- --treenode-filter '/*/*/Shadow*/*'
+  dotnet run --project src/Rendering/Paradise.Rendering.Pbr.Test -f net11.0 -- --treenode-filter '/*/*/Shadow*/*'
 ```
 
 The full PBR suite also exercises skinned casters, probe GI shading, custom shader bindings, and

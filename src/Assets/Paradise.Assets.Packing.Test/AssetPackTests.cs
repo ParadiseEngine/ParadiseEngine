@@ -110,7 +110,12 @@ public class AssetPackTests
         await Assert.That(() => pack.DeleteFile("/ui/a.bin")).Throws<IOException>();
         await Assert.That(() => pack.OpenFile("/missing", FileMode.Open, FileAccess.Read, FileShare.Read)).Throws<FileNotFoundException>();
         var missing = await Assert.That(() => pack.EnumerateFiles("/missing").ToArray()).Throws<DirectoryNotFoundException>();
+#if NET11_0_OR_GREATER
+        // DirectoryNotFoundException.DirectoryPath is new in .NET 11.
         await Assert.That(missing!.DirectoryPath).IsEqualTo("/missing");
+#else
+        await Assert.That(missing!.Message).Contains("/missing");
+#endif
     }
 
     [Test]

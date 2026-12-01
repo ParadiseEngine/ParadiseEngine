@@ -116,7 +116,11 @@ public sealed class AssetPackFileSystem : FileSystem
         => _files.ContainsKey(path) || _directories.Contains(path) ? DateTime.UnixEpoch : DefaultFileTime;
     private static IOException Replaced() => new("The backing asset pack was replaced; remount it before opening new asset streams.");
     private static IOException ReadOnly() => new("Asset packs are read-only.");
+#if NET11_0_OR_GREATER
     private static DirectoryNotFoundException MissingDirectory(UPath path) => new($"No packed directory '{path}'.", path.FullName);
+#else
+    private static DirectoryNotFoundException MissingDirectory(UPath path) => new($"No packed directory '{path}'.");
+#endif
     protected override DateTime GetCreationTimeImpl(UPath path) => GetTime(path);
     protected override DateTime GetLastAccessTimeImpl(UPath path) => GetTime(path);
     protected override DateTime GetLastWriteTimeImpl(UPath path) => GetTime(path);

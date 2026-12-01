@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>Paradise.Ui.ImGui</AssemblyName>
     <RootNamespace>Paradise.Ui.ImGui</RootNamespace>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Title>Paradise.Ui.ImGui</Title>

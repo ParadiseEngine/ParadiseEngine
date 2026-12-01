@@ -11,7 +11,7 @@ namespace Paradise.Jobs;
 /// at dispatch time. Workers pop from their own deque (LIFO for cache locality),
 /// then steal from neighbors when empty (FIFO for fairness).
 /// The main (calling) thread participates as lane 0 for N+1 total parallelism.
-/// On a runtime without threads (<see cref="RuntimeFeature.IsMultithreadingSupported"/> is false)
+/// On a runtime without threads (<c>RuntimeFeature.IsMultithreadingSupported</c> is false)
 /// it starts no workers and lane 0 runs every item without waiting on the wave barrier.
 /// </summary>
 /// <remarks>Experimental (PJOBS0001): unlike <see cref="JobWorkerPool"/>, the supported default, its wave
@@ -49,9 +49,9 @@ public sealed class WorkStealingPool : IDisposable
     /// <param name="workerCount">
     /// Number of background worker threads. Defaults to <c>Environment.ProcessorCount - 1</c> (minimum 1).
     /// The value is clamped to at least one; the calling thread adds one more execution lane. Ignored, and
-    /// zero, where <see cref="RuntimeFeature.IsMultithreadingSupported"/> is false.
+    /// zero, where <c>RuntimeFeature.IsMultithreadingSupported</c> is false.
     /// </param>
-    public WorkStealingPool(int workerCount = -1) : this(workerCount, RuntimeFeature.IsMultithreadingSupported)
+    public WorkStealingPool(int workerCount = -1) : this(workerCount, ThreadingSupport.IsMultithreadingSupported)
     {
     }
 
