@@ -5,7 +5,7 @@
     collider scale folding and DotRecast navigation baking. KTX tool tests live in the asset pipeline.
   -->
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>

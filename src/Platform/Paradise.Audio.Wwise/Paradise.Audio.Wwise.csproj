@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>Paradise.Audio.Wwise</AssemblyName>
     <RootNamespace>Paradise.Audio.Wwise</RootNamespace>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Title>Paradise.Audio.Wwise</Title>

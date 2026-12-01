@@ -8,7 +8,7 @@
     NO editor/engine references by design: buildable and testable with plain dotnet.
   -->
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <!-- Ported sources declare all usings explicitly; keep them verbatim. -->
     <ImplicitUsings>disable</ImplicitUsings>
     <Title>Paradise.Export</Title>

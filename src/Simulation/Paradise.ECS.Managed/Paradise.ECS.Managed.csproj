@@ -1,8 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="..\..\Paradise.ECS.Common.props" />
   <PropertyGroup>
-    <!-- Browser-capable: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
-    <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <Title>Paradise.ECS.Managed</Title>
     <PackageId>Paradise.ECS.Managed</PackageId>
     <Description>Managed class components and explicit snapshot policies for Paradise.ECS.</Description>

@@ -93,7 +93,7 @@ a five-digit frame suffix to the filename. Invalid or impossible capture options
 ```sh
 dotnet test --project src/Platform/Paradise.Hosting.Test/Paradise.Hosting.Test.csproj --output normal
 dotnet build src/Platform/Paradise.Hosting.CoyoteTest -c Release
-dotnet run --project src/Platform/Paradise.Hosting.CoyoteTest -c Release --no-build -- 200
+dotnet run --project src/Platform/Paradise.Hosting.CoyoteTest -f net11.0 -c Release --no-build -- 200
 ```
 
 The Coyote runner tests managed shutdown, failure and snapshot ownership independently of native

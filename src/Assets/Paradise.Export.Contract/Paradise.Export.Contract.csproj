@@ -8,8 +8,7 @@
     Namespaces stay Paradise.Export.* so code written against the single package still compiles.
   -->
   <PropertyGroup>
-    <!-- Browser-capable: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
-    <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <!-- Ported sources declare all usings explicitly; keep them verbatim. -->
     <ImplicitUsings>disable</ImplicitUsings>
     <RootNamespace>Paradise.Export</RootNamespace>

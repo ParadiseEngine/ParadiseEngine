@@ -69,6 +69,8 @@ jobs:
         if: env.EXPLORE == 'true'
         with:
           global-json-file: global.json
+          # Every project also targets net10.0 (src/Directory.Build.props); its builds run here too.
+          dotnet-version: 10.0.x
       - name: Install Coyote
         if: env.EXPLORE == 'true'
         run: dotnet tool install --global Microsoft.Coyote.CLI --version 1.7.11
@@ -77,7 +79,10 @@ jobs:
         run: dotnet build ${{ matrix.project }} -c Release -p:ParadiseRuntimeAsync=false
       - name: Explore interleavings
         if: env.EXPLORE == 'true'
-        run: dotnet run --project ${{ matrix.project }} -c Release --no-build -- 200
+        run: |
+          for framework in net10.0 net11.0; do
+            dotnet run --project ${{ matrix.project }} -c Release -f "$framework" --no-build -- 200
+          done
 
   # What publishing packs, checked on every change rather than first at release: every packable
   # project packs, and a consumer of the staged libraries at exactly that version restores and
@@ -120,6 +125,8 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+          # Every project also targets net10.0 (src/Directory.Build.props); its tests run here too.
+          dotnet-version: 10.0.x
 
       # Dawn's Linux build links LLVM's C++ runtime (libc++, libc++abi, libunwind); without them the
       # library fails to load and every GPU test used to skip. Mesa provides the Vulkan device.
@@ -238,7 +245,8 @@ jobs:
       # A pull request whose selected tests all belong to other lanes records no summaries.
       - name: Enforce skip budget
         if: ${{ !cancelled() && (needs.changes.outputs.full == 'true' || hashFiles('test-output.txt') != '') }}
-        run: bash .github/scripts/check-skip-budget.sh 40
+        # Every test project runs twice, on net10.0 and net11.0, so each intentional skip counts twice.
+        run: bash .github/scripts/check-skip-budget.sh 80
 
       - name: Publish and run managed ECS NativeAOT regressions
         if: needs.changes.outputs.aot == 'true'
@@ -316,6 +324,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+          dotnet-version: 10.0.x
       - name: Cache slangc
         uses: actions/cache@v4
         with:

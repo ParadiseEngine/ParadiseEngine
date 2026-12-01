@@ -5,8 +5,7 @@
     keeps. Renderer-specific composition lives in Paradise.Runtime.Pbr.
   -->
   <PropertyGroup>
-    <!-- Browser-capable: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
-    <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
     <Description>Optional runtime composition for Paradise games: ref-counted asset handles with background read and decode and a per-frame upload budget, and cooked prefab instantiation with hierarchy and authored components resolved.</Description>

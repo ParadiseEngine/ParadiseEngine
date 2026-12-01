@@ -6,8 +6,7 @@
     <!--
       The jobs runtime targets net11.0 alongside the ECS runtime it references.
     -->
-    <!-- Browser-capable: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
-    <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <Title>Paradise.ECS.Jobs</Title>
     <PackageId>Paradise.ECS.Jobs</PackageId>
     <Description>Parallel ECS wave scheduling on the shared Paradise.Jobs worker pools: dependency-tracked system jobs with deterministic execution.</Description>

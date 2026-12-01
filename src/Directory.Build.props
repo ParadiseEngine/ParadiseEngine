@@ -33,15 +33,15 @@
     <Link Include="$(MSBuildThisFileDirectory)../.editorconfig" />
   </ItemGroup>
 
-  <!-- Browser-capable packages (every package but the desktop and tooling ones listed in
-       Paradise.Architecture.Test/BrowserTargetTests.cs) also build for net10.0. NativeAOT-LLVM
-       (dotnet/runtimelab), the only NativeAOT compiler for browser-wasm until .NET 12, ships for
-       .NET 10 only and cannot compile net11.0 assemblies, so a browser app is a net10.0 app.
-       net11.0 consumers still get the net11.0 builds. Where a .NET 11 API has no .NET 10 form,
-       guard it with #if NET11_0_OR_GREATER; the net10.0 build fails if one slips in unguarded.
+  <!-- Every project targets these (TargetFrameworkTests checks it); only the Roslyn source
+       generators stay netstandard2.0. NativeAOT-LLVM (dotnet/runtimelab), the only NativeAOT
+       compiler for browser-wasm until .NET 12, ships for .NET 10 only and cannot compile net11.0
+       assemblies, so a browser app is a net10.0 app; net11.0 consumers still get the net11.0
+       builds, and tests run on both runtimes. Where a .NET 11 API has no .NET 10 form, guard it
+       with #if NET11_0_OR_GREATER; the net10.0 build fails if one slips in unguarded.
        Drop net10.0 once the SDK publishes browser-wasm with PublishAot. -->
   <PropertyGroup>
-    <ParadiseBrowserTargetFrameworks>net10.0;net11.0</ParadiseBrowserTargetFrameworks>
+    <ParadiseTargetFrameworks>net10.0;net11.0</ParadiseTargetFrameworks>
   </PropertyGroup>
 
   <!-- Runtime async (.NET 11): the compiler emits async methods as runtime-native async instead of
@@ -50,11 +50,12 @@
        both CoreCLR and Mono, and browser-wasm (Mono) throws "Runtime Async is not supported on this
        platform" on the first await. It is ON for *.Test projects, which only ever run on CoreCLR.
        Coyote 1.7.11 rewrites state machines only, so *.CoyoteTest stays off, and CI passes
-       -p:ParadiseRuntimeAsync=false to Coyote builds so nothing they reference differs. -->
+       -p:ParadiseRuntimeAsync=false to Coyote builds so nothing they reference differs. The
+       net10.0 builds never use it: runtime async is a .NET 11 runtime feature. -->
   <PropertyGroup Condition="'$(ParadiseRuntimeAsync)' == '' And $(MSBuildProjectName.EndsWith('.Test'))">
     <ParadiseRuntimeAsync>true</ParadiseRuntimeAsync>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(ParadiseRuntimeAsync)' == 'true'">
+  <PropertyGroup Condition="'$(ParadiseRuntimeAsync)' == 'true' And '$(TargetFramework)' != 'net10.0'">
     <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
 

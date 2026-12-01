@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- Browser-capable: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
-    <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <Description>Seekable, independently compressed Zstandard asset packs exposed as a read-only Zio filesystem.</Description>
     <PackageTags>assets;zstandard;filesystem;zio;nativeaot</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>

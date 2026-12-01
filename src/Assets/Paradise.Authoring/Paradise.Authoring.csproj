@@ -11,8 +11,7 @@
     not the other way round.
   -->
   <PropertyGroup>
-    <!-- Browser-capable: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
-    <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <Title>Paradise.Authoring</Title>
     <PackageId>Paradise.Authoring</PackageId>
     <Description>Declare authoring data once and let every editor build its own UI: the [Authored] attribute vocabulary, a source generator that publishes an engine-neutral schema document, and the typed model for reading it. No engine, editor or serialization dependency.</Description>

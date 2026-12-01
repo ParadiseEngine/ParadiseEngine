@@ -92,7 +92,7 @@ all three light types' shadow maps, coarse shadow-map bias, AA/bloom ordering, r
 feature switches. Run them with:
 
 ```sh
-dotnet run --project src/Rendering/Paradise.Rendering.Pbr.Test -- --treenode-filter '/*/*/FogTests/*' --maximum-parallel-tests 1
+dotnet run --project src/Rendering/Paradise.Rendering.Pbr.Test -f net11.0 -- --treenode-filter '/*/*/FogTests/*' --maximum-parallel-tests 1
 ```
 
 Set `PARADISE_FOG_ARTIFACTS` to a directory to save thin-volume and shadowed/unshadowed GPU captures.

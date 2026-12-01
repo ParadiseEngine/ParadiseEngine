@@ -6,13 +6,16 @@
 set -euo pipefail
 
 configuration=${CONFIGURATION:-Debug}
-benchmark=(dotnet run --project src/Runtime/Paradise.Runtime.Benchmarks -c "$configuration" --no-build --)
 
-"${benchmark[@]}" --budget 0
-"${benchmark[@]}" --budget 0 --workload showcase --entities 64
-"${benchmark[@]}" --budget 0 --entities 256 --churn 16
-if [[ "${WITH_GPU:-}" == 1 ]]; then
-  gpu=(--budget 0 --backend webgpu --width 320 --height 180 --warmup 30 --frames 120)
-  "${benchmark[@]}" "${gpu[@]}"
-  "${benchmark[@]}" "${gpu[@]}" --workload showcase --entities 64 --churn 8
-fi
+# Both target frameworks (src/Directory.Build.props): each runtime must keep frames allocation-free.
+for framework in net10.0 net11.0; do
+  benchmark=(dotnet run --project src/Runtime/Paradise.Runtime.Benchmarks -c "$configuration" -f "$framework" --no-build --)
+  "${benchmark[@]}" --budget 0
+  "${benchmark[@]}" --budget 0 --workload showcase --entities 64
+  "${benchmark[@]}" --budget 0 --entities 256 --churn 16
+  if [[ "${WITH_GPU:-}" == 1 ]]; then
+    gpu=(--budget 0 --backend webgpu --width 320 --height 180 --warmup 30 --frames 120)
+    "${benchmark[@]}" "${gpu[@]}"
+    "${benchmark[@]}" "${gpu[@]}" --workload showcase --entities 64 --churn 8
+  fi
+done

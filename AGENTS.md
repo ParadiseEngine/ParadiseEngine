@@ -43,14 +43,14 @@ can differ in IDE style diagnostics, which warnings-as-errors makes build errors
 clean on both. Shared properties and package versions live in `src/Directory.Build.props` and
 `src/Directory.Packages.props`.
 
-Every package targets `$(ParadiseBrowserTargetFrameworks)` (`net10.0` and `net11.0`) unless
-`BrowserTargetTests` lists it as desktop or tooling only (Dawn, SDL, Noesis, Wwise, the asset
-pipeline, export writers, the CLI). Browser apps publish with NativeAOT-LLVM, which exists for
-.NET 10 only; `net11.0` consumers still get the `net11.0` builds. A new package must pick a side.
-In browser-capable packages, guard .NET 11-only APIs with `#if NET11_0_OR_GREATER` (see
-`Paradise.Jobs/ThreadingSupport.cs`), add `Microsoft.Extensions.Logging.Abstractions` for
-`net10.0` when the package logs, and never reference a desktop-only project: the `net10.0` build
-fails otherwise.
+Every project under `src/` targets `$(ParadiseTargetFrameworks)` (`net10.0` and `net11.0`);
+only the Roslyn source generators stay `netstandard2.0` (`TargetFrameworkTests` checks both).
+Browser apps publish with NativeAOT-LLVM, which exists for .NET 10 only; `net11.0` consumers still
+get the `net11.0` builds. Tests run on both runtimes (CI installs .NET 10 beside SDK 11), and
+`dotnet run` of a project needs `-f net11.0` or `-f net10.0`. Guard .NET 11-only APIs with
+`#if NET11_0_OR_GREATER` (see `Paradise.Jobs/ThreadingSupport.cs`) and reference
+`Microsoft.Extensions.Logging.Abstractions` for `net10.0` when a project logs: the `net10.0`
+build fails otherwise. Runtime async is `net11.0`-only.
 
 Sample applications and their build/deployment CI live in
 [ParadiseSamples](https://github.com/ParadiseEngine/ParadiseSamples). Run sample commands
