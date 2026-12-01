@@ -436,6 +436,9 @@ public sealed partial class BrowserRenderer : IRenderer, IDisposable
                 case BindingResourceType.SampledTexture:
                     json.Append(",\"texture\":{\"sampleType\":\"float\",\"viewDimension\":\"2d\"}");
                     break;
+                case BindingResourceType.SampledTexture3D:
+                    json.Append(",\"texture\":{\"sampleType\":\"float\",\"viewDimension\":\"3d\"}");
+                    break;
                 case BindingResourceType.UnfilterableFloatTexture:
                     json.Append(",\"texture\":{\"sampleType\":\"unfilterable-float\",\"viewDimension\":\"2d\"}");
                     break;
@@ -449,12 +452,14 @@ public sealed partial class BrowserRenderer : IRenderer, IDisposable
                     json.Append(",\"texture\":{\"sampleType\":\"depth\",\"viewDimension\":\"2d-array\"}");
                     break;
                 case BindingResourceType.StorageTexture:
+                case BindingResourceType.StorageTexture3D:
                     if (e.StorageFormat == TextureFormat.Undefined)
                         throw new InvalidOperationException(
                             $"StorageTexture binding {e.Binding} has no StorageFormat — the layout cannot be built.");
                     json.Append(",\"storageTexture\":{\"access\":\"").Append(StorageAccessName(e.Access))
                         .Append("\",\"format\":\"").Append(FormatName(e.StorageFormat))
-                        .Append("\",\"viewDimension\":\"2d\"}");
+                        .Append("\",\"viewDimension\":\"")
+                        .Append(e.Type == BindingResourceType.StorageTexture3D ? "3d" : "2d").Append("\"}");
                     break;
                 default:
                     throw new NotSupportedException($"Binding resource type '{e.Type}' is not supported.");
