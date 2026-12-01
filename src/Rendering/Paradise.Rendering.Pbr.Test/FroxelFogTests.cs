@@ -38,7 +38,6 @@ public class FroxelFogTests
             MaxDistance = 4,
             Color = Vector3.Zero,
             LightScattering = false,
-            Integration = PbrFogIntegration.Froxels,
             Froxels = new PbrFroxelGrid(24, 24, 32),
             TemporalBlend = 0,
         },
@@ -67,7 +66,7 @@ public class FroxelFogTests
         var sum = Vector3.Zero;
         for (var i = 0u; i < 16; i++)
         {
-            var jitter = FogFeature.FroxelJitter(i);
+            var jitter = FroxelFogFeature.Jitter(i);
             await Assert.That(Vector3.Clamp(jitter, Vector3.Zero, new Vector3(0.9999f))).IsEqualTo(jitter);
             sum += jitter;
         }
@@ -80,6 +79,7 @@ public class FroxelFogTests
     [Test]
     public async Task a_homogeneous_medium_matches_beer_lambert_and_replaces_the_march()
     {
+        await Assert.That(new PbrFog().Integration).IsEqualTo(PbrFogIntegration.Froxels);
         using var backend = Backend();
         if (backend is null) return;
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
@@ -208,7 +208,7 @@ public class FroxelFogTests
         using var backend = Backend();
         if (backend is null) return;
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
-        var fog = pbr.Pipeline.Find<FogFeature>()!;
+        var fog = pbr.Pipeline.Find<FroxelFogFeature>()!;
         var scene = Scene();
         scene.Fog = scene.Fog with { HeightFalloff = 0.5f };
         pbr.RenderFrame(scene);
