@@ -31,6 +31,8 @@ public readonly unsafe ref struct BlobBorrow<T> where T : unmanaged
     public T* UnsafePtr => _ptr;
 
     /// <summary>Ends the borrow, keeping the owner reachable until this call.</summary>
+    /// <exception cref="InvalidOperationException">Debug builds only: the owner has no borrow left to end, as when a
+    /// copy of this borrow was disposed as well.</exception>
     public void Dispose()
     {
         if (_owner is null) return;
@@ -54,12 +56,20 @@ internal struct BorrowCount
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Begin() => Interlocked.Increment(ref _open);
 
+    /// <summary>Ends one borrow; ending more than were begun throws and leaves the count at zero.</summary>
+    /// <remarks>A copy of a borrow disposed as well as the original would otherwise drive the count below
+    /// zero, where a later open borrow would read as none and the owner could be disposed under it.</remarks>
     [Conditional("DEBUG")]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void End()
     {
-        int open = Interlocked.Decrement(ref _open);
-        Debug.Assert(open >= 0, "A blob borrow was disposed twice.");
+        int open = Volatile.Read(ref _open);
+        while (true)
+        {
+            if (open == 0) ThrowOverEnded();
+            int seen = Interlocked.CompareExchange(ref _open, open - 1, open);
+            if (seen == open) return;
+            open = seen;
+        }
     }
 
     /// <summary>Throws, before anything is released, if the owner still has open borrows.</summary>
@@ -69,6 +79,11 @@ internal struct BorrowCount
         int open = Volatile.Read(in _open);
         if (open > 0) Throw(owner, open);
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowOverEnded() =>
+        throw new InvalidOperationException(
+            "A blob borrow was disposed more often than it was taken; dispose each Borrow() once, not its copies.");
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Throw(object owner, int open) =>

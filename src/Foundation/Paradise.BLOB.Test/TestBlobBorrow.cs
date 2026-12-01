@@ -120,6 +120,25 @@ public class TestBlobBorrow
         b.Dispose();
     }
 
+    /// <summary>Disposing a copy as well as the original cannot hide a later open borrow (#441 review).</summary>
+    [Test]
+    public void disposing_a_borrow_and_its_copy_throws_and_still_guards_the_next_borrow()
+    {
+        var owner = new NativeBlobAssetReference<int>(Bytes(1));
+        var borrow = owner.Borrow();
+        var copy = borrow;
+        borrow.Dispose();
+        var threw = false;
+        try { copy.Dispose(); }
+        catch (InvalidOperationException) { threw = true; }
+        Assert.AreEqual(true, threw);
+
+        var open = owner.Borrow();
+        Assert.Catch<InvalidOperationException>(owner.Dispose);
+        open.Dispose();
+        owner.Dispose();
+    }
+
     [Test]
     public void nested_borrows_all_have_to_end()
     {
