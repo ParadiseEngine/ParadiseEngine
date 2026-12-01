@@ -96,4 +96,45 @@ What the numbers show:
   - Multi-draw merges the calls into runs (27 per view). Even so, its frame time here is flat at
     110–160 ms, set by those calls. It overtakes the CPU path only at 50,000 instances: 130 ms
     against 150 ms, and 161 ms against 288 ms with occlusion.
-  - Native Vulkan, D3D12 and Metal drivers execute an indirect call without that cost.
+  - Native Vulkan, D3D12 and Metal drivers execute an indirect call without that cost (see the Metal
+    results below).
+
+### Apple M3 Max (Metal)
+
+Measured on an Apple M3 Max (30-core GPU, 36 GB) under macOS 26.6, running Dawn's Metal backend,
+with the same command and settings as above. This adapter doesn't offer multi-draw indirect, so the
+tool skips the multi-draw rows.
+
+| Instances | Path | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 12500 | CPU path | 7.33 | 13.40 | 30.94 | 10.03 | 8259 | 1231 |
+| 12500 | CPU path, occlusion | 7.82 | 17.91 | 35.56 | 12.52 | 8259 | 1231 |
+| 12500 | GPU-driven | 1.23 | 1.99 | 8.43 | 6.88 | 601 | 2404 |
+| 12500 | GPU-driven, occlusion | 1.25 | 2.61 | 11.18 | 8.26 | 1202 | 2404 |
+| 25000 | CPU path | 12.67 | 24.47 | 49.09 | 16.97 | 16620 | 1465 |
+| 25000 | CPU path, occlusion | 14.46 | 32.64 | 60.43 | 19.27 | 16620 | 1465 |
+| 25000 | GPU-driven | 1.48 | 1.94 | 12.61 | 12.52 | 601 | 2404 |
+| 25000 | GPU-driven, occlusion | 1.73 | 2.43 | 13.91 | 12.19 | 1202 | 2404 |
+| 50000 | CPU path | 27.14 | 48.28 | 96.53 | 27.59 | 33280 | 1680 |
+| 50000 | CPU path, occlusion | 28.82 | 63.59 | 116.70 | 31.46 | 33280 | 1680 |
+| 50000 | GPU-driven | 3.45 | 2.31 | 21.62 | 20.45 | 601 | 2404 |
+| 50000 | GPU-driven, occlusion | 3.31 | 2.51 | 23.84 | 20.12 | 1202 | 2404 |
+
+With 1,000 of the 50,000 instances moving every frame (`--moving 1000`, once with `--only "CPU path"`
+and once with `--only GPU-driven`):
+
+| Path | Engine ms | Submit ms | Frame ms | GPU passes ms |
+|---|---:|---:|---:|---:|
+| CPU path | 26.78 | 47.28 | 95.16 | 26.87 |
+| CPU path, occlusion | 29.22 | 62.83 | 116.61 | 31.65 |
+| GPU-driven | 6.72 | 2.84 | 26.34 | 21.04 |
+| GPU-driven, occlusion | 6.00 | 3.25 | 27.31 | 19.92 |
+
+- **The GPU-driven path wins here without multi-draw.** At 50,000 instances, submit falls from
+  48 ms to 2.3 ms and frame time from 97 ms to 22 ms. Under Dozen the same path takes about 1.8 s to
+  submit, so the per-call cost above belongs to Dozen, not to the renderer.
+- **The renderer's own CPU work** falls about 8× (27 ms to 3.4 ms) and stays nearly flat as instances
+  grow. Moving 1,000 instances adds about 3 ms of store uploads.
+- **GPU passes** are shorter on the GPU-driven path here (20 ms against 28 ms at 50,000 instances).
+- **Occlusion** costs 1–3 ms on the GPU-driven path and up to 20 ms on the CPU path. The open field
+  gives it little to reject.
