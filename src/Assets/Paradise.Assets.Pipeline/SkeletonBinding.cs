@@ -54,7 +54,7 @@ internal static class SkeletonBinding
             joints[slot] = skeleton.Find(name);
         }
 
-        CheckParents(own, skeleton, AncestorsOrSelf(own, skin.Joints), skeletonPath, problems);
+        CheckParents(own, skeleton, AncestorsOrSelf(own, skin.Joints), skin.Joints.ToHashSet(), skeletonPath, problems);
         if (problems.Count > before) return null;
 
         var draws = mesh.Draws
@@ -106,15 +106,16 @@ internal static class SkeletonBinding
             }
         }
 
-        CheckParents(own, skeleton, AncestorsOrSelf(own, bound.Keys), skeletonPath, problems);
-
+        var matched = new HashSet<int>(bound.Keys);
         if (rootMotionJoint != AnimationBlob.NoRootMotion)
         {
             var name = own.Names[rootMotionJoint];
-            if (name.Length > 0 && skeleton.Count(name) == 1) boundRootMotionJoint = skeleton.Find(name);
-            else problems.Add($"clip '{clip.Name}' takes its root motion from joint '{name}', which is not one joint of skeleton '{skeletonPath}'");
+            if (name.Length > 0 && own.Count(name) == 1 && skeleton.Count(name) == 1) boundRootMotionJoint = skeleton.Find(name);
+            else problems.Add($"clip '{clip.Name}' takes its root motion from joint '{name}', which does not match one joint of skeleton '{skeletonPath}'");
+            matched.Add(rootMotionJoint);
         }
 
+        CheckParents(own, skeleton, AncestorsOrSelf(own, matched), matched, skeletonPath, problems);
         if (problems.Count > before) return null;
 
         var resting = skeleton.Names.Where(name => name.Length > 0 && own.Count(name) == 0).ToList();
@@ -131,12 +132,24 @@ internal static class SkeletonBinding
     }
 
     /// <summary>Each matched joint's parent must be the joint of the same name, or both roots: a name is not a rig, its place in the tree is.</summary>
-    private static void CheckParents(JointTree own, JointTree skeleton, IEnumerable<int> joints, string skeletonPath, List<string> problems)
+    /// <param name="joints">The joints a binding depends on and every ancestor of each.</param>
+    /// <param name="named">The joints whose names the caller already required to be unique on both sides, so a repeated name is not reported twice.</param>
+    /// <remarks>An ancestor whose name repeats on either side is a problem: comparing parents by name cannot tell which of the joints it is, so the chain above it would go unchecked. One the skeleton lacks is caught by its child's parent check.</remarks>
+    private static void CheckParents(JointTree own, JointTree skeleton, IEnumerable<int> joints, IReadOnlySet<int> named, string skeletonPath, List<string> problems)
     {
         foreach (var joint in joints)
         {
             var name = own.Names[joint];
-            if (name.Length == 0 || own.Count(name) != 1 || skeleton.Count(name) != 1) continue;
+            if (name.Length == 0 || skeleton.Count(name) == 0) continue;
+            if (own.Count(name) > 1 || skeleton.Count(name) > 1)
+            {
+                if (!named.Contains(joint))
+                {
+                    problems.Add($"ancestor joint '{name}' occurs {own.Count(name)} time(s) in the model and {skeleton.Count(name)} in skeleton '{skeletonPath}', so its place in the rig cannot be matched by name");
+                }
+
+                continue;
+            }
 
             var ownParent = own.ParentName(joint);
             var skeletonParent = skeleton.ParentName(skeleton.Find(name));

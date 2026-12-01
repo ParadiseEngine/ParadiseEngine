@@ -389,6 +389,36 @@ public class SharedSkeletonTests
     }
 
     [Test]
+    public async Task an_ancestor_whose_name_repeats_in_the_skeleton_is_an_error_not_a_skipped_check()
+    {
+        // Every skin joint's parent matches by name, but the skeleton has two Armatures and hips
+        // sits under the one below Prop: comparing names cannot place it, so it must not bind.
+        var outfit = GltfCook.Cook(GltfSceneReader.ReadGeometry(OutfitGlb()));
+        string[] names = ["Prop", "Armature", "hips", "thigh", "shin", "Armature"];
+        using var tree = SkeletonBlob.Create(names, [SkeletonBlob.NoParent, 0, 1, 2, 3, SkeletonBlob.NoParent], [.. names.Select(_ => JointPose.Identity)]);
+        var problems = new List<string>();
+
+        var bound = SkeletonBinding.Mesh(outfit.Mesh, outfit, OzzArchive.WriteSkeleton(ref tree.Value), SkeletonPath, problems);
+
+        await Assert.That(bound).IsNull();
+        await Assert.That(problems.Single()).Contains("ancestor joint 'Armature' occurs 1 time(s) in the model and 2");
+    }
+
+    [Test]
+    public async Task an_unkeyed_root_motion_joint_has_its_parent_checked()
+    {
+        var avatar = GltfCook.Cook(GltfSceneReader.ReadGeometry(AvatarGlb()));
+        var pack = GltfCook.Cook(GltfSceneReader.ReadGeometry(Model([.. s_packNodes, "head"], null, null, Animation.Run, ("head", "hips"))));
+        var root = GltfCook.RootMotionJoint(pack, "head", out _);
+        var problems = new List<string>();
+
+        var bound = SkeletonBinding.Clip(pack.Clips[0], root, pack, avatar.Skeleton!, SkeletonPath, problems, out _, out _);
+
+        await Assert.That(bound).IsNull();
+        await Assert.That(problems.Single()).Contains("joint 'head' has parent 'hips' in the model but 'spine'");
+    }
+
+    [Test]
     public async Task a_clip_missing_skeleton_joints_cooks_with_a_warning_naming_them()
     {
         var rig = Project();

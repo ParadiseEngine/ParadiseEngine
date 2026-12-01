@@ -429,9 +429,10 @@ skeleton import disabled, with no retargeting (`SkeletonBinding`):
 - A clip's tracks are re-addressed to the skeleton's joints and cooked over it, so its track count
   is the skeleton's joint count. Unanimated paths take the skeleton's rest pose; a root-motion joint
   follows by name.
-- Build errors, naming the joint: a skin joint the skeleton lacks, a name that occurs more than once
-  on either side, and a matched joint (a skin joint, an animated node, or an ancestor of one) whose
-  parent has another name in the skeleton. Name equality alone is not compatibility.
+- Build errors, naming the joint: a skin joint the skeleton lacks, and a matched joint (a skin
+  joint, an animated node, the root-motion joint, or an ancestor of one) whose name occurs more than
+  once on either side or whose parent has another name in the skeleton. Name equality alone is not
+  compatibility.
 - A warning, not an error: skeleton joints the clip's model lacks (they hold rest pose, as a face rig
   an animation pack does not drive should) and animated nodes the skeleton lacks (dropped).
 
