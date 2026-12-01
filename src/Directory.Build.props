@@ -11,9 +11,10 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <!-- Local default for all Paradise packages: the next release, marked as a development build so a
-         locally packed package never shadows a published one. Bump it after each release tag; tags
-         override it with -p:Version. LangVersion is set here only: projects do not override it. -->
+    <!-- Local default for all Paradise packages, marked as a development build so a locally packed
+         package never shadows a published one. Releases do not change it: a release is a vX.Y.Z tag
+         on main, and publishing packs with the tag's version through -p:Version.
+         LangVersion is set here only: projects do not override it. -->
     <Version>0.72.0-dev</Version>
   </PropertyGroup>
 

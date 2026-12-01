@@ -101,6 +101,11 @@ Feature branches start from `main`; PRs go to quabug and squash-merge. Issue fix
 `Closes #NNN` at the top of the PR body and in the commit message, one line per issue; use
 `Towards #NNN` only for deliberately partial work. Commit and push only when requested or
 already authorized by the task.
+
+Release, or bump the version, by pushing a `vX.Y.Z` tag on a `main` commit, nothing else: no PR
+and no version commit. `publish-nuget.yml` packs every package with the tag's version. The
+`-dev` `<Version>` in `src/Directory.Build.props` is only a local default and is not bumped
+per release.
 This is an independent repository; keep commits scoped to it. Use a separate worktree for
 each implementation task and run Git/builds through physical paths. Do not stash a shared
 checkout: another session may be editing it.
