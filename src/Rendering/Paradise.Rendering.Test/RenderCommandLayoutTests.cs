@@ -36,6 +36,7 @@ public class RenderCommandLayoutTests
             [RenderCommandKind.DrawIndexedIndirect] = 13,
             [RenderCommandKind.HostPass] = 14,
             [RenderCommandKind.SetScissorRect] = 15,
+            [RenderCommandKind.MultiDrawIndexedIndirect] = 16,
         };
         foreach (var (kind, opcode) in expected)
         {
@@ -69,6 +70,16 @@ public class RenderCommandLayoutTests
         await Assert.That(command.Kind).IsEqualTo(RenderCommandKind.DrawIndexedIndirect);
         await Assert.That(command.DrawIndexedIndirect).IsEqualTo(draw);
         await Assert.That(Unsafe.SizeOf<DrawIndexedIndirectCommand>()).IsEqualTo(24);
+    }
+
+    [Test]
+    public async Task multi_draw_preserves_the_buffer_offset_and_count()
+    {
+        var draw = new MultiDrawIndexedIndirectCommand(new BufferHandle(4, 2), 1UL << 33, 77);
+        var command = RenderCommand.FromMultiDrawIndexedIndirect(draw);
+        await Assert.That(command.Kind).IsEqualTo(RenderCommandKind.MultiDrawIndexedIndirect);
+        await Assert.That(command.MultiDrawIndexedIndirect).IsEqualTo(draw);
+        await Assert.That(Unsafe.SizeOf<MultiDrawIndexedIndirectCommand>()).IsLessThanOrEqualTo(40);
     }
 
     [Test]

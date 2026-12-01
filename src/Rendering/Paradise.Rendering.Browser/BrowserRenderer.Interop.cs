@@ -33,6 +33,9 @@ public sealed partial class BrowserRenderer
     [JSImport("textureCompression", ModuleName)]
     private static partial int TextureCompressionJs();
 
+    [JSImport("indirectFirstInstance", ModuleName)]
+    private static partial bool IndirectFirstInstanceJs();
+
     [JSImport("adapterInfo", ModuleName)]
     private static partial string AdapterInfoJs();
 

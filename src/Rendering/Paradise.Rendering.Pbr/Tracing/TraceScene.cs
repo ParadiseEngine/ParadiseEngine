@@ -337,8 +337,10 @@ internal sealed partial class TraceScene : IDisposable
     /// <summary>Gather the frame's participating instances, build the hierarchy over them, and
     /// upload whatever changed. Call before features set up; they bind through
     /// <see cref="Bindings"/>.</summary>
+    /// <param name="gpuInstances">Instances the GPU-driven path draws, which ray-traced AO traces at level 0.</param>
     public void BuildFrame(List<FrameDraw> opaque,
-        MaterialResourceCache materials, PbrScene? scene = null, bool rayTracedAo = true, bool globalIllumination = true)
+        MaterialResourceCache materials, PbrScene? scene = null, bool rayTracedAo = true, bool globalIllumination = true,
+        List<PbrInstance>? gpuInstances = null)
     {
         if (_geometryDirty) MergeGeometry();
         _materialSlots.Clear();
@@ -348,6 +350,10 @@ internal sealed partial class TraceScene : IDisposable
         {
             foreach (var (instance, primitive, _) in opaque)
                 AddInstance(_visible, instance, primitive);
+            if (gpuInstances is not null)
+                foreach (var instance in gpuInstances)
+                    foreach (var primitive in instance.Mesh.Primitives)
+                        AddInstance(_visible, instance, primitive);
         }
 
         _gi.Sources.Clear();

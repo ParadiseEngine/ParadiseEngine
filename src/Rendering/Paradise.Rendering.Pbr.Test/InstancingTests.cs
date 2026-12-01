@@ -680,12 +680,15 @@ public class InstancingTests
         pbr.RenderFrame(scene);
         var pixels = backend.ReadbackColor(out _, out _).ToArray();
         var feature = pbr.Pipeline.Find<InstancingFeature>()!;
+        // Without IndirectFirstInstance occlusion keeps one indirect draw per original draw.
+        var perDraw = occlusion && !backend.SupportsIndirectFirstInstance;
         await Assert.That(pbr.Pipeline.Find<FrustumCullingFeature>()!.CulledDrawCount).IsEqualTo(1);
-        await Assert.That(feature.DrawCalls).IsEqualTo(occlusion ? 5 : 2);
-        await Assert.That(feature.SavedDrawCalls).IsEqualTo(occlusion ? 0 : 3);
-        // One indirect draw per visible original draw in each of the depth-priming and main passes.
+        await Assert.That(feature.DrawCalls).IsEqualTo(perDraw ? 5 : 2);
+        await Assert.That(feature.SavedDrawCalls).IsEqualTo(perDraw ? 0 : 3);
+        // Each of the depth-priming and main passes draws every batch, or every visible original
+        // draw, through one indirect record.
         await Assert.That(recording.LastPresentedFrame.Commands.Count(c => c.Kind == RenderCommandKind.DrawIndexedIndirect))
-            .IsEqualTo(occlusion ? 10 : 0);
+            .IsEqualTo(!occlusion ? 0 : perDraw ? 10 : 4);
         scene.Instancing = new PbrInstancing { Enabled = false };
         scene.Visibility.FrustumEnabled = false;
         scene.Visibility.OcclusionEnabled = false;
@@ -723,12 +726,12 @@ public class InstancingTests
         pbr.RenderFrame(scene);
         var grouped = backend.ReadbackColor(out _, out _).ToArray();
         var feature = pbr.Pipeline.Find<InstancingFeature>()!;
+        var perDraw = occlusion && !backend.SupportsIndirectFirstInstance;
         await Assert.That(pbr.Pipeline.Find<FrustumCullingFeature>()!.CulledDrawCount).IsEqualTo(1);
-        await Assert.That(feature.DrawCalls).IsEqualTo(occlusion ? 5 : 3);
-        await Assert.That(feature.SavedDrawCalls).IsEqualTo(occlusion ? 0 : 2);
-        // One indirect draw per visible original draw in each of the depth-priming and main passes.
+        await Assert.That(feature.DrawCalls).IsEqualTo(perDraw ? 5 : 3);
+        await Assert.That(feature.SavedDrawCalls).IsEqualTo(perDraw ? 0 : 2);
         await Assert.That(recording.LastPresentedFrame.Commands.Count(command => command.Kind == RenderCommandKind.DrawIndexedIndirect))
-            .IsEqualTo(occlusion ? 10 : 0);
+            .IsEqualTo(!occlusion ? 0 : perDraw ? 10 : 6);
 
         scene.Instancing = new PbrInstancing { Enabled = false };
         scene.Visibility.FrustumEnabled = false;

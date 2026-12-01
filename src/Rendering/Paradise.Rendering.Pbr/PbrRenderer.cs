@@ -35,6 +35,9 @@ public sealed partial class PbrRenderer : IDisposable
     private readonly ArrayBufferWriter<RenderCommand> _commandWriter = new(256);
     private readonly HashSet<PbrGeometryOwnership> _geometry = [];
     private readonly object _geometryOwner = new();
+    // Multi-draw draws many primitives per call only from shared buffers, so rigid geometry is pooled
+    // when the backend can multi-draw and keeps buffers of its own otherwise.
+    private readonly GeometryPool? _pool;
     private bool _jointOverflowReported;  // report a full palette buffer once, not per instance
     private bool _disposed;
     private bool _rendering;
@@ -62,6 +65,7 @@ public sealed partial class PbrRenderer : IDisposable
         _log = logger ?? NullLogger.Instance;
         _programs = new MaterialPrograms(renderer);
         _ctx = new PbrContext(renderer, _log, _programs, width, height);
+        if (renderer.SupportsMultiDrawIndirect) _pool = new GeometryPool(renderer, FloatsPerVertex);
         _graph = new FrameGraph(_ctx.Targets, _ctx.BindGroups, _log);
         Materials = new MaterialResourceCache(renderer, _programs.BuiltIn, maxAnisotropy, _ctx.Targets)
         {
@@ -212,12 +216,22 @@ public sealed partial class PbrRenderer : IDisposable
         var traceMesh = _ctx.Trace.AddMesh(vertices, stride, indices);
         var vb = default(BufferHandle);
         var ib = default(BufferHandle);
+        PooledGeometry? pooled = null;
         try
         {
-            var vbDesc = new BufferDesc("PbrVertices", 0, dynamic ? BufferUsage.Vertex | BufferUsage.CopyDst : BufferUsage.Vertex);
-            vb = _renderer.CreateBufferWithData(in vbDesc, vertices);
-            var ibDesc = new BufferDesc("PbrIndices", 0, BufferUsage.Index);
-            ib = _renderer.CreateBufferWithData(in ibDesc, indices);
+            if (_pool is not null && !dynamic && stride == FloatsPerVertex)
+            {
+                pooled = _pool.Add(vertices, indices);
+                vb = pooled.Value.Vertices;
+                ib = pooled.Value.Indices;
+            }
+            else
+            {
+                var vbDesc = new BufferDesc("PbrVertices", 0, dynamic ? BufferUsage.Vertex | BufferUsage.CopyDst : BufferUsage.Vertex);
+                vb = _renderer.CreateBufferWithData(in vbDesc, vertices);
+                var ibDesc = new BufferDesc("PbrIndices", 0, BufferUsage.Index);
+                ib = _renderer.CreateBufferWithData(in ibDesc, indices);
+            }
 
             // Position occupies the first three floats in either rigid or skinned streams.
             var min = new Vector3(float.MaxValue);
@@ -230,18 +244,27 @@ public sealed partial class PbrRenderer : IDisposable
             }
             if (vertices.Length < stride) { min = max = Vector3.Zero; }
 
-            var ownership = new PbrGeometryOwnership(_geometryOwner, vb, ib, traceMesh);
+            var ownership = new PbrGeometryOwnership(_geometryOwner, vb, ib, traceMesh, pooled);
             var primitive = new PbrPrimitive(
                 vb, ib, (uint)indices.Length,
                 (ulong)vertices.Length * sizeof(float), (ulong)indices.Length * sizeof(uint), materialId,
-                min, max, TraceMesh: traceMesh, Dynamic: dynamic) { Ownership = ownership };
+                min, max, TraceMesh: traceMesh, Dynamic: dynamic)
+            {
+                Ownership = ownership,
+                VertexByteOffset = pooled is { } vertexRange ? (ulong)vertexRange.BaseVertex * FloatsPerVertex * sizeof(float) : 0,
+                IndexByteOffset = pooled is { } indexRange ? (ulong)indexRange.FirstIndex * sizeof(uint) : 0,
+            };
             _geometry.Add(ownership);
             return primitive;
         }
         catch
         {
-            if (ib.IsValid) _renderer.DestroyBuffer(ib);
-            if (vb.IsValid) _renderer.DestroyBuffer(vb);
+            if (pooled is { } range) _pool!.Free(range);
+            else
+            {
+                if (ib.IsValid) _renderer.DestroyBuffer(ib);
+                if (vb.IsValid) _renderer.DestroyBuffer(vb);
+            }
             if (traceMesh >= 0) _ctx.Trace.RemoveMesh(traceMesh);
             throw;
         }
@@ -255,9 +278,7 @@ public sealed partial class PbrRenderer : IDisposable
     {
         ArgumentNullException.ThrowIfNull(primitive);
         var ownership = primitive.Ownership;
-        if (ownership is null || !ReferenceEquals(ownership.Owner, _geometryOwner)
-            || ownership.Vertices != primitive.VertexBuffer || ownership.Indices != primitive.IndexBuffer
-            || ownership.TraceMesh != primitive.TraceMesh)
+        if (ownership is null || !Owns(ownership, primitive) || ownership.TraceMesh != primitive.TraceMesh)
             throw new ArgumentException("The primitive does not identify geometry uploaded by this renderer.", nameof(primitive));
         if (ownership.Released) return false;
         if (_rendering) throw new InvalidOperationException("Release render resources between frames.");
@@ -270,15 +291,26 @@ public sealed partial class PbrRenderer : IDisposable
         ownership.Released = true;
         _geometry.Remove(ownership);
         if (ownership.TraceMesh >= 0) _ctx.Trace.RemoveMesh(ownership.TraceMesh);
+        if (ownership.Pooled is { } pooled)
+        {
+            _pool!.Free(pooled);
+            return;
+        }
         try { _renderer.DestroyBuffer(ownership.Vertices); }
         finally { _renderer.DestroyBuffer(ownership.Indices); }
     }
 
+    /// <summary>Whether <paramref name="ownership"/>, from this renderer, holds exactly the geometry <paramref name="primitive"/> names.</summary>
+    private bool Owns(PbrGeometryOwnership ownership, PbrPrimitive primitive) =>
+        ReferenceEquals(ownership.Owner, _geometryOwner)
+        && ownership.Vertices == primitive.VertexBuffer && ownership.Indices == primitive.IndexBuffer
+        && primitive.VertexByteOffset == (ownership.Pooled is { } vertices ? (ulong)vertices.BaseVertex * FloatsPerVertex * sizeof(float) : 0)
+        && primitive.IndexByteOffset == (ownership.Pooled is { } indices ? (ulong)indices.FirstIndex * sizeof(uint) : 0);
+
     private void ValidateGeometry(PbrPrimitive primitive)
     {
         if (primitive.Ownership is not { } ownership) return;
-        if (!ReferenceEquals(ownership.Owner, _geometryOwner)
-            || ownership.Vertices != primitive.VertexBuffer || ownership.Indices != primitive.IndexBuffer)
+        if (!Owns(ownership, primitive))
             throw new ArgumentException("The primitive does not identify geometry uploaded by this renderer.", nameof(primitive));
         ObjectDisposedException.ThrowIf(ownership.Released, primitive);
     }
@@ -288,11 +320,27 @@ public sealed partial class PbrRenderer : IDisposable
         foreach (var instance in scene.Instances)
         {
             foreach (var primitive in instance.Mesh.Primitives) ValidateGeometry(primitive);
+            ValidateLods(instance.Mesh);
             if (instance.GiMesh is { } proxy)
                 foreach (var primitive in proxy.Primitives) ValidateGeometry(primitive);
         }
         foreach (var instance in scene.GiGeometry.Instances)
             foreach (var primitive in (instance.GiMesh ?? instance.Mesh).Primitives) ValidateGeometry(primitive);
+    }
+
+    private void ValidateLods(PbrMesh mesh)
+    {
+        var finer = float.PositiveInfinity;
+        foreach (var lod in mesh.Lods)
+        {
+            ArgumentNullException.ThrowIfNull(lod, nameof(mesh));
+            if (!(lod.ScreenSize > 0f && lod.ScreenSize < finer))
+                throw new ArgumentException(
+                    $"Level-of-detail screen sizes must be positive and decrease from level to level; found {lod.ScreenSize} after {finer}.",
+                    nameof(mesh));
+            finer = lod.ScreenSize;
+            foreach (var primitive in lod.Primitives) ValidateGeometry(primitive);
+        }
     }
 
     /// <summary>Re-write a dynamic primitive's vertex stream (CPU skinning). The primitive must
@@ -346,7 +394,10 @@ public sealed partial class PbrRenderer : IDisposable
         Pipeline.BeginFrame();
         Pipeline.PrepareFrame();
         ValidateGeometry(scene);
-        _ctx.Frame.Extract(scene, Materials, _ctx.View, _ctx.ViewProjection, Pipeline.IsEnabled(PbrFeatures.Instancing.Id));
+        var gpuDriven = scene.Visibility.GpuDriven && Pipeline.IsEnabled(PbrFeatures.GpuDriven.Id) && _renderer.SupportsIndirectFirstInstance;
+        var gpuOcclusion = scene.Visibility.OcclusionEnabled && Pipeline.IsEnabled(PbrFeatures.OcclusionCulling.Id);
+        _ctx.Frame.Extract(scene, Materials, _ctx.View, _ctx.ViewProjection, Pipeline.IsEnabled(PbrFeatures.Instancing.Id),
+            gpuDriven, gpuOcclusion);
         var opaque = _ctx.Opaque;
         _ctx.EnsureDrawCapacity(_ctx.Frame.DrawCount);
 
@@ -358,7 +409,8 @@ public sealed partial class PbrRenderer : IDisposable
         var tracesAo = scene.RayTracedAo.Enabled && Pipeline.IsEnabled(PbrFeatures.RayTracedAo.Id);
         var tracesGi = _ctx.TraceGlobalIllumination;
         if (tracesAo || tracesGi)
-            _ctx.Trace.BuildFrame(opaque, Materials, scene, rayTracedAo: tracesAo, globalIllumination: tracesGi);
+            _ctx.Trace.BuildFrame(opaque, Materials, scene, rayTracedAo: tracesAo, globalIllumination: tracesGi,
+                gpuInstances: _ctx.Frame.GpuInstances);
         timings.TraceBuild = Lap();
         // Staging remains mandatory when the preparation feature is switched off.
         if (!Pipeline.IsEnabled(PbrFeatures.DrawPreparation.Id))
@@ -404,6 +456,7 @@ public sealed partial class PbrRenderer : IDisposable
 #endif
 
     internal int PipelineVariantCountForTest => _programs.PipelineCount;
+    internal int PooledGeometryPagesForTest => _pool?.PageCount ?? 0;
     // Culling is invisible in the submitted stream — a pass that was declared and dropped and
     // a pass that was never declared look identical. The baseline asserts on this so that
     // "the frame is unchanged" cannot be satisfied by culling quietly doing nothing.
@@ -413,6 +466,7 @@ public sealed partial class PbrRenderer : IDisposable
     internal int PackedDrawCapacityForTest => _ctx.Frame.Draws.Length;
     internal int JointCapacityForTest => _ctx.JointCapacity;
     internal bool FramePackingEnabledForTest => _ctx.Frame.Packed;
+    internal PbrFrameData FrameForTest => _ctx.Frame;
 
     public void Dispose()
     {
@@ -426,10 +480,12 @@ public sealed partial class PbrRenderer : IDisposable
         foreach (var ownership in _geometry)
         {
             ownership.Released = true;
+            if (ownership.Pooled is not null) continue;
             cleanup.Release(ownership.Vertices, _renderer.DestroyBuffer);
             cleanup.Release(ownership.Indices, _renderer.DestroyBuffer);
         }
         _geometry.Clear();
+        if (_pool is not null) cleanup.Dispose(_pool);
         cleanup.Dispose(_ctx);
         cleanup.ThrowIfFailed();
     }

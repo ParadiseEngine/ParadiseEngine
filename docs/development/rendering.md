@@ -132,6 +132,10 @@ An ordinary fragment entry can be reused if it does not read the single-draw uni
 provide `InstancedFragmentEntryPoint` accepting `InstancedFragmentInput`. Its `surface` holds the
 ordinary fragment input; `pbrInstanceDraw(input.instanceDrawIndex)` supplies the model/flags.
 Material bindings, including per-room dissolve buffers, remain part of batch compatibility.
+Instanced shaders read `instanceDraws[visibleInstances[SV_InstanceID]]` (group 0 bindings 1 and 2,
+through `pbrInstanceSlot`): never index `instanceDraws` with `SV_InstanceID` directly. A CPU batch
+lists its own consecutive slots; GPU culling lists the survivors in whatever order its atomics
+produce, so instanced shaders must not depend on the order of instances in a draw.
 
 `PbrMaterialDesc.DoubleSided = false` culls back faces in every pass that must agree with the
 scene about visible surfaces: scene, depth/normal prepass, motion vectors and occluder depth.
@@ -161,6 +165,13 @@ They retain full vertex strides and per-instance transforms/joint offsets. Camer
 applies to the prepass; shadows use each light view's frustum and retain uncertain/animated
 bounds so offscreen shadow casters are not lost.
 
+Levels of detail are chosen in frame extraction (`LodSelection`), before any of this: a
+`PbrMesh.Lods` level replaces the instance's primitives in every list it reaches, so batching,
+culling and motion history see an ordinary draw of the same `PbrInstance`. GPU-driven instances
+select theirs on the GPU instead (see below). When the shadow
+level differs from the camera's, the camera draws carry `FrameDraw.CastsShadow = false` and the
+shadow level's opaque primitives join `PbrFrameData.ShadowsOnly`.
+
 `PbrInstance.ShadowsOnly` instances never enter the camera's draw lists: no prepass, main,
 occlusion or motion-vector draw sees them, so screen-space reflections, SSAO and contact shadows
 read the visible scene behind them. Their opaque primitives go to `PbrFrameData.ShadowsOnly`, which
@@ -170,8 +181,89 @@ the shadow atlas renders and bounds after the camera's opaque draws. Probe GI st
 Trace geometry is built before raster regrouping, retaining submission order so identical
 visible and GI geometry can share their hierarchy. Frustum and occlusion indices and main-pass
 `FirstInstance` refer to the final raster order; instanced depth/shadow offsets refer to each
-pass's compact array. GPU occlusion still
-uses individual indirect draws; regrouping does not combine those commands.
+pass's compact array. Under GPU occlusion a single opaque draw keeps its individual indirect
+record, while an opaque instance batch draws through one record at its first slot, filled by
+`Instancing.CompactCulled`, which lists the survivors' draw slots in a culled visible list from
+that slot on. This needs `IRenderer.SupportsIndirectFirstInstance`; without it batches fall back
+to individual records.
+
+### GPU-driven instances
+
+`scene.Visibility.GpuDriven` (default false; the `rendering.gpuDriven` switch defaults on) moves
+eligible opaque instances out of the CPU draw lists into a persistent GPU instance store
+(`GpuScene`, owned by `GpuDrivenFeature`). It needs instancing and
+`IRenderer.SupportsIndirectFirstInstance`; otherwise the frame stays on the CPU path. An instance
+is eligible when every level of its mesh is rigid, static, bounded and drawn by an opaque,
+non-cutout program that supports instancing; the others keep the CPU path in the same frame.
+
+Preserve these contracts:
+
+- An instance keeps one slot while it stays in `scene.Instances`, keyed by its identity, as
+  `PbrSceneBuilder` keeps one instance per key. A slot's `DrawUniformsGpu` and `GpuInstance`
+  records upload only when its transform, flags, mesh or LOD bias change; the CPU writes every field
+  but `mvp`, which the cull pass writes per frame from the camera's view projection. Previous model
+  matrices for motion follow the same change-only rule.
+- Groups are one per (primitive, winding) of every mesh in use, ordered by program, facing and
+  material, and rebuilt only when meshes or their instance counts change. Each group owns a slice of
+  every view's visible list sized for every instance that could select it, so no prefix sum runs.
+- `GpuDriven.Cull` (`Shaders/gpuCull.slang`) resets the camera's indexed-indirect records from the
+  group table, selects every live slot's camera and shadow levels as `LodSelection` does (level 0's
+  bounding sphere in `GpuMesh.lodSphere`, `PbrLod`'s biases, hysteresis and forced level, the
+  instance's `LodBias`), keeping them per slot in `LodStateBuffer` as hysteresis' memory, then
+  appends every live slot whose bounds the camera's frustum keeps to the groups of its camera level.
+  A new slot starts without remembered levels, as does every slot when the scene object changes. `Shadow.CullGpu` (`Shaders/gpuShadowCull.slang`, declared by `GpuShadowCasters`, which
+  `ShadowFeature` owns, once it has planned the frame's views) does the same for every admitted shadow view, one thread per slot
+  and view, with `CasterCullingEnabled` and its own records and visible lists. Bounds enclose every
+  level of the mesh, and the test is `Visibility.IntersectsFrustum`'s. Passes draw each group with
+  one `DrawIndexedIndirect` whose first instance is the group's slice; they declare the arguments as
+  a read and bind the store and visible list through the graph. Every pass draws its groups through
+  `GpuDrivenFrameData.DrawGroups`, which forms runs and chooses multi-draw; a pass supplies only its
+  pipeline per group (a struct `IGpuGroupPipelines`, so the loop allocates nothing) and, in the
+  main pass, the materials.
+- With `scene.Visibility.OcclusionEnabled` (and `rendering.occlusionCulling`) the camera's shading
+  draws split into two phases, and `OcclusionCullingFeature` does not run for the frame. The CPU
+  path's draws in that frame are therefore not occlusion-culled, only frustum-culled; they still
+  prime depth as occluders. Culling them against the pyramid is #466. `GpuDriven.Cull` lists the slots in the frustum that were visible last frame in a
+  first-phase view (bit 16 of the slot's level state remembers it). `Main.DepthPrime` draws them,
+  with the CPU path's occluders, at `Opaque - 10`, whatever `DepthPrimingEnabled` says.
+  `GpuDriven.DepthPyramid` reduces that depth into 8-pixel tiles and then 2x2 levels down to one
+  texel (`GpuDepthPyramid`, farthest depth, the minimum under reversed Z), and
+  `GpuDriven.CullOcclusion` tests every slot in the frustum against it. The test is
+  `Visibility.TryProject` and `IsOccluded` on the finest level whose texels the rectangle spans
+  at most two of. The slots it finds visible and the first phase did not draw are listed in a
+  second-phase view, which `Main.DepthPrime.Late` primes and the main pass draws after the
+  first. Nothing is reprojected: the pyramid is this frame's, built from what was visible last frame,
+  so a disocclusion draws in the same frame. The prepass and motion vectors draw the frustum view;
+  shadow views are not occlusion culled. Draws left to the CPU path are not occlusion culled in such a
+  frame. Keep the pyramid test's texel reads loop-free: a loop over the texels made Mesa's Dozen hang
+  compiling the pipeline.
+- Groups are numbered in draw order, so a run of groups sharing pipeline, material and buffers has its
+  indirect records end to end. On a backend with `IRenderer.SupportsMultiDrawIndirect` such a run is
+  one `RenderCommandKind.MultiDrawIndexedIndirect` (`wgpuRenderPassEncoderMultiDrawIndexedIndirect`
+  through a P/Invoke, `DawnNative`); elsewhere one indirect draw per group. Every draw of a
+  multi-draw reads the same vertex and index buffers, so a renderer on such a backend uploads rigid,
+  static primitives into `GeometryPool` pages: `PbrPrimitive.VertexByteOffset` and
+  `IndexByteOffset` place them, CPU-path draws bind those ranges (`GeometryBinding.SetGeometry`), and
+  GPU-driven groups bind the whole page with the base vertex and first index in their records. Dawn
+  offers the feature only on an instance created with its `allow_unsafe_apis` toggle
+  (`WebGpuRendererOptions.AllowUnsafeApis`, off by default, a host's explicit choice), and never
+  on Metal; `GpuMultiDrawTests` compares it pixel for pixel with the plain path and skips where it is
+  absent.
+- `Paradise.Rendering.Pbr.Benchmarks` is the stress scene (up to 50,000 instances of 200 meshes with
+  three levels each); its README has the measurements. The GPU-driven path's renderer CPU time stays
+  at a few milliseconds as instances grow, while the CPU path's grows with them. Every group costs an
+  indirect call per view whether or not it has visible instances. Where indirect calls are
+  expensive, as under Mesa's Dozen on WSL2 (about 0.6 ms each for instanced pipelines), the path
+  pays off only with multi-draw.
+- The mesh, level, level-group and group tables travel packed in one buffer of `uint4`s that
+  `Common/gpuTables.slang` decodes, so each cull pass stays within WebGPU's default of eight
+  storage buffers per stage. The tables have no reflected layout; `GpuTablesTests` decodes them on
+  the GPU into typed buffers and checks both their reflected layout and their values.
+- Depth priming and the main pass draw through `pbrInstanced` or the material's instanced program;
+  the prepass, motion vectors and shadow casters have GPU-driven programs of their own
+  (`depthNormalPrepassGpu`, `motionVectorsGpu`, `shadowGpu`). Motion history is valid from the
+  frame after a slot is filled. Ray-traced AO traces level 0 of GPU-driven instances; probe GI and
+  shadow fitting see them as they see any instance.
 
 ### Compute ray tracing and probe GI
 

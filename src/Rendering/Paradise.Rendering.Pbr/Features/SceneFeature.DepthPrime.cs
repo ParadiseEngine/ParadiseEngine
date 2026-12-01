@@ -13,19 +13,38 @@ namespace Paradise.Rendering.Pbr;
 public sealed partial class SceneFeature
 {
     /// <summary>Declares the priming pass ahead of the main pass; false where nothing is primed.</summary>
+    /// <remarks>GPU-driven occlusion primes in two phases, whatever <see cref="PbrVisibility.DepthPrimingEnabled"/>
+    /// says: the first draws what was visible last frame, and its depth is what the depth pyramid
+    /// is built from; the second, after the pyramid's cull, draws what the first did not.</remarks>
     private bool DeclareDepthPrime(FrameGraph graph, GraphTexture depth, GraphTexture shadows)
     {
-        if (!_ctx.Scene.Visibility.DepthPrimingEnabled || _ctx.Opaque.Count == 0) return false;
-        var prime = graph.AddRasterPass("Main.DepthPrime", RenderPassEvent.Opaque, -1)
+        var occlusion = _gpu.Occlusion;
+        if (!(_ctx.Scene.Visibility.DepthPrimingEnabled || occlusion) || (_ctx.Opaque.Count == 0 && !_gpu.Active)) return false;
+        var prime = graph.AddRasterPass("Main.DepthPrime", RenderPassEvent.Opaque,
+                occlusion ? GpuDrivenFrameData.FirstPhaseOffset : -1)
             .Depth(depth, LoadOp.Clear, clear: PbrTargets.FarDepth);
-        if (_occlusion.Active) prime.Reads(_occlusion.Arguments);
+        DeclareCulledReads(prime);
         // Group 1 carries the joint palette skinned transforms read.
         DeclareFrameGroup(prime, shadows);
         prime.Record(this, RecordDepthPrime);
+        if (!occlusion) return true;
+        var late = graph.AddRasterPass("Main.DepthPrime.Late", RenderPassEvent.Opaque, GpuDrivenFrameData.SecondPhaseOffset)
+            .Depth(depth, LoadOp.Load, clear: PbrTargets.FarDepth);
+        DeclareCulledReads(late);
+        DeclareFrameGroup(late, shadows);
+        late.Record(this, RecordLateDepthPrime);
         return true;
     }
 
-    private static void RecordDepthPrime(SceneFeature self, ref PassRecording pass, int _) => self.EncodeDepthPrime(ref pass);
+    private static void RecordDepthPrime(SceneFeature self, ref PassRecording pass, int _)
+    {
+        self.EncodeDepthPrime(ref pass);
+        self.EncodeGpuGroups(ref pass, prime: true,
+            self._gpu.Occlusion ? GpuDrivenFrameData.FirstPhaseView : GpuDrivenFrameData.CameraView);
+    }
+
+    private static void RecordLateDepthPrime(SceneFeature self, ref PassRecording pass, int _) =>
+        self.EncodeGpuGroups(ref pass, prime: true, GpuDrivenFrameData.SecondPhaseView);
 
     /// <summary>The opaque bucket's occluders, batched and drawn exactly as the main pass draws
     /// them, through the stock transform.</summary>
@@ -45,9 +64,7 @@ public sealed partial class SceneFeature
             var draw = opaque[first];
             var primitive = draw.Primitive;
             var visible = _frustum.OpaqueVisible(first);
-            var indirect = _occlusion.Active;
-            var batch = _instancing.Batch(opaque: true, first);
-            var count = !visible || indirect ? 1 : batch.Count;
+            var count = OpaqueBatchCount(first, visible);
             var slot = first;
             first += count;
             if (!visible || !materials.IsOccluder(primitive.MaterialId)) continue;
@@ -58,12 +75,11 @@ public sealed partial class SceneFeature
                 encoder.SetPipeline(pipeline);
                 activePipeline = pipeline;
             }
-            if (count > 1) encoder.SetBindGroup(0, _instancing.Group);
+            if (count > 1) encoder.SetBindGroup(0, _instancing.GroupFor(opaque: true));
             else encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(slot * ctx.DrawStride));
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
-            if (indirect)
-                encoder.DrawIndexedIndirect(new DrawIndexedIndirectCommand(_occlusion.IndirectBuffer, (ulong)slot * _occlusion.Stride));
+            encoder.SetGeometry(primitive);
+            if (_occlusion.Active)
+                encoder.DrawIndexedIndirect(CulledDraw(slot, count));
             else
                 encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, (uint)count, 0, 0, count > 1 ? (uint)slot : 0));
         }

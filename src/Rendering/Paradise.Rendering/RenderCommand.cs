@@ -27,6 +27,7 @@ public enum RenderCommandKind : byte
     DrawIndexedIndirect,
     HostPass,
     SetScissorRect,
+    MultiDrawIndexedIndirect,
 }
 
 /// <summary>Payload for <see cref="RenderCommandKind.SetViewport"/>: the pixel-space viewport
@@ -87,6 +88,7 @@ public readonly struct RenderCommand
     [FieldOffset(8)] public readonly SetComputePipelinePayload SetComputePipeline;
     [FieldOffset(8)] public readonly DispatchCommand Dispatch;
     [FieldOffset(8)] public readonly DrawIndexedIndirectCommand DrawIndexedIndirect;
+    [FieldOffset(8)] public readonly MultiDrawIndexedIndirectCommand MultiDrawIndexedIndirect;
 
     private RenderCommand(RenderCommandKind kind, BeginPassPayload p) : this()
     {
@@ -166,6 +168,12 @@ public readonly struct RenderCommand
         DrawIndexedIndirect = p;
     }
 
+    private RenderCommand(RenderCommandKind kind, MultiDrawIndexedIndirectCommand p) : this()
+    {
+        Kind = kind;
+        MultiDrawIndexedIndirect = p;
+    }
+
     private RenderCommand(RenderCommandKind kind) : this()
     {
         Kind = kind;
@@ -200,6 +208,9 @@ public readonly struct RenderCommand
 
     public static RenderCommand FromDrawIndexedIndirect(in DrawIndexedIndirectCommand cmd) =>
         new(RenderCommandKind.DrawIndexedIndirect, cmd);
+
+    public static RenderCommand FromMultiDrawIndexedIndirect(in MultiDrawIndexedIndirectCommand cmd) =>
+        new(RenderCommandKind.MultiDrawIndexedIndirect, cmd);
 
     public static RenderCommand FromDrawIndexed(in DrawIndexedCommand cmd) =>
         new(RenderCommandKind.DrawIndexed, cmd);

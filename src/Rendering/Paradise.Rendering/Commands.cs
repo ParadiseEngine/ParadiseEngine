@@ -23,3 +23,9 @@ public readonly record struct DispatchCommand(
 
 /// <summary>Indexed draw arguments read by the GPU from a 20-byte indirect buffer record.</summary>
 public readonly record struct DrawIndexedIndirectCommand(BufferHandle Buffer, ulong Offset);
+
+/// <summary><paramref name="DrawCount"/> indexed indirect draws from consecutive 20-byte records starting at
+/// <paramref name="Offset"/>, issued as one call.</summary>
+/// <remarks>Only for a backend whose <see cref="IRenderer.SupportsMultiDrawIndirect"/> is true. Every draw shares
+/// the pass's pipeline, bind groups and vertex and index buffers.</remarks>
+public readonly record struct MultiDrawIndexedIndirectCommand(BufferHandle Buffer, ulong Offset, uint DrawCount);

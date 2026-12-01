@@ -33,16 +33,90 @@ can reduce culling efficiency but cannot hide geometry through an uncovered pixe
 
 The extra depth pass and tile tests have a cost. Enable occlusion for scenes where avoiding
 hidden material shading justifies that cost; it is not a claim of lower GPU time for every
-scene. The current implementation emits one indirect command per original opaque draw,
-without compacting commands or aggregating instances. `OcclusionCullingFeature.IndirectBuffer`
-and `DrawCount` expose the current arguments for tools; `FrustumCullingFeature.CulledDrawCount`
-reports CPU rejections.
+scene. A single opaque draw keeps one indirect command per original draw. Opaque instance
+batches stay batched when the device grants `IndirectFirstInstance`
+(`IRenderer.SupportsIndirectFirstInstance`; the native and browser backends request it when the
+adapter offers it): `Instancing.CompactCulled`, a compute pass after the cull, lists each
+batch's surviving draw slots in a culled visible list from the batch's first draw slot on and
+counts them into one indexed-indirect record per batch, whose first instance is that slot. The
+depth-priming and main passes then draw each batch with one indirect command, so turning
+occlusion on no longer costs instancing. Without the feature WebGPU would draw nothing for a
+non-zero first instance, so batches fall back to one indirect command per original draw.
+`OcclusionCullingFeature.IndirectBuffer` and `DrawCount` expose the per-draw arguments for tools;
+`FrustumCullingFeature.CulledDrawCount` reports CPU rejections.
 
 `Visibility` contains the CPU references. `VisibilityTests` tests homogeneous clipping,
 conservative fallbacks, actual GPU argument changes, current-frame disocclusion, partial
 edge tiles after resize, feature transitions, and byte-identical output with culling disabled,
-including eight jittered TAA frames with moving geometry, fog and directional shadows.
+including eight jittered TAA frames with moving geometry, fog and directional shadows; for
+batches, that each batch's count and compacted instances match the per-draw results.
 The indirect command is implemented by the native WebGPU and browser backends.
+
+### Levels of detail
+
+`PbrMesh.Lods` lists coarser levels, finest first, each with its own primitives and the
+projected size below which it replaces the finer level:
+
+```csharp
+var mesh = new PbrMesh(fine)
+{
+    Lods = [new PbrMeshLod(medium, ScreenSize: 0.25f), new PbrMeshLod(coarse, 0.08f), new PbrMeshLod([], 0.01f)],
+};
+```
+
+The projected size is the diameter of level 0's bounds over the view height. Frame extraction
+selects a level per instance on the CPU, scaled by `scene.Lod.Bias` and `PbrInstance.LodBias`;
+an empty level culls the instance. An instance changes level only once its size is past a
+threshold by `scene.Lod.Hysteresis` (default 10%), remembering its level by instance identity.
+The instance stays the same object across levels, so motion vectors and TAA history continue
+through a switch. Shadow casters select their own level with the size further scaled by
+`scene.Lod.ShadowBias` (default 0.5); where it differs from the camera's, shadow maps draw only
+the shadow level and camera passes only theirs. `scene.Lod.ForcedLevel` pins every instance to
+one level for debugging. Probe GI traces level 0 or `GiMesh`; ray-traced AO traces the level
+the camera draws. Instances the GPU-driven path draws select their levels on the GPU, in
+`GpuDriven.Cull`, by the same rules with the hysteresis state kept per store slot; `LodSelection`
+is the CPU reference `GpuLodTests` compares that selection with, frame by frame. Ray-traced AO
+traces level 0 of those instances.
+
+### GPU-driven instances
+
+```csharp
+scene.Visibility.GpuDriven = true;
+```
+
+Eligible opaque instances then leave the CPU draw lists: `GpuDrivenFeature` keeps each in a slot of
+a persistent GPU instance store, keyed by the instance, and uploads a slot only when its transform,
+flags or LOD bias change. A compute pass, `GpuDriven.Cull`, lists every instance inside the
+camera's frustum in the groups of its level, one group per primitive and winding, and
+`Shadow.CullGpu` does the same for each shadow view, cascades included, in place of
+`ShadowFeature`'s CPU caster test. Each pass draws a group with one indexed-indirect call.
+With `scene.Visibility.OcclusionEnabled` the path culls in two phases instead of running the
+occluder depth pass: depth priming draws what was visible last frame, `GpuDriven.DepthPyramid`
+builds a hierarchical depth pyramid from it, and `GpuDriven.CullOcclusion` adds what the pyramid
+shows visible and the first phase did not draw, in a late priming pass and the main pass. A
+disocclusion therefore draws in the same frame, and `GpuOcclusionTests` checks the phases, the
+pyramid and each slot's decision against a CPU reference, and the image against unculled frames.
+`OcclusionCullingFeature` stays off in such a frame, so instances left on the CPU path (skinned,
+dynamic, blended, alpha-tested) are frustum-culled but not occlusion-culled; they still prime depth
+as occluders (#466).
+
+Where the backend can multi-draw (`IRenderer.SupportsMultiDrawIndirect`), each run of groups that
+share a pipeline, a material and buffers is one `MultiDrawIndexedIndirect` call. That needs every
+draw of the run to read the same buffers, so such a renderer uploads rigid, static primitives into
+shared pages (`PbrPrimitive.VertexByteOffset` and `IndexByteOffset` say where). Dawn offers the
+feature only on an instance created with `allow_unsafe_apis`, which a host asks for explicitly:
+
+```csharp
+var renderer = WebGpuRenderer.Create(surface, new WebGpuRendererOptions { AllowUnsafeApis = true });
+```
+
+It is off by default, and Metal never offers multi-draw; without it each group draws with its own
+indirect call and the image is the same. An instance is eligible
+when every level of its mesh is rigid, static, bounded and drawn by an opaque, non-cutout program
+that supports instancing; skinned, dynamic, blended and alpha-tested instances keep the CPU path in
+the same frame. The path needs instancing and `IRenderer.SupportsIndirectFirstInstance`, and the
+`rendering.gpuDriven` switch (on by default); without them the frame stays on the CPU path, which
+remains the default. `GpuDrivenTests` compares its frames, visible lists and uploads with the CPU path.
 
 ### Depth priming
 

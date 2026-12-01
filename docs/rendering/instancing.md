@@ -67,9 +67,12 @@ carry the per-instance highlight and rendering flags.
 
 For a fragment effect that reads the model matrix, provide a separate instanced fragment entry
 accepting `InstancedFragmentInput`. Its `surface` member is the ordinary fragment input, and
-`pbrInstanceDraw(input.instanceDrawIndex)` supplies the correct model and flags. The instance index
-includes the draw's `FirstInstance`, so it need not start at zero. Material bindings remain part of
-main-pass batch compatibility; different room dissolve buffers require distinct material IDs.
+`pbrInstanceDraw(input.instanceDrawIndex)` supplies the correct model and flags. The include declares
+two group-0 storage buffers: `instanceDraws` (binding 1) and `visibleInstances` (binding 2). An
+instance reads `instanceDraws[visibleInstances[SV_InstanceID]]`, which `pbrInstanceSlot` resolves and
+`instanceDrawIndex` carries, so a shader never indexes `instanceDraws` with the instance ID itself:
+GPU culling and the GPU-driven path list instances in no particular order. Material bindings remain
+part of main-pass batch compatibility; different room dissolve buffers require distinct material IDs.
 
 ## Depth and shadows
 
@@ -136,6 +139,14 @@ Frustum-culled main draws keep their uniform slots and split main-pass batches. 
 is active, opaque main draws use individual indirect arguments; transparent draws can still batch.
 Main uniform indices and indirect arguments refer to final raster order, while the instanced
 prepass and shadow atlas use their separate compact storage indices.
+
+## GPU-driven instances
+
+`scene.Visibility.GpuDriven = true` draws eligible opaque instances from a persistent GPU store
+instead of the CPU draw lists: one slot per instance, uploaded only when it changes, and one
+indexed-indirect draw per (primitive, winding) group in each pass. Custom programs take part through
+the same instanced entry points. `GpuDrivenFeature.InstanceCount`, `GroupCount` and
+`UploadedInstances` report the store. See [rendering contracts](../development/rendering.md#gpu-driven-instances).
 
 ## Diagnostics and validation
 

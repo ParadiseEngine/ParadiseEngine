@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The GPU-driven culling stress scene (#457): CPU and GPU frame cost of PbrRenderer on up to 50,000
+    instances of 200 meshes with three levels of detail, CPU path against GPU-driven. See README.md.
+  -->
+  <PropertyGroup>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Paradise.Rendering.Pbr\Paradise.Rendering.Pbr.csproj" />
+    <ProjectReference Include="..\Paradise.Rendering.WebGPU\Paradise.Rendering.WebGPU.csproj" />
+  </ItemGroup>
+</Project>

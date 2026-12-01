@@ -153,7 +153,9 @@ public sealed class OcclusionCullingFeature : IRenderFeature
     public void Setup(in FrameContext frame)
     {
         _visibility = frame.Blackboard.GetOrDefault(VisibilityFrameData.Key, default);
-        Active = _ctx.Scene.Visibility.OcclusionEnabled && _ctx.Opaque.Count > 0;
+        // The GPU-driven path culls against its own depth pyramid; the draws it leaves to the CPU
+        // path are not occlusion culled in such a frame.
+        Active = _ctx.Scene.Visibility.OcclusionEnabled && _ctx.Opaque.Count > 0 && !_ctx.Frame.GpuDriven;
         DrawCount = Active ? _ctx.Opaque.Count : 0;
         if (!Active) return;
         EnsureDrawCapacity(DrawCount);
@@ -221,8 +223,7 @@ public sealed class OcclusionCullingFeature : IRenderFeature
                 activePipeline = pipeline;
             }
             encoder.SetBindGroup(0, ctx.DrawGroup, (uint)i * ctx.DrawStride);
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
+            encoder.SetGeometry(primitive);
             encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
         }
     }

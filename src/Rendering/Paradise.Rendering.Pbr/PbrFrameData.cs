@@ -4,8 +4,10 @@ using System.Runtime.InteropServices;
 namespace Paradise.Rendering.Pbr;
 
 /// <param name="Mirrored">Whether the instance's model matrix mirrors (negative determinant), reversing its winding.</param>
+/// <param name="CastsShadow">False for a camera draw whose instance casts its shadow from another level of detail.</param>
 internal readonly record struct FrameDraw(
-    PbrInstance Instance, PbrPrimitive Primitive, float ViewDepth, int ObjectIndex = -1, bool Mirrored = false)
+    PbrInstance Instance, PbrPrimitive Primitive, float ViewDepth, int ObjectIndex = -1, bool Mirrored = false,
+    bool CastsShadow = true)
 {
     public void Deconstruct(out PbrInstance instance, out PbrPrimitive primitive, out float viewDepth)
     {
@@ -22,6 +24,8 @@ internal readonly record struct FrameDraw(
 internal sealed class PbrFrameData
 {
     private readonly Dictionary<BatchKey, int> _batches = new(new BatchComparer());
+    private readonly LodSelection _lods = new();
+    private readonly Dictionary<PbrMesh, bool> _gpuEligible = new(ReferenceEqualityComparer.Instance);
     private FrameDraw[] _sortScratch = [];
     private int[] _batchForDraw = [];
     private int[] _batchOffsets = [];
@@ -29,8 +33,16 @@ internal sealed class PbrFrameData
     public List<DrawUniformsGpu> Objects { get; } = [];
     public List<FrameDraw> Opaque { get; } = [];
     public List<FrameDraw> Blend { get; } = [];
-    /// <summary>Opaque draws of <see cref="PbrInstance.ShadowsOnly"/> instances: shadow casters that no camera pass reads.</summary>
+    /// <summary>Shadow casters that no camera pass reads: the opaque draws of <see cref="PbrInstance.ShadowsOnly"/>
+    /// instances, and those of a shadow level of detail the camera does not draw.</summary>
     public List<FrameDraw> ShadowsOnly { get; } = [];
+    /// <summary>The instances the GPU-driven path draws instead of these lists, when <see cref="GpuDriven"/>.</summary>
+    /// <remarks>Their levels of detail are selected on the GPU, so <see cref="LodSelection"/> never sees them.</remarks>
+    public List<PbrInstance> GpuInstances { get; } = [];
+    public bool GpuDriven { get; private set; }
+
+    /// <summary>Whether the GPU-driven path culls this frame's instances against a depth pyramid.</summary>
+    public bool GpuOcclusion { get; private set; }
     public DrawUniformsGpu[] Draws { get; private set; } = [];
     public int DrawCount => checked(Opaque.Count + Blend.Count);
     public bool Packed { get; private set; }
@@ -42,17 +54,29 @@ internal sealed class PbrFrameData
         draw.Primitive.Skinned && CollectionsMarshal.AsSpan(Objects)[draw.ObjectIndex].Highlight.Y >= 0;
 
     public void Extract(PbrScene scene, MaterialResourceCache materials, in Matrix4x4 view, in Matrix4x4 viewProjection,
-        bool instancingEnabled)
+        bool instancingEnabled, bool gpuDriven = false, bool gpuOcclusion = false)
     {
         Instancing = scene.Instancing;
         InstancingEnabled = instancingEnabled && Instancing.Enabled;
+        GpuDriven = gpuDriven && InstancingEnabled;
+        GpuOcclusion = GpuDriven && gpuOcclusion;
         Objects.Clear();
         Opaque.Clear();
         Blend.Clear();
         ShadowsOnly.Clear();
+        GpuInstances.Clear();
+        _gpuEligible.Clear();
+        _lods.Begin(scene);
+        var projectionScaleY = scene.Camera.Projection.M22;
         foreach (var instance in scene.Instances)
         {
-            if (instance.Mesh.Primitives.Length == 0) continue;
+            var mesh = instance.Mesh;
+            if (mesh.Primitives.Length == 0) continue;
+            if (GpuDriven && !instance.ShadowsOnly && GpuEligible(mesh, materials))
+            {
+                GpuInstances.Add(instance);
+                continue;
+            }
             var objectIndex = Objects.Count;
             Objects.Add(new DrawUniformsGpu
             {
@@ -64,20 +88,45 @@ internal sealed class PbrFrameData
             });
             var depth = Vector3.Transform(instance.Model.Translation, view).Z;
             var mirrored = instance.Model.GetDeterminant() < 0f;
-            foreach (var primitive in instance.Mesh.Primitives)
+            var levels = mesh.Lods.Length == 0 ? default
+                : _lods.Select(instance, scene.Lod, viewProjection, projectionScaleY);
+            if (!instance.ShadowsOnly)
             {
-                var draw = new FrameDraw(instance, primitive, depth, objectIndex, mirrored);
-                if (materials.IsBlend(primitive.MaterialId))
+                foreach (var primitive in mesh.Level(levels.Camera))
                 {
-                    // A blended draw casts no shadow, so a shadow-only one draws nowhere.
-                    if (!instance.ShadowsOnly) Blend.Add(draw);
+                    var draw = new FrameDraw(instance, primitive, depth, objectIndex, mirrored, levels.Shared);
+                    if (materials.IsBlend(primitive.MaterialId)) Blend.Add(draw);
+                    else Opaque.Add(draw);
                 }
-                else if (instance.ShadowsOnly) ShadowsOnly.Add(draw);
-                else Opaque.Add(draw);
+                if (levels.Shared) continue;
             }
+            // A blended draw casts no shadow, so a shadow-only one draws nowhere.
+            foreach (var primitive in mesh.Level(levels.Shadow))
+                if (!materials.IsBlend(primitive.MaterialId))
+                    ShadowsOnly.Add(new FrameDraw(instance, primitive, depth, objectIndex, mirrored));
         }
         // RH view space looks down -Z, so ascending depth is back-to-front.
         Blend.Sort(static (a, b) => a.ViewDepth.CompareTo(b.ViewDepth));
+    }
+
+    /// <summary>Whether every level of <paramref name="mesh"/> can be drawn by the GPU-driven path.</summary>
+    private bool GpuEligible(PbrMesh mesh, MaterialResourceCache materials)
+    {
+        if (_gpuEligible.TryGetValue(mesh, out var eligible)) return eligible;
+        eligible = mesh.Lods.Length <= GpuScene.MaxLevel;
+        for (var level = 0; level <= mesh.Lods.Length && eligible; level++)
+        {
+            foreach (var primitive in mesh.Level(level))
+            {
+                var material = primitive.MaterialId;
+                if (DrawVisibility.HasReliableBounds(primitive, materials) && !materials.IsBlend(material)
+                    && !materials.IsCutout(material) && materials.SupportsInstancing(material)) continue;
+                eligible = false;
+                break;
+            }
+        }
+        _gpuEligible.Add(mesh, eligible);
+        return eligible;
     }
 
     private void ReorderOpaque(MaterialResourceCache materials)

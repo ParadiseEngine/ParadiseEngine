@@ -18,6 +18,11 @@ public static class PbrFeatures
     public static FeatureDefinition FrustumCulling { get; } = new(
         "rendering.frustumCulling", true, "Conservative camera frustum culling. Off, all scene draws are submitted.");
 
+    /// <summary>Instances drawn from a persistent GPU store, grouped by primitive, when the scene asks for it.</summary>
+    public static FeatureDefinition GpuDriven { get; } = new(
+        "rendering.gpuDriven", true,
+        "Draw eligible instances from a persistent GPU store with one indirect draw per primitive when the scene enables it.");
+
     public static FeatureDefinition OcclusionCulling { get; } = new(
         "rendering.occlusionCulling", true, "Current-frame GPU occlusion and indirect draws when enabled by the scene.");
 
@@ -158,7 +163,7 @@ public static class PbrFeatures
     /// fails rather than quietly going unlisted.</summary>
     public static IReadOnlyList<FeatureDefinition> All { get; } =
     [
-        DrawPreparation, FrustumCulling, Shadows, Prepass, OcclusionCulling, MotionVectors, ContactShadows, RayTracedAo, ScreenSpaceReflection, LightCulling, FrameLighting, GlobalIllumination,
+        DrawPreparation, FrustumCulling, GpuDriven, Shadows, Prepass, OcclusionCulling, MotionVectors, ContactShadows, RayTracedAo, ScreenSpaceReflection, LightCulling, FrameLighting, GlobalIllumination,
         Decals, Instancing, Scene, SceneColorCapture, GiProbes, Fog, TemporalAntiAliasing, Exposure, DepthOfField, MotionBlur, Bloom, Composite,
         ColorGrading, LensDistortion, ChromaticAberration, Vignette, FilmGrain, Sharpening, Fxaa, Presentation,
     ];
@@ -188,6 +193,7 @@ public static class PbrFeatureOrder
     public const int First = 0;
 
     public const int FrustumCulling = 50;
+    public const int GpuDriven = 75;
     public const int Shadows = 100;
     public const int Prepass = 200;
     public const int OcclusionCulling = 225;

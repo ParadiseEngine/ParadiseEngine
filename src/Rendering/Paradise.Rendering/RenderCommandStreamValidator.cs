@@ -101,6 +101,7 @@ public static class RenderCommandStreamValidator
                 case RenderCommandKind.Draw:
                 case RenderCommandKind.DrawIndexed:
                 case RenderCommandKind.DrawIndexedIndirect:
+                case RenderCommandKind.MultiDrawIndexedIndirect:
                 case RenderCommandKind.SetViewport:
                 case RenderCommandKind.SetScissorRect:
                     RequireRenderPass(open);

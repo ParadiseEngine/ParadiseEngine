@@ -22,8 +22,21 @@ public sealed class MotionVectorsFeature : IRenderFeature
         public Vector4 Params;
     }
 
+    [StructLayout(LayoutKind.Sequential, Size = 80)]
+    private struct MotionViewGpu
+    {
+        public Matrix4x4 PreviousViewProj;
+        public uint Frame;
+        public uint HistoryReady;
+    }
+
     private readonly PbrContext _ctx;
     private readonly MotionHistory _history = new();
+    private ShaderProgramDesc? _gpuProgram;
+    // Indexed by PipelineVariants.FacingIndex, for the GPU-driven groups.
+    private readonly PipelineHandle[] _gpuPipelines = new PipelineHandle[PipelineVariants.Facings];
+    private BufferHandle _gpuView;
+    private GpuDrivenFrameData _gpu;
     private ShaderProgramDesc? _program;
     // Indexed by PipelineVariants.Index(skinned, facing): motion is written for the faces the scene shows.
     private readonly PipelineHandle[] _pipelines = new PipelineHandle[PipelineVariants.Count];
@@ -88,11 +101,69 @@ public sealed class MotionVectorsFeature : IRenderFeature
         View = _ctx.Targets.View(PbrTargets.MotionVectors);
         HistoryReady = _history.Begin(_ctx.Scene);
         var output = frame.Graph.Texture(PbrTargets.MotionVectors);
-        frame.Graph.AddRasterPass("MotionVectors.Geometry", RenderPassEvent.AfterPrepass, offset: 1)
+        var pass = frame.Graph.AddRasterPass("MotionVectors.Geometry", RenderPassEvent.AfterPrepass, offset: 1)
             .Color(0, output, LoadOp.Clear, clear: new ColorRgba(0f, 0f, 0f, 0f))
-            .Depth(frame.Graph.Texture(PbrTargets.MotionDepth), LoadOp.Clear, clear: PbrTargets.FarDepth)
-            .Record(this, Record);
+            .Depth(frame.Graph.Texture(PbrTargets.MotionDepth), LoadOp.Clear, clear: PbrTargets.FarDepth);
+        _gpu = frame.Blackboard.GetOrDefault(GpuDrivenFrameData.Key, default);
+        if (_gpu.Active) DeclareGpuGroup(pass);
+        pass.Record(this, Record);
         frame.Blackboard.Publish(PbrResults.MotionVectors, output);
+    }
+
+    /// <summary>Group 0 of the GPU-driven motion program, over this frame's instance store and camera view.</summary>
+    private void DeclareGpuGroup(FrameGraph.PassBuilder pass)
+    {
+        if (_gpuProgram is null)
+        {
+            _gpuProgram = ShaderPrograms.Load("Shaders.motionVectorsGpu");
+            var view = default(MotionViewGpu);
+            ShaderMirror.Uniform(_gpuProgram, "motionView", ref view)
+                .Field("previousViewProj", ref view.PreviousViewProj)
+                .Field("frame", ref view.Frame, trailingPadding: 12)
+                .End();
+            _gpuView = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuMotionView", (ulong)Unsafe.SizeOf<MotionViewGpu>(),
+                BufferUsage.Uniform | BufferUsage.CopyDst));
+        }
+        var uniforms = new MotionViewGpu
+        {
+            PreviousViewProj = _history.ViewProjection,
+            Frame = _gpu.Frame,
+            HistoryReady = HistoryReady ? 1u : 0u,
+        };
+        _ctx.Renderer.UpdateBuffer<MotionViewGpu>(_gpuView, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
+        pass.Reads(_gpu.Arguments)
+            .BindGroup(0, "PbrGpuMotion", ShaderPrograms.FindGroup(_gpuProgram, 0),
+            [
+                GraphBinding.Buffer(0, _gpuView, 0, (ulong)Unsafe.SizeOf<MotionViewGpu>()),
+                GraphBinding.TrackedBuffer(1, _gpu.Draws, 0, _gpu.DrawBytes),
+                GraphBinding.Buffer(2, _gpu.PreviousModelBuffer, 0, _gpu.PreviousModelBytes),
+                GraphBinding.Buffer(3, _gpu.InstanceBuffer, 0, _gpu.InstanceBytes),
+                GraphBinding.TrackedBuffer(4, _gpu.Visible, 0, _gpu.VisibleBytes),
+            ]);
+    }
+
+    private static void RecordGpuGroups(MotionVectorsFeature self, ref PassRecording pass)
+    {
+        if (!self._gpu.Active) return;
+        ref var encoder = ref pass.Encoder;
+        encoder.SetBindGroup(0, pass.BindGroup(0));
+        self._gpu.DrawGroups(ref encoder, GpuDrivenFrameData.CameraView, new GpuPipelines(self));
+    }
+
+    private readonly struct GpuPipelines(MotionVectorsFeature feature) : IGpuGroupPipelines
+    {
+        public PipelineHandle Pipeline(in GpuDrawGroup group) => feature.GpuPipeline(group.Facing);
+    }
+
+    private PipelineHandle GpuPipeline(Facing facing)
+    {
+        facing = facing.DepthOnly;
+        ref var pipeline = ref _gpuPipelines[PipelineVariants.FacingIndex(facing)];
+        if (!pipeline.IsValid)
+            pipeline = _ctx.Renderer.CreatePipeline(_gpuProgram!, TextureFormat.Rgba16Float,
+                depthStencilFormat: TextureFormat.Depth32Float, depthWriteEnabled: true, depthCompare: PbrTargets.NearerDepth,
+                cullMode: facing.Cull, frontFace: facing.FrontFace);
+        return pipeline;
     }
 
     private void EnsureResources()
@@ -150,6 +221,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
         self._recorded = true;
         pass.Encoder.SetBindGroup(1, self._jointGroup);
         RecordBucket(self, ref pass, self._ctx.Opaque, includeHistory: true);
+        RecordGpuGroups(self, ref pass);
         RecordBucket(self, ref pass, self._ctx.Blend, includeHistory: false);
     }
 
@@ -186,8 +258,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
             var offset = self._drawCount++ * (int)ctx.DrawStride;
             MemoryMarshal.Write(self._drawRing!.Staging.AsSpan(offset), in draw);
             encoder.SetBindGroup(0, self._drawRing!.Group, dynamicOffset: (uint)offset);
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
+            encoder.SetGeometry(primitive);
             encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
         }
     }
@@ -221,6 +292,9 @@ public sealed class MotionVectorsFeature : IRenderFeature
 
     public void Dispose()
     {
+        foreach (var pipeline in _gpuPipelines)
+            if (pipeline.IsValid) _ctx.Renderer.DestroyPipeline(pipeline);
+        if (_gpuView.IsValid) _ctx.Renderer.DestroyBuffer(_gpuView);
         if (_program is null) return;
         foreach (var pipeline in _pipelines)
             if (pipeline.IsValid) _ctx.Renderer.DestroyPipeline(pipeline);

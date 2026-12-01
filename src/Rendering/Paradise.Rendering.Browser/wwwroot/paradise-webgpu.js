@@ -9,6 +9,7 @@ const G = {
     canvas: null,
     format: 'bgra8unorm',
     textureCompression: 0, // TextureCompressionFormats bits
+    indirectFirstInstance: false,
     adapterInfo: '',
     buffers: [],
     textures: [],       // { texture, view } - view is the default full view
@@ -101,9 +102,12 @@ export async function init(canvasSelector, width, height) {
         if (!adapter) throw new Error('navigator.gpu.requestAdapter returned null - no WebGPU adapter available.');
 
         const compression = COMPRESSION_FEATURES.filter(([feature]) => adapter.features.has(feature));
+        const indirectFirstInstance = adapter.features.has('indirect-first-instance');
+        const requiredFeatures = compression.map(([feature]) => feature);
+        if (indirectFirstInstance) requiredFeatures.push('indirect-first-instance');
         device = await adapter.requestDevice({
             label: 'Paradise.Rendering.Browser',
-            requiredFeatures: compression.map(([feature]) => feature),
+            requiredFeatures,
         });
         if (disposedWhileWaiting()) throw new Error('The WebGPU session was disposed while it was initializing.');
         G.device = device;
@@ -135,6 +139,7 @@ export async function init(canvasSelector, width, height) {
 
         const info = adapter.info;
         G.textureCompression = compression.reduce((bits, [, bit]) => bits | bit, 0);
+        G.indirectFirstInstance = indirectFirstInstance;
         G.adapterInfo = info ? [info.vendor, info.architecture, info.device].filter(Boolean).join(' ') : 'adapter-info-unavailable';
         return G.format;
     } catch (error) {
@@ -153,6 +158,10 @@ export function uniformBufferOffsetAlignment() {
 
 export function textureCompression() {
     return G.textureCompression;
+}
+
+export function indirectFirstInstance() {
+    return G.indirectFirstInstance === true;
 }
 
 export function adapterInfo() {
@@ -189,6 +198,7 @@ export function dispose() {
     G.lastError = '';
     G.adapterInfo = '';
     G.textureCompression = 0;
+    G.indirectFirstInstance = false;
     G.sessionActive = false;
     G.generation++;
     try { if (context) context.unconfigure(); }
@@ -547,6 +557,13 @@ export function submitFrame(frame, passCount, opCount) {
                     dv.getUint32(o + 4, true), dv.getUint32(o + 8, true),
                     dv.getUint32(o + 12, true), dv.getUint32(o + 16, true));
                 break;
+            case 16: { // MultiDrawIndexedIndirect: browsers have no multi-draw, so one call per record.
+                const buffer = G.buffers[dv.getUint32(o + 4, true)];
+                const offset = dv.getFloat64(o + 32, true);
+                const count = dv.getUint32(o + 8, true);
+                for (let d = 0; d < count; d++) pass.drawIndexedIndirect(buffer, offset + d * 20);
+                break;
+            }
             default:
                 throw new Error(`Unknown render command opcode ${dv.getUint8(o)}.`);
         }

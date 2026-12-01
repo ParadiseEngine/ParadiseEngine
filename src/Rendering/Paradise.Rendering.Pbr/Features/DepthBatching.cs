@@ -11,11 +11,12 @@ namespace Paradise.Rendering.Pbr;
 internal readonly record struct DepthGeometry(
     BufferHandle VertexBuffer, BufferHandle IndexBuffer, uint IndexCount,
     ulong VertexByteLength, ulong IndexByteLength, bool SkinnedStream, bool Skinned, Facing Facing = default,
-    int Cutout = -1)
+    int Cutout = -1, ulong VertexByteOffset = 0, ulong IndexByteOffset = 0)
 {
     public static DepthGeometry From(PbrPrimitive primitive, bool skinned, Facing facing, int cutout = -1) => new(
         primitive.VertexBuffer, primitive.IndexBuffer, primitive.IndexCount,
-        primitive.VertexByteLength, primitive.IndexByteLength, primitive.Skinned, skinned, facing, cutout);
+        primitive.VertexByteLength, primitive.IndexByteLength, primitive.Skinned, skinned, facing, cutout,
+        primitive.VertexByteOffset, primitive.IndexByteOffset);
 
     public bool IsCutout => Cutout >= 0;
 }

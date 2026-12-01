@@ -266,6 +266,34 @@ test('an adapter whose feature probe throws still releases the session', async (
     } finally { shim.dispose(); }
 });
 
+test('offered indirect-first-instance is requested and reported, and cleared on dispose', async () => {
+    const { shim } = await createFixture({ initialize: false });
+    const gpu = globalThis.navigator.gpu;
+    const adapter = await gpu.requestAdapter();
+    let requested = null;
+    const offering = (features) => async () => ({
+        features: new Set(features),
+        requestDevice: async (descriptor) => { requested = descriptor; return adapter.requestDevice(descriptor); },
+    });
+    try {
+        Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { gpu: { ...gpu, requestAdapter: offering(['texture-compression-bc', 'indirect-first-instance']) } } });
+        await shim.init('#canvas', 1, 1);
+        assert.deepEqual(requested.requiredFeatures, ['texture-compression-bc', 'indirect-first-instance']);
+        assert.equal(shim.indirectFirstInstance(), true);
+        assert.equal(shim.textureCompression(), 1);
+        shim.dispose();
+        assert.equal(shim.indirectFirstInstance(), false);
+
+        Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { gpu: { ...gpu, requestAdapter: offering([]) } } });
+        await shim.init('#canvas', 1, 1);
+        assert.deepEqual(requested.requiredFeatures, []);
+        assert.equal(shim.indirectFirstInstance(), false);
+    } finally {
+        shim.dispose();
+        Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { gpu } });
+    }
+});
+
 test('dispose then init starts a fresh session with nothing from the old device', async () => {
     const { shim, counts } = await createFixture();
     shim.createPipeline(0, renderDescriptor);

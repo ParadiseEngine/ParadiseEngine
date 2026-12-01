@@ -22,6 +22,21 @@ internal static class ShaderPrograms
         return program with { Layout = new PipelineLayoutDesc(groups, program.Layout.PushConstants) };
     }
 
+    /// <summary>The program with one binding of one group bound at a dynamic offset.</summary>
+    public static ShaderProgramDesc WithDynamicBinding(ShaderProgramDesc program, uint groupIndex, uint binding)
+    {
+        var groups = (BindGroupLayoutDesc[])program.Layout.Groups.Clone();
+        for (var i = 0; i < groups.Length; i++)
+        {
+            if (groups[i].GroupIndex != groupIndex) continue;
+            var entries = (BindGroupLayoutEntryDesc[])groups[i].Entries.Clone();
+            for (var e = 0; e < entries.Length; e++)
+                if (entries[e].Binding == binding) entries[e] = entries[e] with { HasDynamicOffset = true };
+            groups[i] = new BindGroupLayoutDesc(groupIndex, entries);
+        }
+        return program with { Layout = new PipelineLayoutDesc(groups, program.Layout.PushConstants) };
+    }
+
     /// <summary>The program with <paramref name="material"/> as its group 2.</summary>
     /// <remarks>An alpha-tested depth program reads only the base color, so its reflected group 2 omits
     /// the material's other bindings; the shading passes' material bind groups are usable only under

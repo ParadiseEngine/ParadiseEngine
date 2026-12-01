@@ -53,6 +53,9 @@ public ref struct RenderCommandEncoder
     public void Draw(in DrawCommand cmd) =>
         Write(RenderCommand.FromDraw(cmd));
 
+    public void MultiDrawIndexedIndirect(in MultiDrawIndexedIndirectCommand cmd) =>
+        Write(RenderCommand.FromMultiDrawIndexedIndirect(cmd));
+
     public void DrawIndexedIndirect(in DrawIndexedIndirectCommand cmd) =>
         Write(RenderCommand.FromDrawIndexedIndirect(cmd));
 

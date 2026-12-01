@@ -83,7 +83,7 @@ internal sealed class MaterialPrograms : IDisposable
             {
                 if (group.GroupIndex == 2 && entry.Binding >= MaterialResourceCache.StandardMaterialEntryCount)
                     continue; // the extension's own bindings
-                var instanceStorage = group.GroupIndex == 0 && entry.Binding == 1 && instancedVertex is not null;
+                var instanceStorage = group.GroupIndex == 0 && entry.Binding is 1 or 2 && instancedVertex is not null;
                 var actual = group.GroupIndex == 0 && !instanceStorage ? entry with { HasDynamicOffset = true } : entry;
                 BindGroupLayoutEntryDesc? expected = null;
                 var expectedGroup = instanceStorage ? ShaderPrograms.FindGroup(Instanced, 0) : builtIn;
@@ -123,8 +123,10 @@ internal sealed class MaterialPrograms : IDisposable
                 || !instancedLayout.Zip(vertexLayout).All(static layouts => SameVertexLayout(layouts.First, layouts.Second)))
                 throw new InvalidOperationException(
                     $"Custom material program's '{instancedVertex}' must consume the same rigid vertex layout as '{vertexEntryPoint}'.");
-            if (!program.Layout.Groups.Any(static group => group.GroupIndex == 0 && group.Entries.Any(static entry => entry.Binding == 1)))
-                throw new InvalidOperationException("Custom instanced material programs must declare instance storage at group 0 binding 1.");
+            if (!program.Layout.Groups.Any(static group => group.GroupIndex == 0
+                && group.Entries.Any(static entry => entry.Binding == 1) && group.Entries.Any(static entry => entry.Binding == 2)))
+                throw new InvalidOperationException(
+                    "Custom instanced material programs must declare instance storage at group 0 bindings 1 and 2 (Common/pbrInstancing.slang).");
         }
 
         // Merge: built-in groups 0/1/3 verbatim (dynamic draw ring included); group 2 = the seven

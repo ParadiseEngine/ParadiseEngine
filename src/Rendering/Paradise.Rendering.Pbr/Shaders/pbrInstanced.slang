@@ -10,7 +10,8 @@ VertexOutput vertexMain(VertexInput input, uint instanceId : SV_InstanceID)
 [shader("vertex")]
 VertexOutput vertexMainSkinned(VertexInputSkinned input, uint instanceId : SV_InstanceID)
 {
-    DrawUniforms instance = instanceDraws[instanceId];
+    uint slot = pbrInstanceSlot(instanceId);
+    DrawUniforms instance = instanceDraws[slot];
     float4x4 skin = float4x4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
     if (instance.highlight.y >= 0.0 && dot(input.weights, float4(1, 1, 1, 1)) > 0.0001)
     {
@@ -23,7 +24,7 @@ VertexOutput vertexMainSkinned(VertexInputSkinned input, uint instanceId : SV_In
     VertexOutput output = pbrTransformVertex(mul(skin, float4(input.position, 1)).xyz,
         mul((float3x3)skin, input.normal), input.texcoord,
         float4(mul((float3x3)skin, input.tangent.xyz), input.tangent.w), instance);
-    output.instanceDrawIndex = instanceId;
+    output.instanceDrawIndex = slot;
     return output;
 }
 

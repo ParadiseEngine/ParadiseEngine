@@ -53,7 +53,7 @@ public class MotionVectorsTests
         }
     }
 
-    private static PbrScene Scene(PbrRenderer pbr, bool skinned = false)
+    private static PbrScene Scene(PbrRenderer pbr, bool skinned = false, bool gpuDriven = false)
     {
         float[] vertices =
         [
@@ -72,6 +72,7 @@ public class MotionVectorsTests
         var scene = new PbrScene
         {
             Camera = new PbrCamera { View = Matrix4x4.Identity, Projection = Matrix4x4.Identity },
+            Visibility = new PbrVisibility { GpuDriven = gpuDriven },
         };
         scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([primitive]), JointOffset = skinned ? 0 : -1 });
         return scene;
@@ -88,15 +89,18 @@ public class MotionVectorsTests
     private static Vector4 Center(WebGpuRenderer backend) => Pixel(backend, Size / 2, Size / 2);
 
     [Test]
-    public async Task Object_motion_has_top_left_uv_sign_and_retains_previous_depth()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Object_motion_has_top_left_uv_sign_and_retains_previous_depth(bool gpuDriven)
     {
         using var backend = Backend();
         if (backend is null) return;
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
-        var scene = Scene(pbr);
+        var scene = Scene(pbr, gpuDriven: gpuDriven);
         pbr.Pipeline.Add(new ProbeFeature(backend));
         pbr.RenderFrame(scene);
         await Assert.That(Center(backend).Z).IsEqualTo(0f);
+        await Assert.That(pbr.Pipeline.Find<GpuDrivenFeature>()!.InstanceCount).IsEqualTo(gpuDriven ? 1 : 0);
         pbr.RenderFrame(scene);
         var stationary = Center(backend);
         await Assert.That(stationary.X).IsBetween(127f, 129f);
@@ -112,12 +116,46 @@ public class MotionVectorsTests
     }
 
     [Test]
-    public async Task Camera_motion_and_projection_jitter_are_included()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task A_level_of_detail_switch_keeps_the_instance_motion_history(bool gpuDriven)
     {
         using var backend = Backend();
         if (backend is null) return;
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
-        var scene = Scene(pbr);
+        var scene = Scene(pbr, gpuDriven: gpuDriven);
+        var fine = scene.Instances[0].Mesh.Primitives[0];
+        var coarse = fine with { };
+        var instance = new PbrInstance { Mesh = new PbrMesh([fine]) { Lods = [new PbrMeshLod([coarse], 0.5f)] } };
+        scene.Instances[0] = instance;
+        pbr.Pipeline.Add(new ProbeFeature(backend));
+        pbr.RenderFrame(scene);
+        pbr.RenderFrame(scene);
+
+        // The same instance moves while it switches to its coarser level: its motion is the move's.
+        instance.LodBias = 0.1f;
+        instance.Model = Matrix4x4.CreateTranslation(0.25f, 0.125f, 0f);
+        pbr.RenderFrame(scene);
+        if (gpuDriven)
+        {
+            var store = pbr.Pipeline.Find<GpuDrivenFeature>()!.Scene;
+            await Assert.That(GpuDrivenTests.LodStates(backend, store)[store.SlotOf(instance)] & 0xFF).IsEqualTo(1u);
+        }
+        else await Assert.That(ReferenceEquals(pbr.FrameForTest.Opaque[0].Primitive, coarse)).IsTrue();
+        var moving = Center(backend);
+        await Assert.That(moving.X).IsBetween(190f, 192f);
+        await Assert.That(moving.Y).IsBetween(95f, 97f);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Camera_motion_and_projection_jitter_are_included(bool gpuDriven)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = Scene(pbr, gpuDriven: gpuDriven);
         pbr.Pipeline.Add(new ProbeFeature(backend));
         pbr.RenderFrame(scene);
         scene.Camera.View = Matrix4x4.CreateTranslation(-0.125f, 0f, 0f);
@@ -130,12 +168,14 @@ public class MotionVectorsTests
     }
 
     [Test]
-    public async Task Perspective_motion_matches_reprojection_of_the_visible_surface_point()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Perspective_motion_matches_reprojection_of_the_visible_surface_point(bool gpuDriven)
     {
         using var backend = Backend();
         if (backend is null) return;
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
-        var scene = Scene(pbr);
+        var scene = Scene(pbr, gpuDriven: gpuDriven);
         pbr.Pipeline.Add(new ProbeFeature(backend));
         scene.Camera.Projection = PbrMath.Perspective(MathF.PI / 3f, 1f, 0.1f, 10f);
         var pivot = Matrix4x4.CreateTranslation(0f, 0f, -0.5f);
@@ -212,12 +252,14 @@ public class MotionVectorsTests
     }
 
     [Test]
-    public async Task Cuts_resize_and_switch_transitions_reject_stale_history()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Cuts_resize_and_switch_transitions_reject_stale_history(bool gpuDriven)
     {
         using var backend = Backend();
         if (backend is null) return;
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
-        var scene = Scene(pbr);
+        var scene = Scene(pbr, gpuDriven: gpuDriven);
         pbr.Pipeline.Add(new ProbeFeature(backend));
         var feature = pbr.Pipeline.Find<MotionVectorsFeature>()!;
         pbr.RenderFrame(scene);
@@ -270,12 +312,14 @@ public class MotionVectorsTests
     }
 
     [Test]
-    public async Task Background_new_instances_and_visible_transparency_reject_history()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Background_new_instances_and_visible_transparency_reject_history(bool gpuDriven)
     {
         using var backend = Backend();
         if (backend is null) return;
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
-        var scene = Scene(pbr);
+        var scene = Scene(pbr, gpuDriven: gpuDriven);
         pbr.Pipeline.Add(new ProbeFeature(backend));
         pbr.RenderFrame(scene);
         pbr.RenderFrame(scene);
