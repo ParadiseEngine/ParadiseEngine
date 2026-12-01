@@ -40,7 +40,7 @@ internal static class AntiAliasingMath
     public static Vector2 Jitter(uint index) => new(Halton(index % SampleCount + 1, 2) - 0.5f,
         Halton(index % SampleCount + 1, 3) - 0.5f);
 
-    private static float Halton(uint index, uint radix)
+    internal static float Halton(uint index, uint radix)
     {
         var result = 0f;
         var scale = 1f;

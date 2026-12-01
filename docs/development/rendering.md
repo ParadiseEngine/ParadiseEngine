@@ -286,6 +286,10 @@ Preserve these contracts:
 - Declare compute dependencies through `AddComputePass`, `GraphBinding.StorageTexture` (write),
   `ImportBuffer` and `GraphBinding.TrackedBuffer(..., write:)`. Private outputs with no readers
   are culled. Reading last frame's atlas needs no writer in the current frame.
+- 3D textures: `Texture3D` reflects as `SampledTexture3D` and `[format(...)] WTexture3D` as
+  `StorageTexture3D`; write them with `.Store`, as Slang offers no subscript on write-only textures.
+  A `TextureDimension.D3` target in `GraphTextureRegistry` has one view, `View`, a
+  `TextureViewDimension.D3` view over the whole volume; it has no layer or array views.
 - Probes and sky use **E/π**, a cosine-weighted radiance mean. Direct hit lighting follows raster's
   no-1/π convention; sky carries exposure, which must not be applied again on the probe path.
 - The depth/normal prepass declares the **whole vertex stream**; reflection derives stride from
@@ -299,7 +303,8 @@ Preserve these contracts:
   share this geometry without a projection-kind flag or inverse-projection matrix. Off-center
   and jittered cameras are supported; XY mixing and oblique depth terms are rejected.
   Unsupported or infinite depth ranges fall back to all lights. Fog uses the current ray sample's
-  slice and falls back outside the grid, retaining directional and unbounded lights.
+  slice and falls back outside the grid, retaining directional and unbounded lights; froxel fog
+  looks up each cell's sample point by its screen tile and view depth the same way.
 - Keep CPU oracles (`ClusterBinning`, `BvhTraversal.ClosestHit`). Test binning against brute-force
   inclusion and ensure masks are not all full. Attenuation is zero at/beyond range, so correct
   binned/unbinned frames are bit-identical; pass-matrix pixel goldens check this.
