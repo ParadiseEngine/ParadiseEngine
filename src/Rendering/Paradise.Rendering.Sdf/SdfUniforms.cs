@@ -8,7 +8,9 @@ namespace Paradise.Rendering.Sdf;
 // Matrix4x4 bytes are uploaded unchanged: row-major numerics data read column-major supplies the
 // transpose that the shader's mul(M, v) needs.
 
-/// <summary>Mirror of sdfField.slang <c>SdfShape</c> (160 B, storage-buffer stride 160).</summary>
+/// <summary>Mirror of sdfShapes.slang <c>SdfShape</c> (160 B, storage-buffer stride 160).</summary>
+/// <remarks><see cref="SdfField.Shapes"/> packs these; a game shader that includes
+/// <c>Common/sdfShapes.slang</c> reads them as its <c>sdfShapes</c> buffer.</remarks>
 [StructLayout(LayoutKind.Sequential, Size = 160)]
 public struct SdfShapeGpu
 {
@@ -115,6 +117,14 @@ public static class SdfUniformLayout
             .Field("lights", ref frame.Lights)
             .End();
 
+        ValidateShapes(program);
+        if (probes) ValidateGi(program);
+    }
+
+    /// <summary>Checks the <c>sdfShapes</c> buffer of a program that includes <c>Common/sdfShapes.slang</c>.</summary>
+    /// <inheritdoc cref="ValidateScene"/>
+    public static void ValidateShapes(ShaderProgramDesc program)
+    {
         var shape = default(SdfShapeGpu);
         ShaderMirror.Storage(program, "sdfShapes", ref shape)
             .Field("worldToLocal", ref shape.WorldToLocal)
@@ -125,8 +135,6 @@ public static class SdfUniformLayout
             .Field("emissiveMetallic", ref shape.EmissiveMetallic)
             .Field("cull", ref shape.Cull)
             .End();
-
-        if (probes) ValidateGi(program);
     }
 
     /// <summary>Checks the probe uniforms of a program that reads only them.</summary>
