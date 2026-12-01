@@ -11,11 +11,11 @@ push to main; a new runner needs a row in the `coyote` matrix of `.github/workfl
 # Pass -p:ParadiseRuntimeAsync=false so every assembly in the graph keeps compiler-generated
 # async state machines (Coyote 1.7.11 does not rewrite .NET 11 runtime-async IL).
 dotnet build src/Rendering/Paradise.Rendering.WebGPU.CoyoteTest -c Release -p:ParadiseRuntimeAsync=false
-dotnet run --project src/Rendering/Paradise.Rendering.WebGPU.CoyoteTest -c Release -- 200
+dotnet run --project src/Rendering/Paradise.Rendering.WebGPU.CoyoteTest -f net11.0 -c Release -- 200
 
 # Persistent job-pool wave lifetime and disposal interleavings.
 dotnet build src/Simulation/Paradise.ECS.Jobs.CoyoteTest -c Release -p:ParadiseRuntimeAsync=false
-dotnet run --project src/Simulation/Paradise.ECS.Jobs.CoyoteTest -c Release --no-build -- 200
+dotnet run --project src/Simulation/Paradise.ECS.Jobs.CoyoteTest -f net11.0 -c Release --no-build -- 200
 ```
 
 - Lock on `object`: Coyote 1.7.11 rewrites `Monitor`, not `System.Threading.Lock.EnterScope`.

@@ -43,6 +43,16 @@ can differ in IDE style diagnostics, which warnings-as-errors makes build errors
 clean on both. Shared properties and package versions live in `src/Directory.Build.props` and
 `src/Directory.Packages.props`.
 
+Every project under `src/` targets `$(ParadiseTargetFrameworks)` (`net10.0` and `net11.0`);
+only the Roslyn source generators stay `netstandard2.0` (`TargetFrameworkTests` checks both).
+Browser apps publish with NativeAOT-LLVM, which exists for .NET 10 only; `net11.0` consumers still
+get the `net11.0` builds. CI compiles both and tests `net11.0` only; `dotnet test` runs both locally
+when a .NET 10 runtime is installed (`--framework net11.0` to skip it), and `dotnet run` of a
+project needs `-f net11.0` or `-f net10.0`. Guard .NET 11-only APIs with
+`#if NET11_0_OR_GREATER` (see `Paradise.Jobs/ThreadingSupport.cs`) and reference
+`Microsoft.Extensions.Logging.Abstractions` for `net10.0` when a project logs: the `net10.0`
+build fails otherwise. Runtime async is `net11.0`-only.
+
 Sample applications and their build/deployment CI live in
 [ParadiseSamples](https://github.com/ParadiseEngine/ParadiseSamples). Run sample commands
 from that repository. Its `Paradise.BT.Sample` enables `PublishAot` to check tree construction and ticking. Tests allow
@@ -58,7 +68,7 @@ coordinate-agnostic; conversions belong where transforms, projections or navmesh
 ## Logging and filesystems
 
 Libraries take `ILogger` and depend only on `Microsoft.Extensions.Logging.Abstractions` (in the
-.NET 11 shared framework); hosts choose providers. Use `[LoggerMessage]` on partial classes for
+.NET 11 shared framework; a package for `net10.0` builds); hosts choose providers. Use `[LoggerMessage]` on partial classes for
 checked, allocation-free disabled logging. Logger parameters are non-nullable; use `NullLogger.Instance`. Pass `UPath` values intact
 so hosts can render them through `ParadiseConsoleOptions.RenderValue`. Sinks must be thread-safe
 for Dawn, Noesis and SDL callbacks. `Console` is reserved for program output such as verb results

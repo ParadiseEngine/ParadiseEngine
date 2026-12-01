@@ -33,7 +33,11 @@ internal sealed class ConsoleProcessRunner : IProcessRunner
         // covers a crash or SIGKILL of this host. On Windows the job object ends the whole tree.
         // On Linux the parent-death signal reaches only the direct child (dotnet build/watch);
         // a game below dotnet watch is left to dotnet watch, which cannot react to SIGKILL.
+#if NET11_0_OR_GREATER
+        // ProcessStartInfo.KillOnParentExit is new in .NET 11; the net10.0 build relies on the stop
+        // token and signal handlers alone.
         if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows()) start.KillOnParentExit = true;
+#endif
 
         // Two `dotnet` invocations sharing an MSBuild server die on MSB0001 "Invalid node id":
         // the Blender addon's asset watcher, a `dotnet watch` and this build can all be alive at
@@ -110,13 +114,27 @@ internal static class ProcessTree
         return leaves;
     }
 
+    /// <summary>Every process's pid, parent pid and command, one per line, from <c>ps</c>.</summary>
+    private static string ProcessSnapshot()
+    {
+#if NET11_0_OR_GREATER
+        return Process.RunAndCaptureText("ps", ["-axo", "pid=,ppid=,comm="]).StandardOutput;
+#else
+        // Process.RunAndCaptureText is new in .NET 11.
+        var start = new ProcessStartInfo("ps", ["-axo", "pid=,ppid=,comm="]) { RedirectStandardOutput = true, UseShellExecute = false };
+        using var ps = Process.Start(start) ?? throw new InvalidOperationException("ps did not start.");
+        var output = ps.StandardOutput.ReadToEnd();
+        ps.WaitForExit();
+        return output;
+#endif
+    }
+
     private static Dictionary<int, List<Leaf>>? UnixChildren()
     {
         var children = new Dictionary<int, List<Leaf>>();
         try
         {
-            var ps = Process.RunAndCaptureText("ps", ["-axo", "pid=,ppid=,comm="]);
-            foreach (var line in ps.StandardOutput.Split('\n'))
+            foreach (var line in ProcessSnapshot().Split('\n'))
             {
                 var parts = line.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length != 3 || !int.TryParse(parts[0], out var pid) || !int.TryParse(parts[1], out var parent)) continue;

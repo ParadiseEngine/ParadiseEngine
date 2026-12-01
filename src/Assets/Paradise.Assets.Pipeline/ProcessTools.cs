@@ -49,10 +49,13 @@ namespace Paradise.Assets.Pipeline
             // A tool must not outlive the build that started it: if this process dies without
             // reaching Kill below (a crash, SIGKILL, a closed terminal), the OS ends the tool too.
             // .NET 11 implements it on Linux (parent-death signal) and Windows (job object).
+#if NET11_0_OR_GREATER
+            // KillOnParentExit is new in .NET 11; under net10.0 an abruptly ended parent leaves the tool running.
             if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
             {
                 startInfo.KillOnParentExit = true;
             }
+#endif
 
             if (environment != null)
             {

@@ -15,7 +15,7 @@
     to them through IWatchTray; headless, CI, Linux, and the no-tray flag never start one.
   -->
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.Cli.Host</AssemblyName>
     <RootNamespace>Paradise.Cli</RootNamespace>
     <PackageId>Paradise.Cli.Host</PackageId>

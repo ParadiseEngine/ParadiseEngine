@@ -11,7 +11,7 @@
     not the other way round.
   -->
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <Title>Paradise.Authoring</Title>
     <PackageId>Paradise.Authoring</PackageId>
     <Description>Declare authoring data once and let every editor build its own UI: the [Authored] attribute vocabulary, a source generator that publishes an engine-neutral schema document, and the typed model for reading it. No engine, editor or serialization dependency.</Description>
@@ -25,8 +25,10 @@
   <ItemGroup>
     <ProjectReference Include="..\Paradise.Authoring.Generators\Paradise.Authoring.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <!-- Build ordering only: the schema-dump tool's binaries ride in tools/ below. No assembly
-         reference, so the ZERO-dependencies promise above still holds. -->
-    <ProjectReference Include="..\Paradise.Authoring.SchemaDump\Paradise.Authoring.SchemaDump.csproj" ReferenceOutputAssembly="false" Private="false" />
+         reference, so the ZERO-dependencies promise above still holds. The tool is net11.0 for
+         every target framework of this library, net10.0 included. -->
+    <ProjectReference Include="..\Paradise.Authoring.SchemaDump\Paradise.Authoring.SchemaDump.csproj" ReferenceOutputAssembly="false" Private="false"
+                      SetTargetFramework="TargetFramework=net11.0" SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
 
   <ItemGroup>
