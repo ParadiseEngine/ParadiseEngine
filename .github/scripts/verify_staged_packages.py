@@ -13,6 +13,9 @@ dotnet tool packages (PackageType DotnetTool) cannot be referenced and are skipp
 
 The packages that also ship lib/net10.0 (all of them, built for NativeAOT-LLVM browsers) get a
 second, net10.0 consumer: one of them depending on a package without a net10.0 build fails there.
+
+The consumer also compiles a game shader that includes the PBR and SDF packages' shader headers,
+so both packages must bring their include paths and the Slang toolchain whichever imports first.
 """
 
 from __future__ import annotations
@@ -83,6 +86,31 @@ def write_consumer(work: Path, feed: Path, version: str, ids: list[str], framewo
 </Project>
 """, encoding="utf-8")
     (work / "Consumer.cs").write_text("namespace StagedConsumer;\n\npublic static class Marker\n{\n}\n", encoding="utf-8")
+    if SHADER_PACKAGES.issubset(ids):
+        write_consumer_shader(work)
+
+
+# The packages whose shader headers a game includes; each brings its own include path.
+SHADER_PACKAGES = {"Paradise.Rendering.Pbr", "Paradise.Rendering.Sdf"}
+
+
+def write_consumer_shader(work: Path) -> None:
+    (work / "consumer.slang").write_text("""#include "Common/noise.slang"
+#include "Common/sdfShapes.slang"
+
+[[vk::binding(0, 0)]] RWStructuredBuffer<float4> results;
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void computeMain(uint3 id : SV_DispatchThreadID)
+{
+    float3 p = float3(id.x, 0.0, 0.0);
+    results[id.x] = float4(sdfFieldNormal(p, 1, 1e-3), fbm(p) + sdfFieldDistance(p, 1));
+}
+""", encoding="utf-8")
+    project = work / "StagedConsumer.csproj"
+    project.write_text(project.read_text(encoding="utf-8").replace(
+        "</Project>", "  <ItemGroup>\n    <SlangShader Include=\"consumer.slang\" />\n  </ItemGroup>\n</Project>"), encoding="utf-8")
 
 
 def run(arguments: list[str], work: Path, environment: dict[str, str]) -> int:

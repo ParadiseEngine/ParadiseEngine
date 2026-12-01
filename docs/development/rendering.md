@@ -236,7 +236,16 @@ its [README](../../src/Rendering/Paradise.Rendering.Sdf/README.md) for the scene
 Preserve these contracts:
 
 - `Common/sdf.slang` and `SdfMath.cs` are twins, and `SdfField` folds shapes exactly as
-  `Common/sdfField.slang` does. `SdfField` packs the bytes the shader reads, so a change to a
+  `Common/sdfShapes.slang` does over the whole list.
+- `Common/sdfShapes.slang` is shipped for game shaders (`sdfFieldDistance`, `sdfFieldSurface`,
+  `sdfFieldNormal`, the `SdfShape` struct and its `sdfShapes` binding) and must keep compiling
+  without `sdfField.slang`'s frame uniforms, probes or module-scope ray state. Renderer-only code
+  goes in `sdfField.slang`. `SdfFieldGpuTests` compares it with `SdfField` per point.
+- Both rendering packages ship their shaders under `shaders/` with a `build/` targets file that
+  adds the include path and imports the packaged `Slang.targets` once. Whichever imports it sets
+  `ParadisePackagedSlang`, so the other still adds its include path; a source override that
+  imported `Slang.targets` itself supplies its own. `verify_staged_packages.py` compiles a shader
+  that includes both packages' headers. `SdfField` packs the bytes the shader reads, so a change to a
   formula, the fold or `SdfShapeGpu` lands in both languages; the GPU parity tests compare them
   per pixel. `sdfApplyFog` and `SdfMath.FogOpacity`, and `sdfGiRayDirection` and
   `SdfGiMath.RayDirection`, are twins in the same way.

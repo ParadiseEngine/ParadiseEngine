@@ -37,4 +37,16 @@
     <InternalsVisibleTo Include="Paradise.Rendering.Sdf.Test" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Package shader sources and Slang tooling for game shaders that sample the field
+         (Common/sdfShapes.slang); the build target adds their include path. -->
+    <!-- NuGet appends the glob's recursive dir itself, so the path is the bare folder. -->
+    <None Include="Shaders/**/*.slang" Pack="true" PackagePath="shaders" />
+    <None Include="build/Paradise.Rendering.Sdf.targets" Pack="true" PackagePath="build/" />
+    <None Include="$(MSBuildThisFileDirectory)../../Slang.targets" Pack="true" PackagePath="build/Slang.targets" />
+    <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/slang.manifest.json" Pack="true" PackagePath="tools/slang/" />
+    <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/SlangBootstrap.cs" Pack="true" PackagePath="tools/slang/" />
+    <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/SlangBootstrap.csproj" Pack="true" PackagePath="tools/slang/" />
+  </ItemGroup>
+
 </Project>

@@ -1,0 +1,26 @@
+<Project>
+
+  <!-- Provide the SDF shader includes, and the packaged Slang tooling unless it is already imported,
+         to game shaders. A source override that imported Slang.targets itself supplies its own include
+         paths; another Paradise package that imported it (ParadisePackagedSlang) does not. -->
+
+  <PropertyGroup Condition="'$(SlangTargetsImported)' != 'true' Or '$(ParadisePackagedSlang)' == 'true'">
+    <ParadiseSdfShaderDir Condition="'$(ParadiseSdfShaderDir)' == ''">$(MSBuildThisFileDirectory)../shaders/</ParadiseSdfShaderDir>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(SlangTargetsImported)' != 'true'">
+    <ParadisePackagedSlang>true</ParadisePackagedSlang>
+    <SlangManifestPath Condition="'$(SlangManifestPath)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../tools/slang/slang.manifest.json'))</SlangManifestPath>
+    <SlangBootstrapProject Condition="'$(SlangBootstrapProject)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../tools/slang/SlangBootstrap.csproj'))</SlangBootstrapProject>
+    <!-- The bootstrap csproj lives in the NuGet cache; its obj/bin must land in the consumer's
+         intermediate dir, never beside the package. -->
+    <SlangBootstrapOutputRoot Condition="'$(SlangBootstrapOutputRoot)' == ''">$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'slang-bootstrap'))))/</SlangBootstrapOutputRoot>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(ParadiseSdfShaderDir)' != ''">
+    <SlangIncludeDir Include="$(ParadiseSdfShaderDir)" />
+  </ItemGroup>
+
+  <Import Project="$(MSBuildThisFileDirectory)Slang.targets" Condition="'$(SlangTargetsImported)' != 'true'" />
+
+</Project>
