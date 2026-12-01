@@ -153,7 +153,9 @@ public sealed class OcclusionCullingFeature : IRenderFeature
     public void Setup(in FrameContext frame)
     {
         _visibility = frame.Blackboard.GetOrDefault(VisibilityFrameData.Key, default);
-        Active = _ctx.Scene.Visibility.OcclusionEnabled && _ctx.Opaque.Count > 0;
+        // The GPU-driven path culls against its own depth pyramid; the draws it leaves to the CPU
+        // path are not occlusion culled in such a frame.
+        Active = _ctx.Scene.Visibility.OcclusionEnabled && _ctx.Opaque.Count > 0 && !_ctx.Frame.GpuDriven;
         DrawCount = Active ? _ctx.Opaque.Count : 0;
         if (!Active) return;
         EnsureDrawCapacity(DrawCount);

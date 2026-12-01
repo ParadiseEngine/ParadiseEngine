@@ -31,14 +31,29 @@ internal readonly record struct GpuDrivenFrameData(
     int VisibleCapacity,
     uint Frame,
     Vector3 WorldMin,
-    Vector3 WorldMax)
+    Vector3 WorldMax,
+    bool Occlusion)
 {
     public static FrameDataKey<GpuDrivenFrameData> Key { get; } = new("Pbr.GpuDriven");
 
-    /// <summary>The camera's view: the prepass, motion vectors, depth priming and the main pass draw it.</summary>
+    /// <summary>The camera's view: every instance its frustum keeps, which the prepass and motion vectors draw,
+    /// and depth priming and the main pass without <see cref="Occlusion"/>.</summary>
     public const int CameraView = 0;
 
+    /// <summary>With <see cref="Occlusion"/>: the instances visible last frame, drawn by the first depth priming pass.</summary>
+    public const int FirstPhaseView = 1;
+
+    /// <summary>With <see cref="Occlusion"/>: the instances the depth pyramid shows visible that the first phase did not draw.</summary>
+    public const int SecondPhaseView = 2;
+
     public const int ViewCount = 1;
+    public const int OcclusionViewCount = 3;
+
+    /// <summary>The first phase's depth priming, relative to <see cref="RenderPassEvent.Opaque"/>: before the pyramid and its cull.</summary>
+    public const int FirstPhaseOffset = -10;
+
+    /// <summary>The second phase's depth priming, relative to <see cref="RenderPassEvent.Opaque"/>: after the second cull, before the main pass.</summary>
+    public const int SecondPhaseOffset = -1;
 
     public bool Active => ArgumentBuffer.IsValid;
 

@@ -133,8 +133,8 @@ public sealed partial class SceneFeature : IRenderFeature
             ]);
     }
 
-    /// <summary>The camera's GPU-driven groups, drawn shaded or, for depth priming, depth-only.</summary>
-    private void EncodeGpuGroups(ref PassRecording pass, bool prime)
+    /// <summary>The camera's GPU-driven groups of <paramref name="view"/>, drawn shaded or, for depth priming, depth-only.</summary>
+    private void EncodeGpuGroups(ref PassRecording pass, bool prime, int view)
     {
         if (!_gpu.Active) return;
         ref var encoder = ref pass.Encoder;
@@ -164,7 +164,7 @@ public sealed partial class SceneFeature : IRenderFeature
             }
             encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
             encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
-            encoder.DrawIndexedIndirect(_gpu.Command(GpuDrivenFrameData.CameraView, group.Index));
+            encoder.DrawIndexedIndirect(_gpu.Command(view, group.Index));
             if (!prime) _ctx.Frame.DrawStatistics.CountIndirectDraw();
         }
     }
@@ -266,7 +266,13 @@ public sealed partial class SceneFeature : IRenderFeature
     {
         self.RecordSky(ref pass);
         self.EncodeBucket(ref pass, self._ctx.Opaque, BlendMode.Opaque);
-        self.EncodeGpuGroups(ref pass, prime: false);
+        if (!self._gpu.Occlusion)
+        {
+            self.EncodeGpuGroups(ref pass, prime: false, GpuDrivenFrameData.CameraView);
+            return;
+        }
+        self.EncodeGpuGroups(ref pass, prime: false, GpuDrivenFrameData.FirstPhaseView);
+        self.EncodeGpuGroups(ref pass, prime: false, GpuDrivenFrameData.SecondPhaseView);
     }
 
     // The blend bucket continues the SAME draw ring the opaque bucket filled.

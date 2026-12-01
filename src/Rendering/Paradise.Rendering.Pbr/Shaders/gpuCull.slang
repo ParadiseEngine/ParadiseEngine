@@ -3,6 +3,11 @@
 // level, so each group draws with one indexed-indirect call whose first instance is the group's
 // slice of the visible list. Instanced shaders then read instanceDraws[visible[id]]. Shadow views
 // are culled by gpuShadowCull.slang, at the shadow level selected here.
+//
+// With occlusion, two phases split the camera's shading draws. cullCamera lists the slots that were
+// visible last frame (FirstPhaseView), which depth priming draws; the depth pyramid is built from
+// that depth; cullOcclusion then tests every slot in the frustum against it and lists the visible
+// ones not drawn yet (SecondPhaseView), remembering who was visible for the next frame.
 #include "Common/gpuDriven.slang"
 
 struct GpuCullUniforms
@@ -11,7 +16,8 @@ struct GpuCullUniforms
     uint4 counts; // x: instance slots, y: groups, z: views, w: visible slots per view
     uint4 tables; // where gpuTables.slang finds each table
     float4 lod;   // x: PbrLod.Bias, y: PbrLod.ShadowBias, z: hysteresis, w: the projection's Y scale
-    uint4 flags;  // x: frustum culling, y: PbrLod.ForcedLevel, or NoForcedLevel
+    uint4 flags;  // x: frustum culling, y: PbrLod.ForcedLevel, or NoForcedLevel, z: occlusion, w: pyramid levels
+    uint4 screen; // x: width, y: height, z: level-0 pyramid texels across, w: down
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<GpuCullUniforms> cull;
@@ -22,11 +28,18 @@ struct GpuCullUniforms
 [[vk::binding(4, 0)]] RWStructuredBuffer<Atomic<uint>> arguments;
 [[vk::binding(5, 0)]] RWStructuredBuffer<uint> visible;
 [[vk::binding(6, 0)]] RWStructuredBuffer<uint> lodStates;
+// gpuDepthPyramid.slang's levels, read by cullOcclusion only.
+[[vk::binding(7, 0)]] StructuredBuffer<float> pyramid;
 
 #include "Common/gpuTables.slang"
 
+// Every slot the frustum keeps: the prepass and motion vectors, and the shading passes without occlusion.
 static const uint CameraView = 0;
+static const uint FirstPhaseView = 1;
+static const uint SecondPhaseView = 2;
 static const uint NoForcedLevel = 0xFFFFFFFF;
+// Visibility.DepthBias: a bound's nearest depth is pushed nearer so its own surface never hides it.
+static const float DepthBias = 0.00002;
 // Larger than any level's threshold: LodSelection's infinite size, which keeps level 0.
 static const float UnboundedSize = 3.0e38;
 
@@ -96,6 +109,24 @@ uint selectLevels(uint slot, GpuInstance instance, GpuMesh mesh, float4x4 model)
     return gpuLodState(lodLevel(mesh, size, camera, hysteresis), lodLevel(mesh, shadowSize, shadow, hysteresis));
 }
 
+void emit(uint view, uint slot, GpuInstance instance, GpuMesh mesh, uint level)
+{
+    if (level >= mesh.levelCount) return;
+    GpuLevel lod = gpuLevel(mesh.firstLevel + level);
+    uint first = (instance.flags & GpuInstanceMirrored) != 0 ? lod.mirroredFirstGroup : lod.firstGroup;
+    for (uint i = 0; i < lod.groupCount; i++)
+    {
+        uint group = gpuLevelGroup(first + i);
+        uint n = arguments[(view * cull.counts.y + group) * 5 + 1].add(1);
+        visible[view * cull.counts.w + gpuGroup(group).visibleOffset + n] = slot;
+    }
+}
+
+bool inFrustum(GpuMesh mesh, float4x4 mvp)
+{
+    return cull.flags.x == 0 || gpuIntersectsFrustum(mesh.boundsMin.xyz, mesh.boundsMax.xyz, mvp);
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void cullCamera(uint3 id : SV_DispatchThreadID)
@@ -108,17 +139,73 @@ void cullCamera(uint3 id : SV_DispatchThreadID)
     float4x4 mvp = mul(cull.viewProj, model);
     instanceDraws[slot].mvp = mvp;
     GpuMesh mesh = gpuMesh(instance.mesh);
+    uint previous = lodStates[slot];
+    bool wasVisible = previous != GpuLodUnset && (previous & GpuLodVisible) != 0;
     uint state = selectLevels(slot, instance, mesh, model);
-    lodStates[slot] = state;
-    if (cull.flags.x != 0 && !gpuIntersectsFrustum(mesh.boundsMin.xyz, mesh.boundsMax.xyz, mvp)) return;
+    lodStates[slot] = state | (wasVisible ? GpuLodVisible : 0);
+    if (!inFrustum(mesh, mvp)) return;
     uint level = gpuLodCamera(state);
-    if (level >= mesh.levelCount) return;
-    GpuLevel lod = gpuLevel(mesh.firstLevel + level);
-    uint first = (instance.flags & GpuInstanceMirrored) != 0 ? lod.mirroredFirstGroup : lod.firstGroup;
-    for (uint i = 0; i < lod.groupCount; i++)
+    emit(CameraView, slot, instance, mesh, level);
+    if (cull.flags.z != 0 && wasVisible) emit(FirstPhaseView, slot, instance, mesh, level);
+}
+
+// Visibility.TryProject then Visibility.IsOccluded, on the finest pyramid level whose texels the
+// bounds' rectangle spans at most two of in each direction. The level is found before any texel is
+// read and the at most 2x2 texels are read without a loop, which some shader compilers hang on.
+bool occluded(GpuMesh mesh, float4x4 mvp)
+{
+    float2 size = float2(cull.screen.xy);
+    float2 lo = float2(3.0e38, 3.0e38);
+    float2 hi = float2(-3.0e38, -3.0e38);
+    float nearest = 0.0;
+    for (uint i = 0; i < 8; i++)
     {
-        uint group = gpuLevelGroup(first + i);
-        uint n = arguments[(CameraView * cull.counts.y + group) * 5 + 1].add(1);
-        visible[CameraView * cull.counts.w + gpuGroup(group).visibleOffset + n] = slot;
+        float3 corner = float3((i & 1) != 0 ? mesh.boundsMax.x : mesh.boundsMin.x,
+            (i & 2) != 0 ? mesh.boundsMax.y : mesh.boundsMin.y, (i & 4) != 0 ? mesh.boundsMax.z : mesh.boundsMin.z);
+        float4 p = mul(mvp, float4(corner, 1.0));
+        // Clipping through the eye or near plane needs clipped edges, so such bounds stay visible.
+        if (!(p.w > 1e-5) || p.z >= p.w) return false;
+        float2 xy = float2((p.x / p.w * 0.5 + 0.5) * size.x, (0.5 - p.y / p.w * 0.5) * size.y);
+        lo = min(lo, xy);
+        hi = max(hi, xy);
+        nearest = max(nearest, p.z / p.w);
     }
+    if (hi.x < 0.0 || hi.y < 0.0 || lo.x >= size.x || lo.y >= size.y) return false;
+    uint2 first = uint2(clamp(floor(lo - 1.0), float2(0.0, 0.0), size - 1.0)) / 8;
+    uint2 last = uint2(clamp(ceil(hi + 1.0), float2(0.0, 0.0), size - 1.0)) / 8;
+    nearest += DepthBias;
+    uint level = 0;
+    while (level + 1 < cull.flags.w && max((last.x >> level) - (first.x >> level), (last.y >> level) - (first.y >> level)) > 1)
+        level++;
+    uint offset = 0;
+    uint width = cull.screen.z;
+    uint height = cull.screen.w;
+    for (uint below = 0; below < level; below++)
+    {
+        offset += width * height;
+        width = (width + 1) / 2;
+        height = (height + 1) / 2;
+    }
+    first >>= level;
+    last >>= level;
+    float farthest = min(min(pyramid[offset + first.y * width + first.x], pyramid[offset + first.y * width + last.x]),
+        min(pyramid[offset + last.y * width + first.x], pyramid[offset + last.y * width + last.x]));
+    // Visible as soon as one texel's farthest depth is not nearer than the bounds' nearest point.
+    return nearest < farthest;
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void cullOcclusion(uint3 id : SV_DispatchThreadID)
+{
+    uint slot = id.x;
+    if (slot >= cull.counts.x) return;
+    GpuInstance instance = instances[slot];
+    if ((instance.flags & GpuInstanceLive) == 0) return;
+    float4x4 mvp = instanceDraws[slot].mvp;
+    GpuMesh mesh = gpuMesh(instance.mesh);
+    uint state = lodStates[slot];
+    bool visibleNow = inFrustum(mesh, mvp) && !occluded(mesh, mvp);
+    if (visibleNow && (state & GpuLodVisible) == 0) emit(SecondPhaseView, slot, instance, mesh, gpuLodCamera(state));
+    lodStates[slot] = (state & ~GpuLodVisible) | (visibleNow ? GpuLodVisible : 0);
 }

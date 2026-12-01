@@ -13,23 +13,38 @@ namespace Paradise.Rendering.Pbr;
 public sealed partial class SceneFeature
 {
     /// <summary>Declares the priming pass ahead of the main pass; false where nothing is primed.</summary>
+    /// <remarks>GPU-driven occlusion primes in two phases, whatever <see cref="PbrVisibility.DepthPrimingEnabled"/>
+    /// says: the first draws what was visible last frame, and its depth is what the depth pyramid
+    /// is built from; the second, after the pyramid's cull, draws what the first did not.</remarks>
     private bool DeclareDepthPrime(FrameGraph graph, GraphTexture depth, GraphTexture shadows)
     {
-        if (!_ctx.Scene.Visibility.DepthPrimingEnabled || (_ctx.Opaque.Count == 0 && !_gpu.Active)) return false;
-        var prime = graph.AddRasterPass("Main.DepthPrime", RenderPassEvent.Opaque, -1)
+        var occlusion = _gpu.Occlusion;
+        if (!(_ctx.Scene.Visibility.DepthPrimingEnabled || occlusion) || (_ctx.Opaque.Count == 0 && !_gpu.Active)) return false;
+        var prime = graph.AddRasterPass("Main.DepthPrime", RenderPassEvent.Opaque,
+                occlusion ? GpuDrivenFrameData.FirstPhaseOffset : -1)
             .Depth(depth, LoadOp.Clear, clear: PbrTargets.FarDepth);
         DeclareCulledReads(prime);
         // Group 1 carries the joint palette skinned transforms read.
         DeclareFrameGroup(prime, shadows);
         prime.Record(this, RecordDepthPrime);
+        if (!occlusion) return true;
+        var late = graph.AddRasterPass("Main.DepthPrime.Late", RenderPassEvent.Opaque, GpuDrivenFrameData.SecondPhaseOffset)
+            .Depth(depth, LoadOp.Load, clear: PbrTargets.FarDepth);
+        DeclareCulledReads(late);
+        DeclareFrameGroup(late, shadows);
+        late.Record(this, RecordLateDepthPrime);
         return true;
     }
 
     private static void RecordDepthPrime(SceneFeature self, ref PassRecording pass, int _)
     {
         self.EncodeDepthPrime(ref pass);
-        self.EncodeGpuGroups(ref pass, prime: true);
+        self.EncodeGpuGroups(ref pass, prime: true,
+            self._gpu.Occlusion ? GpuDrivenFrameData.FirstPhaseView : GpuDrivenFrameData.CameraView);
     }
+
+    private static void RecordLateDepthPrime(SceneFeature self, ref PassRecording pass, int _) =>
+        self.EncodeGpuGroups(ref pass, prime: true, GpuDrivenFrameData.SecondPhaseView);
 
     /// <summary>The opaque bucket's occluders, batched and drawn exactly as the main pass draws
     /// them, through the stock transform.</summary>

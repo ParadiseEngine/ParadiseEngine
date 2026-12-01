@@ -89,7 +89,13 @@ a persistent GPU instance store, keyed by the instance, and uploads a slot only 
 flags or LOD bias change. A compute pass, `GpuDriven.Cull`, lists every instance inside the
 camera's frustum in the groups of its level, one group per primitive and winding, and
 `Shadow.CullGpu` does the same for each shadow view, cascades included, in place of
-`ShadowFeature`'s CPU caster test. Each pass draws a group with one indexed-indirect call. An instance is eligible
+`ShadowFeature`'s CPU caster test. Each pass draws a group with one indexed-indirect call.
+With `scene.Visibility.OcclusionEnabled` the path culls in two phases instead of running the
+occluder depth pass: depth priming draws what was visible last frame, `GpuDriven.DepthPyramid`
+builds a hierarchical depth pyramid from it, and `GpuDriven.CullOcclusion` adds what the pyramid
+shows visible and the first phase did not draw, in a late priming pass and the main pass. A
+disocclusion therefore draws in the same frame, and `GpuOcclusionTests` checks the phases, the
+pyramid and each slot's decision against a CPU reference, and the image against unculled frames. An instance is eligible
 when every level of its mesh is rigid, static, bounded and drawn by an opaque, non-cutout program
 that supports instancing; skinned, dynamic, blended and alpha-tested instances keep the CPU path in
 the same frame. The path needs instancing and `IRenderer.SupportsIndirectFirstInstance`, and the

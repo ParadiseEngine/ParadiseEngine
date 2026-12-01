@@ -40,6 +40,9 @@ internal sealed class PbrFrameData
     /// <remarks>Their levels of detail are selected on the GPU, so <see cref="LodSelection"/> never sees them.</remarks>
     public List<PbrInstance> GpuInstances { get; } = [];
     public bool GpuDriven { get; private set; }
+
+    /// <summary>Whether the GPU-driven path culls this frame's instances against a depth pyramid.</summary>
+    public bool GpuOcclusion { get; private set; }
     public DrawUniformsGpu[] Draws { get; private set; } = [];
     public int DrawCount => checked(Opaque.Count + Blend.Count);
     public bool Packed { get; private set; }
@@ -51,11 +54,12 @@ internal sealed class PbrFrameData
         draw.Primitive.Skinned && CollectionsMarshal.AsSpan(Objects)[draw.ObjectIndex].Highlight.Y >= 0;
 
     public void Extract(PbrScene scene, MaterialResourceCache materials, in Matrix4x4 view, in Matrix4x4 viewProjection,
-        bool instancingEnabled, bool gpuDriven = false)
+        bool instancingEnabled, bool gpuDriven = false, bool gpuOcclusion = false)
     {
         Instancing = scene.Instancing;
         InstancingEnabled = instancingEnabled && Instancing.Enabled;
         GpuDriven = gpuDriven && InstancingEnabled;
+        GpuOcclusion = GpuDriven && gpuOcclusion;
         Objects.Clear();
         Opaque.Clear();
         Blend.Clear();

@@ -16,8 +16,10 @@ struct GpuInstance
 };
 
 // The levels of detail a slot drew last frame, which hysteresis starts from, as LodSelection
-// remembers them per instance: the camera's in bits 0-7, the shadow casters' in bits 8-15.
+// remembers them per instance: the camera's in bits 0-7, the shadow casters' in bits 8-15. Bit 16
+// records whether occlusion found the slot visible, which decides the first phase it draws in.
 static const uint GpuLodUnset = 0xFFFFFFFF;
+static const uint GpuLodVisible = 1u << 16;
 uint gpuLodCamera(uint state) { return state & 0xFF; }
 uint gpuLodShadow(uint state) { return (state >> 8) & 0xFF; }
 uint gpuLodState(uint camera, uint shadow) { return camera | (shadow << 8); }

@@ -429,6 +429,8 @@ public sealed class PbrScene
 }
 
 /// <summary>Conservative scene visibility; GPU occlusion uses the current frame and costs an additional depth pass.</summary>
+/// <remarks>With <see cref="GpuDriven"/>, occlusion culls the GPU-driven instances in two phases against a
+/// depth pyramid built from the first phase's depth priming, without the additional depth pass.</remarks>
 public sealed class PbrVisibility
 {
     public bool FrustumEnabled = true;

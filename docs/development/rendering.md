@@ -217,6 +217,22 @@ Preserve these contracts:
   level of the mesh, and the test is `Visibility.IntersectsFrustum`'s. Passes draw each group with
   one `DrawIndexedIndirect` whose first instance is the group's slice; they declare the arguments as
   a read and bind the store and visible list through the graph.
+- With `scene.Visibility.OcclusionEnabled` (and `rendering.occlusionCulling`) the camera's shading
+  draws split into two phases, and `OcclusionCullingFeature`'s occluder depth pass does not run for
+  the frame. `GpuDriven.Cull` lists the slots in the frustum that were visible last frame in a
+  first-phase view (bit 16 of the slot's level state remembers it). `Main.DepthPrime` draws them,
+  with the CPU path's occluders, at `Opaque - 10`, whatever `DepthPrimingEnabled` says.
+  `GpuDriven.DepthPyramid` reduces that depth into 8-pixel tiles and then 2x2 levels down to one
+  texel (`GpuDepthPyramid`, farthest depth, the minimum under reversed Z), and
+  `GpuDriven.CullOcclusion` tests every slot in the frustum against it. The test is
+  `Visibility.TryProject` and `IsOccluded` on the finest level whose texels the rectangle spans
+  at most two of. The slots it finds visible and the first phase did not draw are listed in a
+  second-phase view, which `Main.DepthPrime.Late` primes and the main pass draws after the
+  first. Nothing is reprojected: the pyramid is this frame's, built from what was visible last frame,
+  so a disocclusion draws in the same frame. The prepass and motion vectors draw the frustum view;
+  shadow views are not occlusion culled. Draws left to the CPU path are not occlusion culled in such a
+  frame. Keep the pyramid test's texel reads loop-free: a loop over the texels made Mesa's Dozen hang
+  compiling the pipeline.
 - The mesh, level, level-group and group tables travel packed in one buffer of `uint4`s that
   `Common/gpuTables.slang` decodes, so each cull pass stays within WebGPU's default of eight
   storage buffers per stage. The tables have no reflected layout; `GpuTablesTests` decodes them on
