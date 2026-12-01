@@ -456,7 +456,9 @@ public sealed class PbrVisibility
     /// a non-zero indirect first instance; without either the frame stays on the CPU path. An instance
     /// is eligible when every level of its mesh is rigid, static, bounded and drawn by an opaque
     /// program that supports instancing, without alpha cutout; the others keep the CPU path in the
-    /// same frame. See <see cref="GpuDrivenFeature"/>.</remarks>
+    /// same frame. In a GPU-driven frame <see cref="OcclusionEnabled"/> culls only the GPU-driven
+    /// instances: the CPU path's draws are frustum-culled but not occlusion-culled (#466). See
+    /// <see cref="GpuDrivenFeature"/>.</remarks>
     public bool GpuDriven;
 }
 

@@ -18,7 +18,8 @@ namespace Paradise.Rendering.Pbr;
 /// With <see cref="PbrVisibility.OcclusionEnabled"/> the camera's shading draws split into two phases:
 /// depth priming draws the instances visible last frame, a hierarchical depth pyramid is built from
 /// that depth, and the instances it does not hide that were not drawn yet are drawn after it. This
-/// replaces <see cref="OcclusionCullingFeature"/>'s occluder depth pass for the frame.</remarks>
+/// replaces <see cref="OcclusionCullingFeature"/> for the frame, so the instances left on the CPU path
+/// are not occlusion-culled in it (#466).</remarks>
 public sealed class GpuDrivenFeature : IRenderFeature
 {
     [StructLayout(LayoutKind.Sequential, Size = 144)]

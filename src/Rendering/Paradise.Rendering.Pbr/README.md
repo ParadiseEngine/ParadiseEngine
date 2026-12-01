@@ -96,6 +96,9 @@ builds a hierarchical depth pyramid from it, and `GpuDriven.CullOcclusion` adds 
 shows visible and the first phase did not draw, in a late priming pass and the main pass. A
 disocclusion therefore draws in the same frame, and `GpuOcclusionTests` checks the phases, the
 pyramid and each slot's decision against a CPU reference, and the image against unculled frames.
+`OcclusionCullingFeature` stays off in such a frame, so instances left on the CPU path (skinned,
+dynamic, blended, alpha-tested) are frustum-culled but not occlusion-culled; they still prime depth
+as occluders (#466).
 
 Where the backend can multi-draw (`IRenderer.SupportsMultiDrawIndirect`), each run of groups that
 share a pipeline, a material and buffers is one `MultiDrawIndexedIndirect` call. That needs every

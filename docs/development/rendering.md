@@ -218,8 +218,9 @@ Preserve these contracts:
   one `DrawIndexedIndirect` whose first instance is the group's slice; they declare the arguments as
   a read and bind the store and visible list through the graph.
 - With `scene.Visibility.OcclusionEnabled` (and `rendering.occlusionCulling`) the camera's shading
-  draws split into two phases, and `OcclusionCullingFeature`'s occluder depth pass does not run for
-  the frame. `GpuDriven.Cull` lists the slots in the frustum that were visible last frame in a
+  draws split into two phases, and `OcclusionCullingFeature` does not run for the frame. The CPU
+  path's draws in that frame are therefore not occlusion-culled, only frustum-culled; they still
+  prime depth as occluders. Culling them against the pyramid is #466. `GpuDriven.Cull` lists the slots in the frustum that were visible last frame in a
   first-phase view (bit 16 of the slot's level state remembers it). `Main.DepthPrime` draws them,
   with the CPU path's occluders, at `Opaque - 10`, whatever `DepthPrimingEnabled` says.
   `GpuDriven.DepthPyramid` reduces that depth into 8-pixel tiles and then 2x2 levels down to one
