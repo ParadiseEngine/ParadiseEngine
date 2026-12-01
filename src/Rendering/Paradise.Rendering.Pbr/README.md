@@ -36,8 +36,8 @@ hidden material shading justifies that cost; it is not a claim of lower GPU time
 scene. A single opaque draw keeps one indirect command per original draw. Opaque instance
 batches stay batched when the device grants `IndirectFirstInstance`
 (`IRenderer.SupportsIndirectFirstInstance`; the native and browser backends request it when the
-adapter offers it): `Instancing.CompactCulled`, a compute pass after the cull, copies each
-batch's surviving instances into a culled instance buffer from the batch's first draw slot on and
+adapter offers it): `Instancing.CompactCulled`, a compute pass after the cull, lists each
+batch's surviving draw slots in a culled visible list from the batch's first draw slot on and
 counts them into one indexed-indirect record per batch, whose first instance is that slot. The
 depth-priming and main passes then draw each batch with one indirect command, so turning
 occlusion on no longer costs instancing. Without the feature WebGPU would draw nothing for a
@@ -74,6 +74,23 @@ through a switch. Shadow casters select their own level with the size further sc
 the shadow level and camera passes only theirs. `scene.Lod.ForcedLevel` pins every instance to
 one level for debugging. Probe GI traces level 0 or `GiMesh`; ray-traced AO traces the level
 the camera draws. `LodSelection` is the CPU reference a GPU selection path can be compared with.
+
+### GPU-driven instances
+
+```csharp
+scene.Visibility.GpuDriven = true;
+```
+
+Eligible opaque instances then leave the CPU draw lists: `GpuDrivenFeature` keeps each in a slot of
+a persistent GPU instance store, keyed by the instance, and uploads a slot only when its transform,
+flags or level of detail change. A compute pass, `GpuDriven.Cull`, lists every instance in the
+groups of its level, one group per primitive and winding, once for the camera and once for the
+shadow casters, and each pass draws a group with one indexed-indirect call. An instance is eligible
+when every level of its mesh is rigid, static, bounded and drawn by an opaque, non-cutout program
+that supports instancing; skinned, dynamic, blended and alpha-tested instances keep the CPU path in
+the same frame. The path needs instancing and `IRenderer.SupportsIndirectFirstInstance`, and the
+`rendering.gpuDriven` switch (on by default); without them the frame stays on the CPU path, which
+remains the default. `GpuDrivenTests` compares its frames, visible lists and uploads with the CPU path.
 
 ### Depth priming
 

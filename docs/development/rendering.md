@@ -132,6 +132,10 @@ An ordinary fragment entry can be reused if it does not read the single-draw uni
 provide `InstancedFragmentEntryPoint` accepting `InstancedFragmentInput`. Its `surface` holds the
 ordinary fragment input; `pbrInstanceDraw(input.instanceDrawIndex)` supplies the model/flags.
 Material bindings, including per-room dissolve buffers, remain part of batch compatibility.
+Instanced shaders read `instanceDraws[visibleInstances[SV_InstanceID]]` (group 0 bindings 1 and 2,
+through `pbrInstanceSlot`): never index `instanceDraws` with `SV_InstanceID` directly. A CPU batch
+lists its own consecutive slots; GPU culling lists the survivors in whatever order its atomics
+produce, so instanced shaders must not depend on the order of instances in a draw.
 
 `PbrMaterialDesc.DoubleSided = false` culls back faces in every pass that must agree with the
 scene about visible surfaces: scene, depth/normal prepass, motion vectors and occluder depth.
@@ -178,11 +182,38 @@ visible and GI geometry can share their hierarchy. Frustum and occlusion indices
 `FirstInstance` refer to the final raster order; instanced depth/shadow offsets refer to each
 pass's compact array. Under GPU occlusion a single opaque draw keeps its individual indirect
 record, while an opaque instance batch draws through one record at its first slot, filled by
-`Instancing.CompactCulled` with the survivors copied into a culled instance buffer from that
-slot on. This needs `IRenderer.SupportsIndirectFirstInstance`; without it batches fall back to
-individual records. Compaction keeps the instanced shader contract (`instanceDraws[SV_InstanceID]`),
-so custom instanced programs work unchanged, but the order of survivors within a batch is
-whatever the atomics produce: opaque batches must not depend on it.
+`Instancing.CompactCulled`, which lists the survivors' draw slots in a culled visible list from
+that slot on. This needs `IRenderer.SupportsIndirectFirstInstance`; without it batches fall back
+to individual records.
+
+### GPU-driven instances
+
+`scene.Visibility.GpuDriven` (default false; the `rendering.gpuDriven` switch defaults on) moves
+eligible opaque instances out of the CPU draw lists into a persistent GPU instance store
+(`GpuScene`, owned by `GpuDrivenFeature`). It needs instancing and
+`IRenderer.SupportsIndirectFirstInstance`; otherwise the frame stays on the CPU path. An instance
+is eligible when every level of its mesh is rigid, static, bounded and drawn by an opaque,
+non-cutout program that supports instancing; the others keep the CPU path in the same frame.
+
+Preserve these contracts:
+
+- An instance keeps one slot while it stays in `scene.Instances`, keyed by its identity, as
+  `PbrSceneBuilder` keeps one instance per key. A slot's `DrawUniformsGpu` and `GpuInstance`
+  records upload only when its transform, flags, mesh or levels change; the CPU writes every field
+  but `mvp`, which the cull pass writes per frame from the camera's view projection. Previous model
+  matrices for motion follow the same change-only rule.
+- Groups are one per (primitive, winding) of every mesh in use, ordered by program, facing and
+  material, and rebuilt only when meshes or their instance counts change. Each group owns a slice of
+  every view's visible list sized for every instance that could select it, so no prefix sum runs.
+- `GpuDriven.Cull` (`Shaders/gpuCull.slang`) resets each view's indexed-indirect records from the
+  group table, then appends every live slot to the groups of its level, per view. Passes draw each
+  group with one `DrawIndexedIndirect` whose first instance is the group's slice; they declare the
+  arguments as a read and bind the store and visible list through the graph.
+- Depth priming and the main pass draw through `pbrInstanced` or the material's instanced program;
+  the prepass, motion vectors and shadow casters have GPU-driven programs of their own
+  (`depthNormalPrepassGpu`, `motionVectorsGpu`, `shadowGpu`). Motion history is valid from the
+  frame after a slot is filled. Ray-traced AO traces level 0 of GPU-driven instances; probe GI and
+  shadow fitting see them as they see any instance.
 
 ### Compute ray tracing and probe GI
 

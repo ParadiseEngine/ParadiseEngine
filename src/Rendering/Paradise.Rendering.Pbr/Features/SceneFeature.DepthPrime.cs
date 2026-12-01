@@ -15,7 +15,7 @@ public sealed partial class SceneFeature
     /// <summary>Declares the priming pass ahead of the main pass; false where nothing is primed.</summary>
     private bool DeclareDepthPrime(FrameGraph graph, GraphTexture depth, GraphTexture shadows)
     {
-        if (!_ctx.Scene.Visibility.DepthPrimingEnabled || _ctx.Opaque.Count == 0) return false;
+        if (!_ctx.Scene.Visibility.DepthPrimingEnabled || (_ctx.Opaque.Count == 0 && !_gpu.Active)) return false;
         var prime = graph.AddRasterPass("Main.DepthPrime", RenderPassEvent.Opaque, -1)
             .Depth(depth, LoadOp.Clear, clear: PbrTargets.FarDepth);
         DeclareCulledReads(prime);
@@ -25,7 +25,11 @@ public sealed partial class SceneFeature
         return true;
     }
 
-    private static void RecordDepthPrime(SceneFeature self, ref PassRecording pass, int _) => self.EncodeDepthPrime(ref pass);
+    private static void RecordDepthPrime(SceneFeature self, ref PassRecording pass, int _)
+    {
+        self.EncodeDepthPrime(ref pass);
+        self.EncodeGpuGroups(ref pass, prime: true);
+    }
 
     /// <summary>The opaque bucket's occluders, batched and drawn exactly as the main pass draws
     /// them, through the stock transform.</summary>

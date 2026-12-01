@@ -436,6 +436,14 @@ public sealed class PbrVisibility
     /// <remarks>Costs a second vertex pass over the opaque occluders and saves the shading of every
     /// hidden layer; the image is unchanged. Turn off for a scene that has almost no overdraw.</remarks>
     public bool DepthPrimingEnabled = true;
+
+    /// <summary>Draws eligible opaque instances from a persistent GPU instance store, grouped by primitive with one indirect draw per group.</summary>
+    /// <remarks>False keeps every instance on the CPU path. Needs instancing and a backend that honours
+    /// a non-zero indirect first instance; without either the frame stays on the CPU path. An instance
+    /// is eligible when every level of its mesh is rigid, static, bounded and drawn by an opaque
+    /// program that supports instancing, without alpha cutout; the others keep the CPU path in the
+    /// same frame. See <see cref="GpuDrivenFeature"/>.</remarks>
+    public bool GpuDriven;
 }
 
 /// <summary>Fine direct-light shadows from the visible depth buffer, complementing shadow maps.

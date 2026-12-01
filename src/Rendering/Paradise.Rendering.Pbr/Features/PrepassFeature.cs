@@ -25,6 +25,10 @@ public sealed class PrepassFeature : IRenderFeature
     private ShaderProgramDesc? _cutoutInstancedProgram;
     private readonly PipelineHandle[] _cutoutPipelines = new PipelineHandle[PipelineVariants.Count];
     private readonly PipelineHandle[] _cutoutInstancedPipelines = new PipelineHandle[PipelineVariants.Count];
+    private ShaderProgramDesc? _gpuProgram;
+    // Indexed by PipelineVariants.FacingIndex: GPU-driven groups are rigid and never cut out.
+    private readonly PipelineHandle[] _gpuPipelines = new PipelineHandle[PipelineVariants.Facings];
+    private GpuDrivenFrameData _gpu;
     private FrameBlackboard? _frameBlackboard;
     private SsaoUniformsGpu _uniforms;
     private readonly ShaderProgramDesc _program;
@@ -91,12 +95,13 @@ public sealed class PrepassFeature : IRenderFeature
     public void Setup(in FrameContext frame)
     {
         _visibility = frame.Blackboard.GetOrDefault(VisibilityFrameData.Key, default);
+        _gpu = frame.Blackboard.GetOrDefault(GpuDrivenFrameData.Key, default);
         frame.Blackboard.Publish(PrepassFrameData.Key, new PrepassFrameData(SsaoUniformBuffer));
         DrawCalls = SavedDrawCalls = 0;
         _instances.Count = 0;
         var scene = _ctx.Scene;
         var s = scene.Ssao;
-        var hasOpaque = _ctx.Opaque.Count > 0;
+        var hasOpaque = _ctx.Opaque.Count > 0 || _gpu.Active;
         // Intensity 0 (SSAO off, or nothing opaque this frame) makes the shader skip its taps.
         var ssaoRuns = s.Enabled && hasOpaque;
         _frameBlackboard = frame.Blackboard;
@@ -109,10 +114,20 @@ public sealed class PrepassFeature : IRenderFeature
 
         var normal = frame.Graph.Texture(PbrTargets.PrepassNormal);
         var depth = frame.Graph.Texture(PbrTargets.PrepassDepth);
-        frame.Graph.AddRasterPass("Prepass.DepthNormal", RenderPassEvent.Prepass)
+        var prepass = frame.Graph.AddRasterPass("Prepass.DepthNormal", RenderPassEvent.Prepass)
             .Color(0, normal, LoadOp.Clear, clear: new ColorRgba(0f, 0f, 0f, 0f))
-            .Depth(depth, LoadOp.Clear, clear: PbrTargets.FarDepth)
-            .Record(this, RecordPrepass);
+            .Depth(depth, LoadOp.Clear, clear: PbrTargets.FarDepth);
+        if (_gpu.Active)
+        {
+            _gpuProgram ??= ShaderPrograms.Load("Shaders.depthNormalPrepassGpu");
+            prepass.Reads(_gpu.Arguments)
+                .BindGroup(0, "PbrGpuPrepass", ShaderPrograms.FindGroup(_gpuProgram, 0),
+                [
+                    GraphBinding.TrackedBuffer(0, _gpu.Draws, 0, _gpu.DrawBytes),
+                    GraphBinding.TrackedBuffer(1, _gpu.Visible, 0, _gpu.VisibleBytes),
+                ]);
+        }
+        prepass.Record(this, RecordPrepass);
 
         // Published whenever a consumer wants it; a frame with nothing opaque publishes nothing,
         // so a consumer binds black rather than a cleared target it would misread as geometry.
@@ -139,26 +154,28 @@ public sealed class PrepassFeature : IRenderFeature
     // geometry into its own storage order, without changing which equal-depth normal wins.
     private static void RecordPrepass(PrepassFeature self, ref PassRecording pass, int _)
     {
-        if (self._ctx.Frame.InstancingEnabled)
-        {
-            self.RecordInstanced(ref pass);
-            return;
-        }
+        if (self._ctx.Frame.InstancingEnabled) self.RecordInstanced(ref pass);
+        else self.RecordDraws(ref pass);
+        self.RecordGpuGroups(ref pass);
+    }
+
+    private void RecordDraws(ref PassRecording pass)
+    {
         ref var encoder = ref pass.Encoder;
-        var ctx = self._ctx;
-        encoder.SetBindGroup(1, self._jointGroup.Group);
+        var ctx = _ctx;
+        encoder.SetBindGroup(1, _jointGroup.Group);
         var activePipeline = -1;
         var boundMaterial = -1;
         for (var i = 0; i < ctx.Opaque.Count; i++)
         {
-            if (!self._visibility.OpaqueVisible(i)) continue;
+            if (!_visibility.OpaqueVisible(i)) continue;
             var primitive = ctx.Opaque[i].Primitive;
             var variant = PipelineVariants.Index(primitive.Skinned, ctx.Materials.FacingOf(ctx.Opaque[i]));
             var cutout = ctx.Materials.IsCutout(primitive.MaterialId);
             var pipelineKey = cutout ? variant + PipelineVariants.Count : variant;
             if (activePipeline != pipelineKey)
             {
-                encoder.SetPipeline(cutout ? self.CutoutPipeline(variant) : self.Pipeline(variant));
+                encoder.SetPipeline(cutout ? CutoutPipeline(variant) : Pipeline(variant));
                 activePipeline = pipelineKey;
             }
             if (cutout && boundMaterial != primitive.MaterialId)
@@ -170,7 +187,7 @@ public sealed class PrepassFeature : IRenderFeature
             encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
             encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
             encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
-            self.DrawCalls++;
+            DrawCalls++;
         }
     }
 
@@ -216,6 +233,29 @@ public sealed class PrepassFeature : IRenderFeature
             encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)batch.Count, 0, 0, (uint)first));
             DrawCalls++;
             SavedDrawCalls += batch.Count - 1;
+        }
+    }
+
+    private void RecordGpuGroups(ref PassRecording pass)
+    {
+        if (!_gpu.Active) return;
+        ref var encoder = ref pass.Encoder;
+        encoder.SetBindGroup(0, pass.BindGroup(0));
+        var activePipeline = default(PipelineHandle);
+        foreach (var group in _gpu.Groups.Span)
+        {
+            ref var pipeline = ref _gpuPipelines[PipelineVariants.FacingIndex(group.Facing)];
+            if (!pipeline.IsValid) pipeline = CreateVariant(_gpuProgram!, skinned: false, group.Facing);
+            if (activePipeline != pipeline)
+            {
+                encoder.SetPipeline(pipeline);
+                activePipeline = pipeline;
+            }
+            var primitive = group.Primitive;
+            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
+            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
+            encoder.DrawIndexedIndirect(_gpu.Command(GpuDrivenFrameData.CameraView, group.Index));
+            DrawCalls++;
         }
     }
 
@@ -269,6 +309,8 @@ public sealed class PrepassFeature : IRenderFeature
         foreach (var pipeline in _cutoutPipelines)
             if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
         foreach (var pipeline in _cutoutInstancedPipelines)
+            if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
+        foreach (var pipeline in _gpuPipelines)
             if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
         _instances.Dispose();
         foreach (var pipeline in _pipelines)

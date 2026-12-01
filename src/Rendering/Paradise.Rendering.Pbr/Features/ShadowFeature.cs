@@ -39,6 +39,12 @@ public sealed class ShadowFeature : IRenderFeature
     private int _stagedDraws;
 
     private readonly List<ShadowView> _views = [];
+    private GpuDrivenFrameData _gpu;
+    private ShaderProgramDesc? _gpuProgram;
+    private PipelineHandle _gpuPipeline;
+    private BufferHandle _gpuViews;
+    private int _gpuViewCapacity;
+    private byte[] _gpuViewStaging = [];
     private readonly int[] _firstView = new int[FrameUniformsGpu.MaxSceneLights];
     private readonly int[] _viewCount = new int[FrameUniformsGpu.MaxSceneLights];
     // Retained in the light record for custom shaders; built-ins use per-view texel sizes.
@@ -156,6 +162,7 @@ public sealed class ShadowFeature : IRenderFeature
 
     public void Setup(in FrameContext frame)
     {
+        _gpu = frame.Blackboard.GetOrDefault(GpuDrivenFrameData.Key, default);
         Plan(_ctx.Scene, _ctx.View);
         EnsureAtlas();
 
@@ -165,10 +172,60 @@ public sealed class ShadowFeature : IRenderFeature
         frame.Blackboard.Publish(ShadowFrameData.Key, new ShadowFrameData(
             array, Sampler, _atlasSize, BlurTexels, CascadeBlend,
             _views, _firstView, _viewCount, _texelWorld));
-        if (_views.Count > 0)
-            frame.Graph.AddRasterPass("Shadow.Atlas", RenderPassEvent.Shadows)
-                .DepthLayer(array, 0, LoadOp.Clear, clear: 1f)
-                .Record(this, RecordAtlas);
+        if (_views.Count == 0) return;
+        var atlas = frame.Graph.AddRasterPass("Shadow.Atlas", RenderPassEvent.Shadows)
+            .DepthLayer(array, 0, LoadOp.Clear, clear: 1f);
+        if (_gpu.Active) DeclareGpuGroup(atlas);
+        atlas.Record(this, RecordAtlas);
+    }
+
+    /// <summary>Group 0 of the GPU-driven caster program: the instance store, the shadow casters' visible
+    /// list and every admitted view's projection, selected per view by dynamic offset.</summary>
+    private void DeclareGpuGroup(FrameGraph.PassBuilder atlas)
+    {
+        if (_gpuProgram is null)
+        {
+            _gpuProgram = ShaderPrograms.WithDynamicBinding(ShaderPrograms.Load("Shaders.shadowGpu"), 0, 2);
+            var view = default(Matrix4x4);
+            ShaderMirror.Uniform(_gpuProgram, "shadowView", ref view).Field("viewProj", ref view).End();
+            _gpuPipeline = _ctx.Renderer.CreateDepthOnlyPipeline(_gpuProgram, TextureFormat.Depth32Float,
+                ShaderPrograms.PositionOnlyLayout(_ctx.Programs.MeshStride));
+        }
+        var stride = (int)_ctx.DrawStride;
+        if (_gpuViewCapacity < _views.Count)
+        {
+            if (_gpuViews.IsValid) _ctx.Renderer.DestroyBuffer(_gpuViews);
+            _gpuViewCapacity = DrawBufferCapacity.Grow(_gpuViewCapacity, _views.Count);
+            _gpuViews = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuShadowViews", (ulong)(_gpuViewCapacity * stride),
+                BufferUsage.Uniform | BufferUsage.CopyDst));
+            _gpuViewStaging = new byte[_gpuViewCapacity * stride];
+        }
+        for (var view = 0; view < _views.Count; view++)
+            MemoryMarshal.Write(_gpuViewStaging.AsSpan(view * stride), _views[view].Vp);
+        _ctx.Renderer.UpdateBuffer<byte>(_gpuViews, 0, _gpuViewStaging.AsSpan(0, _views.Count * stride));
+        atlas.Reads(_gpu.Arguments)
+            .BindGroup(0, "PbrGpuShadow", ShaderPrograms.FindGroup(_gpuProgram, 0),
+            [
+                GraphBinding.TrackedBuffer(0, _gpu.Draws, 0, _gpu.DrawBytes),
+                GraphBinding.TrackedBuffer(1, _gpu.Visible, 0, _gpu.VisibleBytes),
+                GraphBinding.Buffer(2, _gpuViews, 0, (ulong)Unsafe.SizeOf<Matrix4x4>()),
+            ]);
+    }
+
+    private void RecordGpuGroups(ref PassRecording pass, int view)
+    {
+        if (!_gpu.Active) return;
+        ref var encoder = ref pass.Encoder;
+        encoder.SetPipeline(_gpuPipeline);
+        encoder.SetBindGroup(0, pass.BindGroup(0), dynamicOffset: (uint)view * _ctx.DrawStride);
+        foreach (var group in _gpu.Groups.Span)
+        {
+            var primitive = group.Primitive;
+            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
+            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
+            encoder.DrawIndexedIndirect(_gpu.Command(GpuDrivenFrameData.ShadowView, group.Index));
+            DrawCalls++;
+        }
     }
 
     /// <summary>Upload the caster uniforms the recorders staged. Here rather than at the end of
@@ -185,7 +242,7 @@ public sealed class ShadowFeature : IRenderFeature
     private void Plan(PbrScene scene, in Matrix4x4 view)
     {
         ClearPlan();
-        if (CasterCount == 0) return;
+        if (CasterCount == 0 && !_gpu.Active) return;
 
         ComputeWorldBounds(out var center, out var extent);
         // Camera distance selects local-light tile resolution; use scene center if the view is singular.
@@ -266,40 +323,42 @@ public sealed class ShadowFeature : IRenderFeature
 
     private static void RecordView(ShadowFeature self, ref PassRecording pass, int view)
     {
-        if (self._ctx.Frame.InstancingEnabled)
-        {
-            self.RecordInstanced(ref pass, view);
-            return;
-        }
+        if (self._ctx.Frame.InstancingEnabled) self.RecordInstanced(ref pass, view);
+        else self.RecordDraws(ref pass, view);
+        self.RecordGpuGroups(ref pass, view);
+    }
+
+    private void RecordDraws(ref PassRecording pass, int view)
+    {
         ref var encoder = ref pass.Encoder;
-        var item = self._views[view];
+        var item = _views[view];
         var vp = item.Vp;
         // Clip-space clipping confines geometry to this integer-aligned viewport; the empty
         // border and shader tap clamping keep hardware PCF from reaching adjacent tiles.
         encoder.SetViewport(item.Tile.X + 1, item.Tile.Y + 1, item.Tile.Size - 2, item.Tile.Size - 2);
-        encoder.SetBindGroup(1, self._jointGroup.Group);
+        encoder.SetBindGroup(1, _jointGroup.Group);
         var activePipeline = -1;
         var boundMaterial = -1;
-        var objects = CollectionsMarshal.AsSpan(self._ctx.Frame.Objects);
-        for (var i = 0; i < self.CasterCount; i++)
+        var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
+        for (var i = 0; i < CasterCount; i++)
         {
-            var draw = self.Caster(i);
+            var draw = Caster(i);
             if (!draw.CastsShadow) continue;
             var primitive = draw.Primitive;
             ref readonly var data = ref objects[draw.ObjectIndex];
-            if (!self.CasterVisible(primitive, data.Model * vp)) continue;
+            if (!CasterVisible(primitive, data.Model * vp)) continue;
             var skinned = primitive.Skinned;
-            var cutout = self._ctx.Materials.IsCutout(primitive.MaterialId);
+            var cutout = _ctx.Materials.IsCutout(primitive.MaterialId);
             var pipelineKey = (cutout ? 2 : 0) + (skinned ? 1 : 0);
             if (activePipeline != pipelineKey)
             {
-                encoder.SetPipeline(cutout ? self.CutoutPipeline(instanced: false, skinned)
-                    : skinned ? self.SkinnedPipeline() : self._pipeline);
+                encoder.SetPipeline(cutout ? CutoutPipeline(instanced: false, skinned)
+                    : skinned ? SkinnedPipeline() : _pipeline);
                 activePipeline = pipelineKey;
             }
             if (cutout && boundMaterial != primitive.MaterialId)
             {
-                encoder.SetBindGroup(2, self._ctx.Materials.GetBindGroup(primitive.MaterialId));
+                encoder.SetBindGroup(2, _ctx.Materials.GetBindGroup(primitive.MaterialId));
                 boundMaterial = primitive.MaterialId;
             }
             // RecordAtlas reserves every view's worst-case ring space before encoding.
@@ -310,14 +369,14 @@ public sealed class ShadowFeature : IRenderFeature
                 // tracks the animation instead of staying in bind pose.
                 Params = new Vector4(skinned ? data.Highlight.Y : -1f, 0f, 0f, 0f),
             };
-            var slot = self._stagedDraws;
-            MemoryMarshal.Write(self._drawUniforms.Staging.AsSpan(slot * (int)self._ctx.DrawStride), in uniforms);
-            encoder.SetBindGroup(0, self._drawUniforms.Group, dynamicOffset: (uint)(slot * self._ctx.DrawStride));
+            var slot = _stagedDraws;
+            MemoryMarshal.Write(_drawUniforms.Staging.AsSpan(slot * (int)_ctx.DrawStride), in uniforms);
+            encoder.SetBindGroup(0, _drawUniforms.Group, dynamicOffset: (uint)(slot * _ctx.DrawStride));
             encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
             encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
             encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
-            self._stagedDraws++;
-            self.DrawCalls++;
+            _stagedDraws++;
+            DrawCalls++;
         }
     }
 
@@ -506,6 +565,11 @@ public sealed class ShadowFeature : IRenderFeature
                 max = Vector3.Max(max, wp);
             }
         }
+        if (_gpu.Active)
+        {
+            min = Vector3.Min(min, _gpu.WorldMin);
+            max = Vector3.Max(max, _gpu.WorldMax);
+        }
         if (min.X > max.X) { min = max = Vector3.Zero; }
         center = (min + max) * 0.5f;
         extent = (max - min) * 0.5f;
@@ -515,6 +579,8 @@ public sealed class ShadowFeature : IRenderFeature
     {
         var renderer = _ctx.Renderer;
         if (_instancedPipeline.IsValid) renderer.DestroyPipeline(_instancedPipeline);
+        if (_gpuPipeline.IsValid) renderer.DestroyPipeline(_gpuPipeline);
+        if (_gpuViews.IsValid) renderer.DestroyBuffer(_gpuViews);
         if (_instancedSkinnedPipeline.IsValid) renderer.DestroyPipeline(_instancedSkinnedPipeline);
         foreach (var pipeline in _cutoutPipelines)
             if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);

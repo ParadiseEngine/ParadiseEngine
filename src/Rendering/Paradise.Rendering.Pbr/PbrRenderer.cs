@@ -362,7 +362,8 @@ public sealed partial class PbrRenderer : IDisposable
         Pipeline.BeginFrame();
         Pipeline.PrepareFrame();
         ValidateGeometry(scene);
-        _ctx.Frame.Extract(scene, Materials, _ctx.View, _ctx.ViewProjection, Pipeline.IsEnabled(PbrFeatures.Instancing.Id));
+        var gpuDriven = scene.Visibility.GpuDriven && Pipeline.IsEnabled(PbrFeatures.GpuDriven.Id) && _renderer.SupportsIndirectFirstInstance;
+        _ctx.Frame.Extract(scene, Materials, _ctx.View, _ctx.ViewProjection, Pipeline.IsEnabled(PbrFeatures.Instancing.Id), gpuDriven);
         var opaque = _ctx.Opaque;
         _ctx.EnsureDrawCapacity(_ctx.Frame.DrawCount);
 
@@ -374,7 +375,8 @@ public sealed partial class PbrRenderer : IDisposable
         var tracesAo = scene.RayTracedAo.Enabled && Pipeline.IsEnabled(PbrFeatures.RayTracedAo.Id);
         var tracesGi = _ctx.TraceGlobalIllumination;
         if (tracesAo || tracesGi)
-            _ctx.Trace.BuildFrame(opaque, Materials, scene, rayTracedAo: tracesAo, globalIllumination: tracesGi);
+            _ctx.Trace.BuildFrame(opaque, Materials, scene, rayTracedAo: tracesAo, globalIllumination: tracesGi,
+                gpuInstances: _ctx.Frame.GpuInstances);
         timings.TraceBuild = Lap();
         // Staging remains mandatory when the preparation feature is switched off.
         if (!Pipeline.IsEnabled(PbrFeatures.DrawPreparation.Id))

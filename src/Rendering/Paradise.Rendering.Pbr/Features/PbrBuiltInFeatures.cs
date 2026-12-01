@@ -21,6 +21,7 @@ internal static class PbrBuiltInFeatures
         pipeline
             .Add(new DrawPreparationFeature(ctx), PbrFeatureOrder.DrawPreparation)
             .Add(frustum, PbrFeatureOrder.FrustumCulling)
+            .Add(new GpuDrivenFeature(ctx), PbrFeatureOrder.GpuDriven)
             .Add(shadows, PbrFeatureOrder.Shadows)
             .Add(prepass, PbrFeatureOrder.Prepass)
             .Add(occlusion, PbrFeatureOrder.OcclusionCulling)

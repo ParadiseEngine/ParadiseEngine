@@ -39,6 +39,9 @@ internal sealed class DrawStatistics
 
     public void Reset() => DrawCalls = BatchedInstances = SavedDrawCalls = 0;
 
+    /// <summary>Counts a draw whose instance count only the GPU knows.</summary>
+    public void CountIndirectDraw() => DrawCalls++;
+
     public void CountDraw(int instances)
     {
         DrawCalls++;

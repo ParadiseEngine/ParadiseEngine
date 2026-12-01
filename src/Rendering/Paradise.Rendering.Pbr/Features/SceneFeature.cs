@@ -19,6 +19,7 @@ public sealed partial class SceneFeature : IRenderFeature
     private LightGridFrameData _lightCulling;
     private DecalFrameData _decals;
     private InstanceDrawPlan _instancing;
+    private GpuDrivenFrameData _gpu;
     private FrameLightingData _lighting;
     private readonly BindGroupLayoutDesc _frameGroupLayout;
     private readonly BindGroupLayoutDesc _lightingGroupLayout;
@@ -63,6 +64,7 @@ public sealed partial class SceneFeature : IRenderFeature
         _frustum = frame.Blackboard.GetOrDefault(VisibilityFrameData.Key, default);
         _occlusion = frame.Blackboard.GetOrDefault(OcclusionFrameData.Key, default);
         _instancing = frame.Blackboard.GetOrDefault(InstanceDrawPlan.Key, default);
+        _gpu = frame.Blackboard.GetOrDefault(GpuDrivenFrameData.Key, default);
         _shadows = frame.Blackboard.TryGet(ShadowFrameData.Key, out var shadowsData)
             ? shadowsData : _ctx.Fallbacks.Shadows(frame.Graph);
         _lightCulling = frame.Blackboard.TryGet(LightGridFrameData.Key, out var grid)
@@ -98,6 +100,7 @@ public sealed partial class SceneFeature : IRenderFeature
         DeclareCulledReads(main);
         DeclareGroups(main, shadows, prepassNormal, prepassDepth, rtao, ssr, giIrradiance, giVisibility);
         DeclareMaterialReads(graph, main, _ctx.Opaque);
+        DeclareGpuMaterialReads(graph, main);
         if (!split) DeclareMaterialReads(graph, main, _ctx.Blend);
         main.Record(this, split ? RecordOpaque : RecordAll);
 
@@ -120,6 +123,63 @@ public sealed partial class SceneFeature : IRenderFeature
         if (_occlusion.Active) pass.Reads(_occlusion.Arguments);
         var culled = _instancing.Culled;
         if (culled.Active) pass.Reads(culled.Arguments).Reads(culled.VisibleInstances);
+        if (!_gpu.Active) return;
+        pass.Reads(_gpu.Arguments)
+            .BindGroup(0, "PbrGpuInstances", ShaderPrograms.FindGroup(_ctx.Programs.Instanced, 0),
+            [
+                GraphBinding.Buffer(0, _ctx.DrawUniformRing, 0, (ulong)Unsafe.SizeOf<DrawUniformsGpu>()),
+                GraphBinding.TrackedBuffer(1, _gpu.Draws, 0, _gpu.DrawBytes),
+                GraphBinding.TrackedBuffer(2, _gpu.Visible, 0, _gpu.VisibleBytes),
+            ]);
+    }
+
+    /// <summary>The camera's GPU-driven groups, drawn shaded or, for depth priming, depth-only.</summary>
+    private void EncodeGpuGroups(ref PassRecording pass, bool prime)
+    {
+        if (!_gpu.Active) return;
+        ref var encoder = ref pass.Encoder;
+        var materials = _ctx.Materials;
+        var programs = _ctx.Programs;
+        encoder.SetBindGroup(0, pass.BindGroup(0));
+        pass.SetBindGroup(1);
+        if (!prime) pass.SetBindGroup(3);
+        var activePipeline = default(PipelineHandle);
+        var boundMaterial = -1;
+        foreach (var group in _gpu.Groups.Span)
+        {
+            var primitive = group.Primitive;
+            if (prime && !materials.IsOccluder(primitive.MaterialId)) continue;
+            var pipeline = prime
+                ? programs.GetDepthPrime(instanced: true, skinned: false, group.Facing)
+                : programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing);
+            if (activePipeline != pipeline)
+            {
+                encoder.SetPipeline(pipeline);
+                activePipeline = pipeline;
+            }
+            if (!prime && boundMaterial != primitive.MaterialId)
+            {
+                encoder.SetBindGroup(2, materials.GetBindGroup(primitive.MaterialId));
+                boundMaterial = primitive.MaterialId;
+            }
+            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
+            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
+            encoder.DrawIndexedIndirect(_gpu.Command(GpuDrivenFrameData.CameraView, group.Index));
+            if (!prime) _ctx.Frame.DrawStatistics.CountIndirectDraw();
+        }
+    }
+
+    private void DeclareGpuMaterialReads(FrameGraph graph, FrameGraph.PassBuilder pass)
+    {
+        if (!_gpu.Active) return;
+        var targets = _ctx.Targets;
+        foreach (var group in _gpu.Groups.Span)
+        {
+            var material = group.Primitive.MaterialId;
+            if (!_materialsSeen.Add(material)) continue;
+            foreach (var target in _ctx.Materials.TargetsOf(material))
+                if (targets.Contains(target)) pass.Reads(graph.Texture(target));
+        }
     }
 
     /// <summary>Whether occlusion culling may keep the draw at <paramref name="first"/> batched.</summary>
@@ -198,8 +258,7 @@ public sealed partial class SceneFeature : IRenderFeature
 
     private static void RecordAll(SceneFeature self, ref PassRecording pass, int _)
     {
-        self.RecordSky(ref pass);
-        self.EncodeBucket(ref pass, self._ctx.Opaque, BlendMode.Opaque);
+        RecordOpaque(self, ref pass, 0);
         self.EncodeBucket(ref pass, self._ctx.Blend, BlendMode.AlphaBlend);
     }
 
@@ -207,6 +266,7 @@ public sealed partial class SceneFeature : IRenderFeature
     {
         self.RecordSky(ref pass);
         self.EncodeBucket(ref pass, self._ctx.Opaque, BlendMode.Opaque);
+        self.EncodeGpuGroups(ref pass, prime: false);
     }
 
     // The blend bucket continues the SAME draw ring the opaque bucket filled.
