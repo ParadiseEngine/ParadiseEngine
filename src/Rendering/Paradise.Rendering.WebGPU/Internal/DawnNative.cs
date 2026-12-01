@@ -1,4 +1,5 @@
-using System.Runtime.CompilerServices;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using WebGpuSharp;
 using WebGpuSharp.FFI;
@@ -32,19 +33,30 @@ internal static unsafe partial class DawnNative
             WgMarshal.GetHandle<WebGpuSharp.FFI.BufferHandle>(buffer).GetAddress(), offset, drawCount, 0, 0);
 
     // WebGPUSharp wraps a native instance only inside WebGPU.CreateInstance, which takes no chained
-    // descriptor; these reach the same internal constructors it calls, without reflection.
-    private const string NativeEventHandler = "WebGPUSharp.Internal.WebGPUEventHandlerNative, WebGpuSharp";
+    // descriptor, so Wrap calls the internal constructors it calls. Not through [UnsafeAccessor]:
+    // Coyote's rewriter (the WebGPU Coyote runner rewrites this assembly) fails on their empty bodies.
+    private const string NativeEventHandler = "WebGPUSharp.Internal.WebGPUEventHandlerNative";
+    private const string WebGpuSharpAssembly = "WebGpuSharp";
 
-    [UnsafeAccessor(UnsafeAccessorKind.Constructor)]
-    [return: UnsafeAccessorType(NativeEventHandler)]
-    private static extern object NewEventHandler(InstanceHandle instance, int timedWaitAnyMaxCount);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Start")]
-    private static extern void Start([UnsafeAccessorType(NativeEventHandler)] object handler);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Constructor)]
-    private static extern Instance NewInstance(InstanceHandle handle,
-        [UnsafeAccessorType("WebGPUSharp.Internal.WebGPUEventHandlerBase, WebGpuSharp")] object handler);
+    [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicConstructors | DynamicallyAccessedMemberTypes.PublicConstructors
+        | DynamicallyAccessedMemberTypes.NonPublicMethods | DynamicallyAccessedMemberTypes.PublicMethods, NativeEventHandler, WebGpuSharpAssembly)]
+    [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicConstructors, typeof(Instance))]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The DynamicDependency attributes keep the constructors and Start.")]
+    private static Instance Wrap(InstanceHandle handle, int timedWaitAnyMaxCount)
+    {
+        const BindingFlags Members = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        var handlerType = Type.GetType($"{NativeEventHandler}, {WebGpuSharpAssembly}", throwOnError: true)!;
+        var handler = (handlerType.GetConstructor(Members, [typeof(InstanceHandle), typeof(int)])
+                ?? throw new MissingMethodException(NativeEventHandler, ".ctor"))
+            .Invoke([handle, timedWaitAnyMaxCount]);
+        (handlerType.GetMethod("Start", Members, Type.EmptyTypes) ?? throw new MissingMethodException(NativeEventHandler, "Start"))
+            .Invoke(handler, null);
+        var constructor = typeof(Instance).GetConstructors(Members)
+            .SingleOrDefault(c => c.GetParameters() is [{ ParameterType: var first }, { ParameterType: var second }]
+                && first == typeof(InstanceHandle) && second.IsAssignableFrom(handlerType))
+            ?? throw new MissingMethodException(nameof(Instance), ".ctor");
+        return (Instance)constructor.Invoke([handle, handler]);
+    }
 
     /// <summary>Creates a Dawn instance with timed waits and the named toggle enabled.</summary>
     public static Instance CreateInstance(string toggle)
@@ -71,9 +83,7 @@ internal static unsafe partial class DawnNative
             if (handle == InstanceHandle.Null)
                 throw new InvalidOperationException($"Dawn refused to create an instance with the '{toggle}' toggle.");
             var limits = WebGpuSharp.WebGPU.GetInstanceLimits() ?? default;
-            var handler = NewEventHandler(handle, (int)limits.TimedWaitAnyMaxCount);
-            Start(handler);
-            return NewInstance(handle, handler);
+            return Wrap(handle, (int)limits.TimedWaitAnyMaxCount);
         }
         finally
         {
