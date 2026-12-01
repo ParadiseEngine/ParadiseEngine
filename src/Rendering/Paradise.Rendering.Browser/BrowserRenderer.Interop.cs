@@ -165,6 +165,7 @@ public sealed partial class BrowserRenderer
         TextureViewDimension.D2 => "2d",
         TextureViewDimension.D2Array => "2d-array",
         TextureViewDimension.Cube => "cube",
+        TextureViewDimension.D3 => "3d",
         _ => throw new NotSupportedException($"Texture view dimension '{dimension}' has no WebGPU mapping."),
     };
 

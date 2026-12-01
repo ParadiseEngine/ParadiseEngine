@@ -23,6 +23,39 @@ public sealed record PbrFog
     public bool LightScattering { get; set; } = true;
     public float Anisotropy { get; set; } = 0.2f;
     public Vector3 Albedo { get; set; } = new(0.9f);
+
+    /// <summary>Whether each pixel marches its own ray or reads a shared froxel grid.</summary>
+    public PbrFogIntegration Integration { get; set; } = PbrFogIntegration.RayMarch;
+
+    /// <summary>The froxel grid's cells across, down and in depth, when <see cref="Integration"/> is
+    /// <see cref="PbrFogIntegration.Froxels"/>. Each axis is clamped to 1–512.</summary>
+    public PbrFroxelGrid Froxels { get; set; } = PbrFroxelGrid.Default;
+
+    /// <summary>How much of each froxel's last value carries into the next frame, in [0, 0.98].</summary>
+    /// <remarks>Cells sample a different point inside themselves every frame, and the blend averages
+    /// those samples, hiding the grid's low resolution. Zero samples cell centres with no history.
+    /// Higher values smooth more and let lighting changes trail for longer.</remarks>
+    public float TemporalBlend { get; set; } = 0.9f;
+}
+
+/// <summary>How fog is integrated along camera rays.</summary>
+public enum PbrFogIntegration
+{
+    /// <summary>Each pixel marches <see cref="PbrFog.Steps"/> samples to the surface it sees: exact
+    /// box clipping and per-pixel shadows, at a cost that grows with resolution.</summary>
+    RayMarch,
+
+    /// <summary>A compute pass lights a camera-aligned grid spanning StartDistance..MaxDistance, a
+    /// second accumulates it front to back, and each pixel reads it once: the cost follows the grid,
+    /// not the resolution.</summary>
+    Froxels,
+}
+
+/// <summary>Cells of the froxel grid: columns across the screen, rows down it and slices in depth.</summary>
+public readonly record struct PbrFroxelGrid(int Width, int Height, int Depth)
+{
+    /// <summary>160×90×64, a 16:9 screen in 64 depth slices.</summary>
+    public static PbrFroxelGrid Default => new(160, 90, 64);
 }
 
 /// <summary>An additive local fog density in a transformed unit box, from -0.5 to +0.5 on each axis.</summary>

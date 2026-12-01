@@ -484,6 +484,14 @@ internal sealed partial class WebGpuDevice : IDisposable
                         Multisampled = false,
                     };
                     break;
+                case BindingResourceType.SampledTexture3D:
+                    entry.Texture = new WgTextureBindingLayout
+                    {
+                        SampleType = WgTextureSampleType.Float,
+                        ViewDimension = WgTextureViewDimension.D3,
+                        Multisampled = false,
+                    };
+                    break;
                 case BindingResourceType.UnfilterableFloatTexture:
                     entry.Texture = new WgTextureBindingLayout
                     {
@@ -513,6 +521,7 @@ internal sealed partial class WebGpuDevice : IDisposable
                     };
                     break;
                 case BindingResourceType.StorageTexture:
+                case BindingResourceType.StorageTexture3D:
                     // WebGPU requires format + access in the LAYOUT for storage textures; the
                     // loader guarantees a concrete format (it throws when [format] is missing).
                     if (e.StorageFormat == TextureFormat.Undefined)
@@ -522,7 +531,8 @@ internal sealed partial class WebGpuDevice : IDisposable
                     {
                         Access = ToWgpuAccess(e.Access),
                         Format = FormatConversions.ToWgpu(e.StorageFormat),
-                        ViewDimension = WgTextureViewDimension.D2,
+                        ViewDimension = e.Type == BindingResourceType.StorageTexture3D
+                            ? WgTextureViewDimension.D3 : WgTextureViewDimension.D2,
                     };
                     break;
                 case BindingResourceType.Sampler:
