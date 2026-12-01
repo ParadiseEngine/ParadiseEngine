@@ -205,10 +205,18 @@ Preserve these contracts:
 - Groups are one per (primitive, winding) of every mesh in use, ordered by program, facing and
   material, and rebuilt only when meshes or their instance counts change. Each group owns a slice of
   every view's visible list sized for every instance that could select it, so no prefix sum runs.
-- `GpuDriven.Cull` (`Shaders/gpuCull.slang`) resets each view's indexed-indirect records from the
-  group table, then appends every live slot to the groups of its level, per view. Passes draw each
-  group with one `DrawIndexedIndirect` whose first instance is the group's slice; they declare the
-  arguments as a read and bind the store and visible list through the graph.
+- `GpuDriven.Cull` (`Shaders/gpuCull.slang`) resets the camera's indexed-indirect records from the
+  group table, then appends every live slot whose bounds the camera's frustum keeps to the groups of
+  its level. `Shadow.CullGpu` (`Shaders/gpuShadowCull.slang`, declared by `ShadowFeature` once it
+  has planned the frame's views) does the same for every admitted shadow view, one thread per slot
+  and view, with `CasterCullingEnabled` and its own records and visible lists. Bounds enclose every
+  level of the mesh, and the test is `Visibility.IntersectsFrustum`'s. Passes draw each group with
+  one `DrawIndexedIndirect` whose first instance is the group's slice; they declare the arguments as
+  a read and bind the store and visible list through the graph.
+- The mesh, level, level-group and group tables travel packed in one buffer of `uint4`s that
+  `Common/gpuTables.slang` decodes, so each cull pass stays within WebGPU's default of eight
+  storage buffers per stage. The tables have no reflected layout; `GpuTablesTests` decodes them on
+  the GPU into typed buffers and checks both their reflected layout and their values.
 - Depth priming and the main pass draw through `pbrInstanced` or the material's instanced program;
   the prepass, motion vectors and shadow casters have GPU-driven programs of their own
   (`depthNormalPrepassGpu`, `motionVectorsGpu`, `shadowGpu`). Motion history is valid from the

@@ -17,7 +17,7 @@ internal struct GpuInstanceGpu
     public uint FirstFrame;
 }
 
-/// <summary>Mirror of gpuDriven.slang <c>GpuMesh</c>.</summary>
+/// <summary>Mirror of gpuDriven.slang <c>GpuMesh</c>, three uint4s of the packed tables.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct GpuMeshGpu
 {
@@ -29,7 +29,7 @@ internal struct GpuMeshGpu
     public Vector4 BoundsMax;
 }
 
-/// <summary>Mirror of gpuDriven.slang <c>GpuLevel</c>.</summary>
+/// <summary>Mirror of gpuDriven.slang <c>GpuLevel</c>, one uint4 of the packed tables.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct GpuLevelGpu
 {
@@ -39,7 +39,7 @@ internal struct GpuLevelGpu
     public float ScreenSize;
 }
 
-/// <summary>Mirror of gpuDriven.slang <c>GpuGroup</c>.</summary>
+/// <summary>Mirror of gpuDriven.slang <c>GpuGroup</c>, one uint4 of the packed tables.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct GpuGroupGpu
 {
@@ -48,6 +48,19 @@ internal struct GpuGroupGpu
     public int BaseVertex;
     public uint VisibleOffset;
 }
+
+/// <summary>Where each of GpuScene's tables starts in the packed table buffer, in uint4s; gpuTables.slang decodes them.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct GpuTableOffsets
+{
+    public uint Meshes;
+    public uint Levels;
+    public uint LevelGroups;
+    public uint Groups;
+}
+
+/// <summary>The packed group tables a cull pass reads beside the instance store.</summary>
+internal readonly record struct GpuTables(BufferHandle Buffer, ulong Bytes, GpuTableOffsets Offsets);
 
 /// <summary>One primitive in one winding that the GPU-driven path draws with one indirect call per view.</summary>
 /// <param name="Index">The group's index in the GPU tables and in each view's indirect records.</param>
@@ -108,15 +121,14 @@ internal sealed class GpuScene : IDisposable
     private readonly List<uint> _levelGroups = [];
     private GpuGroupGpu[] _groupRecords = [];
     private int[] _occurrences = [];
+    private uint[] _tableWords = [];
+    private GpuTableOffsets _tableOffsets;
 
     private BufferHandle _drawBuffer;
     private BufferHandle _instanceBuffer;
     private BufferHandle _previousBuffer;
     private int _slotCapacity;
-    private GrowableBuffer _meshBuffer;
-    private GrowableBuffer _levelBuffer;
-    private GrowableBuffer _levelGroupBuffer;
-    private GrowableBuffer _groupBuffer;
+    private GrowableBuffer _tableBuffer;
 
     public GpuScene(IRenderer renderer) => _renderer = renderer;
 
@@ -146,14 +158,12 @@ internal sealed class GpuScene : IDisposable
     public ulong InstanceBytes => (ulong)_slotCapacity * (ulong)Unsafe.SizeOf<GpuInstanceGpu>();
     public BufferHandle PreviousModelBuffer => _previousBuffer;
     public ulong PreviousModelBytes => (ulong)_slotCapacity * (ulong)Unsafe.SizeOf<Matrix4x4>();
-    public BufferHandle MeshBuffer => _meshBuffer.Buffer;
-    public ulong MeshBytes => _meshBuffer.Bytes;
-    public BufferHandle LevelBuffer => _levelBuffer.Buffer;
-    public ulong LevelBytes => _levelBuffer.Bytes;
-    public BufferHandle LevelGroupBuffer => _levelGroupBuffer.Buffer;
-    public ulong LevelGroupBytes => _levelGroupBuffer.Bytes;
-    public BufferHandle GroupBuffer => _groupBuffer.Buffer;
-    public ulong GroupBytes => _groupBuffer.Bytes;
+    public GpuTables Tables => new(_tableBuffer.Buffer, _tableBuffer.Bytes, _tableOffsets);
+
+    internal ReadOnlySpan<GpuMeshGpu> MeshRecords => _meshRecords.AsSpan(0, Math.Max(1, _meshCount));
+    internal ReadOnlySpan<GpuLevelGpu> LevelRecords => CollectionsMarshal.AsSpan(_levels);
+    internal ReadOnlySpan<uint> LevelGroupRecords => CollectionsMarshal.AsSpan(_levelGroups);
+    internal ReadOnlySpan<GpuGroupGpu> GroupRecords => _groupRecords.AsSpan(0, _groups.Count);
 
     /// <summary>The slot <paramref name="instance"/> occupies, or -1.</summary>
     public int SlotOf(PbrInstance instance) => _slotOf.TryGetValue(instance, out var slot) ? slot : -1;
@@ -412,10 +422,32 @@ internal sealed class GpuScene : IDisposable
             offset += _capacities[group.Index];
         }
         VisibleCapacity = offset;
-        _meshBuffer.Write<GpuMeshGpu>(_renderer, "PbrGpuMeshes", _meshRecords.AsSpan(0, Math.Max(1, _meshCount)));
-        _levelBuffer.Write<GpuLevelGpu>(_renderer, "PbrGpuLevels", CollectionsMarshal.AsSpan(_levels));
-        _levelGroupBuffer.Write<uint>(_renderer, "PbrGpuLevelGroups", CollectionsMarshal.AsSpan(_levelGroups));
-        _groupBuffer.Write<GpuGroupGpu>(_renderer, "PbrGpuGroups", _groupRecords.AsSpan(0, _groups.Count));
+        PackTables();
+    }
+
+    /// <summary>Writes the meshes, levels, level groups and groups into one buffer of uint4s.</summary>
+    private void PackTables()
+    {
+        var meshes = Math.Max(1, _meshCount) * Unsafe.SizeOf<GpuMeshGpu>() / sizeof(uint);
+        var levels = _levels.Count * Unsafe.SizeOf<GpuLevelGpu>() / sizeof(uint);
+        var levelGroups = (_levelGroups.Count + 3) & ~3;
+        var groups = _groups.Count * Unsafe.SizeOf<GpuGroupGpu>() / sizeof(uint);
+        var words = meshes + levels + levelGroups + groups;
+        if (_tableWords.Length < words) _tableWords = new uint[DrawBufferCapacity.Grow(_tableWords.Length, words)];
+        var table = _tableWords.AsSpan(0, words);
+        table.Clear();
+        _meshRecords.AsSpan(0, Math.Max(1, _meshCount)).CopyTo(MemoryMarshal.Cast<uint, GpuMeshGpu>(table[..meshes]));
+        CollectionsMarshal.AsSpan(_levels).CopyTo(MemoryMarshal.Cast<uint, GpuLevelGpu>(table.Slice(meshes, levels)));
+        CollectionsMarshal.AsSpan(_levelGroups).CopyTo(table.Slice(meshes + levels, levelGroups));
+        _groupRecords.AsSpan(0, _groups.Count).CopyTo(MemoryMarshal.Cast<uint, GpuGroupGpu>(table.Slice(meshes + levels + levelGroups, groups)));
+        _tableOffsets = new GpuTableOffsets
+        {
+            Meshes = 0,
+            Levels = (uint)(meshes / 4),
+            LevelGroups = (uint)((meshes + levels) / 4),
+            Groups = (uint)((meshes + levels + levelGroups) / 4),
+        };
+        _tableBuffer.Write<uint>(_renderer, "PbrGpuTables", table);
     }
 
     private void AddMesh(int index, MeshEntry entry, MaterialResourceCache materials)
@@ -625,10 +657,7 @@ internal sealed class GpuScene : IDisposable
     public void Dispose()
     {
         DestroySlotBuffers();
-        _meshBuffer.Dispose(_renderer);
-        _levelBuffer.Dispose(_renderer);
-        _levelGroupBuffer.Dispose(_renderer);
-        _groupBuffer.Dispose(_renderer);
+        _tableBuffer.Dispose(_renderer);
     }
 }
 

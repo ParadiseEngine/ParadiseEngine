@@ -1,4 +1,5 @@
-// Records of the GPU-driven instance path, mirrored by GpuScene's structs in C#.
+// Records of the GPU-driven instance path, mirrored by GpuScene's structs in C#. The tables (GpuMesh,
+// GpuLevel, GpuGroup) travel packed in one buffer; gpuTables.slang decodes them.
 #ifndef PARADISE_PBR_GPU_DRIVEN_SLANG
 #define PARADISE_PBR_GPU_DRIVEN_SLANG
 
@@ -23,6 +24,7 @@ struct GpuInstanceDraw
     float4 highlight;
 };
 
+// boundsMin and boundsMax enclose every level, so one test culls whichever level is drawn.
 struct GpuMesh
 {
     uint firstLevel;
@@ -50,5 +52,24 @@ struct GpuGroup
     int baseVertex;
     uint visibleOffset;
 };
+
+// Visibility.IntersectsFrustum: rejects only when all eight corners lie outside the same WebGPU clip
+// plane, and keeps a box whose corners do not transform to finite points.
+bool gpuIntersectsFrustum(float3 boundsMin, float3 boundsMax, float4x4 transform)
+{
+    uint outside = 63;
+    for (uint i = 0; i < 8; i++)
+    {
+        float3 corner = float3((i & 1) != 0 ? boundsMax.x : boundsMin.x,
+            (i & 2) != 0 ? boundsMax.y : boundsMin.y, (i & 4) != 0 ? boundsMax.z : boundsMin.z);
+        float4 p = mul(transform, float4(corner, 1.0));
+        float epsilon = max(1.0, abs(p.w)) * 1e-5;
+        uint mask = (p.x < -p.w - epsilon ? 1u : 0u) | (p.x > p.w + epsilon ? 2u : 0u)
+            | (p.y < -p.w - epsilon ? 4u : 0u) | (p.y > p.w + epsilon ? 8u : 0u)
+            | (p.z < -epsilon ? 16u : 0u) | (p.z > p.w + epsilon ? 32u : 0u);
+        outside &= mask;
+    }
+    return outside == 0;
+}
 
 #endif // PARADISE_PBR_GPU_DRIVEN_SLANG

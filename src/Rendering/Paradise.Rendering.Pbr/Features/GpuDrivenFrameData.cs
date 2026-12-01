@@ -3,8 +3,8 @@ using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
 
-/// <summary>This frame's GPU-driven instances: the store the GPU culled from and, per view, one
-/// indexed-indirect record per group and the visible list its instances read.</summary>
+/// <summary>This frame's GPU-driven instances: the store and group tables the GPU culls from and, for
+/// the camera, one indexed-indirect record per group and the visible list its instances read.</summary>
 /// <remarks>Passes that draw the groups bind <see cref="Draws"/> and <see cref="Visible"/> as their
 /// group 0 storage and declare a read of <see cref="Arguments"/>. Each view owns a slice of
 /// <see cref="Visible"/>, and a group's record already points its first instance into its view's
@@ -22,8 +22,11 @@ internal readonly record struct GpuDrivenFrameData(
     ulong InstanceBytes,
     BufferHandle PreviousModelBuffer,
     ulong PreviousModelBytes,
+    GpuTables Tables,
     ReadOnlyMemory<GpuDrawGroup> Groups,
     int GroupCount,
+    int SlotCount,
+    int VisibleCapacity,
     uint Frame,
     Vector3 WorldMin,
     Vector3 WorldMax)
@@ -33,10 +36,7 @@ internal readonly record struct GpuDrivenFrameData(
     /// <summary>The camera's view: the prepass, motion vectors, depth priming and the main pass draw it.</summary>
     public const int CameraView = 0;
 
-    /// <summary>The shadow casters' view, drawn into every shadow view.</summary>
-    public const int ShadowView = 1;
-
-    public const int ViewCount = 2;
+    public const int ViewCount = 1;
 
     public bool Active => ArgumentBuffer.IsValid;
 

@@ -11,11 +11,11 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>Active when <see cref="PbrVisibility.GpuDriven"/> asks for it, instancing is on and the
 /// backend honours a non-zero indirect first instance. Instances whose every level is rigid, static,
 /// bounded and drawn by an instanced opaque program leave the CPU draw lists; the rest keep the CPU
-/// path in the same frame. A compute pass lists each instance in the groups of its level of detail,
-/// once for the camera and once for the shadow casters.</remarks>
+/// path in the same frame. A compute pass lists each instance the camera's frustum keeps in the groups
+/// of its level of detail; <see cref="ShadowFeature"/> culls the same store for each shadow view.</remarks>
 public sealed class GpuDrivenFeature : IRenderFeature
 {
-    [StructLayout(LayoutKind.Sequential)]
+    [StructLayout(LayoutKind.Sequential, Size = 112)]
     private struct CullUniformsGpu
     {
         public Matrix4x4 ViewProj;
@@ -23,6 +23,8 @@ public sealed class GpuDrivenFeature : IRenderFeature
         public uint Groups;
         public uint Views;
         public uint VisibleCapacity;
+        public GpuTableOffsets Tables;
+        public uint FrustumCulling;
     }
 
     private readonly PbrContext _ctx;
@@ -30,7 +32,6 @@ public sealed class GpuDrivenFeature : IRenderFeature
     private BindGroupLayoutDesc? _cullGroup;
     private ComputePipelineHandle _reset;
     private ComputePipelineHandle _cullCamera;
-    private ComputePipelineHandle _cullShadows;
     private BufferHandle _uniforms;
     private CullUniformsGpu _cull;
     private GrowableBuffer _arguments;
@@ -97,6 +98,8 @@ public sealed class GpuDrivenFeature : IRenderFeature
             Groups = (uint)groups,
             Views = (uint)views,
             VisibleCapacity = (uint)visibleCapacity,
+            Tables = _scene.Tables.Offsets,
+            FrustumCulling = frame.Blackboard.TryGet(VisibilityFrameData.Key, out _) ? 1u : 0u,
         };
         _ctx.Renderer.UpdateBuffer<CullUniformsGpu>(_uniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref _cull, 1));
 
@@ -111,20 +114,17 @@ public sealed class GpuDrivenFeature : IRenderFeature
             [
                 GraphBinding.Buffer(0, _uniforms, 0, (ulong)Unsafe.SizeOf<CullUniformsGpu>()),
                 GraphBinding.Buffer(1, _scene.InstanceBuffer, 0, _scene.InstanceBytes),
-                GraphBinding.Buffer(2, _scene.MeshBuffer, 0, _scene.MeshBytes),
-                GraphBinding.Buffer(3, _scene.LevelBuffer, 0, _scene.LevelBytes),
-                GraphBinding.Buffer(4, _scene.LevelGroupBuffer, 0, _scene.LevelGroupBytes),
-                GraphBinding.Buffer(5, _scene.GroupBuffer, 0, _scene.GroupBytes),
-                GraphBinding.TrackedBuffer(6, draws, 0, _scene.DrawBytes, write: true),
-                GraphBinding.TrackedBuffer(7, arguments, 0, argumentBytes, write: true),
-                GraphBinding.TrackedBuffer(8, visible, 0, visibleBytes, write: true),
+                GraphBinding.Buffer(2, _scene.Tables.Buffer, 0, _scene.Tables.Bytes),
+                GraphBinding.TrackedBuffer(3, draws, 0, _scene.DrawBytes, write: true),
+                GraphBinding.TrackedBuffer(4, arguments, 0, argumentBytes, write: true),
+                GraphBinding.TrackedBuffer(5, visible, 0, visibleBytes, write: true),
             ])
             .Record(this, RecordCull);
         _scene.TryGetWorldBounds(out var worldMin, out var worldMax);
         frame.Blackboard.Publish(GpuDrivenFrameData.Key, new GpuDrivenFrameData(
             arguments, _arguments.Buffer, draws, _scene.DrawBuffer, _scene.DrawBytes, visible, _visible.Buffer, visibleBytes,
             _scene.InstanceBuffer, _scene.InstanceBytes, _scene.PreviousModelBuffer, _scene.PreviousModelBytes,
-            _scene.DrawOrder, groups, _scene.Frame, worldMin, worldMax));
+            _scene.Tables, _scene.DrawOrder, groups, _scene.SlotCount, visibleCapacity, _scene.Frame, worldMin, worldMax));
     }
 
     private static void RecordCull(GpuDrivenFeature self, ref PassRecording pass, int _)
@@ -135,8 +135,6 @@ public sealed class GpuDrivenFeature : IRenderFeature
         encoder.SetComputePipeline(self._reset);
         encoder.Dispatch(new DispatchCommand((cull.Groups * cull.Views + 63) / 64, 1, 1));
         encoder.SetComputePipeline(self._cullCamera);
-        encoder.Dispatch(new DispatchCommand((cull.Slots + 63) / 64, 1, 1));
-        encoder.SetComputePipeline(self._cullShadows);
         encoder.Dispatch(new DispatchCommand((cull.Slots + 63) / 64, 1, 1));
     }
 
@@ -150,7 +148,6 @@ public sealed class GpuDrivenFeature : IRenderFeature
             (ulong)Unsafe.SizeOf<CullUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         _reset = _ctx.Renderer.CreateComputePipeline(program, "resetArguments");
         _cullCamera = _ctx.Renderer.CreateComputePipeline(program, "cullCamera");
-        _cullShadows = _ctx.Renderer.CreateComputePipeline(program, "cullShadows");
     }
 
     private static void ValidateLayout(ShaderProgramDesc program)
@@ -159,36 +156,22 @@ public sealed class GpuDrivenFeature : IRenderFeature
         ShaderMirror.Uniform(program, "cull", ref uniforms)
             .Field("viewProj", ref uniforms.ViewProj)
             .Field("counts", ref uniforms.Slots, trailingPadding: 12)
+            .Field("tables", ref uniforms.Tables)
+            .Field("flags", ref uniforms.FrustumCulling, trailingPadding: 12)
             .End();
+        ValidateInstances(program);
+    }
+
+    /// <summary>Checks the instance store's records against a cull program.</summary>
+    /// <remarks>The packed tables have no reflected layout; <c>GpuTablesTests</c> decodes them on the GPU.</remarks>
+    internal static void ValidateInstances(ShaderProgramDesc program)
+    {
         var instance = default(GpuInstanceGpu);
         ShaderMirror.Storage(program, "instances", ref instance)
             .Field("mesh", ref instance.Mesh)
             .Field("flags", ref instance.Flags)
             .Field("levels", ref instance.Levels)
             .Field("firstFrame", ref instance.FirstFrame)
-            .End();
-        var mesh = default(GpuMeshGpu);
-        ShaderMirror.Storage(program, "meshes", ref mesh)
-            .Field("firstLevel", ref mesh.FirstLevel)
-            .Field("levelCount", ref mesh.LevelCount)
-            .Padding("padding0")
-            .Padding("padding1")
-            .Field("boundsMin", ref mesh.BoundsMin)
-            .Field("boundsMax", ref mesh.BoundsMax)
-            .End();
-        var level = default(GpuLevelGpu);
-        ShaderMirror.Storage(program, "levels", ref level)
-            .Field("firstGroup", ref level.FirstGroup)
-            .Field("mirroredFirstGroup", ref level.MirroredFirstGroup)
-            .Field("groupCount", ref level.GroupCount)
-            .Field("screenSize", ref level.ScreenSize)
-            .End();
-        var group = default(GpuGroupGpu);
-        ShaderMirror.Storage(program, "groups", ref group)
-            .Field("indexCount", ref group.IndexCount)
-            .Field("firstIndex", ref group.FirstIndex)
-            .Field("baseVertex", ref group.BaseVertex)
-            .Field("visibleOffset", ref group.VisibleOffset)
             .End();
         UniformLayoutValidator.ValidateInstanceDraws(program, "instanceDraws");
     }
@@ -206,7 +189,6 @@ public sealed class GpuDrivenFeature : IRenderFeature
         _visible.Dispose(_ctx.Renderer);
         if (_reset.IsValid) _ctx.Renderer.DestroyComputePipeline(_reset);
         if (_cullCamera.IsValid) _ctx.Renderer.DestroyComputePipeline(_cullCamera);
-        if (_cullShadows.IsValid) _ctx.Renderer.DestroyComputePipeline(_cullShadows);
         if (_uniforms.IsValid) _ctx.Renderer.DestroyBuffer(_uniforms);
     }
 }

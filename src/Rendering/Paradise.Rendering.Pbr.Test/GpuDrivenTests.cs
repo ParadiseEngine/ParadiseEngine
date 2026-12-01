@@ -93,6 +93,9 @@ public class GpuDrivenTests
                 });
         scene.Instances.Add(new PbrInstance { Mesh = box, Model = Matrix4x4.CreateScale(-0.6f, 1.2f, 0.6f) * Matrix4x4.CreateTranslation(-1f, 0.2f, -1.5f) });
         scene.Instances.Add(new PbrInstance { Mesh = box, Model = Matrix4x4.CreateScale(0.6f, 1.2f, 0.6f) * Matrix4x4.CreateTranslation(1f, 0.2f, -1.5f) });
+        // Above the camera's view, where only the shadow maps see it, and far to one side, where nothing does.
+        scene.Instances.Add(new PbrInstance { Mesh = box, Model = Matrix4x4.CreateScale(1.5f) * Matrix4x4.CreateTranslation(0, 9f, -6f) });
+        scene.Instances.Add(new PbrInstance { Mesh = box, Model = Matrix4x4.CreateTranslation(-80f, 0, -6f) });
         scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([Upload(new Vector4(0.3f, 0.8f, 0.8f, 1), dynamic: true)]),
             Model = Matrix4x4.CreateScale(0.5f) * Matrix4x4.CreateTranslation(0, 0, -4f) });
         scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([Upload(new Vector4(0.9f, 0.5f, 0.9f, 0.5f), blend: true)]),
@@ -225,39 +228,85 @@ public class GpuDrivenTests
         await Assert.That(feature.UploadedInstances).IsEqualTo(0);
     }
 
+    /// <summary>The bounds the GPU culls an instance by: every level's primitives.</summary>
+    private static (Vector3 Min, Vector3 Max) MeshBounds(PbrMesh mesh)
+    {
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        for (var level = 0; level <= mesh.Lods.Length; level++)
+            foreach (var primitive in mesh.Level(level))
+            {
+                min = Vector3.Min(min, primitive.LocalMin);
+                max = Vector3.Max(max, primitive.LocalMax);
+            }
+        return (min, max);
+    }
+
+    /// <summary>Checks one view's lists against the CPU reference: every instance <paramref name="visible"/>
+    /// keeps, in the groups of the level <paramref name="level"/> picks, and nothing else.</summary>
+    private static async Task AssertViewLists(GpuScene store, uint[] arguments, uint[] lists, int view,
+        GpuDrivenInstance[] items, Func<GpuDrivenInstance, bool> visible, Func<GpuDrivenInstance, int> level)
+    {
+        foreach (var group in store.DrawOrder.ToArray())
+        {
+            var expected = items
+                .Where(item => item.Instance.Model.GetDeterminant() < 0f == group.Facing.Mirrored)
+                .Where(visible)
+                .Where(item => item.Instance.Mesh.Level(level(item)).Contains(group.Primitive))
+                .Select(item => (uint)store.SlotOf(item.Instance)).Order().ToArray();
+            var record = (view * store.GroupCount + group.Index) * 5;
+            await Assert.That(arguments[record]).IsEqualTo(group.Primitive.IndexCount);
+            await Assert.That(arguments[record + 1]).IsEqualTo((uint)expected.Length);
+            var listed = lists.AsSpan((int)arguments[record + 4], expected.Length).ToArray().Order().ToArray();
+            await Assert.That(listed).IsEquivalentTo(expected);
+        }
+    }
+
     [Test]
-    public async Task each_view_lists_every_instance_in_the_groups_of_its_level()
+    public async Task each_view_lists_the_instances_its_frustum_keeps_in_the_groups_of_their_level()
     {
         using var backend = Backend();
         if (backend is null) return;
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
         var scene = Scene(pbr).Scene;
+        Render(backend, pbr, scene);
+        await Assert.That(pbr.Pipeline.Find<FrustumCullingFeature>()!.CulledDrawCount).IsGreaterThan(0);
         scene.Visibility.GpuDriven = true;
         Render(backend, pbr, scene);
         var feature = pbr.Pipeline.Find<GpuDrivenFeature>()!;
+        var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
         var store = feature.Scene;
-        var groups = store.DrawOrder.ToArray();
-        var levels = pbr.FrameForTest.GpuInstances.ToArray();
-        await Assert.That(levels.Select(item => item.Levels.Camera).Distinct().Count()).IsEqualTo(3);
-        var arguments = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(feature.ArgumentBuffer, 0,
-            (ulong)(GpuDrivenFrameData.ViewCount * store.GroupCount) * OcclusionCullingFeature.IndirectStride)).ToArray();
-        var visible = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(feature.VisibleBuffer, 0,
-            (ulong)(GpuDrivenFrameData.ViewCount * store.VisibleCapacity) * sizeof(uint))).ToArray();
-        foreach (var (view, shadow) in new[] { (GpuDrivenFrameData.CameraView, false), (GpuDrivenFrameData.ShadowView, true) })
+        var items = pbr.FrameForTest.GpuInstances.ToArray();
+        await Assert.That(items.Select(item => item.Levels.Camera).Distinct().Count()).IsEqualTo(3);
+        var camera = PbrMath.ViewProjection(scene.Camera.View, PbrMath.ReverseDepth(scene.Camera.Projection));
+        bool Inside(GpuDrivenInstance item, in Matrix4x4 viewProjection)
         {
-            foreach (var group in groups)
-            {
-                var expected = levels
-                    .Where(item => item.Instance.Model.GetDeterminant() < 0f == group.Facing.Mirrored)
-                    .Where(item => item.Instance.Mesh.Level(shadow ? item.Levels.Shadow : item.Levels.Camera).Contains(group.Primitive))
-                    .Select(item => (uint)store.SlotOf(item.Instance)).Order().ToArray();
-                var record = (view * store.GroupCount + group.Index) * 5;
-                await Assert.That(arguments[record]).IsEqualTo(group.Primitive.IndexCount);
-                await Assert.That(arguments[record + 1]).IsEqualTo((uint)expected.Length);
-                var listed = visible.AsSpan((int)arguments[record + 4], expected.Length).ToArray().Order().ToArray();
-                await Assert.That(listed).IsEquivalentTo(expected);
-            }
+            var (min, max) = MeshBounds(item.Instance.Mesh);
+            return Visibility.IntersectsFrustum(min, max, item.Instance.Model * viewProjection);
         }
+
+        var arguments = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(feature.ArgumentBuffer, 0,
+            (ulong)store.GroupCount * OcclusionCullingFeature.IndirectStride)).ToArray();
+        var lists = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(feature.VisibleBuffer, 0,
+            (ulong)store.VisibleCapacity * sizeof(uint))).ToArray();
+        await AssertViewLists(store, arguments, lists, GpuDrivenFrameData.CameraView, items,
+            item => Inside(item, camera), item => item.Levels.Camera).ConfigureAwait(false);
+        await Assert.That(items.Count(item => !Inside(item, camera))).IsGreaterThanOrEqualTo(2);
+
+        var views = shadows.Views.ToArray();
+        await Assert.That(views.Length).IsEqualTo(shadows.CascadeCount);
+        var shadowArguments = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(shadows.GpuArgumentBuffer, 0,
+            (ulong)(views.Length * store.GroupCount) * OcclusionCullingFeature.IndirectStride)).ToArray();
+        var shadowLists = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(shadows.GpuVisibleBuffer, 0,
+            (ulong)(views.Length * store.VisibleCapacity) * sizeof(uint))).ToArray();
+        for (var view = 0; view < views.Length; view++)
+        {
+            var viewProjection = views[view].Vp;
+            await AssertViewLists(store, shadowArguments, shadowLists, view, items,
+                item => Inside(item, viewProjection), item => item.Levels.Shadow).ConfigureAwait(false);
+        }
+        // The camera culls a caster the shadow maps still draw.
+        await Assert.That(items.Any(item => !Inside(item, camera) && views.Any(view => Inside(item, view.Vp)))).IsTrue();
     }
 
     [Test]
