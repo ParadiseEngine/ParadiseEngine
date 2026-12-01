@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.Rendering</AssemblyName>
     <RootNamespace>Paradise.Rendering</RootNamespace>
     <PackageId>Paradise.Rendering</PackageId>
@@ -35,6 +35,11 @@
   <ItemGroup>
     <!-- RenderPipeline uses the same feature switches as ECS and UI. -->
     <ProjectReference Include="..\..\Foundation\Paradise.Features\Paradise.Features.csproj" />
+  </ItemGroup>
+
+  <!-- The .NET 11 shared framework includes the logging abstractions; .NET 10 needs the package. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>
 
 </Project>

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.Rendering.Sdf</AssemblyName>
     <RootNamespace>Paradise.Rendering.Sdf</RootNamespace>
     <PackageId>Paradise.Rendering.Sdf</PackageId>

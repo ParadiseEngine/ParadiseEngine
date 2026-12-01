@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>Paradise.Rendering.Sdf.Test</AssemblyName>
     <RootNamespace>Paradise.Rendering.Sdf.Test</RootNamespace>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>

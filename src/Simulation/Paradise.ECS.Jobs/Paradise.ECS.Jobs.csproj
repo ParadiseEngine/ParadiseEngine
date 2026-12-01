@@ -6,7 +6,7 @@
     <!--
       The jobs runtime targets net11.0 alongside the ECS runtime it references.
     -->
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <Title>Paradise.ECS.Jobs</Title>
     <PackageId>Paradise.ECS.Jobs</PackageId>
     <Description>Parallel ECS wave scheduling on the shared Paradise.Jobs worker pools: dependency-tracked system jobs with deterministic execution.</Description>
