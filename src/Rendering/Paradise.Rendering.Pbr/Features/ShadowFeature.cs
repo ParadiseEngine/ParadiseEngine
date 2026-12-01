@@ -362,7 +362,7 @@ public sealed class ShadowFeature : IRenderFeature
             // Casters render both sides whatever the material says: a single-sided wall still
             // blocks light arriving from behind it.
             var materialId = draw.Primitive.MaterialId;
-            _batches.Add(i, DepthGeometry.From(draw.Primitive, _ctx.Frame.IsSkinned(draw), CullMode.None,
+            _batches.Add(i, DepthGeometry.From(draw.Primitive, _ctx.Frame.IsSkinned(draw), default,
                 _ctx.Materials.IsCutout(materialId) ? materialId : -1), reorder: true);
         }
 

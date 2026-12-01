@@ -17,8 +17,8 @@ public sealed class PrepassFeature : IRenderFeature
     private readonly DepthBatching _batches = new();
     private readonly DepthInstanceBuffer<DrawUniformsGpu> _instances;
     private ShaderProgramDesc? _instancedProgram;
-    // Indexed by PipelineVariants.Index(skinned, cull): the prepass culls the faces the main pass
-    // culls, so its depth and normals describe the surfaces the scene actually shows.
+    // Indexed by PipelineVariants.Index(skinned, facing): the prepass culls and winds as the main pass
+    // does, so its depth and normals describe the surfaces the scene actually shows.
     private readonly PipelineHandle[] _instancedPipelines = new PipelineHandle[PipelineVariants.Count];
     // Alpha-tested twins of both tables, for cutout materials: they bind the material in group 2.
     private ShaderProgramDesc? _cutoutProgram;
@@ -47,7 +47,7 @@ public sealed class PrepassFeature : IRenderFeature
             .Field("screen", ref ssao.Screen)
             .Field("rtao", ref ssao.Rtao)
             .End();
-        _pipelines[PipelineVariants.Index(skinned: false, CullMode.None)] = CreateVariant(_program, skinned: false, CullMode.None);
+        _pipelines[PipelineVariants.Index(skinned: false, default)] = CreateVariant(_program, skinned: false, default);
         _jointGroup = new JointBinding(ctx, "PbrPrepassJointGroup", ShaderPrograms.FindGroup(_program, 1));
         SsaoUniformBuffer = renderer.CreateBuffer(new BufferDesc(
             "PbrSsaoUniforms", (ulong)Unsafe.SizeOf<SsaoUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
@@ -153,7 +153,7 @@ public sealed class PrepassFeature : IRenderFeature
         {
             if (!self._visibility.OpaqueVisible(i)) continue;
             var primitive = ctx.Opaque[i].Primitive;
-            var variant = PipelineVariants.Index(primitive.Skinned, ctx.Materials.CullOf(primitive.MaterialId));
+            var variant = PipelineVariants.Index(primitive.Skinned, ctx.Materials.FacingOf(ctx.Opaque[i]));
             var cutout = ctx.Materials.IsCutout(primitive.MaterialId);
             var pipelineKey = cutout ? variant + PipelineVariants.Count : variant;
             if (activePipeline != pipelineKey)
@@ -191,7 +191,7 @@ public sealed class PrepassFeature : IRenderFeature
             // equal-depth normal winners agree across passes, including custom/masked barriers.
             var materialId = draw.Primitive.MaterialId;
             _batches.Add(i, DepthGeometry.From(draw.Primitive, _ctx.Frame.IsSkinned(draw),
-                _ctx.Materials.CullOf(materialId), _ctx.Materials.IsCutout(materialId) ? materialId : -1), reorder: false);
+                _ctx.Materials.FacingOf(draw), _ctx.Materials.IsCutout(materialId) ? materialId : -1), reorder: false);
         }
         ref var encoder = ref pass.Encoder;
         encoder.SetBindGroup(1, _jointGroup.Group);
@@ -199,7 +199,7 @@ public sealed class PrepassFeature : IRenderFeature
         foreach (var batch in _batches.Batches)
         {
             var geometry = batch.Geometry;
-            var variant = PipelineVariants.Index(geometry.SkinnedStream, geometry.Cull);
+            var variant = PipelineVariants.Index(geometry.SkinnedStream, geometry.Facing);
             var pipelineKey = geometry.IsCutout ? variant + PipelineVariants.Count : variant;
             if (activePipeline != pipelineKey)
             {
@@ -222,14 +222,14 @@ public sealed class PrepassFeature : IRenderFeature
     private PipelineHandle Pipeline(int variant)
     {
         ref var pipeline = ref _pipelines[variant];
-        if (!pipeline.IsValid) pipeline = CreateVariant(_program, PipelineVariants.IsSkinned(variant), PipelineVariants.Cull(variant));
+        if (!pipeline.IsValid) pipeline = CreateVariant(_program, PipelineVariants.IsSkinned(variant), PipelineVariants.Facing(variant));
         return pipeline;
     }
 
     private PipelineHandle InstancedPipeline(int variant)
     {
         ref var pipeline = ref _instancedPipelines[variant];
-        if (!pipeline.IsValid) pipeline = CreateVariant(_instancedProgram!, PipelineVariants.IsSkinned(variant), PipelineVariants.Cull(variant));
+        if (!pipeline.IsValid) pipeline = CreateVariant(_instancedProgram!, PipelineVariants.IsSkinned(variant), PipelineVariants.Facing(variant));
         return pipeline;
     }
 
@@ -238,7 +238,7 @@ public sealed class PrepassFeature : IRenderFeature
         _cutoutProgram ??= ShaderPrograms.WithMaterialGroup(
             ShaderPrograms.WithDynamicDrawRing(ShaderPrograms.Load("Shaders.depthNormalPrepassCutout")), _ctx.Programs.Group(2));
         ref var pipeline = ref _cutoutPipelines[variant];
-        if (!pipeline.IsValid) pipeline = CreateVariant(_cutoutProgram, PipelineVariants.IsSkinned(variant), PipelineVariants.Cull(variant));
+        if (!pipeline.IsValid) pipeline = CreateVariant(_cutoutProgram, PipelineVariants.IsSkinned(variant), PipelineVariants.Facing(variant));
         return pipeline;
     }
 
@@ -247,18 +247,19 @@ public sealed class PrepassFeature : IRenderFeature
         _cutoutInstancedProgram ??= ShaderPrograms.WithMaterialGroup(
             ShaderPrograms.Load("Shaders.depthNormalPrepassCutoutInstanced"), _ctx.Programs.Group(2));
         ref var pipeline = ref _cutoutInstancedPipelines[variant];
-        if (!pipeline.IsValid) pipeline = CreateVariant(_cutoutInstancedProgram, PipelineVariants.IsSkinned(variant), PipelineVariants.Cull(variant));
+        if (!pipeline.IsValid) pipeline = CreateVariant(_cutoutInstancedProgram, PipelineVariants.IsSkinned(variant), PipelineVariants.Facing(variant));
         return pipeline;
     }
 
-    private PipelineHandle CreateVariant(ShaderProgramDesc program, bool skinned, CullMode cull) =>
+    private PipelineHandle CreateVariant(ShaderProgramDesc program, bool skinned, Facing facing) =>
         _ctx.Renderer.CreatePipeline(
             program, NormalFormat,
             depthStencilFormat: TextureFormat.Depth32Float,
             depthWriteEnabled: true,
             depthCompare: PbrTargets.NearerDepth,
             vertexEntryPoint: skinned ? "vertexMainSkinned" : "vertexMain",
-            cullMode: cull);
+            cullMode: facing.Cull,
+            frontFace: facing.FrontFace);
 
     public void Dispose()
     {

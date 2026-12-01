@@ -113,10 +113,11 @@ internal sealed class RecordingRenderer : IRenderer
         CompareFunction depthCompare = CompareFunction.Less,
         string? fragmentEntryPoint = null,
         string? vertexEntryPoint = null,
-        CullMode cullMode = CullMode.None)
+        CullMode cullMode = CullMode.None,
+        FrontFace frontFace = FrontFace.CounterClockwise)
     {
         var handle = _inner.CreatePipeline(in program, colorFormat, topology, stripIndexFormat, depthStencilFormat,
-            blend, depthWriteEnabled, depthCompare, fragmentEntryPoint, vertexEntryPoint, cullMode);
+            blend, depthWriteEnabled, depthCompare, fragmentEntryPoint, vertexEntryPoint, cullMode, frontFace);
         Programs[handle] = program;
         return handle;
     }
@@ -131,9 +132,10 @@ internal sealed class RecordingRenderer : IRenderer
         CompareFunction depthCompare = CompareFunction.Less,
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
-        string? fragmentEntryPoint = null)
+        string? fragmentEntryPoint = null,
+        FrontFace frontFace = FrontFace.CounterClockwise)
     {
-        var handle = _inner.CreateDepthOnlyPipeline(in program, depthStencilFormat, vertexLayouts, depthCompare, vertexEntryPoint, cullMode, fragmentEntryPoint);
+        var handle = _inner.CreateDepthOnlyPipeline(in program, depthStencilFormat, vertexLayouts, depthCompare, vertexEntryPoint, cullMode, fragmentEntryPoint, frontFace);
         Programs[handle] = program;
         return handle;
     }

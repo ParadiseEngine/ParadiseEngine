@@ -2,7 +2,7 @@ using System.Buffers;
 
 namespace Paradise.Rendering.WebGPU.Test;
 
-/// <summary>A pipeline's cull mode reaches rasterization, with counter-clockwise front faces (#355).</summary>
+/// <summary>A pipeline's cull mode reaches rasterization (#355), with the front-face winding it asks for (#387).</summary>
 public class CullModeGpuTests
 {
     private const string Wgsl = """
@@ -40,7 +40,8 @@ public class CullModeGpuTests
         }
     }
 
-    private static bool Draws(WebGpuRenderer renderer, CullMode cull, float[] triangle)
+    private static bool Draws(WebGpuRenderer renderer, CullMode cull, float[] triangle,
+        FrontFace frontFace = FrontFace.CounterClockwise)
     {
         var layout = new[]
         {
@@ -50,7 +51,7 @@ public class CullModeGpuTests
             [new ShaderModuleDesc(Wgsl, "vsMain", ShaderStage.Vertex), new ShaderModuleDesc(Wgsl, "fsRed", ShaderStage.Fragment)],
             new PipelineLayoutDesc([], []),
             layout);
-        var pipeline = renderer.CreatePipeline(program, renderer.ColorFormat, cullMode: cull);
+        var pipeline = renderer.CreatePipeline(program, renderer.ColorFormat, cullMode: cull, frontFace: frontFace);
         var vbDesc = new BufferDesc("cull-vb", 0, BufferUsage.Vertex);
         var vb = renderer.CreateBufferWithData(in vbDesc, (ReadOnlySpan<float>)triangle);
         try
@@ -96,6 +97,22 @@ public class CullModeGpuTests
             await Assert.That(Draws(renderer, CullMode.Back, s_clockwise)).IsFalse();
             await Assert.That(Draws(renderer, CullMode.Front, s_counterClockwise)).IsFalse();
             await Assert.That(Draws(renderer, CullMode.Front, s_clockwise)).IsTrue();
+        }
+        finally
+        {
+            renderer.Dispose();
+        }
+    }
+
+    [Test]
+    public async Task clockwise_front_faces_reverse_which_triangles_back_face_culling_drops()
+    {
+        var renderer = TryCreateHeadlessOrSkip();
+        if (renderer is null) return;
+        try
+        {
+            await Assert.That(Draws(renderer, CullMode.Back, s_clockwise, FrontFace.Clockwise)).IsTrue();
+            await Assert.That(Draws(renderer, CullMode.Back, s_counterClockwise, FrontFace.Clockwise)).IsFalse();
         }
         finally
         {

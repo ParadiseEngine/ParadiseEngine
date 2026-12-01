@@ -120,11 +120,12 @@ public class TangentTransformTests
     {
         using var backend = Backend();
         if (backend is null) return;
-        // Reversed winding keeps the mirrored quad front-facing, as the cook does for mirrored nodes,
-        // so only the tangent frame's handedness can tell the two renders apart.
+        // A mirrored draw winds its front faces clockwise (#387), so the quad keeps its own indices.
+        // Baked into world space it is reversed instead, as the cook does for mirrored nodes. Both
+        // are front-facing, so only the tangent frame's handedness can tell the two renders apart.
         var model = Matrix4x4.CreateRotationZ(0.6f) * Matrix4x4.CreateScale(-0.5f, 0.25f, 1f);
 
-        var transformed = Render(backend, LocalQuad(), s_reversed, model);
+        var transformed = Render(backend, LocalQuad(), s_frontFacing, model);
         var baked = Render(backend, Bake(LocalQuad(), model), s_reversed, Matrix4x4.Identity);
 
         await Assert.That(CentreRed(baked)).IsGreaterThan(20).And.IsLessThan(250);

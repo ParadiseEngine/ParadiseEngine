@@ -76,6 +76,19 @@ public class PipelineDescTests
         await Assert.That(back).IsEqualTo(BuildSample("other label") with { Cull = CullMode.Back });
     }
 
+    /// <summary>A mirrored draw winds its front faces the other way, so its pipeline must never be
+    /// handed an unmirrored draw's (#387).</summary>
+    [Test]
+    public async Task front_face_winding_is_part_of_pipeline_identity()
+    {
+        var counterClockwise = BuildSample() with { Cull = CullMode.Back };
+        var clockwise = counterClockwise with { FrontFace = FrontFace.Clockwise };
+
+        await Assert.That(counterClockwise.FrontFace).IsEqualTo(FrontFace.CounterClockwise);
+        await Assert.That(clockwise).IsNotEqualTo(counterClockwise);
+        await Assert.That(clockwise.ContentHash()).IsNotEqualTo(counterClockwise.ContentHash());
+    }
+
     [Test]
     public async Task content_hash_differs_when_vertex_layout_differs()
     {

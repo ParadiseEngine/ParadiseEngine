@@ -17,6 +17,7 @@ internal sealed class ResourceTrackingRenderer : IRenderer
     public Dictionary<PipelineHandle, ShaderProgramDesc> Pipelines { get; } = [];
     public Dictionary<PipelineHandle, int> DestroyedPipelines { get; } = [];
     public Dictionary<PipelineHandle, CullMode> PipelineCull { get; } = [];
+    public Dictionary<PipelineHandle, FrontFace> PipelineFrontFace { get; } = [];
     public Dictionary<ComputePipelineHandle, ShaderProgramDesc> ComputePipelines { get; } = [];
     public string? FailNextBufferName { get; set; }
     public bool FailNextBindGroup { get; set; }
@@ -134,7 +135,7 @@ internal sealed class ResourceTrackingRenderer : IRenderer
         PrimitiveTopology topology = PrimitiveTopology.TriangleList, IndexFormat stripIndexFormat = IndexFormat.Uint16,
         TextureFormat? depthStencilFormat = null, BlendMode blend = BlendMode.Opaque, bool depthWriteEnabled = true,
         CompareFunction depthCompare = CompareFunction.Less, string? fragmentEntryPoint = null, string? vertexEntryPoint = null,
-        CullMode cullMode = CullMode.None)
+        CullMode cullMode = CullMode.None, FrontFace frontFace = FrontFace.CounterClockwise)
     {
         if (FailNextPipeline)
         {
@@ -144,13 +145,15 @@ internal sealed class ResourceTrackingRenderer : IRenderer
         var handle = new PipelineHandle(_nextHandle++, 1);
         Pipelines.Add(handle, program);
         PipelineCull.Add(handle, cullMode);
+        PipelineFrontFace.Add(handle, frontFace);
         return handle;
     }
 
     public PipelineHandle CreateDepthOnlyPipeline(in ShaderProgramDesc program, TextureFormat depthStencilFormat,
         ReadOnlyMemory<VertexBufferLayoutDesc> vertexLayouts, CompareFunction depthCompare = CompareFunction.Less,
-        string? vertexEntryPoint = null, CullMode cullMode = CullMode.None, string? fragmentEntryPoint = null) =>
-        CreatePipeline(program, ColorFormat, cullMode: cullMode);
+        string? vertexEntryPoint = null, CullMode cullMode = CullMode.None, string? fragmentEntryPoint = null,
+        FrontFace frontFace = FrontFace.CounterClockwise) =>
+        CreatePipeline(program, ColorFormat, cullMode: cullMode, frontFace: frontFace);
 
     public void DestroyPipeline(PipelineHandle handle)
     {

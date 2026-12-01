@@ -6,12 +6,12 @@ internal sealed class MaterialPrograms : IDisposable
 {
     private readonly IRenderer _renderer;
     // Cull is part of every key: a single-sided material needs its own back-face-culling variant.
-    private readonly Dictionary<(int ProgramId, BlendMode Blend, CullMode Cull), PipelineHandle> _pipelines = new();
-    private readonly Dictionary<(int ProgramId, bool Skinned, BlendMode Blend, CullMode Cull), PipelineHandle> _instancedPipelines = [];
+    private readonly Dictionary<(int ProgramId, BlendMode Blend, Facing Facing), PipelineHandle> _pipelines = new();
+    private readonly Dictionary<(int ProgramId, bool Skinned, BlendMode Blend, Facing Facing), PipelineHandle> _instancedPipelines = [];
     // Skinned twins of the built-in pipelines, built lazily so a scene with nothing skinned never
     // compiles them.
-    private readonly Dictionary<(BlendMode Blend, CullMode Cull), PipelineHandle> _skinnedPipelines = new();
-    private readonly Dictionary<(bool Instanced, bool Skinned, CullMode Cull), PipelineHandle> _depthPrimePipelines = [];
+    private readonly Dictionary<(BlendMode Blend, Facing Facing), PipelineHandle> _skinnedPipelines = new();
+    private readonly Dictionary<(bool Instanced, bool Skinned, Facing Facing), PipelineHandle> _depthPrimePipelines = [];
     // Game-registered material programs (Register): index + 1 = programId; 0 is the built-in PBR
     // program. Each entry stores the MERGED desc (custom modules over the built-in pipeline
     // layout, see Register) plus its entry-point names.
@@ -217,16 +217,16 @@ internal sealed class MaterialPrograms : IDisposable
         return (custom.InstancedProgram!, custom.InstancedVertexEntry!, custom.InstancedFragmentEntry!);
     }
 
-    public PipelineHandle GetInstancedPipeline(int programId, bool skinned, BlendMode blend, CullMode cull)
+    public PipelineHandle GetInstancedPipeline(int programId, bool skinned, BlendMode blend, Facing facing)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_instancedPipelines.TryGetValue((programId, skinned, blend, cull), out var pipeline)) return pipeline;
+        if (_instancedPipelines.TryGetValue((programId, skinned, blend, facing), out var pipeline)) return pipeline;
         var (program, vertexEntry, fragmentEntry) = GetInstanced(programId, skinned);
         pipeline = _renderer.CreatePipeline(program, PbrTargets.HdrFormat,
             depthStencilFormat: TextureFormat.Depth32Float, blend: blend,
             depthWriteEnabled: blend == BlendMode.Opaque, depthCompare: PbrTargets.NearerDepth,
-            vertexEntryPoint: vertexEntry, fragmentEntryPoint: fragmentEntry, cullMode: cull);
-        _instancedPipelines.Add((programId, skinned, blend, cull), pipeline);
+            vertexEntryPoint: vertexEntry, fragmentEntryPoint: fragmentEntry, cullMode: facing.Cull, frontFace: facing.FrontFace);
+        _instancedPipelines.Add((programId, skinned, blend, facing), pipeline);
         return pipeline;
     }
 
@@ -237,10 +237,10 @@ internal sealed class MaterialPrograms : IDisposable
         return custom;
     }
 
-    public PipelineHandle Get(int programId, BlendMode blend, CullMode cull)
+    public PipelineHandle Get(int programId, BlendMode blend, Facing facing)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_pipelines.TryGetValue((programId, blend, cull), out var pipeline)) return pipeline;
+        if (_pipelines.TryGetValue((programId, blend, facing), out var pipeline)) return pipeline;
         var custom = programId == 0 ? null : GetCustom(programId);
         var (program, vertexEntry, fragmentEntry) = custom is null
             ? (BuiltIn, "vertexMain", "fragmentMain")
@@ -254,18 +254,19 @@ internal sealed class MaterialPrograms : IDisposable
             depthCompare: PbrTargets.NearerDepth,
             fragmentEntryPoint: fragmentEntry, // always linear (the sRGB decision lives in composite)
             vertexEntryPoint: vertexEntry,
-            cullMode: cull);
-        _pipelines[(programId, blend, cull)] = pipeline;
+            cullMode: facing.Cull,
+            frontFace: facing.FrontFace);
+        _pipelines[(programId, blend, facing)] = pipeline;
         return pipeline;
     }
 
     /// <summary>The skinned twin of <see cref="Get"/>. Identical except for the vertex entry
     /// point — which also selects its 20-float vertex layout, since the two are reflected
     /// together.</summary>
-    public PipelineHandle GetSkinned(BlendMode blend, CullMode cull)
+    public PipelineHandle GetSkinned(BlendMode blend, Facing facing)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_skinnedPipelines.TryGetValue((blend, cull), out var pipeline)) return pipeline;
+        if (_skinnedPipelines.TryGetValue((blend, facing), out var pipeline)) return pipeline;
         pipeline = _renderer.CreatePipeline(
             BuiltIn,
             PbrTargets.HdrFormat,
@@ -275,18 +276,20 @@ internal sealed class MaterialPrograms : IDisposable
             depthCompare: PbrTargets.NearerDepth,
             fragmentEntryPoint: "fragmentMain",
             vertexEntryPoint: "vertexMainSkinned",
-            cullMode: cull);
-        _skinnedPipelines[(blend, cull)] = pipeline;
+            cullMode: facing.Cull,
+            frontFace: facing.FrontFace);
+        _skinnedPipelines[(blend, facing)] = pipeline;
         return pipeline;
     }
 
     /// <summary>The depth-only priming twin of a stock opaque pipeline (see SceneFeature.DepthPrime).</summary>
     /// <remarks>Its layout holds only the transform's groups, the draw (0) and the frame with its
     /// joint palette (1), so a priming draw binds no material.</remarks>
-    public PipelineHandle GetDepthPrime(bool instanced, bool skinned, CullMode cull)
+    public PipelineHandle GetDepthPrime(bool instanced, bool skinned, Facing facing)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_depthPrimePipelines.TryGetValue((instanced, skinned, cull), out var pipeline)) return pipeline;
+        facing = facing.DepthOnly;
+        if (_depthPrimePipelines.TryGetValue((instanced, skinned, facing), out var pipeline)) return pipeline;
         var program = instanced ? Instanced : BuiltIn;
         var entry = skinned ? "vertexDepthPrimeSkinned" : "vertexDepthPrime";
         var vertexLayouts = program.VertexBuffersByEntryPoint.TryGetValue(entry, out var layouts) ? layouts : program.VertexBuffers;
@@ -295,8 +298,8 @@ internal sealed class MaterialPrograms : IDisposable
             Layout = program.Layout with { Groups = [.. program.Layout.Groups.Where(group => group.GroupIndex <= 1)] },
         };
         pipeline = _renderer.CreateDepthOnlyPipeline(transformOnly, TextureFormat.Depth32Float, vertexLayouts,
-            PbrTargets.NearerDepth, entry, cull);
-        _depthPrimePipelines.Add((instanced, skinned, cull), pipeline);
+            PbrTargets.NearerDepth, entry, facing.Cull, frontFace: facing.FrontFace);
+        _depthPrimePipelines.Add((instanced, skinned, facing), pipeline);
         return pipeline;
     }
 

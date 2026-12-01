@@ -230,9 +230,9 @@ public sealed partial class SceneFeature : IRenderFeature
                 throw new InvalidOperationException(
                     $"Material program {programId} is rigid-only, but it is assigned to a skinned primitive. " +
                     "Custom material programs do not support the skinned vertex path (v1).");
-            var cull = materials.CullOf(primitive.MaterialId);
+            var facing = materials.FacingOf(draw);
             var pipeline = count > 1 ? batch.Pipeline
-                : skinned ? ctx.Programs.GetSkinned(blend, cull) : ctx.Programs.Get(programId, blend, cull);
+                : skinned ? ctx.Programs.GetSkinned(blend, facing) : ctx.Programs.Get(programId, blend, facing);
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);

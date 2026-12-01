@@ -12,4 +12,12 @@ internal static class PipelineJson
         CullMode.Back => "back",
         _ => throw new NotSupportedException($"Cull mode '{cullMode}' has no WebGPU mapping."),
     };
+
+    /// <summary>The WebGPU <c>GPUFrontFace</c> for <paramref name="frontFace"/>.</summary>
+    public static string FrontFaceName(FrontFace frontFace) => frontFace switch
+    {
+        FrontFace.CounterClockwise => "ccw",
+        FrontFace.Clockwise => "cw",
+        _ => throw new NotSupportedException($"Front face '{frontFace}' has no WebGPU mapping."),
+    };
 }

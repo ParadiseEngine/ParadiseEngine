@@ -601,7 +601,8 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
         // the two must move together, or one entry point's stride is fed to another's attributes
         // and the draw produces nothing without erroring.
         string? vertexEntryPoint = null,
-        CullMode cullMode = CullMode.None)
+        CullMode cullMode = CullMode.None,
+        FrontFace frontFace = FrontFace.CounterClockwise)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -663,6 +664,7 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
                 DepthCompare = depthCompare,
                 Blend = blend,
                 Cull = cullMode,
+                FrontFace = frontFace,
                 Layout = program.Layout,
             };
             return CreatePipeline(in pipelineDesc);
@@ -686,7 +688,8 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
         // As in CreatePipeline: a depth-only program may author a rigid and a skinned caster.
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
-        string? fragmentEntryPoint = null)
+        string? fragmentEntryPoint = null,
+        FrontFace frontFace = FrontFace.CounterClockwise)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -732,6 +735,7 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
                 DepthCompare = depthCompare,
                 Blend = BlendMode.Opaque,
                 Cull = cullMode,
+                FrontFace = frontFace,
                 Layout = program.Layout,
             };
             return CreatePipeline(in pipelineDesc);

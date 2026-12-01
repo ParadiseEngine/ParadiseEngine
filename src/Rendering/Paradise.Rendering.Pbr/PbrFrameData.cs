@@ -3,8 +3,9 @@ using System.Runtime.InteropServices;
 
 namespace Paradise.Rendering.Pbr;
 
+/// <param name="Mirrored">Whether the instance's model matrix mirrors (negative determinant), reversing its winding.</param>
 internal readonly record struct FrameDraw(
-    PbrInstance Instance, PbrPrimitive Primitive, float ViewDepth, int ObjectIndex = -1)
+    PbrInstance Instance, PbrPrimitive Primitive, float ViewDepth, int ObjectIndex = -1, bool Mirrored = false)
 {
     public void Deconstruct(out PbrInstance instance, out PbrPrimitive primitive, out float viewDepth)
     {
@@ -14,13 +15,13 @@ internal readonly record struct FrameDraw(
     }
 
     public static implicit operator FrameDraw((PbrInstance Instance, PbrPrimitive Primitive, float ViewDepth) draw) =>
-        new(draw.Instance, draw.Primitive, draw.ViewDepth);
+        new(draw.Instance, draw.Primitive, draw.ViewDepth, Mirrored: draw.Instance.Model.GetDeterminant() < 0f);
 }
 
 /// <summary>Captures frame transforms and stages direct or optionally packed draw uniforms.</summary>
 internal sealed class PbrFrameData
 {
-    private readonly Dictionary<(PbrPrimitive Primitive, bool Skinned), int> _batches = new(new BatchComparer());
+    private readonly Dictionary<BatchKey, int> _batches = new(new BatchComparer());
     private FrameDraw[] _sortScratch = [];
     private int[] _batchForDraw = [];
     private int[] _batchOffsets = [];
@@ -62,9 +63,10 @@ internal sealed class PbrFrameData
                     instance.GiMode == PbrGiMode.Disabled ? 1f : 0f, instance.ReceivesDecals ? 0f : 1f),
             });
             var depth = Vector3.Transform(instance.Model.Translation, view).Z;
+            var mirrored = instance.Model.GetDeterminant() < 0f;
             foreach (var primitive in instance.Mesh.Primitives)
             {
-                var draw = new FrameDraw(instance, primitive, depth, objectIndex);
+                var draw = new FrameDraw(instance, primitive, depth, objectIndex, mirrored);
                 if (materials.IsBlend(primitive.MaterialId))
                 {
                     // A blended draw casts no shadow, so a shadow-only one draws nowhere.
@@ -107,14 +109,15 @@ internal sealed class PbrFrameData
     private void GroupSegment(int start, int end)
     {
         _batches.Clear();
-        var previous = (Primitive: (PbrPrimitive?)null, Skinned: false);
+        var previous = default(BatchKey);
         var batch = 0;
         var reorder = false;
         for (var i = start; i < end; i++)
         {
             var draw = Opaque[i];
-            var key = (draw.Primitive, Skinned: IsSkinned(draw));
-            if (!ReferenceEquals(key.Primitive, previous.Primitive) || key.Skinned != previous.Skinned)
+            // Mirrored draws wind their front faces the other way, so they never instance with unmirrored ones.
+            var key = new BatchKey(draw.Primitive, IsSkinned(draw), draw.Mirrored);
+            if (!ReferenceEquals(key.Primitive, previous.Primitive) || key.Skinned != previous.Skinned || key.Mirrored != previous.Mirrored)
             {
                 if (!_batches.TryGetValue(key, out batch))
                 {
@@ -144,15 +147,17 @@ internal sealed class PbrFrameData
         Array.Clear(_sortScratch, start, end - start);
     }
 
-    private sealed class BatchComparer : IEqualityComparer<(PbrPrimitive Primitive, bool Skinned)>
+    private readonly record struct BatchKey(PbrPrimitive? Primitive, bool Skinned, bool Mirrored);
+
+    private sealed class BatchComparer : IEqualityComparer<BatchKey>
     {
-        public bool Equals((PbrPrimitive Primitive, bool Skinned) x, (PbrPrimitive Primitive, bool Skinned) y) =>
-            x.Skinned == y.Skinned && x.Primitive == y.Primitive;
+        public bool Equals(BatchKey x, BatchKey y) =>
+            x.Skinned == y.Skinned && x.Mirrored == y.Mirrored && x.Primitive == y.Primitive;
 
         // Shared buffer/material handles distinguish common batches without hashing bounds on every draw.
         // Equality still checks the entire primitive descriptor, including any colliding submeshes.
-        public int GetHashCode((PbrPrimitive Primitive, bool Skinned) key) =>
-            HashCode.Combine(key.Primitive.VertexBuffer, key.Primitive.IndexBuffer, key.Primitive.MaterialId, key.Skinned);
+        public int GetHashCode(BatchKey key) =>
+            HashCode.Combine(key.Primitive!.VertexBuffer, key.Primitive.IndexBuffer, key.Primitive.MaterialId, key.Skinned, key.Mirrored);
     }
 
     public DrawUniformsGpu GetUniforms(in FrameDraw draw)

@@ -42,6 +42,16 @@ public partial class WireContractTests
         await Assert.That(s_script).Contains("cullMode: d.cullMode ?? 'none'");
     }
 
+    /// <summary>The pipeline descriptor names the winding the way the shim and WebGPU read it (#387).</summary>
+    [Test]
+    [Arguments(FrontFace.CounterClockwise, "ccw")]
+    [Arguments(FrontFace.Clockwise, "cw")]
+    public async Task pipeline_primitive_state_carries_the_front_face(FrontFace frontFace, string expected)
+    {
+        await Assert.That(PipelineJson.FrontFaceName(frontFace)).IsEqualTo(expected);
+        await Assert.That(s_script).Contains("frontFace: d.frontFace ?? 'ccw'");
+    }
+
     private static int Constant(string name)
     {
         var match = Regex.Match(s_script, $@"const {name} = (\d+);", RegexOptions.CultureInvariant);

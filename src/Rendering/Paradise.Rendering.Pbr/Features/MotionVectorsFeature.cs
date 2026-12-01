@@ -25,7 +25,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
     private readonly PbrContext _ctx;
     private readonly MotionHistory _history = new();
     private ShaderProgramDesc? _program;
-    // Indexed by PipelineVariants.Index(skinned, cull): motion is written for the faces the scene shows.
+    // Indexed by PipelineVariants.Index(skinned, facing): motion is written for the faces the scene shows.
     private readonly PipelineHandle[] _pipelines = new PipelineHandle[PipelineVariants.Count];
     private DrawRing? _drawRing;
     private BufferHandle _previousJoints;
@@ -105,7 +105,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
             .Field("previousMvp", ref draw.PreviousMvp)
             .Field("params", ref draw.Params)
             .End();
-        _pipelines[PipelineVariants.Index(skinned: false, CullMode.None)] = CreatePipeline(skinned: false, CullMode.None);
+        _pipelines[PipelineVariants.Index(skinned: false, default)] = CreatePipeline(skinned: false, default);
         _drawRing = new DrawRing(renderer, "PbrMotionDrawRing", ShaderPrograms.FindGroup(_program, 0),
             (uint)Unsafe.SizeOf<MotionDrawGpu>());
     }
@@ -130,15 +130,16 @@ public sealed class MotionVectorsFeature : IRenderFeature
         _history.Reset();
     }
 
-    private PipelineHandle CreatePipeline(bool skinned, CullMode cull) => _ctx.Renderer.CreatePipeline(
+    private PipelineHandle CreatePipeline(bool skinned, Facing facing) => _ctx.Renderer.CreatePipeline(
         _program!, TextureFormat.Rgba16Float, depthStencilFormat: TextureFormat.Depth32Float,
         depthWriteEnabled: true, depthCompare: PbrTargets.NearerDepth,
-        vertexEntryPoint: skinned ? "vertexMainSkinned" : "vertexMain", cullMode: cull);
+        vertexEntryPoint: skinned ? "vertexMainSkinned" : "vertexMain", cullMode: facing.Cull, frontFace: facing.FrontFace);
 
-    private PipelineHandle Pipeline(bool skinned, CullMode cull)
+    private PipelineHandle Pipeline(bool skinned, Facing facing)
     {
-        ref var pipeline = ref _pipelines[PipelineVariants.Index(skinned, cull)];
-        if (!pipeline.IsValid) pipeline = CreatePipeline(skinned, cull);
+        facing = facing.DepthOnly;
+        ref var pipeline = ref _pipelines[PipelineVariants.Index(skinned, facing)];
+        if (!pipeline.IsValid) pipeline = CreatePipeline(skinned, facing);
         return pipeline;
     }
 
@@ -163,7 +164,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
             var primitive = item.Primitive;
             ref readonly var data = ref objects[item.ObjectIndex];
             var jointOffset = (int)data.Highlight.Y;
-            var pipeline = self.Pipeline(primitive.Skinned, ctx.Materials.CullOf(primitive.MaterialId));
+            var pipeline = self.Pipeline(primitive.Skinned, ctx.Materials.FacingOf(item));
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);

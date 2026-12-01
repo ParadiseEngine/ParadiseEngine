@@ -43,6 +43,13 @@ internal static class FormatConversions
         _ => throw new NotSupportedException($"Vertex format '{f}' has no WebGPU mapping."),
     };
 
+    public static WebGpuSharp.FrontFace ToWgpu(FrontFace f) => f switch
+    {
+        FrontFace.CounterClockwise => WebGpuSharp.FrontFace.CCW,
+        FrontFace.Clockwise => WebGpuSharp.FrontFace.CW,
+        _ => throw new NotSupportedException($"Front face '{f}' has no WebGPU mapping."),
+    };
+
     public static WebGpuSharp.CullMode ToWgpu(CullMode c) => c switch
     {
         CullMode.None => WebGpuSharp.CullMode.None,

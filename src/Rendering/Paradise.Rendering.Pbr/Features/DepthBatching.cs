@@ -4,17 +4,18 @@ using System.Runtime.InteropServices;
 namespace Paradise.Rendering.Pbr;
 
 // Depth passes bind a material only to cut it out, but buffer ranges, the effective vertex path and
-// the cull mode still have to agree. A rigid and a skinned stream never share a batch, and neither do
-// a single-sided and a double-sided material (shadow casters pass None for both). Cutout is the
-// material a cutout batch binds, so only draws of that material share it, and -1 otherwise.
+// the facing still have to agree. A rigid and a skinned stream never share a batch, and neither do a
+// single-sided and a double-sided material, or a mirrored and an unmirrored draw (shadow casters pass
+// the default facing for all). Cutout is the material a cutout batch binds, so only draws of that
+// material share it, and -1 otherwise.
 internal readonly record struct DepthGeometry(
     BufferHandle VertexBuffer, BufferHandle IndexBuffer, uint IndexCount,
-    ulong VertexByteLength, ulong IndexByteLength, bool SkinnedStream, bool Skinned, CullMode Cull = CullMode.None,
+    ulong VertexByteLength, ulong IndexByteLength, bool SkinnedStream, bool Skinned, Facing Facing = default,
     int Cutout = -1)
 {
-    public static DepthGeometry From(PbrPrimitive primitive, bool skinned, CullMode cull, int cutout = -1) => new(
+    public static DepthGeometry From(PbrPrimitive primitive, bool skinned, Facing facing, int cutout = -1) => new(
         primitive.VertexBuffer, primitive.IndexBuffer, primitive.IndexCount,
-        primitive.VertexByteLength, primitive.IndexByteLength, primitive.Skinned, skinned, cull, cutout);
+        primitive.VertexByteLength, primitive.IndexByteLength, primitive.Skinned, skinned, facing, cutout);
 
     public bool IsCutout => Cutout >= 0;
 }

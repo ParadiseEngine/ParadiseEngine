@@ -81,16 +81,20 @@ test('render pipelines, compute pipelines and groups share layouts until the fin
     } finally { shim.dispose(); }
 });
 
-test('render pipelines take the cull mode they are given and wind counter-clockwise', async () => {
+test('render pipelines take the cull mode and winding they are given', async () => {
     const { shim } = await createFixture();
     try {
         shim.createPipeline(0, JSON.stringify({ ...JSON.parse(renderDescriptor), cullMode: 'back' }));
         shim.createPipeline(1, renderDescriptor);
+        shim.createPipeline(2, JSON.stringify({ ...JSON.parse(renderDescriptor), cullMode: 'back', frontFace: 'cw' }));
 
         assert.equal(shim.state.pipelines[0].descriptor.primitive.cullMode, 'back');
         assert.equal(shim.state.pipelines[0].descriptor.primitive.frontFace, 'ccw');
-        // A descriptor from an older managed side, without the field, keeps drawing both sides.
+        // A descriptor from an older managed side, without the fields, draws both sides counter-clockwise.
         assert.equal(shim.state.pipelines[1].descriptor.primitive.cullMode, 'none');
+        assert.equal(shim.state.pipelines[1].descriptor.primitive.frontFace, 'ccw');
+        // A mirrored draw winds its front faces clockwise.
+        assert.equal(shim.state.pipelines[2].descriptor.primitive.frontFace, 'cw');
     } finally { shim.dispose(); }
 });
 

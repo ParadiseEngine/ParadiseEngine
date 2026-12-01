@@ -80,13 +80,23 @@ public enum CompareFunction : byte
 }
 
 /// <summary>Which triangle faces a pipeline discards. Mirrors WebGPU's GPUCullMode.</summary>
-/// <remarks>Front faces wind counter-clockwise, glTF's convention, on every backend. None draws both
-/// sides; shaders that shade back faces read <c>SV_IsFrontFace</c> to flip their normal.</remarks>
+/// <remarks>Which faces are front is the pipeline's <see cref="FrontFace"/>. None draws both sides;
+/// shaders that shade back faces read <c>SV_IsFrontFace</c> to flip their normal.</remarks>
 public enum CullMode : byte
 {
     None = 0,
     Front,
     Back,
+}
+
+/// <summary>The screen-space winding of a front face. Mirrors WebGPU's GPUFrontFace.</summary>
+/// <remarks>Counter-clockwise is glTF's convention and the default. A draw whose model matrix
+/// mirrors (negative determinant) reverses its triangles' winding, so it draws with
+/// <see cref="Clockwise"/> to keep culling and <c>SV_IsFrontFace</c> about its outside.</remarks>
+public enum FrontFace : byte
+{
+    CounterClockwise = 0,
+    Clockwise,
 }
 
 /// <summary>Color-target blend preset. The contract deliberately exposes presets, not raw blend

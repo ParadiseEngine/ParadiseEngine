@@ -133,15 +133,25 @@ provide `InstancedFragmentEntryPoint` accepting `InstancedFragmentInput`. Its `s
 ordinary fragment input; `pbrInstanceDraw(input.instanceDrawIndex)` supplies the model/flags.
 Material bindings, including per-room dissolve buffers, remain part of batch compatibility.
 
-`PbrMaterialDesc.DoubleSided = false` culls back faces (counter-clockwise is front on both
-backends) in every pass that must agree with the scene about visible surfaces: scene, depth/normal
-prepass, motion vectors and occluder depth. Cull mode is part of each pipeline key and of
-`DepthGeometry`, so batches never mix sidedness. Shadow casters stay double-sided so a
-single-sided wall still blocks light from behind. Double-sided is the default, and shaders flip
-the normal of a back face they shade. Winding is not corrected for a mirrored (negative
-determinant) model matrix at draw time. glTF cooking flips the triangles of mirrored rigid nodes,
-so cooked content is unaffected. A single-sided material on a runtime transform with negative
-scale, or on a mirrored skinned draw, shows its inner faces (#387).
+`PbrMaterialDesc.DoubleSided = false` culls back faces in every pass that must agree with the
+scene about visible surfaces: scene, depth/normal prepass, motion vectors and occluder depth.
+Shadow casters stay double-sided so a single-sided wall still blocks light from behind.
+Double-sided is the default, and shaders flip the normal of a back face they shade.
+
+Front faces wind counter-clockwise (glTF's convention), except in a draw whose model matrix
+mirrors (negative determinant, such as a negative scale). Mirroring reverses a triangle's winding,
+so those draws use `FrontFace.Clockwise` pipelines. Culling and `SV_IsFrontFace` then still
+describe the outside, whatever the material's sidedness. The pass-internal `Facing` (cull mode
+plus mirroring) is part of each pipeline key, of instancing runs, of the `PackAndRegroup` batch
+key and of `DepthGeometry`. So batches never mix sidedness or winding, and mirrored copies of a
+primitive still instance together. Passes that read no `SV_IsFrontFace` (depth priming, occluder
+depth, motion vectors and shadow casters) share one pipeline for both windings when nothing is
+culled.
+
+The determinant is the instance's `Model`, so a skinned draw mirrored by its root transform is
+handled the same way. A skinning palette that mirrors only some joints is not: winding is chosen
+per draw, not per vertex. glTF cooking already flips the triangles of mirrored rigid nodes, so
+cooked content arrives counter-clockwise.
 
 Depth/normal and shadow passes also batch compatible geometry, independently of main materials
 and the `PackAndRegroup` option. Custom-material instancing and visibility culling likewise remain

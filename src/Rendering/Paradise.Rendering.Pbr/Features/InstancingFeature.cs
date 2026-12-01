@@ -80,9 +80,9 @@ public sealed class InstancingFeature : IRenderFeature
                         Array.Clear(batches, 0, bucket.Count);
                     hasBatches = true;
                 }
-                // A run shares one primitive, so one material and one cull mode.
+                // A run shares one primitive and one winding, so one material and one facing.
                 batches[first] = new InstanceBatch(count, _ctx.Programs.GetInstancedPipeline(
-                    programId, primitive.Skinned, blend, _ctx.Materials.CullOf(primitive.MaterialId)));
+                    programId, primitive.Skinned, blend, _ctx.Materials.FacingOf(bucket[first])));
             }
             first += count;
         }
@@ -101,7 +101,7 @@ public sealed class InstancingFeature : IRenderFeature
         {
             var next = bucket[end];
             if (!(opaque ? visibility.OpaqueVisible(end) : visibility.BlendVisible(end)) || next.Primitive != primitive ||
-                _ctx.Frame.IsSkinned(next) != skinned) break;
+                _ctx.Frame.IsSkinned(next) != skinned || next.Mirrored != draw.Mirrored) break;
             end++;
         }
         return end - first;

@@ -42,7 +42,8 @@ public sealed partial class SceneFeature
         var activePipeline = default(PipelineHandle);
         for (var first = 0; first < opaque.Count;)
         {
-            var primitive = opaque[first].Primitive;
+            var draw = opaque[first];
+            var primitive = draw.Primitive;
             var visible = _frustum.OpaqueVisible(first);
             var indirect = _occlusion.Active;
             var batch = _instancing.Batch(opaque: true, first);
@@ -51,7 +52,7 @@ public sealed partial class SceneFeature
             first += count;
             if (!visible || !materials.IsOccluder(primitive.MaterialId)) continue;
 
-            var pipeline = ctx.Programs.GetDepthPrime(count > 1, primitive.Skinned, materials.CullOf(primitive.MaterialId));
+            var pipeline = ctx.Programs.GetDepthPrime(count > 1, primitive.Skinned, materials.FacingOf(draw));
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);

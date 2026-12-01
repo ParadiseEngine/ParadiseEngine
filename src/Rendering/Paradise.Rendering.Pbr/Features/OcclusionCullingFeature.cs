@@ -30,9 +30,9 @@ public sealed class OcclusionCullingFeature : IRenderFeature
     private readonly PbrContext _ctx;
     private VisibilityFrameData _visibility;
     private readonly ShaderProgramDesc _depthProgram;
-    // Indexed by CullMode: occluders cull the faces the scene culls. Drawn double-sided, a
-    // single-sided wall seen from behind would hide what the scene shows through it.
-    private readonly PipelineHandle[] _depthPipelines = new PipelineHandle[PipelineVariants.CullModes];
+    // Indexed by PipelineVariants.FacingIndex: occluders cull the faces the scene culls. Drawn
+    // double-sided, a single-sided wall seen from behind would hide what the scene shows through it.
+    private readonly PipelineHandle[] _depthPipelines = new PipelineHandle[PipelineVariants.Facings];
     private readonly ComputePipelineHandle _reducePipeline;
     private readonly ComputePipelineHandle _cullPipeline;
     private readonly BindGroupLayoutDesc _reduceGroup;
@@ -50,7 +50,7 @@ public sealed class OcclusionCullingFeature : IRenderFeature
         _ctx = ctx;
         _depthProgram = ShaderPrograms.WithDynamicDrawRing(ShaderPrograms.Load("Shaders.occluderDepth"));
         UniformLayoutValidator.ValidateDraw(_depthProgram);
-        _depthPipelines[(int)CullMode.None] = ctx.Renderer.CreateDepthOnlyPipeline(_depthProgram, TextureFormat.Depth32Float, _depthProgram.VertexBuffers,
+        _depthPipelines[PipelineVariants.FacingIndex(default)] = ctx.Renderer.CreateDepthOnlyPipeline(_depthProgram, TextureFormat.Depth32Float, _depthProgram.VertexBuffers,
             PbrTargets.NearerDepth);
         var reduce = ShaderPrograms.Load("Shaders.occlusionDepth");
         _reducePipeline = ctx.Renderer.CreateComputePipeline(reduce);
@@ -214,7 +214,7 @@ public sealed class OcclusionCullingFeature : IRenderFeature
         {
             var primitive = ctx.Opaque[i].Primitive;
             if (!self._visibility.OpaqueVisible(i) || primitive.Skinned || primitive.Dynamic || !ctx.Materials.IsOccluder(primitive.MaterialId)) continue;
-            var pipeline = self.DepthPipeline(ctx.Materials.CullOf(primitive.MaterialId));
+            var pipeline = self.DepthPipeline(ctx.Materials.FacingOf(ctx.Opaque[i]));
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
@@ -241,12 +241,13 @@ public sealed class OcclusionCullingFeature : IRenderFeature
         pass.Encoder.Dispatch(new DispatchCommand((uint)(self.DrawCount + 63) / 64, 1, 1));
     }
 
-    private PipelineHandle DepthPipeline(CullMode cull)
+    private PipelineHandle DepthPipeline(Facing facing)
     {
-        ref var pipeline = ref _depthPipelines[(int)cull];
+        facing = facing.DepthOnly;
+        ref var pipeline = ref _depthPipelines[PipelineVariants.FacingIndex(facing)];
         if (!pipeline.IsValid)
             pipeline = _ctx.Renderer.CreateDepthOnlyPipeline(_depthProgram, TextureFormat.Depth32Float,
-                _depthProgram.VertexBuffers, PbrTargets.NearerDepth, cullMode: cull);
+                _depthProgram.VertexBuffers, PbrTargets.NearerDepth, cullMode: facing.Cull, frontFace: facing.FrontFace);
         return pipeline;
     }
 
