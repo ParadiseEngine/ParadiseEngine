@@ -40,10 +40,13 @@ copying out on each access costs more again.
 
 - A pointer or `ref` from `Value`, `UnsafePtr`, `GetValue` or `GetUnsafePtr` is valid while the
   owner is undisposed **and reachable**.
-- Whoever holds such a pointer keeps the owner reachable until the last dereference. Either store
-  the owner in a field of an object that is itself alive (an asset handle, a `CollisionWorld`), or
-  call `GC.KeepAlive(owner)` after the last use, as the physics facade does since #426.
-- Disposing an owner while a borrow is in use is a caller bug. Release builds do not detect it.
+- Whoever holds such a pointer keeps the owner reachable until the last dereference. Within a
+  scope, read through `owner.Borrow()` (a `BlobBorrow<T>`, disposed with `using`), as
+  `CollisionWorld`, `RootMotionSampler` and `AnimationPlayer.Evaluate` do. A pointer stored
+  beyond a scope, such as `FixedBehaviorTree`'s layout pointer, relies on a live owner elsewhere:
+  the registry that holds the layout.
+- Disposing an owner while a borrow is open is a caller bug. Debug builds throw and leave the blob
+  intact. Release builds do not detect it.
 
 ### ECS chunks
 
@@ -78,12 +81,10 @@ behavior-tree layout registry and `AssetLoader`.
 
 ## Follow-up work
 
-1. **`BlobBorrow<T>`.** A `ref struct` from `owner.Borrow()` that holds the owner and the pointer.
-   Its `Dispose` calls `GC.KeepAlive(owner)`, so the owner stays reachable for the whole scope. In
-   DEBUG it counts outstanding borrows so that `Dispose` of a borrowed owner throws. Being a
-   `ref struct`, it cannot escape to the heap or across an `await`. In Release it costs nothing
-   beyond the keep-alive. Adopt it where engine code holds a blob pointer across calls (behavior-tree
-   ticking, animation sampling, mesh readers).
+1. **`BlobBorrow<T>`.** Done. `owner.Borrow()` returns a `ref struct` that holds the owner and the
+   pointer, keeping the owner reachable until it is disposed. In DEBUG, disposing a borrowed owner
+   throws. Physics queries and root-motion sampling use it, and so does the player's evaluation.
+   Elsewhere, adopt it where code reads a blob through a pointer after its last use of the owner.
 2. **Chunk disposal check.** In DEBUG, `ChunkManager.Dispose` asserts that no `Acquire` borrow is
    outstanding. `World` disposal refuses during a schedule run, as `SharedManagedWorld` does.
 3. **XML docs.** `GetBytes`, `Value`, `UnsafePtr` and the segment types link to this page and state

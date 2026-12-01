@@ -48,10 +48,14 @@ public sealed class RootMotionSampler : IDisposable
     /// <exception cref="ArgumentOutOfRangeException">A non-finite time.</exception>
     public Vector3 Position(NativeBlobAssetReference<AnimationBlob> clip, float time)
     {
-        ref var animation = ref Check(clip, nameof(clip));
+        Check(clip, nameof(clip));
         CheckFinite(time, nameof(time));
-        if (!animation.HasRootMotion) return Vector3.Zero;
-        return Sample(ref _skeleton.Value, ref animation, ref _context.Value, ref _pose.Value, Math.Clamp(time, 0f, animation.Duration));
+        using var animation = clip.Borrow();
+        if (!animation.Value.HasRootMotion) return Vector3.Zero;
+        using var skeleton = _skeleton.Borrow();
+        using var context = _context.Borrow();
+        using var pose = _pose.Borrow();
+        return Sample(ref skeleton.Value, ref animation.Value, ref context.Value, ref pose.Value, Math.Clamp(time, 0f, animation.Value.Duration));
     }
 
     /// <summary>The travel of a clip played from <paramref name="time"/> seconds for <paramref name="advance"/> seconds of clip time.</summary>
@@ -63,15 +67,19 @@ public sealed class RootMotionSampler : IDisposable
     /// <exception cref="ArgumentOutOfRangeException">A non-finite time or advance.</exception>
     public RootMotionDelta Delta(NativeBlobAssetReference<AnimationBlob> clip, float time, float advance, bool loop = true)
     {
-        ref var animation = ref Check(clip, nameof(clip));
+        Check(clip, nameof(clip));
         CheckFinite(time, nameof(time));
         CheckFinite(advance, nameof(advance));
-        if (!animation.HasRootMotion) return RootMotionDelta.Zero;
+        using var animation = clip.Borrow();
+        if (!animation.Value.HasRootMotion) return RootMotionDelta.Zero;
 
-        var from = ClipTime.Place(time, animation.Duration, loop);
-        var to = ClipTime.Place(from + advance, animation.Duration, loop, out var cycles);
+        var from = ClipTime.Place(time, animation.Value.Duration, loop);
+        var to = ClipTime.Place(from + advance, animation.Value.Duration, loop, out var cycles);
         var track = default(RootTrack);
-        return Travel(ref _skeleton.Value, ref animation, ref _context.Value, ref _pose.Value, ref track, from, to, cycles);
+        using var skeleton = _skeleton.Borrow();
+        using var context = _context.Borrow();
+        using var pose = _pose.Borrow();
+        return Travel(ref skeleton.Value, ref animation.Value, ref context.Value, ref pose.Value, ref track, from, to, cycles);
     }
 
     /// <summary>Removes a root-motion clip's travel from a pose sampled from it: its root-motion joint moves back over its rest position on the ground plane, keeping its height, rotation and the joints below it.</summary>
@@ -200,7 +208,7 @@ public sealed class RootMotionSampler : IDisposable
         r2 = new Vector3(2f * (xz + wy), 2f * (yz - wx), 1f - 2f * (yy + xx));
     }
 
-    private ref AnimationBlob Check(NativeBlobAssetReference<AnimationBlob> clip, string parameter)
+    private void Check(NativeBlobAssetReference<AnimationBlob> clip, string parameter)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(clip, parameter);
@@ -209,8 +217,6 @@ public sealed class RootMotionSampler : IDisposable
         {
             throw new ArgumentException($"The clip '{animation.Name.ToString()}' has {animation.TrackCount} tracks; the skeleton has {_skeleton.Value.JointCount} joints.", parameter);
         }
-
-        return ref animation;
     }
 
     private static void CheckFinite(float value, string parameter)

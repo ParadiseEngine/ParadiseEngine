@@ -4,10 +4,13 @@ using System.Runtime.InteropServices;
 namespace Paradise.BLOB;
 
 /// <summary>Owns blob storage allocated by NativeMemory.AlignedAlloc.</summary>
-/// <remarks>Dispose frees the allocation; a finalizer handles abandoned owners without GC-heap pinning.</remarks>
-public unsafe class NativeBlobAssetReference : IDisposable
+/// <remarks>Dispose frees the allocation; a finalizer handles abandoned owners without GC-heap pinning.
+/// A pointer or <c>ref</c> from this owner stays valid only while it is undisposed and reachable;
+/// <see cref="Borrow{T}"/> keeps it so for a scope.</remarks>
+public unsafe class NativeBlobAssetReference : IDisposable, IBlobBorrowOwner
 {
     private void* _ptr;
+    private BorrowCount _borrows;
 
     public int Length { get; }
 
@@ -20,6 +23,16 @@ public unsafe class NativeBlobAssetReference : IDisposable
         return (T*)_ptr;
     }
 
+    /// <summary>Views the blob as <typeparamref name="T"/>, keeping this owner reachable until the view is disposed.</summary>
+    public BlobBorrow<T> Borrow<T>() where T : unmanaged
+    {
+        var ptr = GetUnsafePtr<T>();
+        _borrows.Begin();
+        return new BlobBorrow<T>(this, ptr);
+    }
+
+    void IBlobBorrowOwner.EndBorrow() => _borrows.End();
+
     public NativeBlobAssetReference(ReadOnlySpan<byte> blob, int alignment = 16)
     {
         if (blob.Length == 0) throw new ArgumentException("BLOB cannot be empty");
@@ -30,8 +43,11 @@ public unsafe class NativeBlobAssetReference : IDisposable
         blob.CopyTo(new Span<byte>(_ptr, blob.Length));
     }
 
+    /// <summary>Frees the blob.</summary>
+    /// <exception cref="InvalidOperationException">Debug builds only: a borrow is still open; the blob is left intact.</exception>
     public void Dispose()
     {
+        _borrows.ThrowIfOpen(this);
         Free();
         GC.SuppressFinalize(this);
     }
@@ -47,9 +63,10 @@ public unsafe class NativeBlobAssetReference : IDisposable
 }
 
 /// <summary>Typed variant of <see cref="NativeBlobAssetReference"/>.</summary>
-public unsafe class NativeBlobAssetReference<T> : IDisposable where T : unmanaged
+public unsafe class NativeBlobAssetReference<T> : IDisposable, IBlobBorrowOwner where T : unmanaged
 {
     private void* _ptr;
+    private BorrowCount _borrows;
 
     public int Length { get; }
 
@@ -64,6 +81,16 @@ public unsafe class NativeBlobAssetReference<T> : IDisposable where T : unmanage
         }
     }
 
+    /// <summary>Views the blob, keeping this owner reachable until the view is disposed.</summary>
+    public BlobBorrow<T> Borrow()
+    {
+        var ptr = UnsafePtr;
+        _borrows.Begin();
+        return new BlobBorrow<T>(this, ptr);
+    }
+
+    void IBlobBorrowOwner.EndBorrow() => _borrows.End();
+
     public NativeBlobAssetReference(ReadOnlySpan<byte> blob, int alignment = 16)
     {
         if (blob.Length == 0) throw new ArgumentException("BLOB cannot be empty");
@@ -75,8 +102,11 @@ public unsafe class NativeBlobAssetReference<T> : IDisposable where T : unmanage
         blob.CopyTo(new Span<byte>(_ptr, blob.Length));
     }
 
+    /// <summary>Frees the blob.</summary>
+    /// <exception cref="InvalidOperationException">Debug builds only: a borrow is still open; the blob is left intact.</exception>
     public void Dispose()
     {
+        _borrows.ThrowIfOpen(this);
         Free();
         GC.SuppressFinalize(this);
     }

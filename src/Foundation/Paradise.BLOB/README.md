@@ -53,6 +53,23 @@ Console.WriteLine(root.MaxValue.Value);
 
 Both hand back `ref T Value` — a reference into the blob, not a copy.
 
+### Borrowing for a scope
+
+`Value` and `UnsafePtr` stay valid only while the owner is undisposed **and reachable**. Optimized code can
+collect an owner after its last use, even while a pointer taken from it is still being read, and then its
+finalizer frees the memory or unpins the array. When you read through a pointer after your last use of the
+owner, borrow it for that scope:
+
+```csharp
+using var borrow = owner.Borrow();          // untyped owners: owner.Borrow<T>()
+ReadEverything(ref borrow.Value);           // or borrow.UnsafePtr
+// the owner stays reachable until here
+```
+
+`BlobBorrow<T>` is a `ref struct`, so it cannot be stored on the heap or held across an `await`; dispose it
+once. Debug builds count open borrows, and disposing an owner with one open throws and leaves the blob
+intact. Release builds only keep the owner alive.
+
 ## Nested layouts: arrays of structs that hold arrays
 
 An element type may itself carry `BlobArray<T>` and `BlobString<TEncoding>` fields. Build such an array from one builder per element:

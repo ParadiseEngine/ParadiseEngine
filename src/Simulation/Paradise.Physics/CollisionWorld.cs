@@ -33,26 +33,25 @@ public sealed class CollisionWorld : IDisposable
     {
         get
         {
-            int count = _blob.Value.Colliders.Length;
-            GC.KeepAlive(_blob);
-            return count;
+            using var blob = _blob.Borrow();
+            return blob.Value.Colliders.Length;
         }
     }
 
     public Collider GetCollider(int bodyIndex)
     {
-        var collider = _blob.Value.Colliders[bodyIndex];
-        GC.KeepAlive(_blob);
-        return collider;
+        using var blob = _blob.Borrow();
+        return blob.Value.Colliders[bodyIndex];
     }
 
     public RigidTransform GetTransform(int bodyIndex)
     {
-        var transform = _blob.Value.Transforms[bodyIndex];
-        GC.KeepAlive(_blob);
-        return transform;
+        using var blob = _blob.Borrow();
+        return blob.Value.Transforms[bodyIndex];
     }
 
+    /// <summary>Frees the blob.</summary>
+    /// <exception cref="InvalidOperationException">Debug builds only: a query is still running; the world is left intact.</exception>
     public void Dispose() => _blob.Dispose();
 
     /// <summary>Builds a world from parallel spans of colliders and poses. Inputs are copied
@@ -93,33 +92,32 @@ public sealed class CollisionWorld : IDisposable
     /// <exception cref="ObjectDisposedException">The world has been disposed.</exception>
     public unsafe CollisionWorldHandle Handle => new((nint)_blob.UnsafePtr);
 
-    // Each query reads the blob through a raw pointer after its last use of this world, so it keeps the
-    // blob's owner reachable until the query ends: otherwise its finalizer can free the blob mid-query.
+    // Each query reads the blob through a raw pointer after its last use of this world, so it borrows the
+    // blob for the query: otherwise the owner's finalizer can free the blob mid-query.
+
+    private static unsafe CollisionWorldHandle Borrowed(in BlobBorrow<WorldData> blob) => new((nint)blob.UnsafePtr);
 
     /// <summary>Closest hit of the segment Start → End against all filtered bodies.</summary>
     public bool CastRay(in RaycastInput input, out RaycastHit closestHit)
     {
-        bool hit = Handle.CastRay(input, out closestHit);
-        GC.KeepAlive(_blob);
-        return hit;
+        using var blob = _blob.Borrow();
+        return Borrowed(blob).CastRay(input, out closestHit);
     }
 
     /// <summary>Closest hit of the swept collider against all filtered bodies.
     /// Filtering matches the cast collider's own <see cref="Collider.Filter"/> against each body.</summary>
     public bool CastCollider(in ColliderCastInput input, out ColliderCastHit closestHit)
     {
-        bool hit = Handle.CastCollider(input, out closestHit);
-        GC.KeepAlive(_blob);
-        return hit;
+        using var blob = _blob.Borrow();
+        return Borrowed(blob).CastCollider(input, out closestHit);
     }
 
     /// <summary>Smallest surface separation between the query collider and all filtered bodies
     /// within <see cref="ColliderDistanceInput.MaxDistance"/> (negative = penetration).</summary>
     public bool CalculateDistance(in ColliderDistanceInput input, out DistanceHit closestHit)
     {
-        bool hit = Handle.CalculateDistance(input, out closestHit);
-        GC.KeepAlive(_blob);
-        return hit;
+        using var blob = _blob.Borrow();
+        return Borrowed(blob).CalculateDistance(input, out closestHit);
     }
 
     // BVH construction (deterministic median split)
