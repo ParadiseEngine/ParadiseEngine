@@ -582,6 +582,151 @@ public sealed class BindingGeneratorTests
         await Assert.That(generated).DoesNotContain("SouthOnly");
     }
 
+    /// <summary>A builder node in namespace <paramref name="ns"/> reading and writing <paramref name="data"/>,
+    /// declared beside it.</summary>
+    private static string BuilderNodeIn(string ns, string node, string data) => $$"""
+        namespace {{ns}}
+        {
+            public struct {{data}} { public int X; }
+
+            [Paradise.BT.Builder]
+            public struct {{node}} : Paradise.BT.INode
+            {
+                public Paradise.BT.NodeState Tick<TBehaviorTree, TBlackboard>(
+                    int index, TBehaviorTree blob, TBlackboard bb)
+                    where TBehaviorTree : struct, Paradise.BT.IBehaviorTree, allows ref struct
+                    where TBlackboard : struct, Paradise.BT.IBlackboard, allows ref struct
+                {
+                    bb.SetData(bb.GetData<{{data}}>());
+                    return Paradise.BT.NodeState.Success;
+                }
+            }
+        }
+
+        """;
+
+    /// <summary>A dotted namespace declaration is searched segment by segment, as C# does: inside
+    /// <c>namespace Game.UI</c>, <c>North.Builder.Flee</c> reaches <c>Game.North</c>'s builder before the root
+    /// <c>North</c>'s.</summary>
+    [Test]
+    public async Task A_Qualified_Builder_Name_Searches_Each_Segment_Of_A_Dotted_Namespace()
+    {
+        var (diagnostics, sources, _) = Run(expectUnresolvedNames: true, source: Prelude + World
+            + BuilderNodeIn("Game.North", "FleeNode", "GameNorthOnly")
+            + BuilderNodeIn("North", "FleeNode", "RootNorthOnly") + """
+            namespace Game.UI
+            {
+                public struct DottedTree : Paradise.BT.Builder.IBehaviorTreeBuilder
+                {
+                    public static Paradise.BT.Builder.BTreeNode Build() { _ = new North.Builder.Flee(); return null!; }
+                }
+            }
+            """);
+
+        await Assert.That(diagnostics).IsEmpty();
+        string generated = sources.Single(s => s.Contains("ref struct DottedTreeBlackboard"));
+        await Assert.That(generated).Contains("global::Game.North.GameNorthOnly");
+        await Assert.That(generated).DoesNotContain("RootNorthOnly");
+    }
+
+    /// <summary>A using inside a namespace resolves relative to it: inside <c>Game.North</c>,
+    /// <c>using Builder;</c> imports <c>Game.North.Builder</c>.</summary>
+    [Test]
+    public async Task A_Relative_Using_Imports_The_Builder_Namespace_Its_Namespace_Holds()
+    {
+        var (diagnostics, sources, _) = Run(expectUnresolvedNames: true, source: Prelude + World
+            + BuilderNodeIn("Game.North", "FleeNode", "NorthOnly")
+            + BuilderNodeIn("Game.South", "FleeNode", "SouthOnly") + """
+            namespace Game.North
+            {
+                using Builder;
+
+                public struct RelativeTree : Paradise.BT.Builder.IBehaviorTreeBuilder
+                {
+                    public static Paradise.BT.Builder.BTreeNode Build() { _ = new Flee(); return null!; }
+                }
+            }
+            """);
+
+        await Assert.That(diagnostics).IsEmpty();
+        string generated = sources.Single(s => s.Contains("ref struct RelativeTreeBlackboard"));
+        await Assert.That(generated).Contains("global::Game.North.NorthOnly");
+        await Assert.That(generated).DoesNotContain("SouthOnly");
+    }
+
+    /// <summary>A builder declared in the enclosing namespace hides one a using imports, as in C#.</summary>
+    [Test]
+    public async Task A_Builder_In_The_Enclosing_Namespace_Wins_Over_An_Imported_One()
+    {
+        var (diagnostics, sources, _) = Run(expectUnresolvedNames: true, source: Prelude + World
+            + BuilderNodeIn("Game.North", "FleeNode", "NorthOnly")
+            + BuilderNodeIn("Game.South", "FleeNode", "SouthOnly") + """
+            namespace Game.North.Builder
+            {
+                using Game.South.Builder;
+
+                public struct MemberTree : Paradise.BT.Builder.IBehaviorTreeBuilder
+                {
+                    public static Paradise.BT.Builder.BTreeNode Build() { _ = new Flee(); return null!; }
+                }
+            }
+            """);
+
+        await Assert.That(diagnostics).IsEmpty();
+        string generated = sources.Single(s => s.Contains("ref struct MemberTreeBlackboard"));
+        await Assert.That(generated).Contains("global::Game.North.NorthOnly");
+        await Assert.That(generated).DoesNotContain("SouthOnly");
+    }
+
+    /// <summary>A global using in another file imports a builder namespace into every file.</summary>
+    [Test]
+    public async Task A_Global_Using_In_Another_File_Imports_A_Builder_Namespace()
+    {
+        var (diagnostics, sources, _) = Run(
+            Prelude + World
+                + BuilderNodeIn("Game.North", "FleeNode", "NorthOnly")
+                + BuilderNodeIn("Game.South", "FleeNode", "SouthOnly") + """
+                namespace Game.Trees
+                {
+                    public struct GlobalUsingTree : Paradise.BT.Builder.IBehaviorTreeBuilder
+                    {
+                        public static Paradise.BT.Builder.BTreeNode Build() { _ = new Flee(); return null!; }
+                    }
+                }
+                """,
+            expectUnresolvedNames: true,
+            "global using Game.South.Builder;");
+
+        await Assert.That(diagnostics).IsEmpty();
+        string generated = sources.Single(s => s.Contains("ref struct GlobalUsingTreeBlackboard"));
+        await Assert.That(generated).Contains("global::Game.South.SouthOnly");
+        await Assert.That(generated).DoesNotContain("NorthOnly");
+    }
+
+    /// <summary>The middle of a qualifier names a namespace: <c>South</c> in <c>Game.South.Builder.Flee</c> must
+    /// not recover a lone <c>South</c> builder generated elsewhere.</summary>
+    [Test]
+    public async Task A_Namespace_In_A_Qualifier_Recovers_No_Builder()
+    {
+        var (diagnostics, sources, _) = Run(expectUnresolvedNames: true, source: Prelude + World
+            + BuilderNodeIn("Game.South", "FleeNode", "SouthOnly")
+            + BuilderNodeIn("Game.Other", "SouthNode", "Stray")
+            + BuilderNodeIn("Game.Elsewhere", "BuilderNode", "AlsoStray") + """
+            namespace Game.Trees
+            {
+                public struct PathTree : Paradise.BT.Builder.IBehaviorTreeBuilder
+                {
+                    public static Paradise.BT.Builder.BTreeNode Build() { _ = new Game.South.Builder.Flee(); return null!; }
+                }
+            }
+            """);
+
+        await Assert.That(diagnostics).IsEmpty();
+        string generated = sources.Single(s => s.Contains("ref struct PathTreeBlackboard"));
+        await Assert.That(generated).Contains("global::Game.South.SouthOnly");
+        await Assert.That(generated).DoesNotContain("Stray");
+    }
+
     /// <summary>Finds factory-created nodes through concrete builder return types without annotations.</summary>
     [Test]
     public async Task A_Factory_Returning_A_Builder_Needs_No_Annotation()
@@ -803,12 +948,14 @@ public sealed class BindingGeneratorTests
     }
 
     private static (ImmutableArray<Diagnostic> Diagnostics, ImmutableArray<string> Sources,
-        ImmutableArray<Diagnostic> CompileErrors) Run(string source, bool expectUnresolvedNames = false)
+        ImmutableArray<Diagnostic> CompileErrors) Run(
+            string source, bool expectUnresolvedNames = false, params string[] otherFiles)
     {
         var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
         var compilation = CSharpCompilation.Create(
             "BindingGeneratorTestAssembly",
-            [CSharpSyntaxTree.ParseText(source, parseOptions)],
+            [CSharpSyntaxTree.ParseText(source, parseOptions),
+                .. otherFiles.Select(f => CSharpSyntaxTree.ParseText(f, parseOptions))],
             AppDomain.CurrentDomain.GetAssemblies()
                 .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location))
                 .Select(a => (MetadataReference)MetadataReference.CreateFromFile(a.Location)),

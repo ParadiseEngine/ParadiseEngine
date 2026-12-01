@@ -47,9 +47,18 @@ public sealed class BindingGenerator : IIncrementalGenerator
             .Where(static b => b.HasValue)
             .Select(static (b, _) => b!.Value);
 
+        // Global usings come from every file, so they are gathered on their own and applied where builders are
+        // matched: baked into each binding, another file's change would not refresh it.
+        var globalUsings = context.SyntaxProvider.CreateSyntaxProvider(
+                predicate: static (node, _) => node is UsingDirectiveSyntax u && u.GlobalKeyword.Text.Length > 0,
+                transform: static (ctx, _) => UnresolvedName.Imported((UsingDirectiveSyntax)ctx.Node))
+            .Where(static n => n is not null)
+            .Select(static (n, _) => n!)
+            .Collect();
+
         context.RegisterSourceOutput(
-            bindings.Collect().Combine(builders.Collect()),
-            static (spc, data) => Emit(spc, data.Left, data.Right));
+            bindings.Collect().Combine(builders.Collect()).Combine(globalUsings),
+            static (spc, data) => Emit(spc, data.Left.Left, data.Left.Right, data.Right));
     }
 
 
@@ -259,16 +268,21 @@ public sealed class BindingGenerator : IIncrementalGenerator
             ct.ThrowIfCancellationRequested();
 
             // Resolve type-position names through GetSymbolInfo; use GetTypeInfo for inferred types.
-            ITypeSymbol? resolved = ctx.SemanticModel.GetSymbolInfo(ts, ct).Symbol as ITypeSymbol
-                ?? ctx.SemanticModel.GetTypeInfo(ts, ct).Type;
+            ISymbol? named = ctx.SemanticModel.GetSymbolInfo(ts, ct).Symbol;
+            if (named is INamespaceSymbol)
+            {
+                continue;
+            }
+
+            ITypeSymbol? resolved = named as ITypeSymbol ?? ctx.SemanticModel.GetTypeInfo(ts, ct).Type;
 
             if (resolved is not INamedTypeSymbol t || t.TypeKind == TypeKind.Error)
             {
                 // Local generated builders are unresolved until other generators finish; recover them by
-                // name in the scope that names them. The left of a qualified name is a namespace.
-                if (ts is SimpleNameSyntax simple && !(ts.Parent is QualifiedNameSyntax q && q.Left == ts))
+                // name in the scope that names them. Any part of a qualifier names a namespace, not a builder.
+                if (ts is SimpleNameSyntax simple && !UnresolvedName.IsQualifierPart(simple))
                 {
-                    unresolved.Add(UnresolvedName.At(simple, ctx.SemanticModel.Compilation));
+                    unresolved.Add(UnresolvedName.At(simple, ctx.SemanticModel, ct));
                 }
 
                 continue;
@@ -412,8 +426,12 @@ public sealed class BindingGenerator : IIncrementalGenerator
     private static void Emit(
         SourceProductionContext spc,
         ImmutableArray<BindingModel> bindings,
-        ImmutableArray<BuilderModel> builders)
+        ImmutableArray<BuilderModel> builders,
+        ImmutableArray<string> globalUsings)
     {
+        var builderNamespaces = new HashSet<string>(
+            builders.Select(b => b.Namespace), System.StringComparer.Ordinal);
+
         foreach (BindingModel binding in bindings)
         {
             // Union the access of every node in the tree. A type both read and written is a write:
@@ -426,7 +444,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
             var resolvedAccess = binding.Access.ToBuilder();
             foreach (UnresolvedName name in binding.Unresolved)
             {
-                if (name.Resolve(builders) is { } builder)
+                if (name.Resolve(builders, builderNamespaces, globalUsings) is { } builder)
                 {
                     resolvedAccess.AddRange(builder.Access);
                 }
@@ -764,73 +782,137 @@ public sealed class BindingGenerator : IIncrementalGenerator
         public override int GetHashCode() => ClassName.GetHashCode();
     }
 
-    /// <summary>A type name the tree used that did not resolve, with the namespaces C# would search for it.</summary>
+    /// <summary>A type name the tree used that did not resolve, with the scopes C# would search for it.</summary>
     /// <remarks>
     /// Two nodes in different namespaces can generate builders of the same name; matching by name alone bound
-    /// whichever came first, and with it the wrong node's access. Each level holds the namespaces of one lookup
-    /// scope, innermost first, joined by ';': an enclosing namespace with the usings declared in it, then the file's
-    /// and the compilation's global usings. A qualified name instead tries its qualifier against each enclosing
-    /// namespace in turn.
+    /// whichever came first, and with it the wrong node's access. Lookup follows C#'s order, innermost first: each
+    /// enclosing namespace (a dotted declaration such as <c>namespace Game.UI</c> counts once per segment), then
+    /// the usings declared with it, and last the file's usings and the compilation's global usings. A qualified
+    /// name instead tries its qualifier against each enclosing namespace in turn.
+    ///
+    /// Each level is one scope: its imports joined by ';', each import the namespaces it may name joined by '|',
+    /// innermost first. A relative using such as <c>using Builder;</c> may name a namespace only another generator
+    /// emits, so which one it names is settled where the builders are known.
     /// </remarks>
     private readonly struct UnresolvedName : System.IEquatable<UnresolvedName>
     {
         public readonly string Name;
         public readonly ImmutableArray<string> Levels;
 
-        private UnresolvedName(string name, ImmutableArray<string> levels)
+        /// <summary>Whether the last level is the compilation unit's, which the global usings join.</summary>
+        public readonly bool TakesGlobalUsings;
+
+        private UnresolvedName(string name, ImmutableArray<string> levels, bool takesGlobalUsings)
         {
             Name = name;
             Levels = levels;
+            TakesGlobalUsings = takesGlobalUsings;
         }
 
-        public static UnresolvedName At(SimpleNameSyntax name, Compilation compilation)
+        /// <summary>Whether a name is part of a qualifier, such as <c>North</c> or <c>Builder</c> in
+        /// <c>North.Builder.Flee</c>: those name namespaces, never a builder.</summary>
+        public static bool IsQualifierPart(SimpleNameSyntax name)
         {
-            var levels = ImmutableArray.CreateBuilder<string>();
-            string? qualifier = name.Parent switch
+            SyntaxNode node = name;
+            while (true)
             {
-                QualifiedNameSyntax q when q.Right == name => q.Left.ToString(),
-                AliasQualifiedNameSyntax a when a.Name == name => "global::",
-                _ => null,
-            };
-
-            if (qualifier is not null && qualifier.StartsWith("global::", System.StringComparison.Ordinal))
-            {
-                levels.Add(qualifier.Substring("global::".Length));
-                return new UnresolvedName(name.Identifier.ValueText, levels.ToImmutable());
-            }
-
-            foreach (BaseNamespaceDeclarationSyntax declaration in name.Ancestors().OfType<BaseNamespaceDeclarationSyntax>())
-            {
-                string enclosing = FullName(declaration);
-                levels.Add(qualifier is null
-                    ? string.Join(";", new[] { enclosing }.Concat(Imports(declaration.Usings)))
-                    : enclosing + "." + qualifier);
-            }
-
-            if (qualifier is not null)
-            {
-                levels.Add(qualifier);
-            }
-            else
-            {
-                var imports = new List<string> { string.Empty };
-                if (name.SyntaxTree.GetRoot() is CompilationUnitSyntax unit)
+                switch (node.Parent)
                 {
-                    imports.AddRange(Imports(unit.Usings));
+                    case QualifiedNameSyntax q:
+                        if (q.Left == node)
+                        {
+                            return true;
+                        }
+
+                        node = q;
+                        break;
+                    case AliasQualifiedNameSyntax a:
+                        if (a.Alias == node)
+                        {
+                            return true;
+                        }
+
+                        node = a;
+                        break;
+                    default:
+                        return false;
                 }
+            }
+        }
 
-                foreach (SyntaxTree tree in compilation.SyntaxTrees)
+        /// <summary>The namespace a compilation unit's using imports, or null for an alias or a static using.</summary>
+        public static string? Imported(UsingDirectiveSyntax directive) =>
+            directive.Alias is null && directive.StaticKeyword.Text.Length == 0 && directive.Name is not null
+                ? Dotted(directive.Name, out _)
+                : null;
+
+        public static UnresolvedName At(
+            SimpleNameSyntax name, SemanticModel model, System.Threading.CancellationToken ct)
+        {
+            string text = name.Identifier.ValueText;
+            var levels = ImmutableArray.CreateBuilder<string>();
+
+            // `global::Flee` names the global namespace, where no builder is emitted.
+            if (name.Parent is AliasQualifiedNameSyntax alias && alias.Name == name)
+            {
+                return new UnresolvedName(text, levels.ToImmutable(), false);
+            }
+
+            List<(string Namespace, BaseNamespaceDeclarationSyntax? Declaration)> enclosing = Enclosing(name);
+
+            if (name.Parent is QualifiedNameSyntax q && q.Right == name)
+            {
+                string qualifier = Dotted(q.Left, out bool global);
+                if (!global)
                 {
-                    if (tree != name.SyntaxTree && tree.GetRoot() is CompilationUnitSyntax other)
+                    foreach ((string ns, _) in enclosing)
                     {
-                        imports.AddRange(Imports(other.Usings.Where(u => u.GlobalKeyword.Text.Length > 0)));
+                        levels.Add(ns + "." + qualifier);
                     }
                 }
 
-                levels.Add(string.Join(";", imports));
+                levels.Add(qualifier);
+                return new UnresolvedName(text, levels.ToImmutable(), false);
             }
 
-            return new UnresolvedName(name.Identifier.ValueText, levels.ToImmutable());
+            for (int i = 0; i < enclosing.Count; i++)
+            {
+                // A namespace's own members come before the usings declared in it.
+                levels.Add(enclosing[i].Namespace);
+                if (enclosing[i].Declaration is { } declaration)
+                {
+                    var imports = new List<string>();
+                    foreach (UsingDirectiveSyntax directive in declaration.Usings)
+                    {
+                        if (Relative(directive, enclosing, i, model, ct) is { } import)
+                        {
+                            imports.Add(import);
+                        }
+                    }
+
+                    if (imports.Count > 0)
+                    {
+                        levels.Add(string.Join(";", imports));
+                    }
+                }
+            }
+
+            // The global namespace holds no builder; the compilation unit's usings follow it. Global usings, this
+            // file's among them, join where builders are matched.
+            var fileImports = new List<string>();
+            if (name.SyntaxTree.GetRoot(ct) is CompilationUnitSyntax unit)
+            {
+                foreach (UsingDirectiveSyntax directive in unit.Usings)
+                {
+                    if (directive.GlobalKeyword.Text.Length == 0 && Imported(directive) is { } import)
+                    {
+                        fileImports.Add(import);
+                    }
+                }
+            }
+
+            levels.Add(string.Join(";", fileImports));
+            return new UnresolvedName(text, levels.ToImmutable(), true);
         }
 
         /// <summary>The builder this name names: the only one in the innermost scope that has any.</summary>
@@ -838,16 +920,32 @@ public sealed class BindingGenerator : IIncrementalGenerator
         /// Two in one scope is C#'s own ambiguity error, so neither is taken. Where no scope has one, a builder is
         /// still taken when it is the only one of that name in the compilation, so no other node can be meant.
         /// </remarks>
-        public BuilderModel? Resolve(ImmutableArray<BuilderModel> builders)
+        public BuilderModel? Resolve(
+            ImmutableArray<BuilderModel> builders,
+            HashSet<string> builderNamespaces,
+            ImmutableArray<string> globalUsings)
         {
-            foreach (string level in Levels)
+            for (int i = 0; i < Levels.Length; i++)
             {
-                string[] namespaces = level.Split(';');
+                var namespaces = new HashSet<string>(System.StringComparer.Ordinal);
+                foreach (string import in Levels[i].Split(';'))
+                {
+                    if (Named(import, builderNamespaces) is { } ns)
+                    {
+                        namespaces.Add(ns);
+                    }
+                }
+
+                if (TakesGlobalUsings && i == Levels.Length - 1)
+                {
+                    namespaces.UnionWith(globalUsings);
+                }
+
                 BuilderModel? match = null;
                 int count = 0;
                 foreach (BuilderModel builder in builders)
                 {
-                    if (builder.Name == Name && System.Array.IndexOf(namespaces, builder.Namespace) >= 0)
+                    if (builder.Name == Name && namespaces.Contains(builder.Namespace))
                     {
                         match = builder;
                         count++;
@@ -879,35 +977,107 @@ public sealed class BindingGenerator : IIncrementalGenerator
             return only;
         }
 
-        private static string FullName(BaseNamespaceDeclarationSyntax declaration)
+        /// <summary>The namespace an import names: the innermost of its candidates a builder is emitted into.</summary>
+        /// <remarks>The candidates already stop at the namespace the using binds today, so none further out is
+        /// taken: only a generated namespace further in can still come between.</remarks>
+        private static string? Named(string import, HashSet<string> builderNamespaces)
         {
-            var parts = new List<string>();
-            for (SyntaxNode? node = declaration; node is not null; node = node.Parent)
+            foreach (string candidate in import.Split('|'))
             {
-                if (node is BaseNamespaceDeclarationSyntax ns)
+                if (builderNamespaces.Contains(candidate))
                 {
-                    parts.Insert(0, ns.Name.ToString());
+                    return candidate;
                 }
             }
 
-            return string.Join(".", parts);
+            return null;
         }
 
-        private static IEnumerable<string> Imports(IEnumerable<UsingDirectiveSyntax> usings)
+        /// <summary>The namespaces a using declared in <paramref name="enclosing"/>[<paramref name="at"/>] may
+        /// name, innermost first, as C# resolves it in the namespace that declares it.</summary>
+        private static string? Relative(
+            UsingDirectiveSyntax directive,
+            List<(string Namespace, BaseNamespaceDeclarationSyntax? Declaration)> enclosing,
+            int at,
+            SemanticModel model,
+            System.Threading.CancellationToken ct)
         {
-            foreach (UsingDirectiveSyntax directive in usings)
+            if (directive.Alias is not null || directive.StaticKeyword.Text.Length > 0 || directive.Name is null)
             {
-                if (directive.Alias is null && directive.StaticKeyword.Text.Length == 0 && directive.Name is not null)
+                return null;
+            }
+
+            string target = Dotted(directive.Name, out bool global);
+            if (global)
+            {
+                return target;
+            }
+
+            // A namespace that already exists is the one it binds today; one further out cannot be meant.
+            string? bound = model.GetSymbolInfo(directive.Name, ct).Symbol is INamespaceSymbol existing
+                ? (existing.IsGlobalNamespace ? string.Empty : existing.ToDisplayString())
+                : null;
+
+            var candidates = new List<string>();
+            for (int j = at; j < enclosing.Count; j++)
+            {
+                string candidate = enclosing[j].Namespace + "." + target;
+                candidates.Add(candidate);
+                if (candidate == bound)
                 {
-                    string imported = directive.Name.ToString();
-                    yield return imported.StartsWith("global::", System.StringComparison.Ordinal)
-                        ? imported.Substring("global::".Length)
-                        : imported;
+                    return string.Join("|", candidates);
                 }
+            }
+
+            candidates.Add(target);
+            return string.Join("|", candidates);
+        }
+
+        /// <summary>Every namespace enclosing a node, innermost first, one per segment of a dotted declaration;
+        /// each with the declaration whose usings it carries, on that declaration's innermost segment.</summary>
+        private static List<(string Namespace, BaseNamespaceDeclarationSyntax? Declaration)> Enclosing(SyntaxNode node)
+        {
+            var chain = new List<(string Namespace, BaseNamespaceDeclarationSyntax? Declaration)>();
+            string current = string.Empty;
+            foreach (BaseNamespaceDeclarationSyntax declaration in
+                node.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse())
+            {
+                string[] segments = Dotted(declaration.Name, out _).Split('.');
+                for (int i = 0; i < segments.Length; i++)
+                {
+                    current = current.Length == 0 ? segments[i] : current + "." + segments[i];
+                    chain.Add((current, i == segments.Length - 1 ? declaration : null));
+                }
+            }
+
+            chain.Reverse();
+            return chain;
+        }
+
+        /// <summary>A name's dotted text without trivia or <c>global::</c>, which sets <paramref name="global"/>.</summary>
+        private static string Dotted(NameSyntax name, out bool global)
+        {
+            switch (name)
+            {
+                case QualifiedNameSyntax q:
+                    string left = Dotted(q.Left, out global);
+                    return left + "." + q.Right.Identifier.ValueText;
+                case AliasQualifiedNameSyntax a:
+                    global = a.Alias.Identifier.ValueText == "global";
+                    return a.Name.Identifier.ValueText;
+                case SimpleNameSyntax s:
+                    global = false;
+                    return s.Identifier.ValueText;
+                default:
+                    global = false;
+                    return name.ToString();
             }
         }
 
-        public bool Equals(UnresolvedName other) => Name == other.Name && Levels.SequenceEqual(other.Levels);
+        public bool Equals(UnresolvedName other) =>
+            Name == other.Name
+            && TakesGlobalUsings == other.TakesGlobalUsings
+            && Levels.SequenceEqual(other.Levels);
 
         public override bool Equals(object? obj) => obj is UnresolvedName other && Equals(other);
 
