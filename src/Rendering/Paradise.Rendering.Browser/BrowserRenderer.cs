@@ -40,11 +40,13 @@ public sealed partial class BrowserRenderer : IRenderer, IDisposable
     private byte[] _uploadStaging = new byte[4096];
     private bool _disposed;
 
-    private BrowserRenderer(TextureFormat colorFormat, uint uniformAlignment, TextureCompressionFormats compression, string adapterInfo, uint width, uint height)
+    private BrowserRenderer(TextureFormat colorFormat, uint uniformAlignment, TextureCompressionFormats compression,
+        bool indirectFirstInstance, string adapterInfo, uint width, uint height)
     {
         ColorFormat = colorFormat;
         UniformBufferOffsetAlignment = uniformAlignment;
         SupportedTextureCompression = compression;
+        SupportsIndirectFirstInstance = indirectFirstInstance;
         AdapterInfo = adapterInfo;
         Width = width;
         Height = height;
@@ -84,6 +86,7 @@ public sealed partial class BrowserRenderer : IRenderer, IDisposable
                 // ring layouts identical across adapters (and matches the Dawn backend).
                 Math.Max(256u, (uint)UniformAlignmentJs()),
                 (TextureCompressionFormats)TextureCompressionJs(),
+                IndirectFirstInstanceJs(),
                 AdapterInfoJs(),
                 width,
                 height);
@@ -136,6 +139,9 @@ public sealed partial class BrowserRenderer : IRenderer, IDisposable
 
     /// <inheritdoc/>
     public uint UniformBufferOffsetAlignment { get; }
+
+    /// <summary>Whether the adapter offered <c>indirect-first-instance</c>, which the device then requests.</summary>
+    public bool SupportsIndirectFirstInstance { get; }
 
     /// <summary>Vendor/architecture/device string from <c>GPUAdapter.info</c>, for logging.</summary>
     public string AdapterInfo { get; }

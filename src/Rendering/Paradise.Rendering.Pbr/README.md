@@ -33,16 +33,47 @@ can reduce culling efficiency but cannot hide geometry through an uncovered pixe
 
 The extra depth pass and tile tests have a cost. Enable occlusion for scenes where avoiding
 hidden material shading justifies that cost; it is not a claim of lower GPU time for every
-scene. The current implementation emits one indirect command per original opaque draw,
-without compacting commands or aggregating instances. `OcclusionCullingFeature.IndirectBuffer`
-and `DrawCount` expose the current arguments for tools; `FrustumCullingFeature.CulledDrawCount`
-reports CPU rejections.
+scene. A single opaque draw keeps one indirect command per original draw. Opaque instance
+batches stay batched when the device grants `IndirectFirstInstance`
+(`IRenderer.SupportsIndirectFirstInstance`; the native and browser backends request it when the
+adapter offers it): `Instancing.CompactCulled`, a compute pass after the cull, copies each
+batch's surviving instances into a culled instance buffer from the batch's first draw slot on and
+counts them into one indexed-indirect record per batch, whose first instance is that slot. The
+depth-priming and main passes then draw each batch with one indirect command, so turning
+occlusion on no longer costs instancing. Without the feature WebGPU would draw nothing for a
+non-zero first instance, so batches fall back to one indirect command per original draw.
+`OcclusionCullingFeature.IndirectBuffer` and `DrawCount` expose the per-draw arguments for tools;
+`FrustumCullingFeature.CulledDrawCount` reports CPU rejections.
 
 `Visibility` contains the CPU references. `VisibilityTests` tests homogeneous clipping,
 conservative fallbacks, actual GPU argument changes, current-frame disocclusion, partial
 edge tiles after resize, feature transitions, and byte-identical output with culling disabled,
-including eight jittered TAA frames with moving geometry, fog and directional shadows.
+including eight jittered TAA frames with moving geometry, fog and directional shadows; for
+batches, that each batch's count and compacted instances match the per-draw results.
 The indirect command is implemented by the native WebGPU and browser backends.
+
+### Levels of detail
+
+`PbrMesh.Lods` lists coarser levels, finest first, each with its own primitives and the
+projected size below which it replaces the finer level:
+
+```csharp
+var mesh = new PbrMesh(fine)
+{
+    Lods = [new PbrMeshLod(medium, ScreenSize: 0.25f), new PbrMeshLod(coarse, 0.08f), new PbrMeshLod([], 0.01f)],
+};
+```
+
+The projected size is the diameter of level 0's bounds over the view height. Frame extraction
+selects a level per instance on the CPU, scaled by `scene.Lod.Bias` and `PbrInstance.LodBias`;
+an empty level culls the instance. An instance changes level only once its size is past a
+threshold by `scene.Lod.Hysteresis` (default 10%), remembering its level by instance identity.
+The instance stays the same object across levels, so motion vectors and TAA history continue
+through a switch. Shadow casters select their own level with the size further scaled by
+`scene.Lod.ShadowBias` (default 0.5); where it differs from the camera's, shadow maps draw only
+the shadow level and camera passes only theirs. `scene.Lod.ForcedLevel` pins every instance to
+one level for debugging. Probe GI traces level 0 or `GiMesh`; ray-traced AO traces the level
+the camera draws. `LodSelection` is the CPU reference a GPU selection path can be compared with.
 
 ### Depth priming
 

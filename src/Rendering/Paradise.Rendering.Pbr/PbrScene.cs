@@ -258,7 +258,26 @@ internal sealed class PbrGeometryOwnership(
 }
 
 /// <summary>An uploaded mesh (one or more primitives sharing an instance transform).</summary>
-public sealed record PbrMesh(PbrPrimitive[] Primitives);
+public sealed record PbrMesh(PbrPrimitive[] Primitives)
+{
+    /// <summary>Coarser levels of detail, finest first, that replace <see cref="Primitives"/> as an instance shrinks on screen.</summary>
+    /// <remarks>Level 0 is <see cref="Primitives"/>, whose bounds measure the projected size for every
+    /// level; <see cref="PbrMeshLod.ScreenSize"/> must decrease from level to level. An instance keeps
+    /// its identity across levels, so motion vectors and temporal history continue through a switch.
+    /// Probe GI traces level 0 or the instance's <see cref="PbrInstance.GiMesh"/>; ray-traced AO traces
+    /// the level the camera draws.</remarks>
+    public PbrMeshLod[] Lods { get; init; } = [];
+
+    /// <summary>The primitives of level <paramref name="level"/>, 0 being <see cref="Primitives"/>.</summary>
+    public PbrPrimitive[] Level(int level) => level == 0 ? Primitives : Lods[level - 1].Primitives;
+}
+
+/// <summary>One coarser level of detail of a <see cref="PbrMesh"/>.</summary>
+/// <param name="Primitives">Drawn instead of the mesh's primitives while this level is selected, each
+/// with its own material. Empty draws nothing, which culls an instance beyond its last level.</param>
+/// <param name="ScreenSize">The projected diameter of the mesh's bounds, as a fraction of the view's
+/// height, below which this level takes over from the finer one.</param>
+public sealed record PbrMeshLod(PbrPrimitive[] Primitives, float ScreenSize);
 
 /// <summary>One rendered instance of an uploaded mesh.</summary>
 public sealed class PbrInstance
@@ -286,6 +305,29 @@ public sealed class PbrInstance
     /// normal pre-pass uses the stock shader, so screen-space reflections, SSAO and contact shadows
     /// would see it in front of the visible scene. Probe GI still follows <see cref="GiMode"/>.</remarks>
     public bool ShadowsOnly;
+    /// <summary>Multiplies this instance's projected size before its level of detail is chosen; below one picks coarser levels sooner.</summary>
+    public float LodBias = 1f;
+}
+
+/// <summary>How instances choose among their mesh's <see cref="PbrMesh.Lods"/>.</summary>
+/// <remarks>Selection runs on the CPU at frame extraction, by the projected size of level 0's bounds,
+/// once for the camera and once for shadow casters. Each instance remembers its levels between frames
+/// so it changes level only after crossing a threshold by the hysteresis band.</remarks>
+public sealed class PbrLod
+{
+    /// <summary>Multiplies every instance's projected size; below one picks coarser levels sooner.</summary>
+    public float Bias = 1f;
+
+    /// <summary>Further multiplies the projected size for shadow casters, which can afford coarser levels than the camera.</summary>
+    /// <remarks>Where the shadow level differs, the camera's level is drawn only by camera passes and
+    /// the shadow level only by shadow maps.</remarks>
+    public float ShadowBias = 0.5f;
+
+    /// <summary>The fraction of a threshold by which the projected size must pass it before the level changes.</summary>
+    public float Hysteresis = 0.1f;
+
+    /// <summary>The level every instance draws, clamped to each mesh's coarsest; −1 selects by projected size.</summary>
+    public int ForcedLevel = -1;
 }
 
 /// <summary>Automatic instancing of compatible draws, preserving submission order by default.</summary>
@@ -375,6 +417,7 @@ public sealed class PbrScene
     public PbrScreenSpaceReflection Ssr = new();
     public PbrDecals Decals { get; } = new();
     public PbrVisibility Visibility = new();
+    public PbrLod Lod = new();
     public PbrMotionVectors MotionVectors = new();
     /// <summary>Increment on camera cuts, teleports or discontinuous scene edits to reject temporal history.</summary>
     public ulong TemporalHistoryVersion;

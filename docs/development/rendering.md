@@ -161,6 +161,12 @@ They retain full vertex strides and per-instance transforms/joint offsets. Camer
 applies to the prepass; shadows use each light view's frustum and retain uncertain/animated
 bounds so offscreen shadow casters are not lost.
 
+Levels of detail are chosen in frame extraction (`LodSelection`), before any of this: a
+`PbrMesh.Lods` level replaces the instance's primitives in every list it reaches, so batching,
+culling and motion history see an ordinary draw of the same `PbrInstance`. When the shadow
+level differs from the camera's, the camera draws carry `FrameDraw.CastsShadow = false` and the
+shadow level's opaque primitives join `PbrFrameData.ShadowsOnly`.
+
 `PbrInstance.ShadowsOnly` instances never enter the camera's draw lists: no prepass, main,
 occlusion or motion-vector draw sees them, so screen-space reflections, SSAO and contact shadows
 read the visible scene behind them. Their opaque primitives go to `PbrFrameData.ShadowsOnly`, which
@@ -170,8 +176,13 @@ the shadow atlas renders and bounds after the camera's opaque draws. Probe GI st
 Trace geometry is built before raster regrouping, retaining submission order so identical
 visible and GI geometry can share their hierarchy. Frustum and occlusion indices and main-pass
 `FirstInstance` refer to the final raster order; instanced depth/shadow offsets refer to each
-pass's compact array. GPU occlusion still
-uses individual indirect draws; regrouping does not combine those commands.
+pass's compact array. Under GPU occlusion a single opaque draw keeps its individual indirect
+record, while an opaque instance batch draws through one record at its first slot, filled by
+`Instancing.CompactCulled` with the survivors copied into a culled instance buffer from that
+slot on. This needs `IRenderer.SupportsIndirectFirstInstance`; without it batches fall back to
+individual records. Compaction keeps the instanced shader contract (`instanceDraws[SV_InstanceID]`),
+so custom instanced programs work unchanged, but the order of survivors within a batch is
+whatever the atomics produce: opaque batches must not depend on it.
 
 ### Compute ray tracing and probe GI
 

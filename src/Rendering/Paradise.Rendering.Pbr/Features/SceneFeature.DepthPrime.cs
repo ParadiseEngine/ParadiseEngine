@@ -18,7 +18,7 @@ public sealed partial class SceneFeature
         if (!_ctx.Scene.Visibility.DepthPrimingEnabled || _ctx.Opaque.Count == 0) return false;
         var prime = graph.AddRasterPass("Main.DepthPrime", RenderPassEvent.Opaque, -1)
             .Depth(depth, LoadOp.Clear, clear: PbrTargets.FarDepth);
-        if (_occlusion.Active) prime.Reads(_occlusion.Arguments);
+        DeclareCulledReads(prime);
         // Group 1 carries the joint palette skinned transforms read.
         DeclareFrameGroup(prime, shadows);
         prime.Record(this, RecordDepthPrime);
@@ -45,9 +45,7 @@ public sealed partial class SceneFeature
             var draw = opaque[first];
             var primitive = draw.Primitive;
             var visible = _frustum.OpaqueVisible(first);
-            var indirect = _occlusion.Active;
-            var batch = _instancing.Batch(opaque: true, first);
-            var count = !visible || indirect ? 1 : batch.Count;
+            var count = OpaqueBatchCount(first, visible);
             var slot = first;
             first += count;
             if (!visible || !materials.IsOccluder(primitive.MaterialId)) continue;
@@ -58,12 +56,12 @@ public sealed partial class SceneFeature
                 encoder.SetPipeline(pipeline);
                 activePipeline = pipeline;
             }
-            if (count > 1) encoder.SetBindGroup(0, _instancing.Group);
+            if (count > 1) encoder.SetBindGroup(0, _instancing.GroupFor(opaque: true));
             else encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(slot * ctx.DrawStride));
             encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
             encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
-            if (indirect)
-                encoder.DrawIndexedIndirect(new DrawIndexedIndirectCommand(_occlusion.IndirectBuffer, (ulong)slot * _occlusion.Stride));
+            if (_occlusion.Active)
+                encoder.DrawIndexedIndirect(CulledDraw(slot, count));
             else
                 encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, (uint)count, 0, 0, count > 1 ? (uint)slot : 0));
         }

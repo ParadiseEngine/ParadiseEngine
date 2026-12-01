@@ -95,7 +95,7 @@ public sealed partial class SceneFeature : IRenderFeature
         var main = graph.AddRasterPass(split ? "Main.Opaque" : "Main", RenderPassEvent.Opaque)
             .Color(0, hdr, LoadOp.Clear, clear: scene.ClearColor)
             .Depth(depth, primed ? LoadOp.Load : LoadOp.Clear, clear: PbrTargets.FarDepth);
-        if (_occlusion.Active) main.Reads(_occlusion.Arguments);
+        DeclareCulledReads(main);
         DeclareGroups(main, shadows, prepassNormal, prepassDepth, rtao, ssr, giIrradiance, giVisibility);
         DeclareMaterialReads(graph, main, _ctx.Opaque);
         if (!split) DeclareMaterialReads(graph, main, _ctx.Blend);
@@ -113,6 +113,25 @@ public sealed partial class SceneFeature : IRenderFeature
             blend.Record(this, RecordBlend);
         }
     }
+
+    /// <summary>The GPU-written draw arguments and culled instances opaque draws consume.</summary>
+    private void DeclareCulledReads(FrameGraph.PassBuilder pass)
+    {
+        if (_occlusion.Active) pass.Reads(_occlusion.Arguments);
+        var culled = _instancing.Culled;
+        if (culled.Active) pass.Reads(culled.Arguments).Reads(culled.Instances);
+    }
+
+    /// <summary>Whether occlusion culling may keep the draw at <paramref name="first"/> batched.</summary>
+    /// <remarks>GPU-culled batches need the plan's culled instances; without them every original
+    /// draw keeps its own indirect record.</remarks>
+    private int OpaqueBatchCount(int first, bool visible) =>
+        !visible || (_occlusion.Active && !_instancing.Culled.Active) ? 1 : _instancing.Batch(opaque: true, first).Count;
+
+    /// <summary>The occlusion-culled draw of a single opaque draw or of a batch starting there.</summary>
+    private DrawIndexedIndirectCommand CulledDraw(int first, int count) => count > 1
+        ? _instancing.Culled.Command(first)
+        : new DrawIndexedIndirectCommand(_occlusion.IndirectBuffer, (ulong)first * _occlusion.Stride);
 
     /// <summary>The frame targets the bucket's materials follow, declared as reads of the pass
     /// that draws them. Group 2 is the material's own, which the graph does not build, so these
@@ -217,12 +236,12 @@ public sealed partial class SceneFeature : IRenderFeature
         {
             var draw = bucket[first];
             var primitive = draw.Primitive;
-            var visible = blend == BlendMode.Opaque ? _frustum.OpaqueVisible(first) : _frustum.BlendVisible(first);
-            // GPU arguments address individual original draws. Keep that mapping while occlusion
-            // is active; otherwise batch only contiguous visible instances without moving slots.
-            var indirect = blend == BlendMode.Opaque && _occlusion.Active;
-            var batch = _instancing.Batch(blend == BlendMode.Opaque, first);
-            var count = !visible || indirect ? 1 : batch.Count;
+            var opaque = blend == BlendMode.Opaque;
+            var visible = opaque ? _frustum.OpaqueVisible(first) : _frustum.BlendVisible(first);
+            // Occlusion decides on the GPU how many instances an opaque draw or batch draws.
+            var indirect = opaque && _occlusion.Active;
+            var batch = _instancing.Batch(opaque, first);
+            var count = opaque ? OpaqueBatchCount(first, visible) : visible ? batch.Count : 1;
             // Vertex stride follows the uploaded stream even when no palette is assigned.
             var skinned = primitive.Skinned;
             var programId = materials.GetProgramId(primitive.MaterialId);
@@ -243,13 +262,13 @@ public sealed partial class SceneFeature : IRenderFeature
             var originalIndex = first;
             first += count;
             if (!visible) continue;
-            if (count > 1) encoder.SetBindGroup(0, _instancing.Group);
+            if (count > 1) encoder.SetBindGroup(0, _instancing.GroupFor(opaque));
             else encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(slot * ctx.DrawStride));
             encoder.SetBindGroup(2, materials.GetBindGroup(primitive.MaterialId));
             encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
             encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
             if (indirect)
-                encoder.DrawIndexedIndirect(new DrawIndexedIndirectCommand(_occlusion.IndirectBuffer, (ulong)originalIndex * _occlusion.Stride));
+                encoder.DrawIndexedIndirect(CulledDraw(originalIndex, count));
             else
                 encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, (uint)count, 0, 0,
                     count > 1 ? (uint)slot : 0));

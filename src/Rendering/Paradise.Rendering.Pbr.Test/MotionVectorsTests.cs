@@ -112,6 +112,31 @@ public class MotionVectorsTests
     }
 
     [Test]
+    public async Task A_level_of_detail_switch_keeps_the_instance_motion_history()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = Scene(pbr);
+        var fine = scene.Instances[0].Mesh.Primitives[0];
+        var coarse = fine with { };
+        var instance = new PbrInstance { Mesh = new PbrMesh([fine]) { Lods = [new PbrMeshLod([coarse], 0.5f)] } };
+        scene.Instances[0] = instance;
+        pbr.Pipeline.Add(new ProbeFeature(backend));
+        pbr.RenderFrame(scene);
+        pbr.RenderFrame(scene);
+
+        // The same instance moves while it switches to its coarser level: its motion is the move's.
+        instance.LodBias = 0.1f;
+        instance.Model = Matrix4x4.CreateTranslation(0.25f, 0.125f, 0f);
+        pbr.RenderFrame(scene);
+        await Assert.That(ReferenceEquals(pbr.FrameForTest.Opaque[0].Primitive, coarse)).IsTrue();
+        var moving = Center(backend);
+        await Assert.That(moving.X).IsBetween(190f, 192f);
+        await Assert.That(moving.Y).IsBetween(95f, 97f);
+    }
+
+    [Test]
     public async Task Camera_motion_and_projection_jitter_are_included()
     {
         using var backend = Backend();

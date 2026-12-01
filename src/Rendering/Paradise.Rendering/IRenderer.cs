@@ -25,6 +25,12 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// rings must round their per-draw stride up to this.</summary>
     uint UniformBufferOffsetAlignment { get; }
 
+    /// <summary>True when an indirect draw honours a non-zero first instance.</summary>
+    /// <remarks>WebGPU's optional <c>indirect-first-instance</c> feature: without it such a draw is a
+    /// no-op, so GPU-written arguments must keep first instance zero. Backends that cannot grant it
+    /// keep the default.</remarks>
+    bool SupportsIndirectFirstInstance => false;
+
     /// <summary>Resize the presentation target (surface or offscreen texture) to
     /// <paramref name="width"/> x <paramref name="height"/>. Zero-sized requests are clamped
     /// to 1.</summary>

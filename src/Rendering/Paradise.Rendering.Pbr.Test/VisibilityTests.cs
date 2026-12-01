@@ -1,5 +1,7 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Paradise.Rendering.Pbr.Test.Baseline;
 using Paradise.Rendering.WebGPU;
 
 namespace Paradise.Rendering.Pbr.Test;
@@ -442,6 +444,56 @@ public class VisibilityTests
         var red = backend.ColorFormat is TextureFormat.Bgra8Unorm or TextureFormat.Bgra8UnormSrgb ? center + 2 : center;
         await Assert.That(pixels[red]).IsGreaterThan((byte)150);
         await Assert.That(pixels[center + 1]).IsLessThan((byte)100);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task occlusion_culls_inside_instance_batches_as_the_per_draw_results_say(bool firstInstance)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        var recording = new RecordingRenderer(backend) { HideIndirectFirstInstance = !firstInstance };
+        using var pbr = new PbrRenderer(recording, new FeatureSwitches(), Size, Size);
+        var scene = Scene(pbr);
+        var target = scene.Instances[1].Mesh;
+        scene.Instances.RemoveRange(1, scene.Instances.Count - 1);
+        // One run of targets: the middle ones behind the wall, the outer ones beside it.
+        const int Targets = 9;
+        for (var i = 0; i < Targets; i++)
+            scene.Instances.Add(new PbrInstance { Mesh = target, Model = Matrix4x4.CreateScale(0.3f) * Matrix4x4.CreateTranslation((i - 4) * 0.75f, 0, -6) });
+        pbr.RenderFrame(scene);
+        var pixels = backend.ReadbackColor(out _, out _).ToArray();
+
+        var grouped = firstInstance && backend.SupportsIndirectFirstInstance;
+        var instancing = pbr.Pipeline.Find<InstancingFeature>()!;
+        var args = Arguments(backend, pbr.Pipeline.Find<OcclusionCullingFeature>()!);
+        var survivors = Enumerable.Range(1, Targets).Where(i => args[i * 5 + 1] != 0).ToArray();
+        await Assert.That(pbr.Pipeline.Find<FrustumCullingFeature>()!.CulledDrawCount).IsEqualTo(0);
+        await Assert.That(survivors.Length).IsGreaterThanOrEqualTo(2);
+        await Assert.That(survivors.Length).IsLessThan(Targets);
+        await Assert.That(instancing.DrawCalls).IsEqualTo(grouped ? 2 : 1 + Targets);
+        // Depth priming and the main pass each draw the wall and the batch, or every target, indirectly.
+        await Assert.That(recording.LastPresentedFrame.Commands.Count(c => c.Kind == RenderCommandKind.DrawIndexedIndirect))
+            .IsEqualTo(2 * (grouped ? 2 : 1 + Targets));
+
+        if (grouped)
+        {
+            var stride = OcclusionCullingFeature.IndirectStride;
+            var batch = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(instancing.CulledBatchArguments, stride, stride)).ToArray();
+            await Assert.That(batch).IsEquivalentTo(new[] { target.Primitives[0].IndexCount, (uint)survivors.Length, 0u, 0u, 1u });
+            var size = Unsafe.SizeOf<DrawUniformsGpu>();
+            var source = backend.ReadbackBuffer(instancing.InstanceBuffer, 0, (ulong)((1 + Targets) * size)).ToArray();
+            var culled = backend.ReadbackBuffer(instancing.CulledInstanceBuffer, (ulong)size, (ulong)(survivors.Length * size)).ToArray();
+            var expected = survivors.Select(i => Convert.ToBase64String(source, i * size, size)).Order().ToArray();
+            var compacted = Enumerable.Range(0, survivors.Length).Select(i => Convert.ToBase64String(culled, i * size, size)).Order().ToArray();
+            await Assert.That(compacted).IsEquivalentTo(expected);
+        }
+
+        scene.Visibility.OcclusionEnabled = false;
+        scene.Instancing = new PbrInstancing { Enabled = false };
+        pbr.RenderFrame(scene);
+        SamePixels(pixels, backend.ReadbackColor(out _, out _));
     }
 
     [Test]

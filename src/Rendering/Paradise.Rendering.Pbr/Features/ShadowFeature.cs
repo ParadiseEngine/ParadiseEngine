@@ -284,6 +284,7 @@ public sealed class ShadowFeature : IRenderFeature
         for (var i = 0; i < self.CasterCount; i++)
         {
             var draw = self.Caster(i);
+            if (!draw.CastsShadow) continue;
             var primitive = draw.Primitive;
             ref readonly var data = ref objects[draw.ObjectIndex];
             if (!self.CasterVisible(primitive, data.Model * vp)) continue;
@@ -320,7 +321,8 @@ public sealed class ShadowFeature : IRenderFeature
         }
     }
 
-    /// <summary>The camera's opaque draws followed by the shadow-only ones: every draw this pass renders.</summary>
+    /// <summary>The camera's opaque draws followed by the shadow-only ones: every draw this pass renders,
+    /// except camera draws whose <see cref="FrameDraw.CastsShadow"/> leaves the shadow to another level of detail.</summary>
     private int CasterCount => _ctx.Opaque.Count + _ctx.Frame.ShadowsOnly.Count;
 
     private FrameDraw Caster(int index) =>
@@ -357,6 +359,7 @@ public sealed class ShadowFeature : IRenderFeature
         for (var i = 0; i < CasterCount; i++)
         {
             var draw = Caster(i);
+            if (!draw.CastsShadow) continue;
             ref readonly var data = ref objects[draw.ObjectIndex];
             if (!CasterVisible(draw.Primitive, data.Model * item.Vp)) continue;
             // Casters render both sides whatever the material says: a single-sided wall still
@@ -489,6 +492,7 @@ public sealed class ShadowFeature : IRenderFeature
         for (var i = 0; i < CasterCount; i++)
         {
             var draw = Caster(i);
+            if (!draw.CastsShadow) continue;
             var primitive = draw.Primitive;
             ref readonly var data = ref objects[draw.ObjectIndex];
             for (var c = 0; c < 8; c++)

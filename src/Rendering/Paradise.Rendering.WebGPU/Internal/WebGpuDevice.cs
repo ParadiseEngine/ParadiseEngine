@@ -95,6 +95,9 @@ internal sealed partial class WebGpuDevice : IDisposable
     /// <summary>True when the adapter granted timestamp queries — what per-pass GPU timing needs.</summary>
     public bool SupportsTimestampQuery { get; private set; }
 
+    /// <summary>True when the adapter granted <c>IndirectFirstInstance</c>, so indirect draws honour a non-zero first instance.</summary>
+    public bool SupportsIndirectFirstInstance { get; private set; }
+
     /// <summary>Device-required alignment for dynamic uniform-buffer offsets. Draw-UBO rings
     /// must stride by a multiple of this (WebGPU guarantees ≤ 256; we clamp up to 256 so ring
     /// layouts stay stable across adapters).</summary>
@@ -172,6 +175,9 @@ internal sealed partial class WebGpuDevice : IDisposable
 #else
         var supportsTimestamps = false;
 #endif
+        // Without it WebGPU turns an indirect draw with a non-zero first instance into a no-op, so
+        // instanced batches culled on the GPU need it to address their slice of the instance buffer.
+        var supportsIndirectFirstInstance = adapter.HasFeature(WgFeatureName.IndirectFirstInstance);
 
         // Dawn may invoke these callbacks on foreign threads; the captured logger's sinks must
         // be thread-safe. Capturing it lets each host route device diagnostics independently.
@@ -193,18 +199,24 @@ internal sealed partial class WebGpuDevice : IDisposable
                 LogDeviceLost(log, reason, text);
             },
         };
-        var features = new System.Collections.Generic.List<WgFeatureName>(4);
+        var features = new System.Collections.Generic.List<WgFeatureName>(5);
         if (compression.HasFlag(TextureCompressionFormats.Bc)) features.Add(WgFeatureName.TextureCompressionBC);
         if (compression.HasFlag(TextureCompressionFormats.Etc2)) features.Add(WgFeatureName.TextureCompressionETC2);
         if (compression.HasFlag(TextureCompressionFormats.Astc)) features.Add(WgFeatureName.TextureCompressionASTC);
         if (supportsTimestamps) features.Add(WgFeatureName.TimestampQuery);
+        if (supportsIndirectFirstInstance) features.Add(WgFeatureName.IndirectFirstInstance);
         if (features.Count > 0) deviceDesc.RequiredFeatures = features.ToArray();
 
         var device = adapter.RequestDeviceSync(in deviceDesc, AdapterTimeoutNs)
             ?? throw new InvalidOperationException("WebGPU device creation failed.");
 
         var queue = device.GetQueue();
-        var result = new WebGpuDevice(instance, adapter, device, queue) { TextureCompression = compression, SupportsTimestampQuery = supportsTimestamps };
+        var result = new WebGpuDevice(instance, adapter, device, queue)
+        {
+            TextureCompression = compression,
+            SupportsTimestampQuery = supportsTimestamps,
+            SupportsIndirectFirstInstance = supportsIndirectFirstInstance,
+        };
         var limits = device.GetLimits();
         result.UniformBufferOffsetAlignment = Math.Max(256, limits.MinUniformBufferOffsetAlignment);
         return result;

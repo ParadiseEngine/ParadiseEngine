@@ -360,6 +360,9 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
     /// <inheritdoc/>
     public TextureCompressionFormats SupportedTextureCompression => _device.TextureCompression;
 
+    /// <inheritdoc/>
+    public bool SupportsIndirectFirstInstance => _device.SupportsIndirectFirstInstance;
+
     /// <summary>True when per-pass GPU timing can work: the build compiled it in
     /// (<c>-p:ParadiseProfiling=true</c>) and the adapter granted timestamp queries.
     /// <see cref="PassTimingEnabled"/> has no effect otherwise.</summary>

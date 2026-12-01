@@ -288,11 +288,27 @@ public sealed partial class PbrRenderer : IDisposable
         foreach (var instance in scene.Instances)
         {
             foreach (var primitive in instance.Mesh.Primitives) ValidateGeometry(primitive);
+            ValidateLods(instance.Mesh);
             if (instance.GiMesh is { } proxy)
                 foreach (var primitive in proxy.Primitives) ValidateGeometry(primitive);
         }
         foreach (var instance in scene.GiGeometry.Instances)
             foreach (var primitive in (instance.GiMesh ?? instance.Mesh).Primitives) ValidateGeometry(primitive);
+    }
+
+    private void ValidateLods(PbrMesh mesh)
+    {
+        var finer = float.PositiveInfinity;
+        foreach (var lod in mesh.Lods)
+        {
+            ArgumentNullException.ThrowIfNull(lod, nameof(mesh));
+            if (!(lod.ScreenSize > 0f && lod.ScreenSize < finer))
+                throw new ArgumentException(
+                    $"Level-of-detail screen sizes must be positive and decrease from level to level; found {lod.ScreenSize} after {finer}.",
+                    nameof(mesh));
+            finer = lod.ScreenSize;
+            foreach (var primitive in lod.Primitives) ValidateGeometry(primitive);
+        }
     }
 
     /// <summary>Re-write a dynamic primitive's vertex stream (CPU skinning). The primitive must
@@ -413,6 +429,7 @@ public sealed partial class PbrRenderer : IDisposable
     internal int PackedDrawCapacityForTest => _ctx.Frame.Draws.Length;
     internal int JointCapacityForTest => _ctx.JointCapacity;
     internal bool FramePackingEnabledForTest => _ctx.Frame.Packed;
+    internal PbrFrameData FrameForTest => _ctx.Frame;
 
     public void Dispose()
     {
