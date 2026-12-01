@@ -75,13 +75,25 @@ public sealed class GraphTextureRegistry : IDisposable
     public TextureHandle Texture(string name) => Get(name).Texture;
 
     /// <summary>A 2D view over layer 0 — the view a single-layer target is sampled and rendered
-    /// through.</summary>
-    public TextureViewHandle View(string name) => SliceView(name, 0);
+    /// through — or, for a 3D texture, a 3D view over the whole volume.</summary>
+    public TextureViewHandle View(string name)
+    {
+        var entry = Get(name);
+        if (entry.Desc.Dimension != TextureDimension.D3) return SliceView(name, 0);
+        if (!entry.VolumeView.IsValid)
+        {
+            entry.VolumeView = _factory.CreateTextureView(new TextureViewDesc(
+                $"{name}.Volume", entry.Texture, TextureViewDimension.D3, 0, 1));
+        }
+        return entry.VolumeView;
+    }
 
     /// <summary>A 2D view over one layer, for rendering into that layer of an array.</summary>
     public TextureViewHandle SliceView(string name, uint layer)
     {
         var entry = Get(name);
+        if (entry.Desc.Dimension == TextureDimension.D3)
+            throw new InvalidOperationException($"'{name}' is a 3D texture; it has no layers to view one at a time.");
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(layer, entry.Desc.DepthOrArrayLayers);
 
         entry.Slices ??= new TextureViewHandle[entry.Desc.DepthOrArrayLayers];
@@ -99,6 +111,8 @@ public sealed class GraphTextureRegistry : IDisposable
     public TextureViewHandle ArrayView(string name)
     {
         var entry = Get(name);
+        if (entry.Desc.Dimension == TextureDimension.D3)
+            throw new InvalidOperationException($"'{name}' is a 3D texture; sample it through View.");
         if (!entry.ArrayView.IsValid)
         {
             entry.ArrayView = _factory.CreateTextureView(new TextureViewDesc(
@@ -145,6 +159,7 @@ public sealed class GraphTextureRegistry : IDisposable
         public TextureHandle Texture = texture;
         public TextureViewHandle[]? Slices;
         public TextureViewHandle ArrayView;
+        public TextureViewHandle VolumeView;
         public bool Exported;
 
         public void Destroy(ITextureFactory factory)
@@ -157,6 +172,8 @@ public sealed class GraphTextureRegistry : IDisposable
             }
             if (ArrayView.IsValid) factory.DestroyTextureView(ArrayView);
             ArrayView = default;
+            if (VolumeView.IsValid) factory.DestroyTextureView(VolumeView);
+            VolumeView = default;
             if (Texture.IsValid) factory.DestroyTexture(Texture);
             Texture = default;
         }

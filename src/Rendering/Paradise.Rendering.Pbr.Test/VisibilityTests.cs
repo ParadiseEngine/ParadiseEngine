@@ -201,7 +201,7 @@ public class VisibilityTests
             SamePixels(pixels, backend.ReadbackColor(out _, out _));
         }
         await Assert.That(culled.LastPassNames).Contains("Taa.Resolve");
-        await Assert.That(culled.LastPassNames).Contains("Fog.Integrate");
+        await Assert.That(culled.LastPassNames).Contains("Fog.Froxels.Apply");
         await Assert.That(Arguments(backend, culled.Pipeline.Find<OcclusionCullingFeature>()!)[6]).IsEqualTo(1u);
     }
 

@@ -66,6 +66,14 @@ public static class PbrTargets
     /// like <see cref="GiIrradiance"/>.</summary>
     internal static readonly string[] GiVisibility = ["PbrGiVisibility0", "PbrGiVisibility1"];
 
+    /// <summary>Froxel fog's two lit-medium grids (Rgba16Float 3D: rgb scattered radiance times
+    /// extinction, a extinction), alternating like <see cref="GiIrradiance"/>: one is last frame's
+    /// history, the other this frame's.</summary>
+    internal static readonly string[] FogScattering = ["PbrFogScattering0", "PbrFogScattering1"];
+
+    /// <summary>Froxel fog accumulated front to back (Rgba16Float 3D: rgb gathered light, a transmittance).</summary>
+    internal const string FogIntegrated = "PbrFogIntegrated";
+
     internal static readonly string[] Bloom = ["PbrBloom0", "PbrBloom1", "PbrBloom2", "PbrBloom3", "PbrBloom4", "PbrBloom5"];
 
     internal static TextureDesc RenderTarget(uint width, uint height, TextureFormat format, uint layers = 1) => new(
