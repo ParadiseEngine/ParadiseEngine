@@ -138,6 +138,26 @@ public sealed class EntityManagerTests
         await Assert.That(entity2.Version).IsGreaterThan(entity1.Version);
     }
 
+    /// <summary>A handle at a destroyed slot's pending version is neither alive nor destroyable: the ID is
+    /// released once and the alive count stays put (#429).</summary>
+    [Test]
+    public async Task Destroy_AtADestroyedSlotsPendingVersion_IsANoOp()
+    {
+        var manager = new EntityManager(1024);
+        var entity = manager.Create();
+        _ = manager.Create();
+        manager.Destroy(entity);
+        var pending = new Entity(entity.Id, entity.Version + 1);
+
+        await Assert.That(manager.IsAlive(pending)).IsFalse();
+        manager.Destroy(pending);
+
+        await Assert.That(manager.AliveCount).IsEqualTo(1);
+        await Assert.That(manager.Create()).IsEqualTo(pending);
+        await Assert.That(manager.Create().Id).IsEqualTo(2);
+        await Assert.That(manager.IsAlive(pending)).IsTrue();
+    }
+
     [Test]
     public async Task AliveCount_IncrementsOnCreate()
     {

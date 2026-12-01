@@ -493,6 +493,42 @@ public class TestBlobAlignment
         Assert.AreEqual(0, Address(value.Mixed.GetUnsafeValuePtr<double>(3)) % 8);
     }
 
+    struct SmallAnyPointers
+    {
+        public BlobPtrAny Byte;
+        public BlobPtrAny Short;
+        public BlobPtrAny UntypedByte;
+        public BlobPtrAny Pointer;
+    }
+
+    /// <summary>An Any pointer's size is its value's, not the padding the stream adds after it, so a 1- or
+    /// 2-byte value reads back under the default 4-byte alignment; a value with a child payload spans it.</summary>
+    [Test]
+    public void an_any_pointer_to_a_value_smaller_than_the_stream_alignment_reads_back()
+    {
+        var builder = new StructBuilder<SmallAnyPointers>();
+        builder.SetBuilder(ref builder.Value.Byte, new AnyPtrBuilder<byte>(0xAB));
+        builder.SetBuilder(ref builder.Value.Short, new AnyPtrBuilder<short>(-2));
+        var untyped = new AnyPtrBuilder();
+        untyped.SetValue((byte)7);
+        builder.SetBuilder(ref builder.Value.UntypedByte, untyped);
+        var pointer = new AnyPtrBuilder();
+        pointer.SetValue(new PtrBuilderWithNewValue<int>(1234));
+        builder.SetBuilder(ref builder.Value.Pointer, pointer);
+
+        using var blob = builder.CreateManagedBlobAssetReference();
+        ref var value = ref blob.Value;
+
+        Assert.AreEqual(1, value.Byte.Size);
+        Assert.AreEqual((byte)0xAB, value.Byte.GetValue<byte>());
+        Assert.AreEqual(2, value.Short.Size);
+        Assert.AreEqual((short)-2, value.Short.GetValue<short>());
+        Assert.AreEqual(1, value.UntypedByte.Size);
+        Assert.AreEqual((byte)7, value.UntypedByte.GetValue<byte>());
+        // The 4-byte pointer and the int it points to.
+        Assert.AreEqual(8, value.Pointer.Size);
+    }
+
     struct FourByteOnly
     {
         public BlobString Text;

@@ -25,7 +25,7 @@ public class AnyPtrBuilder<T> : Builder<BlobPtrAny> where T : unmanaged
         int start = stream.AlignPatchFor<T>().PatchPosition;
         data.Data.Offset = stream.PatchOffset() - data.GetFieldOffset(ref data.Data.Offset);
         stream.ToPatchPosition().WriteValue(_builder);
-        stream.As<BlobPtrAny>(DataPosition).Data.Length = stream.PatchPosition - start;
+        stream.As<BlobPtrAny>(DataPosition).Data.Length = AnyPtrBuilder.PayloadEnd(_builder) - start;
     }
 }
 
@@ -54,6 +54,21 @@ public class AnyPtrBuilder : Builder<BlobPtrAny>
         int start = stream.AlignPatchTo(builder.ValueAlignment).PatchPosition;
         data.Data.Offset = stream.PatchOffset() - data.GetFieldOffset(ref data.Data.Offset);
         stream.ToPatchPosition().WriteValue(builder);
-        stream.As<BlobPtrAny>(DataPosition).Data.Length = stream.PatchPosition - start;
+        stream.As<BlobPtrAny>(DataPosition).Data.Length = PayloadEnd(builder) - start;
+    }
+
+    /// <summary>Where a built pointer target ends: after its own bytes, or after its child payloads where it has any.</summary>
+    /// <remarks>
+    /// The stream pads every write's end to its alignment, so the patch position after a 1-byte value is 4 bytes on
+    /// under the default alignment; measured from there, a pointer's length would not match the value it holds.
+    /// A value with child payloads ends after them, padding included, as <see cref="BlobArrayAny.GetSize"/> counts an
+    /// item. An <see cref="AnyValueBuilder"/> writes its bytes into the patch region itself, so a patch region that
+    /// begins inside the value's own bytes is the value, not children.
+    /// </remarks>
+    internal static int PayloadEnd(IBuilder builder)
+    {
+        int dataEnd = builder.DataPosition + builder.DataSize;
+        bool hasChildren = builder.PatchSize > 0 && builder.PatchPosition >= dataEnd;
+        return hasChildren ? builder.PatchPosition + builder.PatchSize : dataEnd;
     }
 }

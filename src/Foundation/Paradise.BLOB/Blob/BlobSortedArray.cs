@@ -1,8 +1,21 @@
 using System;
-using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace Paradise.BLOB;
 
+/// <summary>A read-only map baked into a blob: values behind keys sorted so a lookup binary-searches them.</summary>
+/// <remarks>
+/// Keys are ordered and matched by their bytes, the <c>sizeof(TKey)</c> bytes the blob stores, compared
+/// lexicographically as unsigned bytes. Neither <see cref="object.GetHashCode"/> nor <see cref="object.Equals(object)"/>
+/// takes part, so a blob built in one process reads the same in any other, on any runtime: a hash code may be
+/// seeded per process (<see cref="HashCode"/>, records) or change between runtime versions, and an order baked
+/// from one would not be found by another.
+/// <para>
+/// A key is found by the same bytes it was stored with. For most key types that is <see cref="object.Equals(object)"/>;
+/// where it is not, the bytes decide: <c>-0.0</c> does not find a key stored as <c>0.0</c>, and a NaN key is found by
+/// the same NaN. A key type with padding must have its padding zeroed, as default construction does.
+/// </para>
+/// </remarks>
 public struct BlobSortedArray<TKey, TValue>
     where TKey : unmanaged
     where TValue : unmanaged
@@ -22,42 +35,26 @@ public struct BlobSortedArray<TKey, TValue>
         }
     }
 
+    /// <summary>The index of <paramref name="key"/> in <see cref="Keys"/> and <see cref="Values"/>, or -1 where it is absent.</summary>
     public int IndexOfKey(TKey key)
     {
-        return SearchIndexInRange(0, Keys.Length, key, key.GetHashCode());
-    }
-
-    int SearchIndexInRange(int startIndex, int count, TKey key, int keyHashCode)
-    {
-        if (count <= 0) return -1;
-        var index = startIndex + count / 2;
-        var thisHashCode = Keys[index].GetHashCode();
-        if (keyHashCode == thisHashCode) return SearchIndexInSameHashKeys(index, key, keyHashCode);
-        var leftCount = index - startIndex;
-        if (keyHashCode < thisHashCode) return SearchIndexInRange(startIndex, leftCount, key, keyHashCode);
-        var rightCount = count - leftCount - 1;
-        return SearchIndexInRange(index + 1, rightCount, key, keyHashCode);
-    }
-
-    int SearchIndexInSameHashKeys(int index, TKey key, int hashCode)
-    {
-        var equalityComparer = EqualityComparer<TKey>.Default;
-        var nextIndex = index;
-        while (nextIndex < Keys.Length)
+        var keyBytes = BytesOf(in key);
+        var keys = Keys.ToSpan();
+        int low = 0;
+        int high = keys.Length - 1;
+        while (low <= high)
         {
-            if (hashCode != Keys[nextIndex].GetHashCode()) break;
-            if (equalityComparer.Equals(key, Keys[nextIndex])) return nextIndex;
-            nextIndex++;
+            int middle = low + ((high - low) >> 1);
+            int order = BytesOf(in keys[middle]).SequenceCompareTo(keyBytes);
+            if (order == 0) return middle;
+            if (order < 0) low = middle + 1;
+            else high = middle - 1;
         }
-
-        nextIndex = index - 1;
-        while (nextIndex >= 0)
-        {
-            if (hashCode != Keys[nextIndex].GetHashCode()) break;
-            if (equalityComparer.Equals(key, Keys[nextIndex])) return nextIndex;
-            nextIndex--;
-        }
-
         return -1;
     }
+
+    /// <summary>The order keys are stored in: lexicographic over their bytes.</summary>
+    public static int CompareKeys(in TKey left, in TKey right) => BytesOf(in left).SequenceCompareTo(BytesOf(in right));
+
+    static ReadOnlySpan<byte> BytesOf(in TKey key) => MemoryMarshal.AsBytes(new ReadOnlySpan<TKey>(in key));
 }

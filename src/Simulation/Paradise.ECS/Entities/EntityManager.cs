@@ -67,11 +67,12 @@ public sealed class EntityManager : IEntityManager
     {
         var entity = _allocator.Reserve();
         EnsureCapacity(entity.Id);
-        // A reused ID comes with the version its slot was left at; a fresh one has an unused slot.
+        // A reused ID comes with the version its destroyed slot was left at; a fresh one has an unused slot.
         // A retired slot is never released, so the allocator never hands it out.
         Debug.Assert(_packedLocations[entity.Id] == 0
-            || EntityLocation.FromPacked(_packedLocations[entity.Id]).Version == entity.Version,
-            "A reserved ID's slot must be unused or left at the reserved version.");
+            || EntityLocation.FromPacked(_packedLocations[entity.Id]) is { IsDestroyed: true, IsRetired: false } left
+                && left.Version == entity.Version,
+            "A reserved ID's slot must be unused or destroyed at the reserved version.");
         _packedLocations[entity.Id] = new EntityLocation(entity.Version, -1, -1).Packed;
         _aliveCount++;
         return entity;
@@ -95,7 +96,9 @@ public sealed class EntityManager : IEntityManager
 
         var location = EntityLocation.FromPacked(_packedLocations[entity.Id]);
 
-        if (location.Version != entity.Version)
+        // A destroyed slot holds the version its next entity will take, which a forged or
+        // ill-gotten handle could carry; destroying it again would release the ID twice.
+        if (!location.MatchesEntity(entity))
             return;
 
         // Increment version to invalidate all existing handles, clear archetype info
@@ -121,7 +124,7 @@ public sealed class EntityManager : IEntityManager
         if ((uint)entity.Id >= (uint)_packedLocations.Count)
             return false;
 
-        return EntityLocation.FromPacked(_packedLocations[entity.Id]).Version == entity.Version;
+        return EntityLocation.FromPacked(_packedLocations[entity.Id]).MatchesEntity(entity);
     }
 
     /// <summary>The location for the specified entity ID.</summary>
