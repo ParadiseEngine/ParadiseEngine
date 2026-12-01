@@ -101,10 +101,12 @@ public sealed class WorldSystemEntityTests : IDisposable
         var only = world.Spawn();
         world.AddComponent(only, new TestPosition { X = 3 });
 
+        // Read the ref struct before the first await: only runtime async (net11.0 tests) may keep it across one.
         var resolved = TestUntaggedSingleton.Singleton<ComponentMask, DefaultConfig>.Resolve(world, null);
+        var (entity, x) = (resolved.Entity, resolved.TestPosition.X);
 
-        await Assert.That(resolved.Entity).IsEqualTo(only);
-        await Assert.That(resolved.TestPosition.X).IsEqualTo(3f);
+        await Assert.That(entity).IsEqualTo(only);
+        await Assert.That(x).IsEqualTo(3f);
     }
 
     /// <summary>Builds the segment table a world-system dispatch builds, over every matching chunk.</summary>

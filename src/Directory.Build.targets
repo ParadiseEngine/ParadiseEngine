@@ -5,7 +5,7 @@
        that have no .NET 8 runtime installed. -->
   <Target Name="CoyoteRewrite"
           AfterTargets="Build"
-          Condition="'$(Configuration)' == 'Release' and $(MSBuildProjectName.EndsWith('.CoyoteTest'))">
+          Condition="'$(Configuration)' == 'Release' and '$(TargetFramework)' != '' and $(MSBuildProjectName.EndsWith('.CoyoteTest'))">
     <Exec Command="coyote rewrite &quot;$(TargetDir)coyote-rewrite.json&quot;"
           EnvironmentVariables="DOTNET_ROLL_FORWARD=Major" />
   </Target>

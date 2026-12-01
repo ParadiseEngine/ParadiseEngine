@@ -5,7 +5,7 @@
   <PropertyGroup>
     <AssemblyName>Paradise.ECS.SnapshotTest</AssemblyName>
     <RootNamespace>Paradise.ECS.SnapshotTest</RootNamespace>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>

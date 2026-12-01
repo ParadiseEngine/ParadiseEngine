@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.Rendering.Browser</AssemblyName>
     <RootNamespace>Paradise.Rendering.Browser</RootNamespace>
     <PackageId>Paradise.Rendering.Browser</PackageId>

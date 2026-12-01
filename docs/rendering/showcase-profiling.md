@@ -75,7 +75,7 @@ dotnet run --project src/Paradise.Rendering.Sample -c Release -p:ParadiseProfili
 dotnet run --project src/Paradise.Rendering.Sample -c Release -p:ParadiseProfiling=true -- --showcase --config engine.toml --headless 160 --sweep
 dotnet test src/Rendering/Paradise.Rendering.WebGPU.Test -c Release -p:ParadiseProfiling=true --output normal
 dotnet test src/Rendering/Paradise.Rendering.Pbr.Test -c Release -p:ParadiseProfiling=true --output normal
-dotnet run --project src/Rendering/Paradise.Rendering.WebGPU.CoyoteTest -c Release -p:ParadiseProfiling=true -- 200
+dotnet run --project src/Rendering/Paradise.Rendering.WebGPU.CoyoteTest -f net11.0 -c Release -p:ParadiseProfiling=true -- 200
 ```
 
 The finer allocation/phase/handle samples used the temporary instrumentation published in #287;

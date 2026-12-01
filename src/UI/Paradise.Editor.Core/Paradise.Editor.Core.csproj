@@ -12,7 +12,7 @@
   <PropertyGroup>
     <AssemblyName>Paradise.Editor.Core</AssemblyName>
     <RootNamespace>Paradise.Editor.Core</RootNamespace>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
