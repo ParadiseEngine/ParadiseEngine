@@ -447,6 +447,141 @@ public sealed class BindingGeneratorTests
         await Assert.That(string.Join("\n", sources)).Contains("ref global::Game.Decision decision");
     }
 
+    /// <summary>Two nodes in different namespaces generate builders of the same name; each tree binds the
+    /// access of the one its scope names, whether through a using, a relative or a global qualifier (#349).</summary>
+    [Test]
+    public async Task Same_Named_Builders_Resolve_By_The_Scope_That_Names_Them()
+    {
+        static string FleeNode(string data) => $$"""
+                [Paradise.BT.Builder]
+                public struct FleeNode : Paradise.BT.INode
+                {
+                    public Paradise.BT.NodeState Tick<TBehaviorTree, TBlackboard>(
+                        int index, TBehaviorTree blob, TBlackboard bb)
+                        where TBehaviorTree : struct, Paradise.BT.IBehaviorTree, allows ref struct
+                        where TBlackboard : struct, Paradise.BT.IBlackboard, allows ref struct
+                    {
+                        bb.SetData(bb.GetData<{{data}}>());
+                        return Paradise.BT.NodeState.Success;
+                    }
+                }
+            """;
+
+        var (diagnostics, sources, _) = Run(expectUnresolvedNames: true, source: Prelude + World + $$"""
+            namespace Game.North
+            {
+                public struct NorthOnly { public int X; }
+            {{FleeNode("NorthOnly")}}
+            }
+
+            namespace Game.South
+            {
+                public struct SouthOnly { public int X; }
+            {{FleeNode("SouthOnly")}}
+            }
+
+            namespace Game.Trees
+            {
+                using Game.South.Builder;
+
+                public struct ImportedTree : Paradise.BT.Builder.IBehaviorTreeBuilder
+                {
+                    public static Paradise.BT.Builder.BTreeNode Build() { _ = new Flee(); return null!; }
+                }
+            }
+
+            namespace Game
+            {
+                public struct QualifiedTree : Paradise.BT.Builder.IBehaviorTreeBuilder
+                {
+                    public static Paradise.BT.Builder.BTreeNode Build() { _ = new North.Builder.Flee(); return null!; }
+                }
+
+                public struct GlobalTree : Paradise.BT.Builder.IBehaviorTreeBuilder
+                {
+                    public static Paradise.BT.Builder.BTreeNode Build() { _ = new global::Game.South.Builder.Flee(); return null!; }
+                }
+            }
+
+            namespace Game.North
+            {
+                public struct NestedTree : Paradise.BT.Builder.IBehaviorTreeBuilder
+                {
+                    public static Paradise.BT.Builder.BTreeNode Build() { _ = new Builder.Flee(); return null!; }
+                }
+            }
+            """);
+
+        await Assert.That(diagnostics).IsEmpty();
+        string Blackboard(string tree) => sources.Single(s => s.Contains($"ref struct {tree}Blackboard"));
+
+        await Assert.That(Blackboard("ImportedTree")).Contains("global::Game.South.SouthOnly");
+        await Assert.That(Blackboard("ImportedTree")).DoesNotContain("NorthOnly");
+        await Assert.That(Blackboard("QualifiedTree")).Contains("global::Game.North.NorthOnly");
+        await Assert.That(Blackboard("QualifiedTree")).DoesNotContain("SouthOnly");
+        await Assert.That(Blackboard("GlobalTree")).Contains("global::Game.South.SouthOnly");
+        await Assert.That(Blackboard("GlobalTree")).DoesNotContain("NorthOnly");
+        await Assert.That(Blackboard("NestedTree")).Contains("global::Game.North.NorthOnly");
+        await Assert.That(Blackboard("NestedTree")).DoesNotContain("SouthOnly");
+    }
+
+    /// <summary>A name two usings import in the same scope is C#'s ambiguity error: neither node's access is bound.</summary>
+    [Test]
+    public async Task A_Builder_Name_Two_Usings_Import_Binds_Neither()
+    {
+        var (diagnostics, sources, _) = Run(expectUnresolvedNames: true, source: Prelude + World + """
+            namespace Game.North
+            {
+                public struct NorthOnly { public int X; }
+                [Paradise.BT.Builder]
+                public struct FleeNode : Paradise.BT.INode
+                {
+                    public Paradise.BT.NodeState Tick<TBehaviorTree, TBlackboard>(
+                        int index, TBehaviorTree blob, TBlackboard bb)
+                        where TBehaviorTree : struct, Paradise.BT.IBehaviorTree, allows ref struct
+                        where TBlackboard : struct, Paradise.BT.IBlackboard, allows ref struct
+                    {
+                        bb.SetData(bb.GetData<NorthOnly>());
+                        return Paradise.BT.NodeState.Success;
+                    }
+                }
+            }
+
+            namespace Game.South
+            {
+                public struct SouthOnly { public int X; }
+                [Paradise.BT.Builder]
+                public struct FleeNode : Paradise.BT.INode
+                {
+                    public Paradise.BT.NodeState Tick<TBehaviorTree, TBlackboard>(
+                        int index, TBehaviorTree blob, TBlackboard bb)
+                        where TBehaviorTree : struct, Paradise.BT.IBehaviorTree, allows ref struct
+                        where TBlackboard : struct, Paradise.BT.IBlackboard, allows ref struct
+                    {
+                        bb.SetData(bb.GetData<SouthOnly>());
+                        return Paradise.BT.NodeState.Success;
+                    }
+                }
+            }
+
+            namespace Game.Trees
+            {
+                using Game.North.Builder;
+                using Game.South.Builder;
+
+                public struct AmbiguousTree : Paradise.BT.Builder.IBehaviorTreeBuilder
+                {
+                    public static Paradise.BT.Builder.BTreeNode Build() { _ = new Flee(); return null!; }
+                }
+            }
+            """);
+
+        await Assert.That(diagnostics).IsEmpty();
+        string generated = sources.Single(s => s.Contains("ref struct AmbiguousTreeBlackboard"));
+        await Assert.That(generated).DoesNotContain("NorthOnly");
+        await Assert.That(generated).DoesNotContain("SouthOnly");
+    }
+
     /// <summary>Finds factory-created nodes through concrete builder return types without annotations.</summary>
     [Test]
     public async Task A_Factory_Returning_A_Builder_Needs_No_Annotation()
@@ -679,10 +814,10 @@ public sealed class BindingGeneratorTests
                 .Select(a => (MetadataReference)MetadataReference.CreateFromFile(a.Location)),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
 
-        // Reject invalid stubs, except CS0246 for builders awaiting another generator's output.
+        // Reject invalid stubs, except CS0246/CS0234 for builders and Builder namespaces awaiting another generator's output.
         var inputErrors = compilation.GetDiagnostics()
             .Where(d => d.Severity == DiagnosticSeverity.Error
-                && !(expectUnresolvedNames && d.Id == "CS0246"))
+                && !(expectUnresolvedNames && d.Id is "CS0246" or "CS0234"))
             .ToImmutableArray();
         if (inputErrors.Length > 0)
         {

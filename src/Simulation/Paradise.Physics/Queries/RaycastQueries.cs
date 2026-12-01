@@ -54,32 +54,59 @@ internal static class RaycastQueries
     }
 
     /// <summary>Negative fraction means the ray starts inside (caller converts per convention).</summary>
+    /// <remarks>
+    /// The textbook discriminant <c>b² − ac</c> subtracts two terms near <c>|d|²|o|²</c>, which cancel away the
+    /// answer in single precision once the ray is long or starts far off. This measures the closest approach from
+    /// the unit direction instead, takes the near root without cancellation, and rebuilds the hit point from the
+    /// closest-approach point, so it lies on the surface and its normal has unit length.
+    /// </remarks>
     private static bool RaySphere(Vector3 origin, Vector3 displacement, float radius, out float fraction, out Vector3 normal)
     {
-        float c = Vector3.Dot(origin, origin) - radius * radius;
+        fraction = 0f;
+        normal = default;
+        float radiusSquared = radius * radius;
+        float c = Vector3.Dot(origin, origin) - radiusSquared;
         if (c <= 0f)
         {
             fraction = -1f;
-            normal = default;
             return true;
         }
 
-        float a = Vector3.Dot(displacement, displacement);
-        fraction = 0f;
-        normal = default;
-        if (a < Epsilon) return false;
+        if (!TryNearRoot(origin, displacement, radiusSquared, c, out float distance, out Vector3 surface))
+        {
+            return false;
+        }
 
-        float b = Vector3.Dot(origin, displacement);
-        if (b >= 0f) return false; // moving away
+        fraction = distance / displacement.Length();
+        normal = Vector3.Normalize(surface);
+        return true;
+    }
 
-        float discriminant = b * b - a * c;
-        if (discriminant < 0f) return false;
+    /// <summary>The distance along a segment starting outside to the point where it enters the sphere of the given squared radius about the origin.</summary>
+    /// <param name="outside"><c>|origin|² − radius²</c>, positive.</param>
+    /// <param name="surface">The entry point.</param>
+    private static bool TryNearRoot(Vector3 origin, Vector3 displacement, float radiusSquared, float outside,
+        out float distance, out Vector3 surface)
+    {
+        distance = 0f;
+        surface = default;
+        float lengthSquared = Vector3.Dot(displacement, displacement);
+        if (lengthSquared < Epsilon) return false;
 
-        float t = (-b - MathF.Sqrt(discriminant)) / a;
-        if (t < 0f || t > 1f) return false;
+        float length = MathF.Sqrt(lengthSquared);
+        Vector3 direction = displacement / length;
+        float along = Vector3.Dot(origin, direction);
+        if (along >= 0f) return false; // moving away
 
-        fraction = t;
-        normal = (origin + displacement * t) / radius;
+        Vector3 closest = origin - direction * along;
+        float halfChordSquared = radiusSquared - Vector3.Dot(closest, closest);
+        if (halfChordSquared < 0f) return false;
+
+        float halfChord = MathF.Sqrt(halfChordSquared);
+        distance = outside / (halfChord - along);
+        if (distance > length) return false;
+
+        surface = closest - direction * halfChord;
         return true;
     }
 
@@ -159,27 +186,22 @@ internal static class RaycastQueries
         float best = float.PositiveInfinity;
         Vector3 bestNormal = default;
 
-        // Cylinder wall (XZ plane solve), valid only within the segment's Y range.
-        float a = displacement.X * displacement.X + displacement.Z * displacement.Z;
-        if (a > Epsilon)
+        // Cylinder wall: the same circle solve in the XZ plane, valid only within the segment's Y range.
+        var planarOrigin = new Vector3(origin.X, 0f, origin.Z);
+        var planarDisplacement = new Vector3(displacement.X, 0f, displacement.Z);
+        float radiusSquared = radius * radius;
+        float outside = Vector3.Dot(planarOrigin, planarOrigin) - radiusSquared;
+        if (outside > 0f
+            && TryNearRoot(planarOrigin, planarDisplacement, radiusSquared, outside, out float planarDistance, out Vector3 wall))
         {
-            float b = origin.X * displacement.X + origin.Z * displacement.Z;
-            float c = origin.X * origin.X + origin.Z * origin.Z - radius * radius;
-            float discriminant = b * b - a * c;
-            if (discriminant >= 0f)
+            // The planar displacement scales with the full one, so its fraction is the segment's.
+            float t = planarDistance / planarDisplacement.Length();
+            float y = origin.Y + displacement.Y * t;
+            if (MathF.Abs(y) <= halfLength)
             {
-                float t = (-b - MathF.Sqrt(discriminant)) / a;
-                if (t >= 0f && t <= 1f)
-                {
-                    float y = origin.Y + displacement.Y * t;
-                    if (MathF.Abs(y) <= halfLength)
-                    {
-                        found = true;
-                        best = t;
-                        Vector3 p = origin + displacement * t;
-                        bestNormal = new Vector3(p.X, 0f, p.Z) / radius;
-                    }
-                }
+                found = true;
+                best = t;
+                bestNormal = Vector3.Normalize(wall);
             }
         }
 

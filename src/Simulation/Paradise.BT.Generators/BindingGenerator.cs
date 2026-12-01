@@ -175,8 +175,13 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
         name ??= BTreeNodeGenerator.StripNodeSuffix(symbol.Name);
 
+        // BTreeNodeGenerator emits the builder into the node's namespace plus ".Builder".
+        string builderNamespace = symbol.ContainingNamespace.IsGlobalNamespace
+            ? "Paradise.BT.Builder"
+            : symbol.ContainingNamespace.ToDisplayString() + ".Builder";
+
         return new BuilderModel(
-            name, CollectAccess(symbol, ctx.SemanticModel.Compilation, ct));
+            name, builderNamespace, CollectAccess(symbol, ctx.SemanticModel.Compilation, ct));
     }
 
     /// <summary>Collects GetData reads and SetData writes from locally declared node bodies.</summary>
@@ -247,7 +252,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
         // Scan all type mentions, including typeof and generic arguments; extra mentions may widen access.
         var access = ImmutableArray.CreateBuilder<Access>();
-        var unresolved = ImmutableArray.CreateBuilder<string>();
+        var unresolved = ImmutableArray.CreateBuilder<UnresolvedName>();
         var seen = new HashSet<string>(System.StringComparer.Ordinal);
         foreach (TypeSyntax ts in decl.DescendantNodes().OfType<TypeSyntax>())
         {
@@ -259,10 +264,11 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
             if (resolved is not INamedTypeSymbol t || t.TypeKind == TypeKind.Error)
             {
-                // Local generated builders are unresolved until other generators finish; recover them by name.
-                if (ts is IdentifierNameSyntax or GenericNameSyntax)
+                // Local generated builders are unresolved until other generators finish; recover them by
+                // name in the scope that names them. The left of a qualified name is a namespace.
+                if (ts is SimpleNameSyntax simple && !(ts.Parent is QualifiedNameSyntax q && q.Left == ts))
                 {
-                    unresolved.Add(((SimpleNameSyntax)ts).Identifier.ValueText);
+                    unresolved.Add(UnresolvedName.At(simple, ctx.SemanticModel.Compilation));
                 }
 
                 continue;
@@ -418,15 +424,11 @@ public sealed class BindingGenerator : IIncrementalGenerator
             // A name the tree used that resolved to nothing is very likely a builder generated
             // for a node declared here; recover its access from the table.
             var resolvedAccess = binding.Access.ToBuilder();
-            foreach (string name in binding.Unresolved)
+            foreach (UnresolvedName name in binding.Unresolved)
             {
-                foreach (BuilderModel builder in builders)
+                if (name.Resolve(builders) is { } builder)
                 {
-                    if (builder.Name == name)
-                    {
-                        resolvedAccess.AddRange(builder.Access);
-                        break;
-                    }
+                    resolvedAccess.AddRange(builder.Access);
                 }
             }
 
@@ -695,16 +697,20 @@ public sealed class BindingGenerator : IIncrementalGenerator
     private readonly struct BuilderModel : System.IEquatable<BuilderModel>
     {
         public readonly string Name;
+
+        /// <summary>The namespace the generated builder class is emitted into.</summary>
+        public readonly string Namespace;
         public readonly ImmutableArray<Access> Access;
 
-        public BuilderModel(string name, ImmutableArray<Access> access)
+        public BuilderModel(string name, string ns, ImmutableArray<Access> access)
         {
             Name = name;
+            Namespace = ns;
             Access = access;
         }
 
         public bool Equals(BuilderModel other) =>
-            Name == other.Name && Access.SequenceEqual(other.Access);
+            Name == other.Name && Namespace == other.Namespace && Access.SequenceEqual(other.Access);
 
         public override bool Equals(object? obj) => obj is BuilderModel other && Equals(other);
 
@@ -727,7 +733,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
 
         /// <summary>Names the tree used that resolved to nothing — most often a builder generated
         /// for a node declared here, which this generator cannot see.</summary>
-        public readonly ImmutableArray<string> Unresolved;
+        public readonly ImmutableArray<UnresolvedName> Unresolved;
         public readonly Location Location;
 
         public BindingModel(
@@ -735,7 +741,7 @@ public sealed class BindingGenerator : IIncrementalGenerator
             string className,
             string treeFqn,
             ImmutableArray<Access> access,
-            ImmutableArray<string> unresolved,
+            ImmutableArray<UnresolvedName> unresolved,
             Location location)
         {
             Namespace = ns;
@@ -756,5 +762,155 @@ public sealed class BindingGenerator : IIncrementalGenerator
         public override bool Equals(object? obj) => obj is BindingModel other && Equals(other);
 
         public override int GetHashCode() => ClassName.GetHashCode();
+    }
+
+    /// <summary>A type name the tree used that did not resolve, with the namespaces C# would search for it.</summary>
+    /// <remarks>
+    /// Two nodes in different namespaces can generate builders of the same name; matching by name alone bound
+    /// whichever came first, and with it the wrong node's access. Each level holds the namespaces of one lookup
+    /// scope, innermost first, joined by ';': an enclosing namespace with the usings declared in it, then the file's
+    /// and the compilation's global usings. A qualified name instead tries its qualifier against each enclosing
+    /// namespace in turn.
+    /// </remarks>
+    private readonly struct UnresolvedName : System.IEquatable<UnresolvedName>
+    {
+        public readonly string Name;
+        public readonly ImmutableArray<string> Levels;
+
+        private UnresolvedName(string name, ImmutableArray<string> levels)
+        {
+            Name = name;
+            Levels = levels;
+        }
+
+        public static UnresolvedName At(SimpleNameSyntax name, Compilation compilation)
+        {
+            var levels = ImmutableArray.CreateBuilder<string>();
+            string? qualifier = name.Parent switch
+            {
+                QualifiedNameSyntax q when q.Right == name => q.Left.ToString(),
+                AliasQualifiedNameSyntax a when a.Name == name => "global::",
+                _ => null,
+            };
+
+            if (qualifier is not null && qualifier.StartsWith("global::", System.StringComparison.Ordinal))
+            {
+                levels.Add(qualifier.Substring("global::".Length));
+                return new UnresolvedName(name.Identifier.ValueText, levels.ToImmutable());
+            }
+
+            foreach (BaseNamespaceDeclarationSyntax declaration in name.Ancestors().OfType<BaseNamespaceDeclarationSyntax>())
+            {
+                string enclosing = FullName(declaration);
+                levels.Add(qualifier is null
+                    ? string.Join(";", new[] { enclosing }.Concat(Imports(declaration.Usings)))
+                    : enclosing + "." + qualifier);
+            }
+
+            if (qualifier is not null)
+            {
+                levels.Add(qualifier);
+            }
+            else
+            {
+                var imports = new List<string> { string.Empty };
+                if (name.SyntaxTree.GetRoot() is CompilationUnitSyntax unit)
+                {
+                    imports.AddRange(Imports(unit.Usings));
+                }
+
+                foreach (SyntaxTree tree in compilation.SyntaxTrees)
+                {
+                    if (tree != name.SyntaxTree && tree.GetRoot() is CompilationUnitSyntax other)
+                    {
+                        imports.AddRange(Imports(other.Usings.Where(u => u.GlobalKeyword.Text.Length > 0)));
+                    }
+                }
+
+                levels.Add(string.Join(";", imports));
+            }
+
+            return new UnresolvedName(name.Identifier.ValueText, levels.ToImmutable());
+        }
+
+        /// <summary>The builder this name names: the only one in the innermost scope that has any.</summary>
+        /// <remarks>
+        /// Two in one scope is C#'s own ambiguity error, so neither is taken. Where no scope has one, a builder is
+        /// still taken when it is the only one of that name in the compilation, so no other node can be meant.
+        /// </remarks>
+        public BuilderModel? Resolve(ImmutableArray<BuilderModel> builders)
+        {
+            foreach (string level in Levels)
+            {
+                string[] namespaces = level.Split(';');
+                BuilderModel? match = null;
+                int count = 0;
+                foreach (BuilderModel builder in builders)
+                {
+                    if (builder.Name == Name && System.Array.IndexOf(namespaces, builder.Namespace) >= 0)
+                    {
+                        match = builder;
+                        count++;
+                    }
+                }
+
+                if (count > 0)
+                {
+                    return count == 1 ? match : null;
+                }
+            }
+
+            BuilderModel? only = null;
+            foreach (BuilderModel builder in builders)
+            {
+                if (builder.Name != Name)
+                {
+                    continue;
+                }
+
+                if (only is not null)
+                {
+                    return null;
+                }
+
+                only = builder;
+            }
+
+            return only;
+        }
+
+        private static string FullName(BaseNamespaceDeclarationSyntax declaration)
+        {
+            var parts = new List<string>();
+            for (SyntaxNode? node = declaration; node is not null; node = node.Parent)
+            {
+                if (node is BaseNamespaceDeclarationSyntax ns)
+                {
+                    parts.Insert(0, ns.Name.ToString());
+                }
+            }
+
+            return string.Join(".", parts);
+        }
+
+        private static IEnumerable<string> Imports(IEnumerable<UsingDirectiveSyntax> usings)
+        {
+            foreach (UsingDirectiveSyntax directive in usings)
+            {
+                if (directive.Alias is null && directive.StaticKeyword.Text.Length == 0 && directive.Name is not null)
+                {
+                    string imported = directive.Name.ToString();
+                    yield return imported.StartsWith("global::", System.StringComparison.Ordinal)
+                        ? imported.Substring("global::".Length)
+                        : imported;
+                }
+            }
+        }
+
+        public bool Equals(UnresolvedName other) => Name == other.Name && Levels.SequenceEqual(other.Levels);
+
+        public override bool Equals(object? obj) => obj is UnresolvedName other && Equals(other);
+
+        public override int GetHashCode() => Name.GetHashCode();
     }
 }
