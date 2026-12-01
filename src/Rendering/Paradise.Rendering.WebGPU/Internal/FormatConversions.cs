@@ -183,6 +183,7 @@ internal static class FormatConversions
         TextureViewDimension.D2 => WgTextureViewDimension.D2,
         TextureViewDimension.D2Array => WgTextureViewDimension.D2Array,
         TextureViewDimension.Cube => WgTextureViewDimension.Cube,
+        TextureViewDimension.D3 => WgTextureViewDimension.D3,
         _ => throw new NotSupportedException($"Texture view dimension '{d}' has no WebGPU mapping."),
     };
 

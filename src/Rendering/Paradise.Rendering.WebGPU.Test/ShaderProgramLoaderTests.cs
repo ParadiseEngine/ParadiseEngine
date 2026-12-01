@@ -73,7 +73,7 @@ public class ShaderProgramLoaderTests
 
     [Test]
     [Arguments("pushed", "pushConstantBuffer", "constantBuffer", null)]
-    [Arguments("storageTex", "descriptorTableSlot", "resource", "texture3D")]
+    [Arguments("cubeTex", "descriptorTableSlot", "resource", "textureCube")]
     public async Task build_program_desc_rejects_unsupported_global_parameters(
         string name, string bindingKind, string typeKind, string? baseShape)
     {
@@ -92,6 +92,29 @@ public class ShaderProgramLoaderTests
 
         await Assert.That(() => ShaderProgramLoader.BuildProgramDesc("// no wgsl\n", reflection))
             .Throws<NotSupportedException>();
+    }
+
+    [Test]
+    public async Task build_program_desc_maps_3d_textures_to_3d_sampled_and_storage_entries()
+    {
+        static SlangParameter Volume(string name, uint index, string? access, string? format) => new(
+            Name: name,
+            Binding: new SlangBinding(Kind: "descriptorTableSlot", Index: index, Count: null),
+            Type: new SlangTypeNode(Kind: "resource", Name: null, Fields: null, ElementCount: null,
+                ElementType: null, ScalarType: null, BaseShape: "texture3D", Access: access),
+            SemanticName: null,
+            Format: format);
+        var reflection = new SlangReflection(
+            EntryPoints: [new SlangEntryPoint(Name: "computeMain", Stage: "compute", Parameters: null)],
+            Parameters: [Volume("history", 0, null, null), Volume("output", 1, "write", "rgba16f")]);
+
+        var entries = ShaderProgramLoader.BuildProgramDesc("// no wgsl\n", reflection).Layout.Groups[0].Entries;
+
+        await Assert.That(entries[0].Type).IsEqualTo(BindingResourceType.SampledTexture3D);
+        await Assert.That(entries[1].Type).IsEqualTo(BindingResourceType.StorageTexture3D);
+        await Assert.That(entries[1].StorageFormat).IsEqualTo(TextureFormat.Rgba16Float);
+        await Assert.That(entries[1].Access).IsEqualTo(StorageTextureAccess.WriteOnly);
+        await Assert.That(entries[1].Visibility).IsEqualTo(ShaderStage.Compute);
     }
 
     [Test]

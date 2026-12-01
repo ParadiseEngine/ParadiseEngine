@@ -328,7 +328,9 @@ public class FeatureSwitchTests
         // PbrFeatures.All is what a host lists without a GPU; it has to be the same set.
         await Assert.That(declared.Order()).IsEquivalentTo(PbrFeatures.All.Select(d => d.Name).Order(), CollectionOrdering.Matching);
         await Assert.That(describedAll).IsTrue();
-        await Assert.That(pbr.Pipeline.Features.Count).IsEqualTo(PbrFeatures.All.Count);
+        // Fog's two integrations are two features behind the one rendering.fog switch.
+        await Assert.That(pbr.Pipeline.Features.Select(f => f.Definition.Id).Distinct().Count()).IsEqualTo(PbrFeatures.All.Count);
+        await Assert.That(pbr.Pipeline.Features.Count(f => f.Definition.Id == PbrFeatures.Fog.Id)).IsEqualTo(2);
     }
 
     /// <summary>A game's feature lands where its slot says, not where its <c>Add</c> happened to
