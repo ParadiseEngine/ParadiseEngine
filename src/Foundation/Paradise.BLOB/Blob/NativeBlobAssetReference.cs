@@ -14,6 +14,7 @@ public unsafe class NativeBlobAssetReference : IDisposable, IBlobBorrowOwner
 
     public int Length { get; }
 
+    /// <summary>The blob's root, valid only while this owner is undisposed and reachable; read through <see cref="Borrow{T}"/> to keep it so.</summary>
     public ref T GetValue<T>() where T : unmanaged => ref *GetUnsafePtr<T>();
 
     public T* GetUnsafePtr<T>() where T : unmanaged
@@ -70,8 +71,10 @@ public unsafe class NativeBlobAssetReference<T> : IDisposable, IBlobBorrowOwner 
 
     public int Length { get; }
 
+    /// <summary>The blob's root, valid only while this owner is undisposed and reachable; read through <see cref="Borrow"/> to keep it so.</summary>
     public ref T Value => ref *UnsafePtr;
 
+    /// <summary>The blob's root, valid only while this owner is undisposed and reachable; read through <see cref="Borrow"/> to keep it so.</summary>
     public T* UnsafePtr
     {
         get

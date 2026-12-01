@@ -13,6 +13,7 @@ public unsafe class ManagedBlobAssetReference : IDisposable, IBlobBorrowOwner
     private bool _disposed;
     private BorrowCount _borrows;
 
+    /// <summary>The blob's root, valid only while this owner is undisposed and reachable; read through <see cref="Borrow{T}"/> to keep it so.</summary>
     public ref T GetValue<T>() where T : unmanaged => ref *GetUnsafePtr<T>();
     public T* GetUnsafePtr<T>() where T : unmanaged
     {
@@ -69,7 +70,9 @@ public unsafe class ManagedBlobAssetReference<T> : IDisposable, IBlobBorrowOwner
     private bool _disposed;
     private BorrowCount _borrows;
 
+    /// <summary>The blob's root, valid only while this owner is undisposed and reachable; read through <see cref="Borrow"/> to keep it so.</summary>
     public ref T Value => ref *UnsafePtr;
+    /// <summary>The blob's root, valid only while this owner is undisposed and reachable; read through <see cref="Borrow"/> to keep it so.</summary>
     public T* UnsafePtr
     {
         get
