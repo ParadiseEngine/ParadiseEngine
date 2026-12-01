@@ -128,6 +128,8 @@ public enum TextureViewDimension : byte
     D2 = 0,
     D2Array,
     Cube,
+    /// <summary>A whole <see cref="TextureDimension.D3"/> texture, over its one array layer.</summary>
+    D3,
 }
 
 /// <summary>Texture storage dimensionality.</summary>
@@ -246,6 +248,10 @@ public enum BindingResourceType : byte
     MultisampledTexture,
     StorageTexture,
     SampledTextureArray,
+    // A filterable float texture_3d, such as a froxel volume sampled trilinearly.
+    SampledTexture3D,
+    // A texture_storage_3d; format and access as for StorageTexture.
+    StorageTexture3D,
 }
 
 /// <summary>Access mode of a <see cref="BindingResourceType.StorageTexture"/> binding.</summary>

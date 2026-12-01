@@ -165,6 +165,12 @@ public static class ShaderProgramLoader
                     Access: type.Access == "readWrite" ? StorageTextureAccess.ReadWrite : StorageTextureAccess.WriteOnly),
                 "resource" when type.BaseShape == "texture2D" => new BindGroupLayoutEntryDesc(
                     binding.Index, defaultVisibility, type.Array ? BindingResourceType.SampledTextureArray : BindingResourceType.SampledTexture),
+                "resource" when type.BaseShape == "texture3D" && isRw => new BindGroupLayoutEntryDesc(
+                    binding.Index, writeVisibility, BindingResourceType.StorageTexture3D,
+                    StorageFormat: ParseStorageFormat(p),
+                    Access: type.Access == "readWrite" ? StorageTextureAccess.ReadWrite : StorageTextureAccess.WriteOnly),
+                "resource" when type.BaseShape == "texture3D" => new BindGroupLayoutEntryDesc(
+                    binding.Index, defaultVisibility, BindingResourceType.SampledTexture3D),
                 // RWStructuredBuffer<T> → WGSL var<storage, read_write>.
                 "resource" when type.BaseShape == "structuredBuffer" && isRw => new BindGroupLayoutEntryDesc(
                     binding.Index, writeVisibility, BindingResourceType.StorageBuffer),
@@ -179,7 +185,7 @@ public static class ShaderProgramLoader
                 _ => throw new NotSupportedException(
                     $"Global shader parameter '{p.Name ?? "<unnamed>"}' has unsupported type kind " +
                     $"'{type.Kind}'{(type.BaseShape is null ? "" : $" (baseShape '{type.BaseShape}')")}. " +
-                    "Supported: ConstantBuffer<T>, Texture2D, (RW)StructuredBuffer, (R)WTexture2D, SamplerState."),
+                    "Supported: ConstantBuffer<T>, Texture2D, Texture3D, (RW)StructuredBuffer, (R)WTexture2D, (R)WTexture3D, SamplerState."),
             };
 
             if (!groups.TryGetValue(group, out var entries))
