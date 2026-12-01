@@ -43,9 +43,15 @@ static Result? Measure(Options options, Configuration configuration, int instanc
 {
     using var backend = WebGpuRenderer.CreateHeadless(new WebGpuRendererOptions { AllowUnsafeApis = configuration.MultiDraw },
         options.Width, options.Height);
-    if (configuration.MultiDraw && !backend.SupportsMultiDrawIndirect)
+    var missing = configuration switch
     {
-        Console.WriteLine($"| {instanceCount} | {configuration.Name} | not offered by this adapter | | | | | |");
+        { GpuDriven: true } when !backend.SupportsIndirectFirstInstance => "indirect first instance",
+        { MultiDraw: true } when !backend.SupportsMultiDrawIndirect => "multi-draw indirect",
+        _ => null,
+    };
+    if (missing is not null)
+    {
+        Console.WriteLine($"| {instanceCount} | {configuration.Name} | {missing} not offered by this adapter | | | | | |");
         return null;
     }
     using var pbr = new PbrRenderer(backend, new FeatureSwitches(), options.Width, options.Height);
@@ -104,8 +110,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
 {
     public static Options Parse(string[] args)
     {
+        if (args.Length % 2 != 0)
+            throw new ArgumentException($"Option '{args[^1]}' has no value.");
         var options = new Options([12_500, 25_000, 50_000], 200, 1280, 720, 60, 10, 0);
-        for (var i = 0; i + 1 < args.Length; i += 2)
+        for (var i = 0; i < args.Length; i += 2)
         {
             var value = args[i + 1];
             options = args[i] switch

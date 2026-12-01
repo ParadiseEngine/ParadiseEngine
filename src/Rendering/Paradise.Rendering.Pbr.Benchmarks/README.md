@@ -32,15 +32,20 @@ Every frame starts with the GPU idle. Each column is a median over the measured 
 | GPU passes | The sum of the passes' GPU timestamps |
 | Scene calls, Shadow calls | Draw calls in the main pass and in the shadow views |
 
-`ParadiseProfiling` is what turns on the CPU phase timings and the timestamps. The multi-draw rows
-need an adapter that offers multi-draw indirect under Dawn's `allow_unsafe_apis`; the tool says so
-where it is missing.
+`ParadiseProfiling` is what turns on the CPU phase timings and the timestamps. The GPU-driven rows
+need an adapter with indirect first instance, without which the renderer stays on the CPU path. The
+multi-draw rows also need multi-draw indirect under Dawn's `allow_unsafe_apis`. Where the adapter
+lacks either one, the tool prints the row with the missing feature instead of numbers.
 
 ## Results
 
 These were measured on an AMD RX 6900 XT under WSL2, running Dawn's Vulkan backend over Mesa's Dozen
 (Vulkan on D3D12). The scene is static and renders at 1280x720; each figure is the median of 20 frames
-after 5 warm-up frames.
+after 5 warm-up frames:
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --frames 20 --warmup 5
+```
 
 | Instances | Path | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls |
 |---:|---|---:|---:|---:|---:|---:|---:|
@@ -63,7 +68,8 @@ after 5 warm-up frames.
 | 50000 | GPU-driven, multi-draw | 4.95 | 88.15 | 129.85 | 14.09 | 27 | 108 |
 | 50000 | GPU-driven, occlusion, multi-draw | 4.65 | 110.21 | 161.28 | 14.29 | 54 | 108 |
 
-With 1,000 of the 50,000 instances moving every frame (`--moving 1000`):
+With 1,000 of the 50,000 instances moving every frame (`--instances 50000 --frames 20 --warmup 5 --moving 1000`,
+once with `--only "CPU path"` and once with `--only multi-draw`):
 
 | Path | Engine ms | Submit ms | Frame ms |
 |---|---:|---:|---:|
