@@ -146,7 +146,7 @@ public class FrameLightingDependencyTests
         await Assert.That(gi.ProbeCount).IsEqualTo(0);
         await Assert.That(gi.ActiveVolume).IsNull();
         await Assert.That(pbr.LastPassNames.Any(name => name.StartsWith("Gi.", StringComparison.Ordinal))).IsFalse();
-        await Assert.That(pbr.LastPassNames.Contains("Fog.Integrate")).IsFalse();
+        await Assert.That(pbr.LastPassNames.Contains("Fog.Froxels.Apply")).IsFalse();
     }
 
     private static async Task AssertActive(PbrRenderer pbr, FrameObserver observer)
@@ -154,7 +154,7 @@ public class FrameLightingDependencyTests
         await Assert.That(observer.HasLighting && observer.HasProbes && observer.HasIrradiance && observer.HasVisibility).IsTrue();
         await Assert.That(pbr.LastPassNames.Contains("Gi.Trace")).IsTrue();
         await Assert.That(pbr.LastPassNames.Contains("Gi.DebugProbes")).IsTrue();
-        await Assert.That(pbr.LastPassNames.Contains("Fog.Integrate")).IsTrue();
+        await Assert.That(pbr.LastPassNames.Contains("Fog.Froxels.Apply")).IsTrue();
     }
 
     private static byte[] Pixels(WebGpuRenderer backend) => backend.ReadbackColor(out _, out _).ToArray();

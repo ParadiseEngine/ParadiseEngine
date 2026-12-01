@@ -3,6 +3,7 @@ using Paradise.Rendering.WebGPU;
 
 namespace Paradise.Rendering.Pbr.Test;
 
+/// <summary>The per-pixel march, which scenes opt into with <see cref="PbrFogIntegration.RayMarch"/>.</summary>
 public class FogTests
 {
     private const uint Size = 96;
@@ -30,7 +31,7 @@ public class FogTests
         Fog = new PbrFog
         {
             Enabled = true, Density = 0.2f, HeightFalloff = 0, MaxDistance = 4,
-            Color = Vector3.Zero, LightScattering = false,
+            Color = Vector3.Zero, LightScattering = false, Integration = PbrFogIntegration.RayMarch,
         },
     };
 
@@ -102,7 +103,7 @@ public class FogTests
         var left = pixels[((int)Size / 2 * (int)Size + (int)Size / 4) * 4];
         var right = pixels[((int)Size / 2 * (int)Size + (int)Size * 3 / 4) * 4];
         await Assert.That((int)right - left).IsGreaterThan(80);
-        await Assert.That(pbr.Pipeline.Find<FogFeature>()!.VolumeCount).IsEqualTo(1);
+        await Assert.That(pbr.Pipeline.Find<RayMarchFogFeature>()!.VolumeCount).IsEqualTo(1);
         scene.FogVolumes.Clear();
         pbr.RenderFrame(scene);
         await Assert.That(backend.ReadbackColor(out _, out _)[((int)Size / 2 * (int)Size + (int)Size / 4) * 4])
@@ -236,11 +237,11 @@ public class FogTests
             await Assert.That(() => pbr.RenderFrame(scene)).Throws<ArgumentException>();
         }
         scene.FogVolumes.Clear();
-        for (var i = 0; i <= FogFeature.MaxVolumes; i++) scene.FogVolumes.Add(new PbrFogVolume());
+        for (var i = 0; i <= PbrFogVolume.MaxPerScene; i++) scene.FogVolumes.Add(new PbrFogVolume());
         await Assert.That(() => pbr.RenderFrame(scene)).Throws<ArgumentException>();
         scene.FogVolumes.Clear();
         pbr.RenderFrame(scene);
-        await Assert.That(pbr.Pipeline.Find<FogFeature>()!.VolumeCount).IsEqualTo(0);
+        await Assert.That(pbr.Pipeline.Find<RayMarchFogFeature>()!.VolumeCount).IsEqualTo(0);
     }
 
     private static void AddWall(PbrRenderer pbr, PbrScene scene, Matrix4x4? transform = null)
@@ -436,11 +437,11 @@ public class FogTests
         }
         pbr.Switches.Set(PbrFeatures.Fog.Id, false);
         pbr.RenderFrame(scene);
-        await Assert.That(pbr.Pipeline.Find<FogFeature>()!.VolumeCount).IsEqualTo(0);
+        await Assert.That(pbr.Pipeline.Find<RayMarchFogFeature>()!.VolumeCount).IsEqualTo(0);
         pbr.Switches.Set(PbrFeatures.Fog.Id, true);
         scene.Fog = scene.Fog with { Enabled = false };
         pbr.RenderFrame(scene);
-        await Assert.That(pbr.Pipeline.Find<FogFeature>()!.VolumeCount).IsEqualTo(0);
+        await Assert.That(pbr.Pipeline.Find<RayMarchFogFeature>()!.VolumeCount).IsEqualTo(0);
     }
 
     [Test]
@@ -513,6 +514,7 @@ public class FogTests
             {
                 Enabled = true, Density = 0.05f, HeightFalloff = 0.07f, BaseHeight = 0f, MaxDistance = 200,
                 Color = new Vector3(0.85f, 0.77f, 0.66f), LightScattering = false, Steps = 64,
+                Integration = PbrFogIntegration.RayMarch,
             },
         };
         var (vertices, indices) = Procedural.UnitCube();
