@@ -46,11 +46,38 @@ public readonly struct CanonicalAuthoredValue(object? value) : IAuthoredValue<Ca
         _ => throw NotA("a number"),
     };
 
-    public int GetInt32() => checked((int)GetInt64());
-    public uint GetUInt32() => checked((uint)GetInt64());
-    public ulong GetUInt64() => checked((ulong)GetInt64());
+    public int GetInt32()
+    {
+        var whole = Integer("Int32");
+        return whole is >= int.MinValue and <= int.MaxValue ? (int)whole : throw OutOfRange("Int32");
+    }
 
-    public long GetInt64() => TryGetInt64(out var integer) ? integer : throw NotA("an integer");
+    public uint GetUInt32()
+    {
+        var whole = Integer("UInt32");
+        return whole is >= 0 and <= uint.MaxValue ? (uint)whole : throw OutOfRange("UInt32");
+    }
+
+    public ulong GetUInt64()
+    {
+        var whole = Integer("UInt64");
+        return whole >= 0 ? (ulong)whole : throw OutOfRange("UInt64");
+    }
+
+    public long GetInt64() => Integer("Int64");
+
+    /// <summary>The integer, failing as <see cref="System.Text.Json.JsonElement"/> does: a number that is not
+    /// integral is a <see cref="FormatException"/>, a value that is not a number an
+    /// <see cref="InvalidOperationException"/>.</summary>
+    private long Integer(string type) => value switch
+    {
+        long whole => whole,
+        double => throw OutOfRange(type),
+        _ => throw NotA("an integer"),
+    };
+
+    private FormatException OutOfRange(string type) =>
+        new($"The number {Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)} does not fit {type}.");
 
     public bool TryGetInt64(out long integer)
     {

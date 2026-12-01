@@ -158,6 +158,35 @@ public class AuthoredFormatParityTests
         await Assert.That((double)Prop(rig!, "Precise")!).IsEqualTo(double.PositiveInfinity);
     }
 
+    /// <summary>A bad scalar fails with the same exception type from TOML as from JSON, so a caller that
+    /// catches one handles both formats alike.</summary>
+    [Test]
+    public async Task a_bad_scalar_fails_the_same_way_from_json_and_from_toml()
+    {
+        var model = ConfigDocument.Parse("""
+            Big = 3000000000
+            Negative = -1
+            Fraction = 1.5
+            Text = "seven"
+            """, "bad.toml");
+        using var json = JsonDocument.Parse("""{"Big": 3000000000, "Negative": -1, "Fraction": 1.5, "Text": "seven"}""");
+        var toml = new CanonicalAuthoredValue(model).Properties.ToDictionary(pair => pair.Key, pair => pair.Value);
+        JsonAuthoredValue Json(string name) => new(json.RootElement.GetProperty(name));
+
+        await Assert.That(() => Json("Big").GetInt32()).Throws<FormatException>();
+        await Assert.That(() => toml["Big"].GetInt32()).Throws<FormatException>();
+        await Assert.That(() => Json("Negative").GetUInt32()).Throws<FormatException>();
+        await Assert.That(() => toml["Negative"].GetUInt32()).Throws<FormatException>();
+        await Assert.That(() => Json("Negative").GetUInt64()).Throws<FormatException>();
+        await Assert.That(() => toml["Negative"].GetUInt64()).Throws<FormatException>();
+        await Assert.That(() => Json("Fraction").GetInt64()).Throws<FormatException>();
+        await Assert.That(() => toml["Fraction"].GetInt64()).Throws<FormatException>();
+        await Assert.That(() => Json("Text").GetInt32()).Throws<InvalidOperationException>();
+        await Assert.That(() => toml["Text"].GetInt32()).Throws<InvalidOperationException>();
+        await Assert.That(toml["Big"].GetInt64()).IsEqualTo(3000000000L);
+        await Assert.That(toml["Big"].GetUInt32()).IsEqualTo(3000000000u);
+    }
+
     /// <summary>A hand-written registry that only reads JSON still accepts a TOML payload: the interface's
     /// default converts it.</summary>
     [Test]

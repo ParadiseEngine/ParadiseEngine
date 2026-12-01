@@ -34,6 +34,10 @@ public interface IAuthoredValue<TSelf> where TSelf : IAuthoredValue<TSelf>
     /// <exception cref="InvalidOperationException">The value is not an array.</exception>
     IEnumerable<TSelf> Items { get; }
 
+    /// <remarks>Every implementation fails a scalar getter the way <see cref="JsonElement"/> does, so a
+    /// caller handles a bad payload the same whatever its format: a value of the wrong kind throws
+    /// <see cref="InvalidOperationException"/>, and a number the requested type cannot hold (out of range,
+    /// or not integral for an integer getter) throws <see cref="FormatException"/>.</remarks>
     float GetSingle();
     double GetDouble();
     int GetInt32();
