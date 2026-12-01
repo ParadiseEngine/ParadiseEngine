@@ -313,16 +313,28 @@ public sealed partial class PbrRenderer : IDisposable
     /// <summary>Extract a frame, declare and compile its passes, then upload and submit.</summary>
     /// <remarks>Finish instance and joint-palette updates before calling this method or during
     /// feature PrepareFrame callbacks. Instance data is frozen before feature Setup runs.</remarks>
+    /// <remarks>State carried into the next frame (temporal history, the GI update schedule, the
+    /// previous jitter) advances only when the backend submitted the frame; a frame dropped on a
+    /// lost or outdated surface, or one that threw, leaves it as the last submitted frame did.</remarks>
     public void RenderFrame(PbrScene scene)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_rendering) throw new InvalidOperationException("A render frame is already active.");
         _rendering = true;
-        try { RenderFrameCore(scene); }
-        finally { _rendering = false; }
+        var submitted = false;
+        try { submitted = RenderFrameCore(scene); }
+        finally
+        {
+            try { Pipeline.EndFrame(submitted); }
+            finally
+            {
+                try { _ctx.EndFrame(submitted); }
+                finally { _rendering = false; }
+            }
+        }
     }
 
-    private void RenderFrameCore(PbrScene scene)
+    private bool RenderFrameCore(PbrScene scene)
     {
 
         var timings = new PbrCpuTimings();
@@ -373,9 +385,10 @@ public sealed partial class PbrRenderer : IDisposable
         }
 
         timings.Upload = Lap();
-        _renderer.Submit(in stream);
+        var submitted = _renderer.TrySubmit(in stream);
         timings.Submit = Lap();
         LastCpuTimings = timings;
+        return submitted;
     }
 
     /// <summary>Milliseconds since the previous lap; 0 in a build without profiling.</summary>

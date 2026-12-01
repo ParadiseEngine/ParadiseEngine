@@ -834,13 +834,18 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
 
     /// <summary>Submit a recorded <see cref="RenderCommandStream"/>. Acquires the backbuffer view,
     /// walks every <see cref="RenderCommand"/>, dispatches to WebGPU and presents (when windowed).</summary>
-    public void Submit(in RenderCommandStream stream)
+    public void Submit(in RenderCommandStream stream) => TrySubmit(in stream);
+
+    /// <inheritdoc/>
+    /// <remarks>False when the surface reports itself lost or outdated: it is reconfigured for the
+    /// next frame, and this one is dropped without running.</remarks>
+    public bool TrySubmit(in RenderCommandStream stream)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         // Before acquiring: a malformed stream must not consume a swapchain image.
         RenderCommandStreamValidator.Validate(in stream, allowBackbuffer: true, _pipelineHasDepth);
 
-        if (!TryAcquireBackbufferView(out var view)) return;
+        if (!TryAcquireBackbufferView(out var view)) return false;
 
         var (encoder, rawEncoder) = CreateCommandEncoder();
         var timedPasses = ExecuteStream(in stream, encoder, rawEncoder, view, timed: true);
@@ -849,6 +854,7 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
         // without its UI — and before Finish, so the copy rides the frame's own command buffer.
         var pending = RecordPendingCaptures(encoder);
         SubmitAndPresent(encoder.Finish(), pending);
+        return true;
     }
 
     /// <summary>Synchronously reads a persistent headless target as top-down, tightly packed

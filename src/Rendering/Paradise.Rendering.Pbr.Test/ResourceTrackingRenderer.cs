@@ -55,8 +55,18 @@ internal sealed class ResourceTrackingRenderer : IRenderer
         return handle;
     }
 
-    public void UpdateBuffer<T>(BufferHandle handle, ulong offset, ReadOnlySpan<T> data) where T : unmanaged =>
+    /// <summary>The name of a buffer whose next update throws, for failures in the middle of a feature's setup.</summary>
+    public string? FailNextUpdateOf { get; set; }
+
+    public void UpdateBuffer<T>(BufferHandle handle, ulong offset, ReadOnlySpan<T> data) where T : unmanaged
+    {
+        if (FailNextUpdateOf is not null && FailNextUpdateOf == Buffers[handle].Name)
+        {
+            FailNextUpdateOf = null;
+            throw new InvalidOperationException("Injected buffer update failure.");
+        }
         MemoryMarshal.AsBytes(data).CopyTo(BufferData[handle].AsSpan(checked((int)offset)));
+    }
 
     public void DestroyBuffer(BufferHandle handle)
     {
@@ -170,7 +180,21 @@ internal sealed class ResourceTrackingRenderer : IRenderer
 
     public void DestroyComputePipeline(ComputePipelineHandle handle) => Remove(ComputePipelines, handle);
 
+    /// <summary>How many coming submissions to drop, as a lost or outdated surface does.</summary>
+    public int SubmissionsToDrop { get; set; }
+
     public void Submit(in RenderCommandStream stream) => LastCommands = stream.Commands.ToArray();
+
+    public bool TrySubmit(in RenderCommandStream stream)
+    {
+        if (SubmissionsToDrop > 0)
+        {
+            SubmissionsToDrop--;
+            return false;
+        }
+        Submit(in stream);
+        return true;
+    }
     public void SubmitOffscreen(in RenderCommandStream stream) => LastCommands = stream.Commands.ToArray();
 
     private static void Remove<THandle, TDesc>(Dictionary<THandle, TDesc> resources, THandle handle)

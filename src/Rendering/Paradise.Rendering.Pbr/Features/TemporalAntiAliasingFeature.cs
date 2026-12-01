@@ -162,9 +162,10 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature
         self._recorded = true;
     }
 
-    public void BeforeSubmit()
+    /// <summary>The resolve wrote the history and used this sample only if the frame was submitted.</summary>
+    public void EndFrame(bool submitted)
     {
-        if (!_recorded) return;
+        if (!_recorded || !submitted) return;
         _previousInverseProjection = Matrix4x4.Invert(_ctx.DeviceProjection, out var inverse) ? inverse : Matrix4x4.Identity;
         _historyValid = true;
         _sample = (_sample + 1) % AntiAliasingMath.SampleCount;

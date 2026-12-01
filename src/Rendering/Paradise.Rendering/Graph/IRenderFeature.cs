@@ -65,6 +65,17 @@ public interface IRenderFeature : IDisposable
     {
     }
 
+    /// <summary>Commits state carried into the next frame once the frame is submitted, or keeps the
+    /// previous frame's when it was not.</summary>
+    /// <remarks>Called once for every enabled feature after the submit, also when setup, compilation
+    /// or submission threw. A dropped frame never ran its passes, so history it would have written
+    /// (ping-pong indices, previous matrices, validity flags, update schedules) must stay as the
+    /// last submitted frame left it.</remarks>
+    /// <param name="submitted">Whether the frame's commands went to the GPU.</param>
+    void EndFrame(bool submitted)
+    {
+    }
+
     /// <summary>Updates persistent feature state when its enabled switch changes.</summary>
     /// <remarks>Override to retract plans, uniforms or textures that other features still read
     /// while this feature is disabled.</remarks>

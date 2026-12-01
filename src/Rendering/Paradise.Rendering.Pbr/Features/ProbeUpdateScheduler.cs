@@ -17,6 +17,10 @@ internal sealed class ProbeUpdateScheduler
     private bool[] _pending = [];
     private int _cursor;
     private bool _alternate;
+    private int _cursorBefore;
+    private bool _alternateBefore;
+    private int[] _cleared = [];
+    private int _clearedCount;
     private readonly PriorityQueue<int, (int Selected, float Distance, int Index)> _nearest = new();
     private (int Element, (int Selected, float Distance, int Index) Priority)[] _candidates = [];
 
@@ -29,11 +33,15 @@ internal sealed class ProbeUpdateScheduler
         {
             _updates = new Update[count];
             _pending = new bool[count];
+            _cleared = new int[count];
             _candidates = new (int, (int, float, int))[count];
         }
         Array.Fill(_pending, true);
         _cursor = 0;
         _alternate = false;
+        _cursorBefore = 0;
+        _alternateBefore = false;
+        _clearedCount = 0;
         _nearest.EnsureCapacity(count);
     }
 
@@ -42,6 +50,9 @@ internal sealed class ProbeUpdateScheduler
     public int Select(ProbeGrid grid, int budget, Vector3? focus)
     {
         var count = _updates.Length;
+        _cursorBefore = _cursor;
+        _alternateBefore = _alternate;
+        _clearedCount = 0;
         budget = budget <= 0 ? count : Math.Min(budget, count);
         for (var i = 0; i < count; i++) _updates[i].Slot = -1;
         SelectedCount = 0;
@@ -83,10 +94,21 @@ internal sealed class ProbeUpdateScheduler
         return SelectedCount;
     }
 
+    /// <summary>Undoes the last <see cref="Select"/>, whose probes were never traced: its frame was not submitted.</summary>
+    /// <remarks>The sweep resumes where it was, and the probes it took off the pending list go back on.</remarks>
+    public void Rollback()
+    {
+        _cursor = _cursorBefore;
+        _alternate = _alternateBefore;
+        for (var i = 0; i < _clearedCount; i++) _pending[_cleared[i]] = true;
+        _clearedCount = 0;
+    }
+
     private void Add(int probe)
     {
         _updates[SelectedCount].Probe = probe;
         _updates[probe].Slot = SelectedCount++;
+        if (_pending[probe]) _cleared[_clearedCount++] = probe;
         _pending[probe] = false;
     }
 }

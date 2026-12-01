@@ -73,6 +73,10 @@ windMetresPerSecond = 3.5
   A typed result carrying a `GraphBuffer` still needs a `GraphBinding.TrackedBuffer` read to
   establish the consuming pass's dependency; publishing alone does not add a graph edge.
 - Upload buffers filled during graph recording in `BeforeSubmit`, after `Setup` and compilation.
+- Advance state carried into the next frame (ping-pong indices, previous matrices, history flags,
+  update schedules) in `EndFrame(submitted)`, and only when `submitted` is true: a frame dropped on
+  a lost or outdated surface (`IRenderer.TrySubmit` returned false), or one that threw, never ran its
+  passes. A pass whose only reader is the next frame is history: mark it `NeverCull`.
 - Serialize switch writes and `Changed` notifications in one critical section to preserve order;
   `Paradise.Features.CoyoteTest` covers this.
 

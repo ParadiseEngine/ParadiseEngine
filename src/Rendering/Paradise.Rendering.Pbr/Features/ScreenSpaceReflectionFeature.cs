@@ -32,6 +32,7 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature
     private readonly BufferHandle _uniformBuffer;
     private Matrix4x4 _previousViewProjection = Matrix4x4.Identity;
     private bool _historyValid;
+    private bool _historyRecorded;
     private uint _frame;
     private uint _targetWidth;
     private uint _targetHeight;
@@ -91,6 +92,7 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature
 
     public void Setup(in FrameContext frame)
     {
+        _historyRecorded = false;
         var settings = _ctx.Scene.Ssr;
         if (!settings.Enabled)
         {
@@ -149,7 +151,14 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature
             frame.Blackboard.Publish(PbrResults.SsrReflection, output);
         }
 
-        _previousViewProjection = viewProjection;
+        _historyRecorded = true;
+    }
+
+    /// <summary>The history copy exists, and holds this frame's view, only if the frame was submitted.</summary>
+    public void EndFrame(bool submitted)
+    {
+        if (!_historyRecorded || !submitted) return;
+        _previousViewProjection = _ctx.ViewProjection;
         _historyValid = true;
     }
 

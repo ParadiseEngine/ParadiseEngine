@@ -83,6 +83,12 @@ public sealed class ProbeGiFeature : IRenderFeature
     private BufferHandle _carryBuffer;
     private int[] _carryProbeIndices = [];
     private int _carryCount;
+    // This frame's window, which becomes the carry list once the frame is submitted, and the carry
+    // list less this frame's updates, compacted out of place so a dropped frame leaves the list whole.
+    private int[] _nextCarryProbeIndices = [];
+    private int[] _carryUpload = [];
+    private int _nextCarryCount;
+    private bool _advancePending;
     private readonly BufferHandle[] _stateBuffers = new BufferHandle[2];
     private readonly GiLightHierarchy _lightHierarchy = new();
     private readonly BufferHandle _lightTreeBuffer;
@@ -188,6 +194,8 @@ public sealed class ProbeGiFeature : IRenderFeature
 
     public void Setup(in FrameContext frame)
     {
+        // A frame set up but never ended is one the GPU never ran.
+        if (_advancePending) EndFrame(submitted: false);
         if (!frame.Blackboard.TryGet(FrameLightingData.Key, out var lighting))
         {
             OnEnabledChanged(false);
@@ -225,6 +233,9 @@ public sealed class ProbeGiFeature : IRenderFeature
             ? shadowData : _ctx.Fallbacks.Shadows(graph);
         var rays = Math.Clamp(gi.RaysPerProbe, 8, MaxRaysPerProbe);
         var windowCount = _scheduler.Select(_grid, gi.ProbesPerFrame, gi.UpdateFocus);
+        // From here on the frame owes the scheduler an end: if the rest of setup throws, the frame's
+        // EndFrame(false) puts the selected probes back rather than skipping them.
+        _advancePending = true;
         _ctx.Renderer.UpdateBuffer<ProbeUpdateScheduler.Update>(_updateBuffer, 0, _scheduler.Updates);
         EnsureRayBuffer(windowCount * rays);
 
@@ -244,16 +255,21 @@ public sealed class ProbeGiFeature : IRenderFeature
 
         // Current updates overwrite complete tiles and states, so only the difference between
         // the previous and current selections needs carrying to the other atlas.
+        EnsureCarryBuffer(_probeCount);
         var carryCount = 0;
         for (var slot = 0; slot < _carryCount; slot++)
         {
             var probe = _carryProbeIndices[slot];
-            if (_scheduler.Updates[probe].Slot < 0) _carryProbeIndices[carryCount++] = probe;
+            if (_scheduler.Updates[probe].Slot < 0) _carryUpload[carryCount++] = probe;
         }
+        // The atlas and state passes below write the next frame's history, which nothing this frame
+        // reads: each is rooted, or a frame whose GI result has no consumer would cull them while the
+        // update and the flip to the other atlas still ran, leaving the next frame an unwritten atlas.
         if (carryCount > 0)
         {
-            _ctx.Renderer.UpdateBuffer<int>(_carryBuffer, 0, _carryProbeIndices.AsSpan(0, carryCount));
+            _ctx.Renderer.UpdateBuffer<int>(_carryBuffer, 0, _carryUpload.AsSpan(0, carryCount));
             graph.AddComputePass("Gi.Carry", RenderPassEvent.GlobalIllumination, offset: -1)
+                .NeverCull()
                 .BindGroup(0, "PbrGiCarryGroup", ShaderPrograms.FindGroup(_carryProgram, 0),
                 [
                     GraphBinding.Buffer(0, _carryBuffer, 0, (ulong)_carryProbeIndices.Length * sizeof(int)),
@@ -281,6 +297,7 @@ public sealed class ProbeGiFeature : IRenderFeature
         // Both blends in one pass: same groups, two pipelines. The read atlases were written last
         // frame, so nothing this frame produces them and the graph does not order them.
         graph.AddComputePass("Gi.Blend", RenderPassEvent.GlobalIllumination, offset: 1)
+            .NeverCull()
             .BindGroup(0, "PbrGiBlendGroup", ShaderPrograms.FindGroup(_blendProgram, 0),
             [
                 GraphBinding.TrackedBuffer(0, rayBuffer, 0, rayBytes),
@@ -307,13 +324,34 @@ public sealed class ProbeGiFeature : IRenderFeature
         frame.Blackboard.Publish(PbrResults.GiIrradiance, writeIrradiance);
         frame.Blackboard.Publish(PbrResults.GiVisibility, writeVisibility);
         frame.Blackboard.Publish(ProbeFrameData.Key, probes);
-        EnsureCarryBuffer(_probeCount);
         for (var slot = 0; slot < windowCount; slot++)
-            _carryProbeIndices[slot] = _scheduler.Updates[slot].Probe;
-        _carryCount = windowCount;
-        _current = next;
+            _nextCarryProbeIndices[slot] = _scheduler.Updates[slot].Probe;
+        _nextCarryCount = windowCount;
+    }
+
+    /// <summary>Flips to the atlases and states this frame wrote only if the GPU ran it.</summary>
+    /// <remarks>A dropped frame wrote neither: the next frame reads the same atlases, carries the same
+    /// window, and the scheduler offers again the probes this frame took.</remarks>
+    public void EndFrame(bool submitted)
+    {
+        if (!_advancePending) return;
+        _advancePending = false;
+        if (!submitted)
+        {
+            _scheduler.Rollback();
+            return;
+        }
+        (_carryProbeIndices, _nextCarryProbeIndices) = (_nextCarryProbeIndices, _carryProbeIndices);
+        _carryCount = _nextCarryCount;
+        _current = 1 - _current;
         _framesSinceReset++;
     }
+
+    /// <summary>The atlas pair the next frame reads, for tests.</summary>
+    internal int CurrentAtlasForTest => _current;
+
+    /// <summary>How many frames have advanced the probes since the volume was last reset, for tests.</summary>
+    internal int FramesSinceResetForTest => _framesSinceReset;
 
     private static void RecordTrace(ProbeGiFeature self, ref PassRecording pass, int workgroups)
     {
@@ -619,7 +657,9 @@ public sealed class ProbeGiFeature : IRenderFeature
     {
         if (probes <= _carryProbeIndices.Length) return;
         if (_carryBuffer.IsValid) _ctx.Renderer.DestroyBuffer(_carryBuffer);
-        _carryProbeIndices = new int[probes];
+        Array.Resize(ref _carryProbeIndices, probes);
+        _nextCarryProbeIndices = new int[probes];
+        _carryUpload = new int[probes];
         _carryBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc(
             "PbrProbeCarryIndices", (ulong)probes * sizeof(int), BufferUsage.Storage | BufferUsage.CopyDst));
     }
