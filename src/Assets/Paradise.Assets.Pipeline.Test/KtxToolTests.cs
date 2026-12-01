@@ -148,6 +148,8 @@ public class KtxToolTests
             var length = view["byteLength"]!.GetValue<int>();
             await Assert.That(Ktx2Header.IsValid(bin.AsSpan(offset, length).ToArray(), out var validationError)).IsTrue();
             await Assert.That(validationError).IsEqualTo("");
+            // The editor host's linear tag, for Godot's double sRGB decode.
+            await Assert.That(Transfer(bin.AsSpan(offset, length).ToArray())).IsEqualTo(LinearTransfer);
 
             // No partial file left beside the rewritten GLB: outputs land by temp-then-rename.
             await Assert.That(Directory.EnumerateFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".*.partial")).IsEmpty();
@@ -183,6 +185,7 @@ public class KtxToolTests
             await Assert.That(result).IsEqualTo(ConversionResult.ConvertedAllTextures);
             var sidecar = File.ReadAllBytes(Path.Combine(directory, "wall_0.ktx2"));
             await Assert.That(Ktx2Header.IsValid(sidecar, out _)).IsTrue();
+            await Assert.That(Transfer(sidecar)).IsEqualTo(LinearTransfer);
             await Assert.That(GlbBinary.TryRead(path, out var gltf, out var bin)).IsTrue();
             await Assert.That((string?)gltf["images"]![0]!["uri"]).IsEqualTo("wall_0.ktx2");
             await Assert.That(bin.Length).IsEqualTo(0);
@@ -195,6 +198,32 @@ public class KtxToolTests
             Directory.Delete(directory, recursive: true);
         }
     }
+
+    /// <summary>The build's own encode tags colour sRGB, so ktx filtered its mipmaps in linear light, and data linear;
+    /// both pass the structural check a cache hit is held to (#349).</summary>
+    [Test]
+    public async Task the_runtime_encode_tags_colour_srgb_and_data_linear()
+    {
+        var repoRoot = RepoRootWithKtx();
+        if (repoRoot is null) return;
+        var ktx = KtxTool.Find(repoRoot)!;
+        var png = Convert.FromBase64String(TinyPngBase64);
+
+        await Assert.That(KtxTool.TryEncode(ktx, png, ".png", TextureEncodingPreset.UastcColorSrgb, TextureQuality.Fast, out var colour, out var colourError)).IsTrue();
+        await Assert.That(colourError).IsEqualTo("");
+        await Assert.That(KtxTool.TryEncode(ktx, png, ".png", TextureEncodingPreset.UastcDataLinear, TextureQuality.Fast, out var data, out _)).IsTrue();
+
+        await Assert.That(Transfer(colour)).IsEqualTo(SrgbTransfer);
+        await Assert.That(Transfer(data)).IsEqualTo(LinearTransfer);
+        await Assert.That(Ktx2Header.IsValid(colour, out _)).IsTrue();
+        await Assert.That(Ktx2Header.IsValid(data, out _)).IsTrue();
+    }
+
+    private const byte LinearTransfer = 1;
+    private const byte SrgbTransfer = 2;
+
+    /// <summary>The basic DFD block's transfer function: after its total size (4), vendor/type (4), version/size (4), model and primaries.</summary>
+    private static byte Transfer(byte[] ktx2) => ktx2[System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(ktx2.AsSpan(48)) + 4 + 8 + 2];
 
     private static string? RepoRootWithKtx()
     {

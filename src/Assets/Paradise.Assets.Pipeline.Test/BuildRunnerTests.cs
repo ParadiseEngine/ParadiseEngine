@@ -865,6 +865,49 @@ public class BuildRunnerTests
         await Assert.That(fileSystem.ReadAllText("/game/build/manifest.json")).Contains("\"path\": \"textures/fire.ktx2\"");
     }
 
+    /// <summary>An encoder whose output has a checkable shape: "ktx2:" and the source, the way a real one checks the KTX2 container.</summary>
+    private sealed class CheckingEncoder : ITextureEncoder
+    {
+        public int Encodes;
+
+        public string Identity => "checking-ktx 1.0";
+
+        public string CacheKey(byte[] source, string sourceExtension, TexturePreset preset, TextureQuality quality)
+            => ArtifactDigest.Compute(source, sourceExtension, preset.ToString(), quality.ToString(), Identity);
+
+        public bool TryEncode(byte[] source, string sourceExtension, TexturePreset preset, TextureQuality quality, out byte[] ktx2, out string error)
+        {
+            Encodes++;
+            ktx2 = Encoding.UTF8.GetBytes($"ktx2:{Convert.ToHexStringLower(source)}");
+            error = "";
+            return true;
+        }
+
+        public string? Problem(byte[] ktx2) => Encoding.UTF8.GetString(ktx2).StartsWith("ktx2:", StringComparison.Ordinal) ? null : "not ktx2";
+    }
+
+    /// <summary>A damaged cache entry is not certified as the build's output: the texture is encoded again, the build
+    /// and its manifest carry the fresh bytes, and the cache holds them for the next build (#349).</summary>
+    [Test]
+    public async Task a_corrupt_cache_entry_is_encoded_again_rather_than_shipped()
+    {
+        using var fileSystem = ProjectVerifierTests.CreateProject();
+        ProjectVerifierTests.AddAssetWithSidecar(fileSystem, "/game/assets/textures/fire.png");
+        var encoder = new CheckingEncoder();
+        await Assert.That(new BuildRunner(fileSystem, s_layout, encoder).Run().Succeeded).IsTrue();
+        var good = fileSystem.ReadAllBytes("/game/build/textures/fire.ktx2");
+        var entry = fileSystem.EnumerateFiles("/game/.editor/cache/ktx2", "*.ktx2").Single();
+        fileSystem.WriteAllBytes(entry, [0xDE, 0xAD]);
+        fileSystem.DeleteDirectory("/game/build", isRecursive: true);
+
+        await Assert.That(new BuildRunner(fileSystem, s_layout, encoder).Run().Succeeded).IsTrue();
+
+        await Assert.That(encoder.Encodes).IsEqualTo(2);
+        await Assert.That(fileSystem.ReadAllBytes("/game/build/textures/fire.ktx2")).IsEquivalentTo(good, CollectionOrdering.Matching);
+        await Assert.That(fileSystem.ReadAllText("/game/build/manifest.json")).Contains("\"path\": \"textures/fire.ktx2\"");
+        await Assert.That(fileSystem.ReadAllBytes(entry)).IsEquivalentTo(good, CollectionOrdering.Matching);
+    }
+
     // the tree holds exactly what the build produced (#201, #202)
 
     [Test]
@@ -1124,6 +1167,24 @@ public class BuildRunnerTests
 
         await Assert.That(result.Succeeded).IsFalse();
         await Assert.That(result.Errors.Any(e => e.Contains("grass.material") && e.Contains("no asset under assets/ carries"))).IsTrue();
+    }
+
+    /// <summary>A malformed texture guid fails the build by slot instead of baking the material without that texture (#349).</summary>
+    [Test]
+    public async Task a_material_with_a_malformed_texture_guid_fails_the_build_by_slot()
+    {
+        using var fileSystem = ProjectVerifierTests.CreateProject();
+        fileSystem.CreateDirectory("/game/assets/textures");
+        fileSystem.WriteAllBytes("/game/assets/textures/grass.png", [1]);
+        ProjectVerifierTests.Mint(fileSystem, "/game/assets/textures/grass.png");
+        ProjectVerifierTests.WriteDocument(fileSystem, "/game/assets/materials/grass.material",
+            "Name = \"grass\"\nBaseColorTexture = { guid = \"1111-not-a-guid\", path = \"textures/grass.png\" }\n");
+
+        var result = new BuildRunner(fileSystem, s_layout, new FakeEncoder()).Run();
+
+        await Assert.That(result.Succeeded).IsFalse();
+        await Assert.That(result.Errors.Any(e => e.Contains("grass.material") && e.Contains("BaseColorTexture"))).IsTrue();
+        await Assert.That(fileSystem.FileExists("/game/build/materials/grass.material")).IsFalse();
     }
 
     [Test]

@@ -313,7 +313,7 @@ internal static class TextureStep
 
         var quality = context.Profile.TextureQuality;
         var key = context.Encoder.CacheKey(source, sourceExtension, preset, quality);
-        if (context.Cache.TryFetch(CacheKind, key, context.Output, destination)) return true;
+        if (context.Cache.TryFetch(CacheKind, key, context.Output, destination, context.Encoder.Problem)) return true;
 
         if (!context.Encoder.TryEncode(source, sourceExtension, preset, quality, out var ktx2, out var error))
         {

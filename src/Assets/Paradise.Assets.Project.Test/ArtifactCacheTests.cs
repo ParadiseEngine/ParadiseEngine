@@ -27,6 +27,34 @@ public class ArtifactCacheTests
         await Assert.That(fileSystem.ReadAllBytes("/work/crate.ktx2")).IsEquivalentTo(new byte[] { 1, 2, 3, 4 }, CollectionOrdering.Matching);
     }
 
+    /// <summary>An entry its check refuses is discarded as a miss, leaving the destination untouched, so the caller's
+    /// regenerated store replaces it; one the check accepts is fetched as usual (#349).</summary>
+    [Test]
+    public async Task a_fetch_with_a_check_discards_an_entry_it_refuses()
+    {
+        using var fileSystem = new MemoryFileSystem();
+        var cache = new ArtifactCache(fileSystem, s_layout.EditorCache);
+        var key = ArtifactDigest.Compute("source bytes");
+        static string? Problem(byte[] bytes) => bytes.Length == 4 ? null : $"{bytes.Length} bytes";
+
+        fileSystem.CreateDirectory("/work");
+        fileSystem.WriteAllBytes("/work/crate.ktx2", [1, 2]);
+        cache.Store("ktx2", key, fileSystem, "/work/crate.ktx2");
+        fileSystem.DeleteFile("/work/crate.ktx2");
+        var entry = s_layout.EditorCache / "ktx2" / (key + ".ktx2");
+
+        await Assert.That(cache.TryFetch("ktx2", key, fileSystem, "/work/crate.ktx2", Problem)).IsFalse();
+        await Assert.That(fileSystem.FileExists("/work/crate.ktx2")).IsFalse();
+        await Assert.That(fileSystem.FileExists(entry)).IsFalse();
+
+        fileSystem.WriteAllBytes("/work/crate.ktx2", [1, 2, 3, 4]);
+        cache.Store("ktx2", key, fileSystem, "/work/crate.ktx2");
+        fileSystem.DeleteFile("/work/crate.ktx2");
+
+        await Assert.That(cache.TryFetch("ktx2", key, fileSystem, "/work/crate.ktx2", Problem)).IsTrue();
+        await Assert.That(fileSystem.ReadAllBytes("/work/crate.ktx2")).IsEquivalentTo(new byte[] { 1, 2, 3, 4 }, CollectionOrdering.Matching);
+    }
+
     [Test]
     public async Task entries_live_at_kind_slash_digest_plus_extension()
     {

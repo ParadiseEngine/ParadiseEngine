@@ -55,18 +55,55 @@ public class Ktx2HeaderTests
         await Assert.That(Ktx2Header.LinearCounterpart(unorm)).IsNull();
     }
 
-    private const int DfdOffset = 80;
+    /// <summary>The header, a cut-off copy of it, and a container whose ranges point past its end are refused:
+    /// a truncated encode or damaged cache entry keeps its header (#349).</summary>
+    [Test]
+    public async Task validation_rejects_a_container_whose_sections_do_not_fit()
+    {
+        var whole = Header(vkFormat: 0, transfer: 1);
+        await Assert.That(Ktx2Header.IsValid(whole, out _)).IsTrue();
+
+        await Assert.That(Ktx2Header.IsValid(whole[..80], out var headerOnly)).IsFalse();
+        await Assert.That(headerOnly).Contains("index");
+
+        await Assert.That(Ktx2Header.IsValid(whole[..^1], out var truncated)).IsFalse();
+        await Assert.That(truncated).Contains("level 0");
+
+        var noDfd = Header(vkFormat: 0, transfer: 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(noDfd.AsSpan(52), 0);
+        await Assert.That(Ktx2Header.IsValid(noDfd, out var missingDfd)).IsFalse();
+        await Assert.That(missingDfd).Contains("descriptor");
+
+        var farKvd = Header(vkFormat: 0, transfer: 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(farKvd.AsSpan(56), uint.MaxValue);
+        BinaryPrimitives.WriteUInt32LittleEndian(farKvd.AsSpan(60), 8);
+        await Assert.That(Ktx2Header.IsValid(farKvd, out _)).IsFalse();
+
+        var manyLevels = Header(vkFormat: 0, transfer: 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(manyLevels.AsSpan(40), uint.MaxValue);
+        await Assert.That(Ktx2Header.IsValid(manyLevels, out _)).IsFalse();
+    }
+
+    // Header (80), a one-entry level index (24), a 44-byte basic DFD, then 16 bytes of level data.
+    private const int DfdOffset = 104;
+    private const int DfdLength = 44;
+    private const int LevelOffset = DfdOffset + DfdLength;
+    private const int LevelLength = 16;
     private const int TransferOffset = DfdOffset + 4 + 8 + 2;
 
     private static byte[] Header(uint vkFormat, byte transfer)
     {
-        var bytes = new byte[DfdOffset + 32];
+        var bytes = new byte[LevelOffset + LevelLength];
         Ktx2Header.Identifier.CopyTo(bytes);
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(12), vkFormat);
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(20), 4);
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(24), 4);
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(40), 1);
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(48), DfdOffset);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(52), DfdLength);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(80), LevelOffset);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(88), LevelLength);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(96), LevelLength);
         bytes[TransferOffset] = transfer;
         return bytes;
     }

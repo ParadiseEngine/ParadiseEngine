@@ -14,9 +14,21 @@ public enum ConversionResult
 }
 
 /// <summary>Encodes standalone images and embeds or externalizes GLB textures for editor hosts.</summary>
-/// <remarks><see cref="KtxTool"/> resolves tools, <see cref="GlbTextureRewriter"/> rewrites bytes, and temp-then-rename preserves inputs on interruption.</remarks>
+/// <remarks>
+/// <see cref="KtxTool"/> resolves tools, <see cref="GlbTextureRewriter"/> rewrites bytes, and temp-then-rename preserves inputs on interruption.
+/// Every texture these write is tagged linear for the editor host: Godot 4.7 decodes <c>KHR_texture_basisu</c> sRGB data
+/// both at import and through the sRGB VRAM format, and a linear DFD prevents the first decode. Colour texels stay
+/// sRGB-encoded, and their mipmaps were already filtered in linear light. Revisit when Godot fixes the double decode.
+/// </remarks>
 public static partial class GlbTextureWorkflows
 {
+    private static bool TryEncodeForHost(string ktxPath, byte[] source, string sourceExtension, TextureEncodingPreset preset, out byte[] ktx2, out string problem)
+    {
+        if (!KtxTool.TryEncode(ktxPath, source, sourceExtension, preset, TextureQuality.Full, out ktx2, out problem)) return false;
+        Ktx2Header.ForceLinearTransfer(ktx2);
+        return true;
+    }
+
     /// <summary>Encodes a standalone image at the requested output path, skipping it when the output timestamp is at least as new.</summary>
     public static ConversionResult ConvertImageFile(
         string sourceFullPath,
@@ -47,7 +59,7 @@ public static partial class GlbTextureWorkflows
         }
 
         var extension = Path.GetExtension(sourceFullPath).ToLowerInvariant() is ".jpg" or ".jpeg" ? ".jpg" : ".png";
-        if (!KtxTool.TryEncode(ktxPath, File.ReadAllBytes(sourceFullPath), extension, TextureEncodingPreset.UastcColorSrgb, TextureQuality.Full, out var ktx2, out var problem))
+        if (!TryEncodeForHost(ktxPath, File.ReadAllBytes(sourceFullPath), extension, TextureEncodingPreset.UastcColorSrgb, out var ktx2, out var problem))
         {
             LogProblem(log, problem);
             return ConversionResult.Failed;
@@ -83,7 +95,7 @@ public static partial class GlbTextureWorkflows
         foreach (var image in convertible)
         {
             if (image.PresetNote is { } note) LogPresetNote(log, note);
-            if (!KtxTool.TryEncode(ktxPath, image.Bytes, image.SourceExtension!, image.Preset, TextureQuality.Full, out var ktx2, out var problem))
+            if (!TryEncodeForHost(ktxPath, image.Bytes, image.SourceExtension!, image.Preset, out var ktx2, out var problem))
             {
                 LogProblem(log, problem);
                 continue;
@@ -128,8 +140,7 @@ public static partial class GlbTextureWorkflows
         {
             if (image.IsKtx2)
             {
-                // Pre-encoded KTX2 still gets the project's LINEAR tag, for the Godot
-                // double-decode reason in TextureEncodePolicy.CreateArguments.
+                // Pre-encoded KTX2 gets the host's linear tag too (see the class remarks).
                 Ktx2Header.ForceLinearTransfer(image.Bytes);
                 sidecars.Add((image.SidecarName, image.Bytes));
                 continue;
@@ -143,7 +154,7 @@ public static partial class GlbTextureWorkflows
             }
 
             if (image.PresetNote is { } note) LogPresetNote(log, note);
-            if (!KtxTool.TryEncode(ktxPath, image.Bytes, image.SourceExtension!, image.Preset, TextureQuality.Full, out var ktx2, out var problem))
+            if (!TryEncodeForHost(ktxPath, image.Bytes, image.SourceExtension!, image.Preset, out var ktx2, out var problem))
             {
                 LogProblem(log, problem);
                 return ConversionResult.Failed;

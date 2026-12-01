@@ -13,6 +13,10 @@ public interface ITextureEncoder
     string CacheKey(byte[] source, string sourceExtension, TexturePreset preset, TextureQuality quality);
 
     bool TryEncode(byte[] source, string sourceExtension, TexturePreset preset, TextureQuality quality, out byte[] ktx2, out string error);
+
+    /// <summary>Why <paramref name="ktx2"/> is not output this encoder could have produced, or null; a cache hit is checked with it before it is reused.</summary>
+    /// <remarks>The default accepts anything, for encoders whose output has no checkable structure.</remarks>
+    string? Problem(byte[] ktx2) => null;
 }
 
 public sealed class KtxTextureEncoder : ITextureEncoder
@@ -64,6 +68,9 @@ public sealed class KtxTextureEncoder : ITextureEncoder
     /// <inheritdoc />
     public bool TryEncode(byte[] source, string sourceExtension, TexturePreset preset, TextureQuality quality, out byte[] ktx2, out string error)
         => KtxTool.TryEncode(_ktxPath, source, sourceExtension, ToKtxPreset(preset), quality, out ktx2, out error);
+
+    /// <inheritdoc />
+    public string? Problem(byte[] ktx2) => Ktx2Header.IsValid(ktx2, out var error) ? null : error;
 
     internal static TextureEncodingPreset ToKtxPreset(TexturePreset preset) => preset switch
     {

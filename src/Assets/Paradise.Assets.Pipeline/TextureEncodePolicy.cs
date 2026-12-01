@@ -23,8 +23,10 @@ public enum TextureEncodingPreset
 /// <summary>Selects texture presets from material slots or image names and builds <c>ktx create</c> arguments.</summary>
 /// <remarks>
 /// Pure functions over strings and glTF JSON, without tool or filesystem access.
-/// The linear container tag avoids Godot's double sRGB decode, but causes <c>ktx</c> to filter
-/// colour mipmaps in gamma space, making them slightly darker at distance.
+/// Colour is encoded as sRGB, so <c>ktx</c> filters its mipmaps in linear light: tagged linear, it averaged the
+/// encoded values, and distant mips came out darker (a black-and-white texel pair to 128 rather than 188).
+/// Godot's double sRGB decode is worked around where Godot reads the texture, by retagging the GLB forms
+/// (<see cref="GlbTextureWorkflows"/>), not here: the runtime takes sRGB from the material slot either way.
 /// </remarks>
 public static class TextureEncodePolicy
 {
@@ -43,12 +45,14 @@ public static class TextureEncodePolicy
         ArgumentNullException.ThrowIfNull(outputPath);
         ArgumentNullException.ThrowIfNull(sourcePath);
 
-        var arguments = new List<string> { "create", "--generate-mipmap", "--format", "R8G8B8A8_UNORM", "--assign-tf", "linear" };
+        var colour = preset == TextureEncodingPreset.UastcColorSrgb;
+        var arguments = new List<string>
+        {
+            "create", "--generate-mipmap",
+            "--format", colour ? "R8G8B8A8_SRGB" : "R8G8B8A8_UNORM",
+            "--assign-tf", colour ? "srgb" : "linear",
+        };
 
-        // Colour texels remain sRGB-encoded. Godot 4.7 decodes KHR_texture_basisu sRGB data
-        // both at import and through the sRGB VRAM format; a linear DFD prevents the first decode.
-        // The .NET runtime chooses its GPU format by usage (ColorSrgb → BC7-sRGB), not the DFD.
-        // Revisit the linear tag when Godot fixes the double decode.
         if (preset == TextureEncodingPreset.UastcNormalLinear) arguments.Add("--normal-mode");
 
         var fast = quality == TextureQuality.Fast;
