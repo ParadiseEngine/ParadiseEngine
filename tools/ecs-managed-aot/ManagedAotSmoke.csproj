@@ -13,6 +13,27 @@
     <ManagedSmokeTags Condition="'$(ManagedSmokeTags)' == ''">true</ManagedSmokeTags>
     <DefineConstants Condition="'$(ManagedSmokeTags)' == 'true'">$(DefineConstants);MANAGED_SMOKE_TAGS</DefineConstants>
   </PropertyGroup>
+  <!-- ManagedSmokeLlvm=true: the same smoke on browser-wasm through NativeAOT-LLVM
+       (dotnet/runtimelab), which exists for .NET 10 only, so it runs the engine's net10.0 builds.
+       Needs EMSDK and a linux-x64 or win-x64 host; run the published ManagedAotSmoke.js with node. -->
+  <PropertyGroup Condition="'$(ManagedSmokeLlvm)' == 'true'">
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
+    <PublishAot>false</PublishAot>
+    <PublishTrimmed>true</PublishTrimmed>
+    <SelfContained>true</SelfContained>
+    <MSBuildEnableWorkloadResolver>false</MSBuildEnableWorkloadResolver>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DebugType>none</DebugType>
+    <WasmEnableExceptionHandling>true</WasmEnableExceptionHandling>
+    <ManagedSmokeLlvmVersion Condition="'$(ManagedSmokeLlvmVersion)' == ''">10.0.0-rc.1.26357.1</ManagedSmokeLlvmVersion>
+    <!-- This project's own restore only: the engine projects keep their single, centrally managed source. -->
+    <RestoreAdditionalProjectSources>https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-experimental/nuget/v3/index.json</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ManagedSmokeLlvm)' == 'true'">
+    <PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="$(ManagedSmokeLlvmVersion)" />
+    <PackageReference Include="runtime.$(NETCoreSdkPortableRuntimeIdentifier).Microsoft.DotNet.ILCompiler.LLVM" Version="$(ManagedSmokeLlvmVersion)" />
+  </ItemGroup>
   <ItemGroup>
     <CompilerVisibleProperty Include="RootNamespace" />
   </ItemGroup>

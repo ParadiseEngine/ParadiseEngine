@@ -5,7 +5,7 @@
     attributed per phase and per render feature. See README.md.
   -->
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <!-- A game's GC: workstation, concurrent. Server GC's larger gen0 budget would hide collections. -->

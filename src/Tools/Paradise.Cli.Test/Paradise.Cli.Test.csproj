@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>Paradise.Cli.Test</AssemblyName>
     <RootNamespace>Paradise.Cli.Test</RootNamespace>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
@@ -17,9 +17,11 @@
     <ProjectReference Include="..\Paradise.Cli.Host\Paradise.Cli.Host.csproj" />
     <ProjectReference Include="../Paradise.Cli.Test.Plugin/Paradise.Cli.Test.Plugin.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
-  <Target Name="CopyPluginFixture" AfterTargets="Build">
+  <!-- Per target framework (not in the multi-targeting outer build): each test build loads the
+       plugin built for its own runtime. -->
+  <Target Name="CopyPluginFixture" AfterTargets="Build" Condition="'$(TargetFramework)' != ''">
     <ItemGroup>
-      <PluginFixtureFiles Include="$(MSBuildProjectDirectory)/../Paradise.Cli.Test.Plugin/bin/$(Configuration)/net11.0/*.dll;$(MSBuildProjectDirectory)/../Paradise.Cli.Test.Plugin/bin/$(Configuration)/net11.0/*.deps.json" />
+      <PluginFixtureFiles Include="$(MSBuildProjectDirectory)/../Paradise.Cli.Test.Plugin/bin/$(Configuration)/$(TargetFramework)/*.dll;$(MSBuildProjectDirectory)/../Paradise.Cli.Test.Plugin/bin/$(Configuration)/$(TargetFramework)/*.deps.json" />
       <!-- Deliberately ship a duplicate contract beside the fixture to verify host identity wins. -->
       <PluginFixtureFiles Include="$(TargetDir)Paradise.Cli.Extensibility.dll" />
     </ItemGroup>

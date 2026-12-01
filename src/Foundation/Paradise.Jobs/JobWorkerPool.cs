@@ -10,7 +10,7 @@ namespace Paradise.Jobs;
 /// Maintains a fixed set of background threads that sleep between waves,
 /// eliminating per-wave thread startup overhead compared to <see cref="System.Threading.Tasks.Parallel"/>.
 /// The main (calling) thread participates in work processing for N+1 total parallelism.
-/// On a runtime without threads (<see cref="RuntimeFeature.IsMultithreadingSupported"/> is false:
+/// On a runtime without threads (<c>RuntimeFeature.IsMultithreadingSupported</c> is false:
 /// browser-wasm without threading, WASI) the pool starts no workers and the calling thread runs
 /// every item, with the same exactly-once and exception guarantees.
 /// </summary>
@@ -61,7 +61,7 @@ public sealed class JobWorkerPool : IDisposable
     /// <param name="workerCount">
     /// Number of background worker threads. Defaults to <c>Environment.ProcessorCount - 1</c> (minimum 1).
     /// The value is clamped to at least one; the calling thread adds one more execution lane. Ignored, and
-    /// zero, where <see cref="RuntimeFeature.IsMultithreadingSupported"/> is false.
+    /// zero, where <c>RuntimeFeature.IsMultithreadingSupported</c> is false.
     /// </param>
     public JobWorkerPool(int workerCount = -1) : this(workerCount, null)
     {
@@ -72,7 +72,7 @@ public sealed class JobWorkerPool : IDisposable
     // beforeWorkersJoin is a test-only seam after shutdown publication. Even if it
     // throws, disposal joins workers and releases waiters; recursive disposal is rejected.
     internal JobWorkerPool(int workerCount, Action<int, bool>? afterBatchClaim, Action? beforeWorkersJoin = null)
-        : this(workerCount, afterBatchClaim, beforeWorkersJoin, RuntimeFeature.IsMultithreadingSupported)
+        : this(workerCount, afterBatchClaim, beforeWorkersJoin, ThreadingSupport.IsMultithreadingSupported)
     {
     }
 
