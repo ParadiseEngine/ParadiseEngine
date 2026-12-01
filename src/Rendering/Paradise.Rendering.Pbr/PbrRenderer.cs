@@ -325,12 +325,12 @@ public sealed partial class PbrRenderer : IDisposable
         try { submitted = RenderFrameCore(scene); }
         finally
         {
-            try
+            try { Pipeline.EndFrame(submitted); }
+            finally
             {
-                Pipeline.EndFrame(submitted);
-                _ctx.EndFrame(submitted);
+                try { _ctx.EndFrame(submitted); }
+                finally { _rendering = false; }
             }
-            finally { _rendering = false; }
         }
     }
 

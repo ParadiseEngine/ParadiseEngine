@@ -119,6 +119,38 @@ public class DroppedFrameTests
         await Assert.That(gi.CurrentAtlasForTest).IsEqualTo(1 - atlas);
     }
 
+    private static byte[] ProbeUpdates(ResourceTrackingRenderer backend) =>
+        [.. backend.BufferData[backend.Buffers.Single(entry => entry.Value.Name == "PbrProbeUpdates").Key]];
+
+    /// <summary>GI setup that fails after choosing its probes gives them back: the next frame updates the
+    /// probes the failed frame chose, as a frame that never failed would have (#439 review).</summary>
+    [Test]
+    public async Task gi_setup_that_throws_after_selecting_probes_offers_them_again()
+    {
+        var cleanBackend = new ResourceTrackingRenderer();
+        using var clean = new PbrRenderer(cleanBackend, new FeatureSwitches(), 16, 16);
+        var cleanScene = Scene(clean);
+        EnableGi(clean);
+        clean.RenderFrame(cleanScene);
+        var firstSelection = ProbeUpdates(cleanBackend);
+        clean.RenderFrame(cleanScene);
+        var expected = ProbeUpdates(cleanBackend);
+
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var scene = Scene(pbr);
+        var gi = EnableGi(pbr);
+        pbr.RenderFrame(scene);
+        var atlas = gi.CurrentAtlasForTest;
+        backend.FailNextUpdateOf = "PbrProbeUpdates";
+        await Assert.That(() => pbr.RenderFrame(scene)).Throws<InvalidOperationException>();
+        pbr.RenderFrame(scene);
+
+        await Assert.That(expected).IsNotEquivalentTo(firstSelection, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(ProbeUpdates(backend)).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(gi.CurrentAtlasForTest).IsEqualTo(1 - atlas);
+    }
+
     /// <summary>The atlas and state passes write the next frame's history: they run even when nothing in this
     /// frame reads the GI result, or the next frame would read an atlas the culled blend never wrote.</summary>
     [Test]

@@ -55,8 +55,18 @@ internal sealed class ResourceTrackingRenderer : IRenderer
         return handle;
     }
 
-    public void UpdateBuffer<T>(BufferHandle handle, ulong offset, ReadOnlySpan<T> data) where T : unmanaged =>
+    /// <summary>The name of a buffer whose next update throws, for failures in the middle of a feature's setup.</summary>
+    public string? FailNextUpdateOf { get; set; }
+
+    public void UpdateBuffer<T>(BufferHandle handle, ulong offset, ReadOnlySpan<T> data) where T : unmanaged
+    {
+        if (FailNextUpdateOf is not null && FailNextUpdateOf == Buffers[handle].Name)
+        {
+            FailNextUpdateOf = null;
+            throw new InvalidOperationException("Injected buffer update failure.");
+        }
         MemoryMarshal.AsBytes(data).CopyTo(BufferData[handle].AsSpan(checked((int)offset)));
+    }
 
     public void DestroyBuffer(BufferHandle handle)
     {

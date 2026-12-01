@@ -207,12 +207,25 @@ public sealed class RenderPipeline : IDisposable
 
     /// <summary>Tell every enabled feature whether the frame was submitted, in setup order.</summary>
     /// <remarks>The caller runs this after its submit, and also when the frame failed before it, with
-    /// false: features commit state carried into the next frame only for a frame the GPU ran.</remarks>
+    /// false: features commit state carried into the next frame only for a frame the GPU ran. Every
+    /// feature is told even if some throw; failures are rethrown afterwards, as <see cref="Dispose"/> does.</remarks>
     public void EndFrame(bool submitted)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        List<Exception>? failures = null;
         foreach (var entry in _entries)
-            if (entry.EnabledThisFrame) entry.Feature.EndFrame(submitted);
+        {
+            if (!entry.EnabledThisFrame) continue;
+            try
+            {
+                entry.Feature.EndFrame(submitted);
+            }
+            catch (Exception error)
+            {
+                (failures ??= []).Add(error);
+            }
+        }
+        Rethrow(failures, "Ending the frame failed in several render features.");
     }
 
     /// <summary>Features are disposed in reverse order, so a consumer goes before what it consumed.</summary>
@@ -235,8 +248,13 @@ public sealed class RenderPipeline : IDisposable
             }
         }
         _entries.Clear();
+        Rethrow(failures, "Disposing render features failed.");
+    }
+
+    private static void Rethrow(List<Exception>? failures, string message)
+    {
         if (failures is null) return;
         if (failures.Count == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failures[0]);
-        throw new AggregateException("Disposing render features failed.", failures);
+        throw new AggregateException(message, failures);
     }
 }

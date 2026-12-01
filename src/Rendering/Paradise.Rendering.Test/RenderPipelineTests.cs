@@ -57,6 +57,13 @@ public class RenderPipelineTests
         }
 
         public bool ThrowOnDispose { get; init; }
+        public bool ThrowOnEndFrame { get; init; }
+
+        public void EndFrame(bool submitted)
+        {
+            Log.Add((submitted ? "commit " : "discard ") + Definition.Name);
+            if (ThrowOnEndFrame) throw new InvalidOperationException("end frame " + Definition.Name + " failed");
+        }
 
         public void Dispose()
         {
@@ -407,6 +414,34 @@ public class RenderPipelineTests
             .IsEquivalentTo(["dispose test.d", "dispose test.c", "dispose test.b", "dispose test.a"], CollectionOrdering.Matching);
         await Assert.That(error!.InnerExceptions.Count).IsEqualTo(2);
         pipeline.Dispose();
+    }
+
+    /// <summary>One feature failing to end the frame does not leave the others holding uncommitted state: every
+    /// enabled feature is told, and the failures surface afterwards (#439 review).</summary>
+    [Test]
+    public async Task end_frame_reaches_every_feature_even_when_some_throw()
+    {
+        var log = new List<string>();
+        var a = new Probe("a") { Log = log, ThrowOnEndFrame = true };
+        var b = new Probe("b") { Log = log };
+        var c = new Probe("c") { Log = log, ThrowOnEndFrame = true };
+        using var pipeline = new RenderPipeline(8, 8, new FeatureSwitches()).Add(a).Add(b).Add(c);
+        pipeline.Setup(GraphWithTextures());
+        log.Clear();
+
+        var several = await Assert.That(() => pipeline.EndFrame(submitted: true)).Throws<AggregateException>();
+        await Assert.That(log).IsEquivalentTo(["commit test.a", "commit test.b", "commit test.c"], CollectionOrdering.Matching);
+        await Assert.That(several!.InnerExceptions.Count).IsEqualTo(2);
+
+        var d = new Probe("d") { Log = log, ThrowOnEndFrame = true };
+        var e = new Probe("e") { Log = log };
+        using var single = new RenderPipeline(8, 8, new FeatureSwitches()).Add(d).Add(e);
+        single.Setup(GraphWithTextures());
+        log.Clear();
+
+        await Assert.That(() => single.EndFrame(submitted: false)).Throws<InvalidOperationException>()
+            .WithMessageContaining("end frame test.d", StringComparison.Ordinal);
+        await Assert.That(log).IsEquivalentTo(["discard test.d", "discard test.e"], CollectionOrdering.Matching);
     }
 
     [Test]

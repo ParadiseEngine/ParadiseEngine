@@ -233,6 +233,9 @@ public sealed class ProbeGiFeature : IRenderFeature
             ? shadowData : _ctx.Fallbacks.Shadows(graph);
         var rays = Math.Clamp(gi.RaysPerProbe, 8, MaxRaysPerProbe);
         var windowCount = _scheduler.Select(_grid, gi.ProbesPerFrame, gi.UpdateFocus);
+        // From here on the frame owes the scheduler an end: if the rest of setup throws, the frame's
+        // EndFrame(false) puts the selected probes back rather than skipping them.
+        _advancePending = true;
         _ctx.Renderer.UpdateBuffer<ProbeUpdateScheduler.Update>(_updateBuffer, 0, _scheduler.Updates);
         EnsureRayBuffer(windowCount * rays);
 
@@ -324,7 +327,6 @@ public sealed class ProbeGiFeature : IRenderFeature
         for (var slot = 0; slot < windowCount; slot++)
             _nextCarryProbeIndices[slot] = _scheduler.Updates[slot].Probe;
         _nextCarryCount = windowCount;
-        _advancePending = true;
     }
 
     /// <summary>Flips to the atlases and states this frame wrote only if the GPU ran it.</summary>
