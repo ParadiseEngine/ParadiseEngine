@@ -127,6 +127,20 @@ public sealed partial class ManagedWorld<TMask, TConfig, TInner> : IWorld<TMask,
         RemoveComponentRaw(entity, T.SlotTypeId);
     }
 
+    public Entity GetManagedSingleton<T>() where T : class, IManagedComponent
+    {
+        GetSlots<T>();
+        var query = ArchetypeRegistry.GetOrCreateQuery(
+            new HashedKey<ImmutableQueryDescription<TMask>>(new ImmutableQueryDescription<TMask>(TMask.Empty.Set(T.SlotTypeId.Value))));
+        int count = query.EntityCount;
+        if (count != 1)
+            throw new InvalidOperationException(
+                $"Managed singleton {typeof(T)} must be carried by exactly one entity, but {count} entities carry it.");
+        foreach (var entityId in query)
+            return GetEntity(entityId);
+        throw new InvalidOperationException($"Managed singleton {typeof(T)} has no entity.");
+    }
+
     private ManagedSlotList<T> GetSlots<T>() where T : class, IManagedComponent
     {
         if ((uint)T.SlotTypeId.Value >= (uint)_slots.Length || _slots[T.SlotTypeId.Value] is not ManagedSlotList<T> slots)

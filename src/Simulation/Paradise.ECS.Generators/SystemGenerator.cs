@@ -579,9 +579,10 @@ public class SystemGenerator : IIncrementalGenerator
                 accessorDefinition.Name == "EntityComponentWriter" &&
                 accessorDefinition.ContainingNamespace?.ToDisplayString() == "Paradise.ECS";
 
-            bool isManagedReader = accessorDefinition.Name == "ReadOnlyManagedLookup" &&
+            // A managed singleton is a lookup bound to one entity: same slot access, masks and world binding.
+            bool isManagedReader = accessorDefinition.Name is "ReadOnlyManagedLookup" or "ReadOnlyManagedSingleton" &&
                 accessorDefinition.ContainingNamespace?.ToDisplayString() == "Paradise.ECS";
-            bool isManagedWriter = accessorDefinition.Name == "ManagedLookup" &&
+            bool isManagedWriter = accessorDefinition.Name is "ManagedLookup" or "ManagedSingleton" &&
                 accessorDefinition.ContainingNamespace?.ToDisplayString() == "Paradise.ECS";
             if ((isManagedReader || isManagedWriter) &&
                 accessorType.TypeArguments[0] is INamedTypeSymbol managedComponent &&
@@ -1919,11 +1920,11 @@ public class SystemGenerator : IIncrementalGenerator
 
     private static string GetEntityAccessorFieldType(SystemFieldInfo field)
     {
+        if (field.Kind is FieldKind.ManagedLookup or FieldKind.ReadOnlyManagedLookup)
+            return field.TypeFQN;
         var typeName = field.Kind switch
         {
             FieldKind.EntityComponentReader => "EntityComponentReader",
-            FieldKind.ManagedLookup => "ManagedLookup",
-            FieldKind.ReadOnlyManagedLookup => "ReadOnlyManagedLookup",
             _ => "EntityComponentWriter"
         };
         return $"global::Paradise.ECS.{typeName}<global::{field.ComponentFQN}>";

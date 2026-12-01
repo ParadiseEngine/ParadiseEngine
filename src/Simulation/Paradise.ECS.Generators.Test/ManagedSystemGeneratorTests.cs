@@ -61,6 +61,56 @@ public sealed class ManagedSystemGeneratorTests
     }
 
     [Test]
+    public async Task ManagedSingletons_ContributeSlotAccessAndBindLikeLookups()
+    {
+        var (result, compilation) = GeneratorTestHelper.RunGeneratorsAndCompile(Components + """
+
+            public ref partial struct PlanningSystem : IWorldSystem
+            {
+                public ManagedSingleton<Planner> Planner;
+                public ReadOnlyManagedSingleton<Catalog> Catalog;
+                public void Execute() { }
+            }
+            """, rootNamespace: "ManagedTests");
+
+        await Assert.That(result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)).IsEmpty();
+        await Assert.That(string.Join("\n", compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error))).IsEqualTo("");
+        var registry = Source(result, "SystemRegistry.g.cs");
+        await Assert.That(registry).Contains("readMask0 = TMask.Empty.Set(global::ManagedTests.Planner.SlotTypeId).Set(global::ManagedTests.Catalog.SlotTypeId);");
+        await Assert.That(registry).Contains("writeMask0 = TMask.Empty.Set(global::ManagedTests.Planner.SlotTypeId);");
+        // A singleton resolves its entity itself: the system still runs once over the whole world.
+        await Assert.That(registry).Contains("allMask0 = TMask.Empty;");
+        var system = Source(result, "System_ManagedTests_PlanningSystem.g.cs");
+        await Assert.That(system).Contains("new global::Paradise.ECS.ManagedSingleton<global::ManagedTests.Planner>((global::Paradise.ECS.IManagedWorld)world)");
+        await Assert.That(system).Contains("new global::Paradise.ECS.ReadOnlyManagedSingleton<global::ManagedTests.Catalog>((global::Paradise.ECS.IManagedWorld)world)");
+    }
+
+    [Test]
+    public async Task SnapshotSingletons_BindReadWorldAndCurrentTickSingletonsBindWriteWorld()
+    {
+        const string source = """
+            using Paradise.ECS;
+            [assembly: SnapshotReadSystems]
+            namespace ManagedTests;
+            [ManagedComponent] public sealed partial class Planner { }
+            public ref partial struct PlanningSystem : IWorldSystem
+            {
+                public ReadOnlyManagedSingleton<Planner> Previous;
+                [CurrentTick] public ReadOnlyManagedSingleton<Planner> Current;
+                public void Execute() { }
+            }
+            """;
+        var result = GeneratorTestHelper.RunSystemGenerator(source, includeManagedReference: true);
+
+        await Assert.That(result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)).IsEmpty();
+        var registry = Source(result, "SystemRegistry.g.cs");
+        await Assert.That(registry).Contains("freshReadMask0 = TMask.Empty.Set(global::ManagedTests.Planner.SlotTypeId);");
+        var system = Source(result, "System_ManagedTests_PlanningSystem.g.cs");
+        await Assert.That(system).Contains("new global::Paradise.ECS.ReadOnlyManagedSingleton<global::ManagedTests.Planner>((global::Paradise.ECS.IManagedWorld)(readWorld ?? world))");
+        await Assert.That(system).Contains("new global::Paradise.ECS.ReadOnlyManagedSingleton<global::ManagedTests.Planner>((global::Paradise.ECS.IManagedWorld)world)");
+    }
+
+    [Test]
     public async Task ManagedQueryable_UsesPresenceWithoutManagedDataClaims()
     {
         var (result, compilation) = GeneratorTestHelper.RunGeneratorsAndCompile(Components + """
@@ -138,6 +188,24 @@ public sealed class ManagedSystemGeneratorTests
             """, includeManagedReference: true);
 
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(CultureInfo.InvariantCulture).Contains("IWorldSystem", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.GeneratedTrees.Any(t => Path.GetFileName(t.FilePath).StartsWith("System_", StringComparison.Ordinal))).IsFalse();
+    }
+
+    [Test]
+    [Arguments("IEntitySystem")]
+    [Arguments("IChunkSystem")]
+    public async Task WritableSingleton_RequiresWholeWorldDispatch(string systemInterface)
+    {
+        var result = GeneratorTestHelper.RunSystemGenerator(Components + $$"""
+
+            public ref partial struct PlanningSystem : {{systemInterface}}
+            {
+                public ManagedSingleton<Planner> Planner;
+                public void {{(systemInterface == "IChunkSystem" ? "ExecuteChunk" : "Execute")}}() { }
+            }
+            """, includeManagedReference: true);
+
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "PECS037")).IsTrue();
         await Assert.That(result.GeneratedTrees.Any(t => Path.GetFileName(t.FilePath).StartsWith("System_", StringComparison.Ordinal))).IsFalse();
     }
 

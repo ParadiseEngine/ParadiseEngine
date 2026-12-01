@@ -25,6 +25,18 @@ public sealed class ForbiddenManagedComponentAccessAnalyzerTests
     }
 
     [Test]
+    public async Task WorldSystemsRejectReadAndWriteSingletons()
+    {
+        string source = CreateSource("", systemInterface: "IWorldSystem", method: "Execute",
+            extraMembers: "public ReadOnlyManagedSingleton<Payload> Read; public ManagedSingleton<Payload> Write;");
+
+        var diagnostics = await Analyze(source);
+
+        await Assert.That(diagnostics.Length).IsEqualTo(2);
+        await Assert.That(diagnostics.All(d => d.Id == DiagnosticId)).IsTrue();
+    }
+
+    [Test]
     [Arguments("world.GetManaged<Payload>(entity);")]
     [Arguments("world.HasManaged<Payload>(entity);")]
     [Arguments("world.TryGetManaged<Payload>(entity, out _);")]

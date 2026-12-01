@@ -10,7 +10,8 @@ namespace Paradise.ECS.Generators;
 /// <summary>Enforces one system writer per single-writer component in a compilation (PECS3008).</summary>
 /// <remarks>
 /// A component or assembly may declare <c>[SingleWriter]</c>. Writes include mutable refs, spans,
-/// queryable compositions, <c>EntityComponentWriter&lt;T&gt;</c>, and <c>ManagedLookup&lt;T&gt;</c>; read-only access is unrestricted.
+/// queryable compositions, <c>EntityComponentWriter&lt;T&gt;</c>, <c>ManagedLookup&lt;T&gt;</c> and <c>ManagedSingleton&lt;T&gt;</c>;
+/// read-only access is unrestricted.
 /// Managed writes outside system injection are not tracked.
 /// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
@@ -19,6 +20,7 @@ public sealed class SingleWriterAnalyzer : DiagnosticAnalyzer
     private const string SingleWriterAttributeFullName = "Paradise.ECS.SingleWriterAttribute";
     private const string ManagedComponentAttributeFullName = "Paradise.ECS.ManagedComponentAttribute";
     private const string ManagedLookupMetadataName = "Paradise.ECS.ManagedLookup`1";
+    private const string ManagedSingletonMetadataName = "Paradise.ECS.ManagedSingleton`1";
     private const string ComponentAttributeFullName = "Paradise.ECS.ComponentAttribute";
     private const string EntitySystemFullName = "Paradise.ECS.IEntitySystem";
     private const string ChunkSystemFullName = "Paradise.ECS.IChunkSystem";
@@ -48,6 +50,7 @@ public sealed class SingleWriterAnalyzer : DiagnosticAnalyzer
             INamedTypeSymbol? spanType = startContext.Compilation.GetTypeByMetadataName(SpanMetadataName);
             INamedTypeSymbol? managedComponentAttribute = startContext.Compilation.GetTypeByMetadataName(ManagedComponentAttributeFullName);
             INamedTypeSymbol? managedLookup = startContext.Compilation.GetTypeByMetadataName(ManagedLookupMetadataName);
+            INamedTypeSymbol? managedSingleton = startContext.Compilation.GetTypeByMetadataName(ManagedSingletonMetadataName);
             INamedTypeSymbol? entityComponentWriter = startContext.Compilation.GetTypeByMetadataName(EntityComponentWriterMetadataName);
             if (singleWriterAttribute is null || (entitySystem is null && chunkSystem is null))
             {
@@ -73,7 +76,7 @@ public sealed class SingleWriterAnalyzer : DiagnosticAnalyzer
                 {
                     if (field.IsStatic || field.IsImplicitlyDeclared) continue;
 
-                    INamedTypeSymbol? component = GetWrittenComponent(field, spanType, entityComponentWriter, managedLookup);
+                    INamedTypeSymbol? component = GetWrittenComponent(field, spanType, entityComponentWriter, managedLookup, managedSingleton);
                     if (component is not null)
                     {
                         if (!IsSingleWriterComponent(component, singleWriterAttribute, componentAttribute, managedComponentAttribute, assemblyWide)) continue;
@@ -123,7 +126,8 @@ public sealed class SingleWriterAnalyzer : DiagnosticAnalyzer
         IFieldSymbol field,
         INamedTypeSymbol? spanType,
         INamedTypeSymbol? entityComponentWriter,
-        INamedTypeSymbol? managedLookup)
+        INamedTypeSymbol? managedLookup,
+        INamedTypeSymbol? managedSingleton)
     {
         if (field.RefKind == RefKind.Ref)
         {
@@ -141,7 +145,8 @@ public sealed class SingleWriterAnalyzer : DiagnosticAnalyzer
         if (field.RefKind == RefKind.None
             && field.Type is INamedTypeSymbol { IsGenericType: true } writer
             && ((entityComponentWriter is not null && SymbolEqualityComparer.Default.Equals(writer.ConstructedFrom, entityComponentWriter)) ||
-                (managedLookup is not null && SymbolEqualityComparer.Default.Equals(writer.ConstructedFrom, managedLookup))))
+                (managedLookup is not null && SymbolEqualityComparer.Default.Equals(writer.ConstructedFrom, managedLookup)) ||
+                (managedSingleton is not null && SymbolEqualityComparer.Default.Equals(writer.ConstructedFrom, managedSingleton))))
         {
             return writer.TypeArguments[0] as INamedTypeSymbol;
         }

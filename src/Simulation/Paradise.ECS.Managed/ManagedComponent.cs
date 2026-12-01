@@ -39,4 +39,8 @@ public interface IManagedWorld
     bool TryGetManaged<T>(Entity entity, out T? value) where T : class, IManagedComponent;
     bool HasManaged<T>(Entity entity) where T : class, IManagedComponent;
     void RemoveManaged<T>(Entity entity) where T : class, IManagedComponent;
+
+    /// <summary>The one entity that carries managed <typeparamref name="T"/>, whatever its value, including null.</summary>
+    /// <exception cref="InvalidOperationException">No entity, or more than one, carries <typeparamref name="T"/>.</exception>
+    Entity GetManagedSingleton<T>() where T : class, IManagedComponent;
 }
