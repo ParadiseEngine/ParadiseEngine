@@ -43,6 +43,11 @@ can differ in IDE style diagnostics, which warnings-as-errors makes build errors
 clean on both. Shared properties and package versions live in `src/Directory.Build.props` and
 `src/Directory.Packages.props`.
 
+The browser closure (Rendering, Rendering.Browser, Rendering.Pbr, Assets.Gltf, Features,
+Features.Toml, Geometry, Diagnostics) targets `$(ParadiseBrowserTargetFrameworks)`, `net10.0` and
+`net11.0`, so browser apps can publish with NativeAOT-LLVM, which exists for .NET 10 only. Don't
+use .NET 11-only APIs or reference `net11.0`-only projects there; the `net10.0` build fails if you do.
+
 Sample applications and their build/deployment CI live in
 [ParadiseSamples](https://github.com/ParadiseEngine/ParadiseSamples). Run sample commands
 from that repository. Its `Paradise.BT.Sample` enables `PublishAot` to check tree construction and ticking. Tests allow
@@ -58,7 +63,7 @@ coordinate-agnostic; conversions belong where transforms, projections or navmesh
 ## Logging and filesystems
 
 Libraries take `ILogger` and depend only on `Microsoft.Extensions.Logging.Abstractions` (in the
-.NET 11 shared framework); hosts choose providers. Use `[LoggerMessage]` on partial classes for
+.NET 11 shared framework; a package for `net10.0` builds); hosts choose providers. Use `[LoggerMessage]` on partial classes for
 checked, allocation-free disabled logging. Logger parameters are non-nullable; use `NullLogger.Instance`. Pass `UPath` values intact
 so hosts can render them through `ParadiseConsoleOptions.RenderValue`. Sinks must be thread-safe
 for Dawn, Noesis and SDL callbacks. `Console` is reserved for program output such as verb results

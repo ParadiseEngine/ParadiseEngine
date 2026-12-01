@@ -33,6 +33,16 @@
     <Link Include="$(MSBuildThisFileDirectory)../.editorconfig" />
   </ItemGroup>
 
+  <!-- The browser closure: the libraries a browser app needs (Rendering, Rendering.Browser,
+       Rendering.Pbr, Assets.Gltf, Features, Features.Toml, Geometry, Diagnostics) also build for
+       net10.0. NativeAOT-LLVM (dotnet/runtimelab), the only NativeAOT compiler for browser-wasm
+       until .NET 12, ships for .NET 10 only and cannot compile net11.0 assemblies. Keep these
+       libraries free of .NET 11-only APIs: their net10.0 build fails if one slips in. Drop net10.0
+       once the SDK publishes browser-wasm with PublishAot. -->
+  <PropertyGroup>
+    <ParadiseBrowserTargetFrameworks>net10.0;net11.0</ParadiseBrowserTargetFrameworks>
+  </PropertyGroup>
+
   <!-- Runtime async (.NET 11): the compiler emits async methods as runtime-native async instead of
        state machines. SDK 11.0.100 turns it on only through Features=runtime-async=on; there is no
        UseRuntimeAsync switch. It stays OFF for every library because one net11.0 package serves

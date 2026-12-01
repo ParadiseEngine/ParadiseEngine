@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <!-- Browser closure: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
+    <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.Rendering.Pbr</AssemblyName>
     <RootNamespace>Paradise.Rendering.Pbr</RootNamespace>
     <PackageId>Paradise.Rendering.Pbr</PackageId>

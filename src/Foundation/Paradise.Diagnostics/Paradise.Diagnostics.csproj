@@ -3,7 +3,8 @@
   <!-- Host-only console sink; engine libraries depend on logging abstractions.
        Uses a custom ILoggerFactory to avoid the full logging package. -->
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <!-- Browser closure: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
+    <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.Diagnostics</AssemblyName>
     <RootNamespace>Paradise.Diagnostics</RootNamespace>
     <PackageId>Paradise.Diagnostics</PackageId>
@@ -19,6 +20,11 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Paradise.Diagnostics.Test" />
+  </ItemGroup>
+
+  <!-- The .NET 11 shared framework includes the logging abstractions; .NET 10 needs the package. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>
 
 </Project>

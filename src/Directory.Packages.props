@@ -8,7 +8,9 @@
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.12.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Analyzer.Testing" Version="1.1.4" />
     <!-- Microsoft.Extensions.Logging.Abstractions (including LoggerMessage generators) ships in
-         the .NET 11 shared framework, so net11.0 projects require no package reference. -->
+         the .NET 11 shared framework, so net11.0 projects require no package reference. Only the
+         net10.0 builds of the browser closure ($(ParadiseBrowserTargetFrameworks)) reference it. -->
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
     <!-- Rendering -->
     <PackageVersion Include="WebGPUSharp" Version="0.5.8" />
     <PackageVersion Include="Noesis.GUI" Version="4.0.1.18263" />
