@@ -22,6 +22,44 @@ public class RaycastTests
         await Assert.That(Approx(result.SurfaceNormal, new Vector3(-1f, 0f, 0f))).IsTrue();
     }
 
+    /// <summary>A 20 km ray clipping a 0.5 m sphere: the textbook discriminant cancels away in single precision,
+    /// so the hit must come from the closest approach, on the surface with a unit normal (#349).</summary>
+    [Test]
+    public async Task long_ray_clipping_a_small_sphere_hits_its_surface_with_a_unit_normal()
+    {
+        var sphere = Collider.CreateSphere(0.5f);
+        bool hit = ColliderQueries.RayCollider(Ray(new(-10000f, 0.3f, 0f), new(10000f, 0.3f, 0f)), sphere, RigidTransform.Identity, out RaycastHit result);
+
+        await Assert.That(hit).IsTrue();
+        await Assert.That(Approx(result.Fraction, (10000f - 0.4f) / 20000f, 1e-6f)).IsTrue();
+        await Assert.That(Approx(result.SurfaceNormal.Length(), 1f, 1e-5f)).IsTrue();
+        await Assert.That(Approx(result.SurfaceNormal, new Vector3(-0.8f, 0.6f, 0f), 1e-3f)).IsTrue();
+    }
+
+    [Test]
+    public async Task long_ray_passing_just_outside_a_small_sphere_misses()
+    {
+        var sphere = Collider.CreateSphere(0.5f);
+        var transform = new RigidTransform(new Vector3(3000f, -2000f, 0f), Quaternion.Identity);
+        bool hit = ColliderQueries.RayCollider(Ray(new(-7000f, -1999.49f, 0f), new(13000f, -1999.49f, 0f)), sphere, transform, out _);
+
+        await Assert.That(hit).IsFalse();
+    }
+
+    /// <summary>The capsule's wall uses the same stable circle solve: a long ray still finds it, with a unit normal.</summary>
+    [Test]
+    public async Task long_ray_clipping_a_capsule_wall_hits_with_a_unit_horizontal_normal()
+    {
+        var capsule = Collider.CreateCapsule(0.4f, 0.5f);
+        bool hit = ColliderQueries.RayCollider(Ray(new(-10000f, 0.2f, 0.3f), new(10000f, 0.2f, 0.3f)), capsule, RigidTransform.Identity, out RaycastHit result);
+        float entry = MathF.Sqrt(0.4f * 0.4f - 0.3f * 0.3f);
+
+        await Assert.That(hit).IsTrue();
+        await Assert.That(Approx(result.Fraction, (10000f - entry) / 20000f, 1e-6f)).IsTrue();
+        await Assert.That(Approx(result.SurfaceNormal.Length(), 1f, 1e-5f)).IsTrue();
+        await Assert.That(Approx(result.SurfaceNormal, new Vector3(-entry / 0.4f, 0f, 0.75f), 1e-3f)).IsTrue();
+    }
+
     [Test]
     public async Task box_face_hit_reports_entering_face_normal()
     {
