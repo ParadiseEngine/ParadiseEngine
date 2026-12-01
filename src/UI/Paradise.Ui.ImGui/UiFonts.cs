@@ -161,9 +161,12 @@ public static class UiFonts
         return null;
     }
 
-    /// <summary>Checks the first font face's header for stb-compatible TrueType outlines.</summary>
-    /// <remarks>Accepts sfnt 0x00010000 and true, including the first face of ttcf collections;
-    /// rejects CFF/OTTO and unreadable files without loading the full font.</remarks>
+    /// <summary>Checks that the first font face is TrueType with a table directory stb can load.</summary>
+    /// <remarks>Accepts sfnt 0x00010000 and true, including the first face of ttcf collections, and
+    /// rejects CFF/OTTO and unreadable files. stb_truetype trusts the table directory: a malformed one
+    /// trips a native assertion, which aborts the process, so the directory must fit, every table
+    /// must lie inside the file, and the tables stb needs must be present. Only the header and
+    /// directory are read, not the font.</remarks>
     public static bool IsStbLoadableTrueType(IFileSystem content, UPath path)
     {
         ArgumentNullException.ThrowIfNull(content);
@@ -173,20 +176,21 @@ public static class UiFonts
             // FileShare.Read explicitly: Zio's three-argument OpenFile defaults the share to
             // None, which turns a second concurrent open of a system font into an IOException.
             using var stream = content.OpenFile(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            Span<byte> header = stackalloc byte[16];
-            if (stream.Read(header[..4]) != 4) return false;
-            var tag = BinaryPrimitives.ReadUInt32BigEndian(header[..4]);
+            Span<byte> field = stackalloc byte[4];
+            if (!ReadAt(stream, 0, field)) return false;
+            var tag = BinaryPrimitives.ReadUInt32BigEndian(field);
 
-            if (tag == 0x74746366) // 'ttcf' — check the first face's sfnt version
+            long face = 0;
+            if (tag == 0x74746366) // 'ttcf' — judge the first face
             {
-                if (stream.Read(header[..12]) != 12) return false;
-                var firstFaceOffset = BinaryPrimitives.ReadUInt32BigEndian(header[8..12]);
-                stream.Position = firstFaceOffset;
-                if (stream.Read(header[..4]) != 4) return false;
-                tag = BinaryPrimitives.ReadUInt32BigEndian(header[..4]);
+                if (!ReadAt(stream, 12, field)) return false;
+                face = BinaryPrimitives.ReadUInt32BigEndian(field);
+                if (!ReadAt(stream, face, field)) return false;
+                tag = BinaryPrimitives.ReadUInt32BigEndian(field);
             }
 
-            return tag is 0x00010000 or 0x74727565; // sfnt v1 / 'true'
+            return tag is 0x00010000 or 0x74727565 // sfnt v1 / 'true'
+                && HasLoadableTableDirectory(stream, face);
         }
         catch (IOException)
         {
@@ -196,6 +200,40 @@ public static class UiFonts
         {
             return false;
         }
+    }
+
+    /// <summary>cmap, glyf, head, hhea, hmtx, loca and maxp: what stb_truetype reads to load a TrueType face.</summary>
+    private static readonly uint[] s_requiredTables =
+        [0x636D6170, 0x676C7966, 0x68656164, 0x68686561, 0x686D7478, 0x6C6F6361, 0x6D617870];
+
+    private static bool HasLoadableTableDirectory(Stream stream, long face)
+    {
+        long length = stream.Length;
+        Span<byte> record = stackalloc byte[16];
+        if (!ReadAt(stream, face + 4, record[..2])) return false;
+        int tables = BinaryPrimitives.ReadUInt16BigEndian(record);
+        if (tables == 0 || face + 12 + 16L * tables > length) return false;
+
+        int found = 0;
+        for (int i = 0; i < tables; i++)
+        {
+            if (!ReadAt(stream, face + 12 + 16L * i, record)) return false;
+            // Table offsets count from the start of the file, in a collection too.
+            long offset = BinaryPrimitives.ReadUInt32BigEndian(record[8..]);
+            long size = BinaryPrimitives.ReadUInt32BigEndian(record[12..]);
+            if (offset + size > length) return false;
+            int required = Array.IndexOf(s_requiredTables, BinaryPrimitives.ReadUInt32BigEndian(record));
+            if (required >= 0) found |= 1 << required;
+        }
+        return found == (1 << s_requiredTables.Length) - 1;
+    }
+
+    private static bool ReadAt(Stream stream, long position, Span<byte> buffer)
+    {
+        if (position < 0 || position + buffer.Length > stream.Length) return false;
+        stream.Position = position;
+        stream.ReadExactly(buffer);
+        return true;
     }
 
     /// <summary>Read <paramref name="font"/> out of its mount and add it to the atlas. False =
@@ -221,10 +259,8 @@ public static class UiFonts
         var buffer = Hexa.NET.ImGui.ImGui.MemAlloc((nuint)bytes.Length);
         if (buffer is null) return false;
         bytes.AsSpan().CopyTo(new Span<byte>(buffer, bytes.Length));
-        if (io.Fonts.AddFontFromMemoryTTF(buffer, bytes.Length, font.SizePixels) is not null) return true;
-        // Refused: the atlas never took ownership, so this is the one path where the pairing
-        // above is ours to complete.
-        Hexa.NET.ImGui.ImGui.MemFree(buffer);
-        return false;
+        // The atlas owns the buffer from here and frees it even when it refuses the font, so a
+        // refusal must not free it again: that double free aborts the process.
+        return io.Fonts.AddFontFromMemoryTTF(buffer, bytes.Length, font.SizePixels) is not null;
     }
 }
