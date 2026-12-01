@@ -134,6 +134,7 @@ internal sealed class PbrContext : IDisposable
     /// <summary>The reversed-Z form of <see cref="Projection"/> the camera is drawn with.</summary>
     public Matrix4x4 DeviceProjection { get; private set; }
     private Vector2 _previousProjectionJitterUv;
+    private Vector2 _submittedProjectionJitterUv;
     public Vector2 ProjectionJitterUv { get; private set; }
     public Vector2 MotionJitterDelta => ProjectionJitterUv - _previousProjectionJitterUv;
     public Matrix4x4 ViewProjection { get; private set; }
@@ -149,8 +150,15 @@ internal sealed class PbrContext : IDisposable
         TraceGlobalIllumination = false;
         Frame.DrawStatistics.Reset();
         View = scene.Camera.View;
-        _previousProjectionJitterUv = ProjectionJitterUv;
+        _previousProjectionJitterUv = _submittedProjectionJitterUv;
         SetProjection(scene.Camera.Projection);
+    }
+
+    /// <summary>Keeps this frame's jitter as the previous one only when the frame was submitted.</summary>
+    /// <remarks>Motion vectors measure against the last frame the GPU drew; a dropped frame drew nothing.</remarks>
+    public void EndFrame(bool submitted)
+    {
+        if (submitted) _submittedProjectionJitterUv = ProjectionJitterUv;
     }
 
     /// <summary>Sets the frame's projection without changing the authored camera.</summary>

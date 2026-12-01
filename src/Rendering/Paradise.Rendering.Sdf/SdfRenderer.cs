@@ -84,6 +84,7 @@ public sealed class SdfRenderer : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_rendering) throw new InvalidOperationException("A render frame is already active.");
         _rendering = true;
+        var submitted = false;
         try
         {
             _ctx.BeginFrame(scene);
@@ -97,11 +98,12 @@ public sealed class SdfRenderer : IDisposable
             _ctx.BindGroups.EndFrame();
 
             Pipeline.BeforeSubmit();
-            _renderer.Submit(in stream);
+            submitted = _renderer.TrySubmit(in stream);
         }
         finally
         {
-            _rendering = false;
+            try { Pipeline.EndFrame(submitted); }
+            finally { _rendering = false; }
         }
     }
 

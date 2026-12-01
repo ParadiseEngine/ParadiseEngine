@@ -205,6 +205,16 @@ public sealed class RenderPipeline : IDisposable
             if (entry.EnabledThisFrame) entry.Feature.BeforeSubmit();
     }
 
+    /// <summary>Tell every enabled feature whether the frame was submitted, in setup order.</summary>
+    /// <remarks>The caller runs this after its submit, and also when the frame failed before it, with
+    /// false: features commit state carried into the next frame only for a frame the GPU ran.</remarks>
+    public void EndFrame(bool submitted)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        foreach (var entry in _entries)
+            if (entry.EnabledThisFrame) entry.Feature.EndFrame(submitted);
+    }
+
     /// <summary>Features are disposed in reverse order, so a consumer goes before what it consumed.</summary>
     /// <remarks>Every feature is disposed even if some throw; one failure is rethrown as itself, several
     /// together as an <see cref="AggregateException"/>.</remarks>

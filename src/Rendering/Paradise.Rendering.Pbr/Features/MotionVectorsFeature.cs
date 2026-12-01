@@ -32,6 +32,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
     private BindGroupHandle _jointGroup;
     private Matrix4x4[] _jointSnapshot = [];
     private int _jointCount;
+    private int _pendingJointCount;
     private int _jointGeneration = -1;
     private int _drawCount;
     private bool _recorded;
@@ -121,6 +122,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
             BufferUsage.Storage | BufferUsage.CopyDst));
         _jointSnapshot = new Matrix4x4[_ctx.JointCapacity];
         _jointCount = 0;
+        _pendingJointCount = 0;
         _jointGroup = renderer.CreateBindGroup(new BindGroupDesc("PbrMotionJoints", ShaderPrograms.FindGroup(_program!, 1),
         new[] {
             BindGroupEntryDesc.ForBuffer(0, _ctx.JointBuffer, 0, _ctx.JointBufferBytes),
@@ -201,8 +203,18 @@ public sealed class MotionVectorsFeature : IRenderFeature
             _ctx.Renderer.UpdateBuffer<Matrix4x4>(_previousJoints, 0, _jointSnapshot.AsSpan(0, _jointCount));
         // An inactive feature misses palette writes. Reset from the complete current state,
         // including identity slots that have never been explicitly staged, on every restart.
-        // Otherwise only the prefix changed this frame needs uploading on the next frame.
-        _jointCount = HistoryReady ? _ctx.JointHighWater : _ctx.JointCapacity;
+        // Otherwise only the prefix changed this frame needs uploading on the next frame. Read here:
+        // the renderer clears the high-water mark once it uploads the palettes. Kept as a maximum so a
+        // frame that is dropped still contributes the slots it changed to the next snapshot.
+        _pendingJointCount = Math.Max(_pendingJointCount, HistoryReady ? _ctx.JointHighWater : _ctx.JointCapacity);
+    }
+
+    /// <summary>This frame becomes the previous one for motion only if the GPU drew it.</summary>
+    public void EndFrame(bool submitted)
+    {
+        if (!_recorded || !submitted) return;
+        _jointCount = Math.Min(_pendingJointCount, _jointSnapshot.Length);
+        _pendingJointCount = 0;
         _ctx.JointPalettes.AsSpan(0, _jointCount).CopyTo(_jointSnapshot);
         _history.Capture(_ctx.Scene, _ctx.ViewProjection, _ctx.Opaque, _ctx.Frame.Objects);
     }

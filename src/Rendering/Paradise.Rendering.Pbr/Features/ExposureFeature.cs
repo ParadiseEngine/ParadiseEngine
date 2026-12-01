@@ -33,6 +33,7 @@ public sealed class ExposureFeature : IRenderFeature
     private PbrScene? _previousScene;
     private ulong _version;
     private bool _automatic;
+    private bool _adapted;
 
     internal ExposureFeature(PbrContext ctx)
     {
@@ -86,6 +87,7 @@ public sealed class ExposureFeature : IRenderFeature
 
     public void Setup(in FrameContext frame)
     {
+        _adapted = false;
         var scene = _ctx.Scene;
         var settings = scene.Exposure;
         if (!settings.Enabled)
@@ -124,10 +126,18 @@ public sealed class ExposureFeature : IRenderFeature
         var output = frame.Graph.Texture(Output);
         Declare(frame, "Exposure.Apply", output, source, exposure).Record(this, RecordApply);
         frame.Blackboard.Advance(PbrResults.SceneColor, source, output);
+        _adapted = true;
+    }
+
+    /// <summary>The adapted exposure exists, and the next frame reads it, only if this frame was submitted.</summary>
+    public void EndFrame(bool submitted)
+    {
+        if (!_adapted || !submitted) return;
+        var scene = _ctx.Scene;
         _historyValid = true;
         _previousScene = scene;
         _version = scene.TemporalHistoryVersion;
-        _automatic = settings.Automatic;
+        _automatic = scene.Exposure.Automatic;
         _ping = 1 - _ping;
     }
 

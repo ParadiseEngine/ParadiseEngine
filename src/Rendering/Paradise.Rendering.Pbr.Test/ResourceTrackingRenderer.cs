@@ -170,7 +170,21 @@ internal sealed class ResourceTrackingRenderer : IRenderer
 
     public void DestroyComputePipeline(ComputePipelineHandle handle) => Remove(ComputePipelines, handle);
 
+    /// <summary>How many coming submissions to drop, as a lost or outdated surface does.</summary>
+    public int SubmissionsToDrop { get; set; }
+
     public void Submit(in RenderCommandStream stream) => LastCommands = stream.Commands.ToArray();
+
+    public bool TrySubmit(in RenderCommandStream stream)
+    {
+        if (SubmissionsToDrop > 0)
+        {
+            SubmissionsToDrop--;
+            return false;
+        }
+        Submit(in stream);
+        return true;
+    }
     public void SubmitOffscreen(in RenderCommandStream stream) => LastCommands = stream.Commands.ToArray();
 
     private static void Remove<THandle, TDesc>(Dictionary<THandle, TDesc> resources, THandle handle)
