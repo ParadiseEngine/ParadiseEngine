@@ -49,6 +49,37 @@ public class FrameGraphHostTests
         await Assert.That(second.Passes.Span[0][0].ColorView).IsEqualTo(secondView);
     }
 
+    /// <summary>A compilation appended to a writer that already holds commands returns only its own: the earlier
+    /// commands' pass and host indices belong to their own stream's tables, not this one's (#349).</summary>
+    [Test]
+    public async Task appending_a_compilation_returns_only_its_own_commands()
+    {
+        var graph = new FrameGraph();
+        var firstCallback = new Callback();
+        var target = graph.ImportColor(new TextureViewHandle(7, 1));
+        graph.AddRasterPass("scene", RenderPassEvent.Opaque)
+            .Color(0, target, LoadOp.Clear).Record(graph, Nothing);
+        graph.AddHostPass("overlay", RenderPassEvent.Overlay, firstCallback, target);
+        var writer = new ArrayBufferWriter<RenderCommand>();
+        var first = graph.Compile(writer);
+        var firstCommands = first.Commands.ToArray();
+
+        graph.Reset();
+        var secondView = new TextureViewHandle(8, 1);
+        graph.AddRasterPass("other scene", RenderPassEvent.Opaque)
+            .Color(0, graph.ImportColor(secondView), LoadOp.Clear).Record(graph, Nothing);
+        var second = graph.Compile(writer);
+
+        await Assert.That(writer.WrittenCount).IsEqualTo(firstCommands.Length + second.Commands.Length);
+        await Assert.That(second.Commands.Span.ToArray().Select(c => c.Kind).ToArray())
+            .IsEquivalentTo(new[] { RenderCommandKind.BeginPass, RenderCommandKind.EndPass });
+        await Assert.That(second.Passes.Length).IsEqualTo(1);
+        await Assert.That(second.Passes.Span[0][0].ColorView).IsEqualTo(secondView);
+        await Assert.That(second.HostPasses.Length).IsEqualTo(0);
+        await Assert.That(first.Commands.ToArray()).IsEquivalentTo(firstCommands);
+        await Assert.That(first.HostPasses.Span[0].Callback).IsSameReferenceAs(firstCallback);
+    }
+
     [Test]
     public async Task host_callbacks_are_sorted_between_closed_stream_passes()
     {

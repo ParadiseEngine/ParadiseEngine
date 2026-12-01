@@ -194,6 +194,20 @@ test('a failed init releases the session for the next one', async () => {
     } finally { shim.dispose(); }
 });
 
+test('a zero size takes the canvas to 1x1, the size the renderer reports, at init and on resize', async () => {
+    const { shim } = await createFixture({ initialize: false });
+    const context = { configure: () => {}, unconfigure: () => {} };
+    const canvas = { width: 300, height: 150, getContext: () => context };
+    globalThis.document = { querySelector: () => canvas };
+
+    try {
+        await shim.init('#canvas', 0, 0);
+        assert.deepEqual([canvas.width, canvas.height], [1, 1]);
+        shim.resize(640, 0);
+        assert.deepEqual([canvas.width, canvas.height], [640, 1]);
+    } finally { shim.dispose(); }
+});
+
 test('a missing adapter releases the session too', async () => {
     const { shim } = await createFixture({ initialize: false });
     const gpu = globalThis.navigator.gpu;
