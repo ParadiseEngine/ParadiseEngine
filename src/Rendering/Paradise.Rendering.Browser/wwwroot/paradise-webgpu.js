@@ -124,8 +124,9 @@ export async function init(canvasSelector, width, height) {
 
         const canvas = document.querySelector(canvasSelector);
         if (!canvas) throw new Error(`No canvas matches selector '${canvasSelector}'.`);
-        if (width > 0) canvas.width = width;
-        if (height > 0) canvas.height = height;
+        // Clamped like resize(): the canvas is the size the renderer reports, whatever it was before.
+        canvas.width = Math.max(1, width);
+        canvas.height = Math.max(1, height);
         G.canvas = canvas;
         G.context = canvas.getContext('webgpu');
         if (!G.context) throw new Error("canvas.getContext('webgpu') returned null.");
@@ -160,8 +161,8 @@ export function adapterInfo() {
 
 export function resize(width, height) {
     if (!G.canvas) return;
-    G.canvas.width = width;
-    G.canvas.height = height;
+    G.canvas.width = Math.max(1, width);
+    G.canvas.height = Math.max(1, height);
     // Reconfiguring after a size change drops the stale swapchain textures; the format and device
     // are unchanged.
     G.context.configure({ device: G.device, format: G.format, alphaMode: 'opaque' });

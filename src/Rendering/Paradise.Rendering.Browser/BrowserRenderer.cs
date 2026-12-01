@@ -52,7 +52,7 @@ public sealed partial class BrowserRenderer : IRenderer, IDisposable
 
     /// <summary>Import the shim, request an adapter and device, and configure
     /// <paramref name="canvasSelector"/>'s WebGPU context at
-    /// <paramref name="width"/> x <paramref name="height"/>.</summary>
+    /// <paramref name="width"/> x <paramref name="height"/>, each clamped to at least 1 as <see cref="Resize"/> does.</summary>
     /// <param name="canvasSelector">A CSS selector for the target <c>&lt;canvas&gt;</c>, e.g.
     /// <c>"#gpu-canvas"</c>.</param>
     /// <param name="moduleUrl">Where to load <c>paradise-webgpu.js</c> from. The default resolves
@@ -67,6 +67,10 @@ public sealed partial class BrowserRenderer : IRenderer, IDisposable
         string canvasSelector, uint width, uint height, string moduleUrl = DefaultModuleUrl)
     {
         ArgumentException.ThrowIfNullOrEmpty(canvasSelector);
+        // The canvas takes exactly the size the renderer reports: a zero once left the canvas at its
+        // own size while Width and Height said 1, and a later Resize(1, 1) then never reached it.
+        width = Math.Max(1, width);
+        height = Math.Max(1, height);
         BrowserSession.Page.Claim();
         var initialized = false;
         try
@@ -81,8 +85,8 @@ public sealed partial class BrowserRenderer : IRenderer, IDisposable
                 Math.Max(256u, (uint)UniformAlignmentJs()),
                 (TextureCompressionFormats)TextureCompressionJs(),
                 AdapterInfoJs(),
-                Math.Max(1, width),
-                Math.Max(1, height));
+                width,
+                height);
         }
         catch
         {

@@ -229,10 +229,12 @@ public sealed partial class FrameGraph
     /// <remarks>The concrete <see cref="ArrayBufferWriter{T}"/> rather than
     /// <see cref="IBufferWriter{T}"/>: the stream has to carry back what was recorded, and the
     /// interface has no way to read that. Pretending otherwise would only move the cast to a
-    /// runtime failure.</remarks>
+    /// runtime failure. Appended to a writer that already holds commands, the stream holds only
+    /// this compilation's: the earlier ones index the pass and host tables of their own stream.</remarks>
     public RenderCommandStream Compile(ArrayBufferWriter<RenderCommand> writer)
     {
         ArgumentNullException.ThrowIfNull(writer);
+        var start = writer.WrittenCount;
 
         var tables = _compiledTables.GetValue(writer, static _ => new CompiledTables());
         // Only a reset writer releases its previous stream's tables. Another writer gets its
@@ -320,7 +322,7 @@ public sealed partial class FrameGraph
             }
         }
 
-        return new RenderCommandStream(writer.WrittenMemory, tables.Descriptions.AsMemory(0, rasterCount))
+        return new RenderCommandStream(writer.WrittenMemory[start..], tables.Descriptions.AsMemory(0, rasterCount))
         {
             HostPasses = tables.HostPasses.AsMemory(0, hostSlot),
         };
