@@ -530,11 +530,6 @@ public class AnimationPlayerTests
             }
         }
 
-        Frames(100);
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        Frames(200);
-        var after = GC.GetAllocatedBytesForCurrentThread();
-
-        await Assert.That(after - before).IsEqualTo(0L);
+        await Assert.That(SteadyState.AllocatedBytes(Frames)).IsEqualTo(0L);
     }
 }
