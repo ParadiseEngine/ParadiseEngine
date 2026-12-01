@@ -289,6 +289,42 @@ public sealed class WorldEntityTests : IDisposable
         await Assert.That(_world.IsAlive(second)).IsTrue();
     }
 
+    /// <summary>Despawning an entity at the last version retires its ID: the handle, wrapped or rebuilt from
+    /// the ID, stays dead, and no spawn reuses the ID, before or after a clear (#431).</summary>
+    [Test]
+    public async Task Despawn_AtTheLastVersion_RetiresTheIdForGood()
+    {
+        var spawned = _world.Spawn();
+        _world.AddComponent(spawned, new TestPosition { X = 1 });
+        var location = _world.GetLocation(spawned);
+        ((EntityManager)_world.EntityManager).SetLocation(spawned.Id,
+            new EntityLocation(EntityLocation.MaxVersion, location.ArchetypeId, location.GlobalIndex));
+        var last = new Entity(spawned.Id, EntityLocation.MaxVersion);
+        var wrapped = new WorldEntity(_world, last);
+
+        _world.Despawn(last);
+
+        await Assert.That(_world.IsAlive(last)).IsFalse();
+        await Assert.That(_world.IsAlive(new Entity(last.Id, 1))).IsFalse();
+        await Assert.That(wrapped.IsAlive).IsFalse();
+        await Assert.That(_world.GetEntity(last.Id).IsValid).IsFalse();
+
+        var ids = new HashSet<int>();
+        for (int i = 0; i < 4; i++)
+        {
+            var churn = _world.Spawn();
+            ids.Add(churn.Id);
+            _world.Despawn(churn);
+        }
+        _world.Clear();
+        for (int i = 0; i < 4; i++)
+            ids.Add(_world.Spawn().Id);
+
+        await Assert.That(ids.Contains(last.Id)).IsFalse();
+        await Assert.That(_world.IsAlive(last)).IsFalse();
+        await Assert.That(_world.EntityCount).IsEqualTo(4);
+    }
+
     /// <summary>An archetype fills at the last index a packed location can hold; one more spawn is
     /// refused before an entity is created, instead of wrapping into a corrupt location (#349).</summary>
     [Test]

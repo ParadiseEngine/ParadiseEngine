@@ -6,6 +6,13 @@ namespace Paradise.ECS;
 /// A lightweight handle to an entity in the ECS world.
 /// Entities are unique identifiers that tie components together.
 /// </summary>
+/// <remarks>
+/// Once its entity is destroyed, or its world cleared, a handle reads as dead for good. A reused ID
+/// comes back at a later version, and a slot whose version would wrap is retired rather than reused,
+/// so no later entity ever matches an old handle. Retiring costs one ID per 16,777,215 reuses of it.
+/// A snapshot copy (<c>World.CopyFrom</c>) is the exception: it restores the source's handles as they were.
+/// Handles are not stable across processes: give network or persisted references their own IDs.
+/// </remarks>
 /// <param name="Id">The unique identifier of the entity.</param>
 /// <param name="Version">Incrementing version for destroyed entity detection.</param>
 public readonly record struct Entity(int Id, uint Version)

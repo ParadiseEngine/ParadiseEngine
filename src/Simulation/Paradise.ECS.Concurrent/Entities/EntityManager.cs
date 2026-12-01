@@ -88,7 +88,8 @@ public sealed class EntityManager : IEntityManager, IDisposable
 
     /// <summary>
     /// Destroys the entity associated with the handle.
-    /// Increments the version to invalidate the handle and returns the ID to the free pool.
+    /// Increments the version to invalidate the handle and returns the ID to the free pool, or, where
+    /// the version would wrap, retires the slot for good so no handle to it can ever match again.
     /// Safe to call multiple times or with invalid/stale handles (no-op).
     /// Uses lock-free CAS for minimal contention.
     /// </summary>
@@ -115,9 +116,8 @@ public sealed class EntityManager : IEntityManager, IDisposable
             if (current.Version != entity.Version)
                 return;
 
-            // Prepare new location with incremented version and invalid archetype
-            uint nextVersion = EntityLocation.NextVersion(current.Version);
-            var newLocation = new EntityLocation(nextVersion, -1, -1);
+            // Prepare new location with incremented version and invalid archetype, or retire the slot
+            var newLocation = EntityLocation.AfterDestroy(current.Version);
 
             // Atomic compare-and-swap
             ulong original = Interlocked.CompareExchange(
@@ -127,8 +127,9 @@ public sealed class EntityManager : IEntityManager, IDisposable
 
             if (original == currentPacked)
             {
-                // Successfully destroyed — release to allocator's free pool
-                _allocator.Release(entity.Id, nextVersion);
+                // Successfully destroyed — release to allocator's free pool; a retired slot is never reused
+                if (!newLocation.IsRetired)
+                    _allocator.Release(entity.Id, newLocation.Version);
                 Interlocked.Decrement(ref _aliveCount);
                 return;
             }

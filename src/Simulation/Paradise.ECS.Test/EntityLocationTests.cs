@@ -267,4 +267,40 @@ public sealed class EntityLocationTests
     }
 
     #endregion
+
+    #region Retirement Tests
+
+    /// <summary>A retired slot matches no handle and is told apart from an unused one and from every
+    /// live or destroyed location (#431).</summary>
+    [Test]
+    public async Task Retired_MatchesNoHandleAndIsDistinctFromEveryOtherLocation()
+    {
+        var retired = EntityLocation.Retired;
+
+        await Assert.That(retired.IsRetired).IsTrue();
+        await Assert.That(retired.Version).IsEqualTo(0u);
+        await Assert.That(retired.IsValid).IsFalse();
+        await Assert.That(retired.ArchetypeId).IsEqualTo(-1);
+        await Assert.That(retired.MatchesEntity(new Entity(0, 1))).IsFalse();
+        await Assert.That(retired.MatchesEntity(new Entity(0, EntityLocation.MaxVersion))).IsFalse();
+        await Assert.That(EntityLocation.FromPacked(retired.Packed).IsRetired).IsTrue();
+        await Assert.That(retired.ToString()).Contains("Retired");
+
+        await Assert.That(EntityLocation.Invalid.IsRetired).IsFalse();
+        await Assert.That(default(EntityLocation).IsRetired).IsFalse();
+        await Assert.That(new EntityLocation(1, -1, -1).IsRetired).IsFalse();
+        await Assert.That(new EntityLocation(EntityLocation.MaxVersion, -1, EntityLocation.MaxGlobalIndex).IsRetired).IsFalse();
+        await Assert.That(new EntityLocation(1, EntityLocation.MaxArchetypeId, EntityLocation.MaxGlobalIndex).IsRetired).IsFalse();
+    }
+
+    [Test]
+    public async Task AfterDestroy_AdvancesTheVersionAndRetiresWhereItWouldWrap()
+    {
+        await Assert.That(EntityLocation.AfterDestroy(1)).IsEqualTo(new EntityLocation(2, -1, -1));
+        await Assert.That(EntityLocation.AfterDestroy(EntityLocation.MaxVersion - 1))
+            .IsEqualTo(new EntityLocation(EntityLocation.MaxVersion, -1, -1));
+        await Assert.That(EntityLocation.AfterDestroy(EntityLocation.MaxVersion)).IsEqualTo(EntityLocation.Retired);
+    }
+
+    #endregion
 }

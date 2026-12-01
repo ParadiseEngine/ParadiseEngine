@@ -715,7 +715,8 @@ public sealed class World<TMask, TConfig> : IWorld<TMask, TConfig>
 
     /// <summary>Removes all entities from this world.</summary>
     /// <remarks>Subsequent spawns restart ID allocation from zero, but at advanced versions: a handle
-    /// from before the clear reads as dead and never names the entity that reuses its ID.</remarks>
+    /// from before the clear reads as dead and never names the entity that reuses its ID. IDs whose
+    /// version would wrap are retired and skipped.</remarks>
     public void Clear()
     {
         AssertStructuralChangesAllowed(nameof(Clear));

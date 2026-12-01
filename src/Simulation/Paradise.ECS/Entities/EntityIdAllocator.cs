@@ -133,6 +133,23 @@ public sealed class EntityIdAllocator
     }
 
     /// <summary>
+    /// Empties the free list, sized for <paramref name="freeCapacity"/> releases, and continues fresh IDs at
+    /// <paramref name="nextFreshId"/>. A manager clearing its slots then releases each reusable one, in ID order.
+    /// </summary>
+    /// <remarks>Call only when no reservations or releases can run concurrently.</remarks>
+    internal void Restart(int nextFreshId, int freeCapacity)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(nextFreshId);
+        lock (_freeGate)
+        {
+            if (_freeSlots.Length < freeCapacity) _freeSlots = new (int, uint)[Math.Max(16, freeCapacity)];
+            _freeHead = 0;
+            _freeCount = 0;
+        }
+        Volatile.Write(ref _nextFreshId, nextFreshId);
+    }
+
+    /// <summary>
     /// Copies state from the source allocator to this allocator.
     /// Not thread-safe — must be called when no concurrent access is occurring.
     /// </summary>

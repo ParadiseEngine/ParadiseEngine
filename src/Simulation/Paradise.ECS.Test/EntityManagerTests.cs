@@ -297,6 +297,120 @@ public sealed class EntityManagerTests
         await Assert.That(reused.Version).IsEqualTo(EntityLocation.NextVersion(first.Version));
     }
 
+    /// <summary>Gives a live entity's slot the given version, as if it had been reused that many times.</summary>
+    private static Entity AtVersion(EntityManager manager, Entity entity, uint version)
+    {
+        manager.SetLocation(entity.Id, new EntityLocation(version, -1, -1));
+        return new Entity(entity.Id, version);
+    }
+
+    /// <summary>Destroying an entity at the last version retires its slot: no handle from any cycle
+    /// matches it, and its ID is never handed out again (#431).</summary>
+    [Test]
+    public async Task Destroy_AtTheLastVersion_RetiresTheSlotForGood()
+    {
+        var manager = new EntityManager(16);
+        var last = AtVersion(manager, manager.Create(), EntityLocation.MaxVersion);
+        var other = manager.Create();
+
+        manager.Destroy(last);
+
+        await Assert.That(manager.GetLocation(last.Id).IsRetired).IsTrue();
+        await Assert.That(manager.IsAlive(last)).IsFalse();
+        await Assert.That(manager.IsAlive(new Entity(last.Id, 1))).IsFalse();
+        await Assert.That(manager.AliveCount).IsEqualTo(1);
+        await Assert.That(manager.PeekNextId()).IsEqualTo(2);
+
+        manager.Destroy(last);
+        await Assert.That(manager.AliveCount).IsEqualTo(1);
+
+        manager.Destroy(other);
+        var ids = new HashSet<int>();
+        for (int i = 0; i < 8; i++)
+        {
+            var entity = manager.Create();
+            ids.Add(entity.Id);
+            manager.Destroy(entity);
+        }
+        await Assert.That(ids.Contains(last.Id)).IsFalse();
+        await Assert.That(manager.GetLocation(last.Id).IsRetired).IsTrue();
+    }
+
+    /// <summary>Clear retires a slot whose next version would wrap, whether its entity was alive or already
+    /// destroyed at the last version, keeps retired slots retired, and restarts IDs over the rest (#431).</summary>
+    [Test]
+    public async Task Clear_RetiresSlotsAtTheLastVersionAndRestartsIdsOverTheRest()
+    {
+        var manager = new EntityManager(16);
+        var aliveAtLast = AtVersion(manager, manager.Create(), EntityLocation.MaxVersion);
+        var destroyedBeforeLast = AtVersion(manager, manager.Create(), EntityLocation.MaxVersion - 1);
+        var retiredEarlier = AtVersion(manager, manager.Create(), EntityLocation.MaxVersion);
+        var ordinary = manager.Create();
+        manager.Destroy(destroyedBeforeLast); // Its slot waits at the last version
+        manager.Destroy(retiredEarlier);
+
+        manager.Clear();
+
+        for (int id = 0; id < 3; id++)
+            await Assert.That(manager.GetLocation(id).IsRetired).IsTrue();
+        await Assert.That(manager.IsAlive(aliveAtLast)).IsFalse();
+        await Assert.That(manager.PeekNextId()).IsEqualTo(ordinary.Id);
+        var reused = manager.Create();
+        await Assert.That(reused).IsEqualTo(new Entity(ordinary.Id, 2));
+        await Assert.That(manager.Create()).IsEqualTo(new Entity(4, 1));
+
+        manager.Clear();
+
+        for (int id = 0; id < 3; id++)
+            await Assert.That(manager.GetLocation(id).IsRetired).IsTrue();
+        await Assert.That(manager.Create()).IsEqualTo(new Entity(ordinary.Id, 3));
+        await Assert.That(manager.Create()).IsEqualTo(new Entity(4, 2));
+        await Assert.That(manager.Create()).IsEqualTo(new Entity(5, 1));
+    }
+
+    /// <summary>A snapshot copy keeps retired slots retired: the copy never hands one out, before or after
+    /// its own clear (#431).</summary>
+    [Test]
+    public async Task CopyFrom_KeepsRetiredSlotsRetired()
+    {
+        var source = new EntityManager(16);
+        source.Destroy(AtVersion(source, source.Create(), EntityLocation.MaxVersion));
+        source.Create();
+
+        var copy = new EntityManager(16);
+        for (int i = 0; i < 3; i++) copy.Create();
+        copy.CopyFrom(source);
+
+        await Assert.That(copy.GetLocation(0).IsRetired).IsTrue();
+        await Assert.That(copy.PeekNextId()).IsEqualTo(2);
+        await Assert.That(copy.Create().Id).IsEqualTo(2);
+
+        copy.Clear();
+        await Assert.That(copy.GetLocation(0).IsRetired).IsTrue();
+        await Assert.That(copy.Create().Id).IsEqualTo(1);
+    }
+
+    /// <summary>A retired ID counts against the ID limit: once every other ID is taken, the next one is past
+    /// the limit, and both the peek and the allocation say so (#431).</summary>
+    [Test]
+    public async Task RetiredIds_StayUsedUpAtTheIdLimit()
+    {
+        var manager = new EntityManager(16, maxEntityId: 2);
+        var entities = new[] { manager.Create(), manager.Create(), manager.Create() };
+        manager.Destroy(AtVersion(manager, entities[1], EntityLocation.MaxVersion));
+
+        await Assert.That(manager.PeekNextId()).IsEqualTo(3);
+        await Assert.That(manager.Create).Throws<InvalidOperationException>();
+
+        manager.Clear();
+
+        await Assert.That(manager.Create().Id).IsEqualTo(0);
+        await Assert.That(manager.Create().Id).IsEqualTo(2);
+        await Assert.That(manager.PeekNextId()).IsEqualTo(3);
+        await Assert.That(manager.Create).Throws<InvalidOperationException>();
+        await Assert.That(manager.AliveCount).IsEqualTo(2);
+    }
+
     [Test]
     public async Task GetLocation_ReturnsStoredLocation()
     {

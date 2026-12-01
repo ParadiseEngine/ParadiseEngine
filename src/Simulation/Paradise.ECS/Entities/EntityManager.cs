@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -66,10 +67,11 @@ public sealed class EntityManager : IEntityManager
     {
         var entity = _allocator.Reserve();
         EnsureCapacity(entity.Id);
-        // Destroy and Clear leave a slot at its next version, which a fresh ID after Clear takes up.
-        uint retained = EntityLocation.FromPacked(_packedLocations[entity.Id]).Version;
-        if (retained != 0)
-            entity = new Entity(entity.Id, retained);
+        // A reused ID comes with the version its slot was left at; a fresh one has an unused slot.
+        // A retired slot is never released, so the allocator never hands it out.
+        Debug.Assert(_packedLocations[entity.Id] == 0
+            || EntityLocation.FromPacked(_packedLocations[entity.Id]).Version == entity.Version,
+            "A reserved ID's slot must be unused or left at the reserved version.");
         _packedLocations[entity.Id] = new EntityLocation(entity.Version, -1, -1).Packed;
         _aliveCount++;
         return entity;
@@ -77,7 +79,8 @@ public sealed class EntityManager : IEntityManager
 
     /// <summary>
     /// Destroys the entity associated with the handle.
-    /// Increments the version to invalidate the handle and returns the ID to the free pool.
+    /// Increments the version to invalidate the handle and returns the ID to the free pool, or, where
+    /// the version would wrap, retires the slot for good so no handle to it can ever match again.
     /// Safe to call multiple times or with invalid/stale handles (no-op).
     /// </summary>
     /// <param name="entity">The entity to destroy.</param>
@@ -96,11 +99,12 @@ public sealed class EntityManager : IEntityManager
             return;
 
         // Increment version to invalidate all existing handles, clear archetype info
-        uint nextVersion = EntityLocation.NextVersion(location.Version);
-        _packedLocations[entity.Id] = new EntityLocation(nextVersion, -1, -1).Packed;
+        var destroyed = EntityLocation.AfterDestroy(location.Version);
+        _packedLocations[entity.Id] = destroyed.Packed;
 
-        // Release to allocator's free pool
-        _allocator.Release(entity.Id, nextVersion);
+        // Release to allocator's free pool; a retired slot is never reused
+        if (!destroyed.IsRetired)
+            _allocator.Release(entity.Id, destroyed.Version);
         _aliveCount--;
     }
 
@@ -153,17 +157,31 @@ public sealed class EntityManager : IEntityManager
     }
 
     /// <summary>Destroys every entity and restarts ID allocation from zero.</summary>
-    /// <remarks>Each slot keeps its next version, as <see cref="Destroy"/> does, so a handle from before
-    /// the clear never names the entity that later reuses its ID.</remarks>
+    /// <remarks>
+    /// Each slot moves to its next version, as <see cref="Destroy"/> does, so a handle from before the clear
+    /// never names the entity that later reuses its ID. A slot whose version would wrap is retired, and
+    /// retired slots stay retired. The reusable slots go back to the allocator in ID order, so IDs restart
+    /// from zero, stepping over retired ones, and fresh IDs continue past the slots.
+    /// </remarks>
     public void Clear()
     {
-        _allocator.Clear();
         var locations = CollectionsMarshal.AsSpan(_packedLocations);
+        _allocator.Restart(nextFreshId: locations.Length, freeCapacity: locations.Length);
         for (int i = 0; i < locations.Length; i++)
         {
-            uint version = EntityLocation.FromPacked(locations[i]).Version;
-            if (version != 0)
-                locations[i] = new EntityLocation(EntityLocation.NextVersion(version), -1, -1).Packed;
+            var location = EntityLocation.FromPacked(locations[i]);
+            if (location.IsRetired)
+                continue;
+            if (location.Version == 0)
+            {
+                // An unused slot: its ID would have come fresh, at version 1.
+                _allocator.Release(i, 1);
+                continue;
+            }
+            var cleared = EntityLocation.AfterDestroy(location.Version);
+            locations[i] = cleared.Packed;
+            if (!cleared.IsRetired)
+                _allocator.Release(i, cleared.Version);
         }
         _aliveCount = 0;
     }
