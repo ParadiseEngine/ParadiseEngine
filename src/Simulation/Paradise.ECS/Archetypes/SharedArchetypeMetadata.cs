@@ -70,10 +70,10 @@ public sealed class SharedArchetypeMetadata<TMask, TConfig> : IDisposable
             return existingId;
         }
 
-        var layoutData = ImmutableArchetypeLayout<TMask, TConfig>.Create(_layoutAllocator, TypeInfos, mask);
         int newId = _layouts.Count;
-        _layouts.Add(layoutData);
         ThrowHelper.ThrowIfArchetypeIdExceedsLimit(newId);
+        var layoutData = ImmutableArchetypeLayout<TMask, TConfig>.Create(_layoutAllocator, TypeInfos, mask);
+        _layouts.Add(layoutData);
         _maskToArchetypeId[mask] = newId;
 
         NotifyQueriesOfNewArchetype(newId, mask.Value, matchedQueries);

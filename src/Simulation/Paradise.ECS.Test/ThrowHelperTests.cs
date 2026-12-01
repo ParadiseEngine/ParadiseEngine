@@ -194,13 +194,27 @@ public sealed class ThrowHelperTests
     public async Task ThrowIfArchetypeIdExceedsLimit_ValidId_DoesNotThrow()
     {
         await Assert.That(() => ThrowHelper.ThrowIfArchetypeIdExceedsLimit(0)).ThrowsNothing();
-        await Assert.That(() => ThrowHelper.ThrowIfArchetypeIdExceedsLimit(IConfig.MaxArchetypeId)).ThrowsNothing();
+        await Assert.That(() => ThrowHelper.ThrowIfArchetypeIdExceedsLimit(ThrowHelper.MaxArchetypeId)).ThrowsNothing();
     }
 
+    /// <summary>The limit is the one a packed location can hold: graph edges allow one more ID, which
+    /// EntityLocation would pack as its invalid sentinel (#349).</summary>
     [Test]
     public async Task ThrowIfArchetypeIdExceedsLimit_ExceedsLimit_Throws()
     {
-        await Assert.That(() => ThrowHelper.ThrowIfArchetypeIdExceedsLimit(IConfig.MaxArchetypeId + 1))
+        await Assert.That(new EntityLocation(1, ThrowHelper.MaxArchetypeId, 0).ArchetypeId).IsEqualTo(ThrowHelper.MaxArchetypeId);
+        await Assert.That(() => ThrowHelper.ThrowIfArchetypeIdExceedsLimit(ThrowHelper.MaxArchetypeId + 1))
+            .Throws<InvalidOperationException>();
+        await Assert.That(() => ThrowHelper.ThrowIfArchetypeIdExceedsLimit(IConfig.MaxArchetypeId))
+            .Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task ThrowIfArchetypeFull_RefusesOnlyPastTheLastPackableIndex()
+    {
+        await Assert.That(() => ThrowHelper.ThrowIfArchetypeFull(EntityLocation.MaxGlobalIndex)).ThrowsNothing();
+        await Assert.That(new EntityLocation(1, 0, EntityLocation.MaxGlobalIndex).GlobalIndex).IsEqualTo(EntityLocation.MaxGlobalIndex);
+        await Assert.That(() => ThrowHelper.ThrowIfArchetypeFull(EntityLocation.MaxGlobalIndex + 1))
             .Throws<InvalidOperationException>();
     }
 

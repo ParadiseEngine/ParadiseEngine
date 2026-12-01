@@ -66,6 +66,10 @@ public sealed class EntityManager : IEntityManager
     {
         var entity = _allocator.Reserve();
         EnsureCapacity(entity.Id);
+        // Destroy and Clear leave a slot at its next version, which a fresh ID after Clear takes up.
+        uint retained = EntityLocation.FromPacked(_packedLocations[entity.Id]).Version;
+        if (retained != 0)
+            entity = new Entity(entity.Id, retained);
         _packedLocations[entity.Id] = new EntityLocation(entity.Version, -1, -1).Packed;
         _aliveCount++;
         return entity;
@@ -148,11 +152,19 @@ public sealed class EntityManager : IEntityManager
         }
     }
 
-    /// <summary>Clears entity and allocator state while retaining the metadata list capacity.</summary>
+    /// <summary>Destroys every entity and restarts ID allocation from zero.</summary>
+    /// <remarks>Each slot keeps its next version, as <see cref="Destroy"/> does, so a handle from before
+    /// the clear never names the entity that later reuses its ID.</remarks>
     public void Clear()
     {
         _allocator.Clear();
-        _packedLocations.Clear();
+        var locations = CollectionsMarshal.AsSpan(_packedLocations);
+        for (int i = 0; i < locations.Length; i++)
+        {
+            uint version = EntityLocation.FromPacked(locations[i]).Version;
+            if (version != 0)
+                locations[i] = new EntityLocation(EntityLocation.NextVersion(version), -1, -1).Packed;
+        }
         _aliveCount = 0;
     }
 

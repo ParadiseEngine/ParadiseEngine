@@ -72,8 +72,10 @@ public sealed class Archetype<TMask, TConfig> : IArchetype<TMask, TConfig>
     /// </summary>
     /// <param name="entity">The entity to allocate space for.</param>
     /// <returns>The global index of the entity within this archetype.</returns>
+    /// <exception cref="InvalidOperationException">The archetype holds as many entities as a location can index.</exception>
     public int AllocateEntity(Entity entity)
     {
+        ThrowHelper.ThrowIfArchetypeFull(EntityCount);
         int entitiesPerChunk = Layout.EntitiesPerChunk;
 
         if (EntityCount >= _chunks.Count * entitiesPerChunk)

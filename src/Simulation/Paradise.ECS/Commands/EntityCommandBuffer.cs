@@ -88,13 +88,14 @@ public sealed class EntityCommandBuffer : IDisposable, IComponentWriter
     private const int PlaceholderIndexMask = 0x7FFF_FFFF;
     private const uint PlaceholderTag = 0x8000_0000u;
 
-    private static int s_nextBufferId;
+    private static int s_nextRecordingId;
 
     private readonly ArrayBufferWriter<byte> _buffer = new();
 
-    /// <summary>Process-unique ID stamped into placeholder versions to detect (in DEBUG builds)
-    /// placeholders leaking into a different buffer's commands.</summary>
-    private readonly uint _bufferId = (uint)Interlocked.Increment(ref s_nextBufferId);
+    /// <summary>Process-unique ID of the current recording, stamped into placeholder versions so a
+    /// placeholder from another buffer, or from this buffer before its last <see cref="Clear"/>,
+    /// never resolves or commands this recording's spawns.</summary>
+    private uint _recordingId = NextRecordingId();
 
     /// <summary>Real entities created during playback, indexed by buffer-local spawn index.</summary>
     private readonly List<Entity> _spawnedEntities = new();
@@ -137,7 +138,7 @@ public sealed class EntityCommandBuffer : IDisposable, IComponentWriter
     public Entity Spawn()
     {
         ThrowIfDisposed();
-        var placeholder = new Entity(unchecked((int)(PlaceholderTag | (uint)_spawnCount)), _bufferId);
+        var placeholder = new Entity(unchecked((int)(PlaceholderTag | (uint)_spawnCount)), _recordingId);
         _spawnCount++;
         WriteCommand(CommandType.Spawn, placeholder.Id, placeholder.Version, -1, ReadOnlySpan<byte>.Empty);
         return placeholder;
@@ -321,7 +322,7 @@ public sealed class EntityCommandBuffer : IDisposable, IComponentWriter
         if (!_playedBack)
             throw new InvalidOperationException("Cannot resolve a placeholder before Playback has run.");
         int index = placeholder.Id & PlaceholderIndexMask;
-        if (placeholder.Version != _bufferId || index >= _spawnedEntities.Count)
+        if (placeholder.Version != _recordingId || index >= _spawnedEntities.Count)
             throw new InvalidOperationException(
                 $"{placeholder} does not belong to this buffer's current recording.");
         return _spawnedEntities[index];
@@ -339,8 +340,11 @@ public sealed class EntityCommandBuffer : IDisposable, IComponentWriter
         _spawnCount = 0;
         _spawnedEntities.Clear();
         _playedBack = false;
+        _recordingId = NextRecordingId();
         ClearExtensionStates();
     }
+
+    private static uint NextRecordingId() => (uint)Interlocked.Increment(ref s_nextRecordingId);
 
     /// <inheritdoc/>
     public void Dispose()
@@ -374,7 +378,7 @@ public sealed class EntityCommandBuffer : IDisposable, IComponentWriter
             return entity;
 
         int index = entity.Id & PlaceholderIndexMask;
-        if (entity.Version != _bufferId || index >= _spawnedEntities.Count)
+        if (entity.Version != _recordingId || index >= _spawnedEntities.Count)
             throw new InvalidOperationException(
                 $"{entity} was recorded on a different EntityCommandBuffer (or before its Spawn command). " +
                 "Placeholder handles are only valid within the buffer that created them.");
@@ -382,16 +386,15 @@ public sealed class EntityCommandBuffer : IDisposable, IComponentWriter
     }
 
     /// <summary>
-    /// DEBUG-only guard for foreign-buffer placeholders and indices not yet spawned in this recording.
-    /// Playback repeats those checks in all builds. An old recording's placeholder can reuse the same
-    /// buffer ID and index, so callers must discard it rather than rely on validation.
+    /// DEBUG-only guard for placeholders from another recording and indices not yet spawned in this
+    /// one. Playback repeats those checks in all builds.
     /// </summary>
     [Conditional("DEBUG")]
     private void AssertPlaceholderBelongsToThisBuffer(Entity entity)
     {
         if (!entity.IsPlaceholder)
             return;
-        if (entity.Version != _bufferId || (entity.Id & PlaceholderIndexMask) >= _spawnCount)
+        if (entity.Version != _recordingId || (entity.Id & PlaceholderIndexMask) >= _spawnCount)
             throw new InvalidOperationException(
                 $"{entity} does not belong to this EntityCommandBuffer's current recording. " +
                 "Placeholder handles returned by Spawn() are only valid as arguments to commands " +

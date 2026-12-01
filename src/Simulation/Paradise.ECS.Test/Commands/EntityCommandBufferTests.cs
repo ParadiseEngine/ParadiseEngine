@@ -555,6 +555,42 @@ public sealed class EntityCommandBufferTests : IDisposable
         await Assert.That(ecb.Resolve(next)).IsNotEqualTo(real);
     }
 
+    /// <summary>A cleared recording's placeholders name nothing in the next one, even where the
+    /// next recording reuses their spawn index (#349).</summary>
+    [Test]
+    public async Task Placeholder_FromAClearedRecording_DoesNotResolveToTheNextRecordingsSpawn()
+    {
+        using var ecb = new EntityCommandBuffer();
+        var stale = ecb.Spawn();
+        ecb.Playback(_world);
+        ecb.Clear();
+
+        var fresh = ecb.Spawn();
+        ecb.Playback(_world);
+
+        await Assert.That(stale).IsNotEqualTo(fresh);
+        await Assert.That(() => ecb.Resolve(stale)).Throws<InvalidOperationException>();
+        await Assert.That(_world.IsAlive(ecb.Resolve(fresh))).IsTrue();
+    }
+
+    [Test]
+    public async Task Placeholder_FromAClearedRecording_CannotCommandTheNextRecordingsSpawn()
+    {
+        using var ecb = new EntityCommandBuffer();
+        var stale = ecb.Spawn();
+        ecb.Playback(_world);
+        ecb.Clear();
+        var fresh = ecb.Spawn();
+
+        // Release builds catch it at playback; DEBUG builds already when it is recorded.
+        await Assert.That(() =>
+        {
+            ecb.AddComponent(stale, new TestPosition { X = 1f });
+            ecb.Playback(_world);
+        }).Throws<InvalidOperationException>();
+        await Assert.That(fresh.IsPlaceholder).IsTrue();
+    }
+
     // ---- Placeholder semantics (DEBUG guards) ----
 
     [Test]

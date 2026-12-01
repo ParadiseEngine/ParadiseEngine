@@ -259,17 +259,42 @@ public sealed class EntityManagerTests
         await Assert.That(manager.AliveCount).IsEqualTo(0);
     }
 
+    /// <summary>Spawn-and-despawn churn takes turns through every free ID, so no single slot's version
+    /// races toward wrapping while the others sit idle (#349).</summary>
     [Test]
-    public async Task Clear_ResetsState()
+    public async Task CreateDestroyChurn_SpreadsVersionsOverEveryFreeId()
     {
         var manager = new EntityManager(1024);
-        manager.Create();
+        var entities = new Entity[4];
+        for (int i = 0; i < entities.Length; i++) entities[i] = manager.Create();
+        foreach (var entity in entities) manager.Destroy(entity);
+
+        for (int i = 0; i < entities.Length * 3; i++)
+            manager.Destroy(manager.Create());
+
+        // Each slot was destroyed once, then reused and destroyed three times: version 1 + 4.
+        for (int id = 0; id < entities.Length; id++)
+            await Assert.That(manager.GetLocation(id).Version).IsEqualTo(5u);
+        await Assert.That(manager.Capacity).IsEqualTo(entities.Length);
+    }
+
+    [Test]
+    public async Task Clear_DestroysEverythingAndRestartsIdsAtAdvancedVersions()
+    {
+        var manager = new EntityManager(1024);
+        var first = manager.Create();
         manager.Create();
 
         manager.Clear();
 
         await Assert.That(manager.AliveCount).IsEqualTo(0);
-        await Assert.That(manager.Capacity).IsEqualTo(0);
+        // The slots stay, holding the versions that keep old handles dead.
+        await Assert.That(manager.Capacity).IsEqualTo(2);
+        await Assert.That(manager.IsAlive(first)).IsFalse();
+        await Assert.That(manager.PeekNextId()).IsEqualTo(0);
+        var reused = manager.Create();
+        await Assert.That(reused.Id).IsEqualTo(first.Id);
+        await Assert.That(reused.Version).IsEqualTo(EntityLocation.NextVersion(first.Version));
     }
 
     [Test]

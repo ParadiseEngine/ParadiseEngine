@@ -128,6 +128,7 @@ public sealed class World<TMask, TConfig> : IWorld<TMask, TConfig>
         AssertStructuralChangesAllowed(nameof(Spawn));
         // Validate before creating to avoid inconsistent state if limit exceeded
         ThrowHelper.ThrowIfEntityIdExceedsLimit(_entityManager.PeekNextId(), Config<TConfig>.MaxEntityId, TConfig.EntityIdByteSize);
+        ThrowHelper.ThrowIfArchetypeFull(_emptyArchetype.EntityCount);
         var entity = _entityManager.Create();
         int globalIndex = _emptyArchetype.AllocateEntity(entity);
         _entityManager.SetLocation(entity.Id, new EntityLocation(entity.Version, _emptyArchetype.Id, globalIndex));
@@ -146,9 +147,11 @@ public sealed class World<TMask, TConfig> : IWorld<TMask, TConfig>
         // Validate before creating to avoid inconsistent state if limit exceeded
         ThrowHelper.ThrowIfEntityIdExceedsLimit(_entityManager.PeekNextId(), Config<TConfig>.MaxEntityId, TConfig.EntityIdByteSize);
 
-        // Create entity and place in target archetype (returns empty archetype if mask is empty)
-        var entity = _entityManager.Create();
+        // Find the target archetype (the empty one for an empty mask) before creating the entity, so a
+        // full archetype or registry refuses without leaving an entity behind.
         var archetype = _archetypeRegistry.GetOrCreate((HashedKey<TMask>)mask);
+        ThrowHelper.ThrowIfArchetypeFull(archetype.EntityCount);
+        var entity = _entityManager.Create();
         PlaceEntityWithComponents(entity, archetype, builder);
 
         return entity;
@@ -162,8 +165,9 @@ public sealed class World<TMask, TConfig> : IWorld<TMask, TConfig>
         // Validate before creating to avoid inconsistent state if limit exceeded
         ThrowHelper.ThrowIfEntityIdExceedsLimit(_entityManager.PeekNextId(), Config<TConfig>.MaxEntityId, TConfig.EntityIdByteSize);
 
-        var entity = _entityManager.Create();
         var archetype = _archetypeRegistry.GetOrCreate((HashedKey<TMask>)mask);
+        ThrowHelper.ThrowIfArchetypeFull(archetype.EntityCount);
+        var entity = _entityManager.Create();
         int globalIndex = archetype.AllocateEntity(entity);
         var (chunkIndex, indexInChunk) = archetype.GetChunkLocation(globalIndex);
         var bytes = _chunkManager.GetBytes(archetype.GetChunk(chunkIndex));
@@ -197,9 +201,12 @@ public sealed class World<TMask, TConfig> : IWorld<TMask, TConfig>
         var mask = TMask.Empty;
         builder.CollectTypes(ref mask);
 
-        RemoveFromCurrentArchetype(location);
-
+        // Refuse a full target before the entity leaves its current row; staying put frees that row first.
         var archetype = _archetypeRegistry.GetOrCreate((HashedKey<TMask>)mask);
+        if (archetype.Id != location.ArchetypeId)
+            ThrowHelper.ThrowIfArchetypeFull(archetype.EntityCount);
+
+        RemoveFromCurrentArchetype(location);
 
         PlaceEntityWithComponents(entity, archetype, builder);
 
@@ -706,10 +713,9 @@ public sealed class World<TMask, TConfig> : IWorld<TMask, TConfig>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public EntityLocation GetLocation(Entity entity) => GetValidatedLocation(entity);
 
-    /// <summary>
-    /// Removes all entities from this world.
-    /// Discard all previous handles; subsequent spawns restart ID/version allocation and can reuse their values.
-    /// </summary>
+    /// <summary>Removes all entities from this world.</summary>
+    /// <remarks>Subsequent spawns restart ID allocation from zero, but at advanced versions: a handle
+    /// from before the clear reads as dead and never names the entity that reuses its ID.</remarks>
     public void Clear()
     {
         AssertStructuralChangesAllowed(nameof(Clear));
@@ -749,7 +755,6 @@ public sealed class World<TMask, TConfig> : IWorld<TMask, TConfig>
         if (source._archetypeRegistry.SharedMetadata != _archetypeRegistry.SharedMetadata)
             throw new InvalidOperationException("Worlds must share the same SharedArchetypeMetadata.");
 
-        _entityManager.Clear();
         _entityManager.CopyFrom(source._entityManager);
 
         _archetypeRegistry.CopyFrom(source._archetypeRegistry);

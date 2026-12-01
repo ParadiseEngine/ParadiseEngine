@@ -5,6 +5,7 @@ public sealed class ChunkArrayTests
 {
     private const int BlockByteSize = 16384; // 16KB blocks
     private const int MaxBlocks = 16;
+    private const int StructBlockByteSize = 12 * 1024; // 1024 TestStructs
 
     [Test]
     public async Task Constructor_CreatesWithCorrectProperties()
@@ -14,6 +15,44 @@ public sealed class ChunkArrayTests
         await Assert.That(list.MaxBlocks).IsEqualTo(MaxBlocks);
         await Assert.That(list.EntriesPerBlock).IsEqualTo(BlockByteSize / sizeof(int));
         await Assert.That(list.MaxCapacity).IsEqualTo(MaxBlocks * (BlockByteSize / sizeof(int)));
+    }
+
+    /// <summary>Indexing shifts and masks by the entries per block, so any count but a positive power of
+    /// two, or a capacity past int, is refused before a block is allocated (#349).</summary>
+    [Test]
+    [Arguments(0, MaxBlocks)]
+    [Arguments(-4, MaxBlocks)]
+    [Arguments(2, MaxBlocks)]
+    [Arguments(12, MaxBlocks)]
+    [Arguments(BlockByteSize, -1)]
+    [Arguments(1 << 30, 16)]
+    public async Task Constructor_RefusesUnsupportedGeometryBeforeAllocating(int blockByteSize, int maxBlocks)
+    {
+        var allocator = new CountingAllocator();
+
+        await Assert.That(() => new ChunkArray<int>(allocator, blockByteSize, maxBlocks, initialBlocks: 2))
+            .Throws<ArgumentOutOfRangeException>();
+        await Assert.That(allocator.Allocations).IsEqualTo(0);
+    }
+
+    private sealed unsafe class CountingAllocator : IAllocator
+    {
+        public int Allocations { get; private set; }
+
+        public void* Allocate(nuint size)
+        {
+            Allocations++;
+            return NativeMemoryAllocator.Shared.Allocate(size);
+        }
+
+        public void* AllocateZeroed(nuint size)
+        {
+            Allocations++;
+            return NativeMemoryAllocator.Shared.AllocateZeroed(size);
+        }
+
+        public void Free(void* ptr) => NativeMemoryAllocator.Shared.Free(ptr);
+        public void Clear(void* ptr, nuint size) => NativeMemoryAllocator.Shared.Clear(ptr, size);
     }
 
     [Test]
@@ -215,18 +254,23 @@ public sealed class ChunkArrayTests
     [Test]
     public async Task StructType_WorksCorrectly()
     {
-        using var list = new ChunkArray<TestStruct>(NativeMemoryAllocator.Shared, BlockByteSize, MaxBlocks, initialBlocks: 1);
+        // TestStruct is 12 bytes, so the block size is a power-of-two multiple of it.
+        using var list = new ChunkArray<TestStruct>(NativeMemoryAllocator.Shared, StructBlockByteSize, MaxBlocks, initialBlocks: 1);
 
         ref var data = ref list.GetOrCreateRef(0);
         data.X = 1.5f;
         data.Y = 2.5f;
         data.Value = 42;
+        int entries = list.EntriesPerBlock * 2;
+        for (int i = 1; i < entries; i++)
+            list.SetValue(i, new TestStruct { Value = i });
 
         var result = list.GetValueOrDefault(0);
 
         await Assert.That(result.X).IsEqualTo(1.5f);
         await Assert.That(result.Y).IsEqualTo(2.5f);
         await Assert.That(result.Value).IsEqualTo(42);
+        await Assert.That(Enumerable.Range(1, entries - 1).All(i => list.GetValueOrDefault(i).Value == i)).IsTrue();
     }
 
     [Test]
@@ -250,11 +294,11 @@ public sealed class ChunkArrayTests
     {
         using var intList = new ChunkArray<int>(NativeMemoryAllocator.Shared, BlockByteSize, MaxBlocks);
         using var longList = new ChunkArray<long>(NativeMemoryAllocator.Shared, BlockByteSize, MaxBlocks);
-        using var structList = new ChunkArray<TestStruct>(NativeMemoryAllocator.Shared, BlockByteSize, MaxBlocks);
+        using var structList = new ChunkArray<TestStruct>(NativeMemoryAllocator.Shared, StructBlockByteSize, MaxBlocks);
 
         await Assert.That(intList.EntriesPerBlock).IsEqualTo(BlockByteSize / sizeof(int));
         await Assert.That(longList.EntriesPerBlock).IsEqualTo(BlockByteSize / sizeof(long));
-        await Assert.That(structList.EntriesPerBlock).IsEqualTo(BlockByteSize / 12); // TestStruct is 12 bytes
+        await Assert.That(structList.EntriesPerBlock).IsEqualTo(1024);
     }
 
     [Test]
