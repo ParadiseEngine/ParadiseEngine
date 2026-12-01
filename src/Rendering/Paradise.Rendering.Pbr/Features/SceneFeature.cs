@@ -134,52 +134,35 @@ public sealed partial class SceneFeature : IRenderFeature
     }
 
     /// <summary>The camera's GPU-driven groups of <paramref name="view"/>, drawn shaded or, for depth priming, depth-only.</summary>
-    /// <remarks>Consecutive groups sharing a pipeline, a material and buffers draw as one run.</remarks>
     private void EncodeGpuGroups(ref PassRecording pass, bool prime, int view)
     {
         if (!_gpu.Active) return;
         ref var encoder = ref pass.Encoder;
         encoder.SetBindGroup(0, pass.BindGroup(0));
         pass.SetBindGroup(1);
-        if (!prime) pass.SetBindGroup(3);
-        var groups = _gpu.Groups.Span;
-        var activePipeline = default(PipelineHandle);
-        var boundMaterial = -1;
-        for (var first = 0; first < groups.Length;)
+        if (prime)
         {
-            var group = groups[first];
-            var pipeline = GpuPipeline(group, prime);
-            var end = first + 1;
-            while (end < groups.Length && GpuPipeline(groups[end], prime) == pipeline
-                && (prime || groups[end].Primitive.MaterialId == group.Primitive.MaterialId)
-                && GpuDrivenFrameData.SameGeometry(groups[end], group))
-                end++;
-            var count = end - first;
-            first = end;
-            if (!pipeline.IsValid) continue;
-            if (activePipeline != pipeline)
-            {
-                encoder.SetPipeline(pipeline);
-                activePipeline = pipeline;
-            }
-            var material = group.Primitive.MaterialId;
-            if (!prime && boundMaterial != material)
-            {
-                encoder.SetBindGroup(2, _ctx.Materials.GetBindGroup(material));
-                boundMaterial = material;
-            }
-            encoder.SetGeometry(group);
-            var calls = _gpu.Draw(ref encoder, view, end - count, count);
-            if (prime) continue;
-            for (var call = 0; call < calls; call++) _ctx.Frame.DrawStatistics.CountIndirectDraw();
+            _gpu.DrawGroups(ref encoder, view, new PrimePipelines(_ctx));
+            return;
         }
+        pass.SetBindGroup(3);
+        var calls = _gpu.DrawGroups(ref encoder, view, new ShadedPipelines(_ctx), _ctx.Materials);
+        for (var call = 0; call < calls; call++) _ctx.Frame.DrawStatistics.CountIndirectDraw();
     }
 
-    /// <summary>The pipeline a GPU-driven group draws with in the main pass or depth priming; none for a priming non-occluder.</summary>
-    private PipelineHandle GpuPipeline(in GpuDrawGroup group, bool prime) => prime
-        ? _ctx.Materials.IsOccluder(group.Primitive.MaterialId)
-            ? _ctx.Programs.GetDepthPrime(instanced: true, skinned: false, group.Facing) : default
-        : _ctx.Programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing);
+    /// <summary>A GPU-driven group's depth priming pipeline; none for a non-occluder.</summary>
+    private readonly struct PrimePipelines(PbrContext ctx) : IGpuGroupPipelines
+    {
+        public PipelineHandle Pipeline(in GpuDrawGroup group) => ctx.Materials.IsOccluder(group.Primitive.MaterialId)
+            ? ctx.Programs.GetDepthPrime(instanced: true, skinned: false, group.Facing) : default;
+    }
+
+    /// <summary>A GPU-driven group's pipeline in the main pass.</summary>
+    private readonly struct ShadedPipelines(PbrContext ctx) : IGpuGroupPipelines
+    {
+        public PipelineHandle Pipeline(in GpuDrawGroup group) =>
+            ctx.Programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing);
+    }
 
     private void DeclareGpuMaterialReads(FrameGraph graph, FrameGraph.PassBuilder pass)
     {

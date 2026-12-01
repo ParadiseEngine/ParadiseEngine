@@ -62,18 +62,61 @@ internal readonly record struct GpuDrivenFrameData(
     public DrawIndexedIndirectCommand Command(int view, int group) =>
         new(ArgumentBuffer, ((ulong)view * (ulong)GroupCount + (ulong)group) * OcclusionCullingFeature.IndirectStride);
 
-    /// <summary>Draws the run of <paramref name="count"/> groups from <paramref name="first"/> in <paramref name="view"/>; see <see cref="Draw(ref RenderCommandEncoder, BufferHandle, int, int, int, int, bool)"/>.</summary>
-    public int Draw(ref RenderCommandEncoder encoder, int view, int first, int count) =>
-        Draw(ref encoder, ArgumentBuffer, GroupCount, view, first, count, MultiDraw);
+    /// <summary>Draws every group of <paramref name="view"/> from <see cref="ArgumentBuffer"/>; see
+    /// <see cref="DrawGroups{TPipelines}(ref RenderCommandEncoder, BufferHandle, int, TPipelines, MaterialResourceCache?)"/>.</summary>
+    public int DrawGroups<TPipelines>(ref RenderCommandEncoder encoder, int view, TPipelines pipelines, MaterialResourceCache? materials = null)
+        where TPipelines : struct, IGpuGroupPipelines =>
+        DrawGroups(ref encoder, ArgumentBuffer, view, pipelines, materials);
 
-    /// <summary>Draws a run of groups from consecutive indirect records: one multi-draw call where
-    /// <paramref name="multiDraw"/>, one indirect call per group otherwise.</summary>
-    /// <remarks>Every group of the run must share the pipeline, bind groups and buffers bound for it.</remarks>
+    /// <summary>Draws every group of <paramref name="view"/> from the indirect records in <paramref name="arguments"/>,
+    /// laid out like <see cref="ArgumentBuffer"/>, with the pipeline <paramref name="pipelines"/> chooses for each.</summary>
+    /// <remarks>Consecutive groups that share a pipeline and buffers, and with <paramref name="materials"/> a material,
+    /// draw as one run: one multi-draw call where <see cref="MultiDraw"/>, one indirect call per group otherwise.
+    /// With <paramref name="materials"/> each run binds its material in group 2. A group whose pipeline is
+    /// invalid is skipped. The caller binds every other group the pipelines read.</remarks>
     /// <returns>The calls issued.</returns>
-    public static int Draw(ref RenderCommandEncoder encoder, BufferHandle arguments, int groupCount, int view, int first, int count, bool multiDraw)
+    public int DrawGroups<TPipelines>(ref RenderCommandEncoder encoder, BufferHandle arguments, int view, TPipelines pipelines,
+        MaterialResourceCache? materials = null)
+        where TPipelines : struct, IGpuGroupPipelines
     {
-        var offset = ((ulong)view * (ulong)groupCount + (ulong)first) * OcclusionCullingFeature.IndirectStride;
-        if (multiDraw && count > 1)
+        var groups = Groups.Span;
+        var activePipeline = default(PipelineHandle);
+        var boundMaterial = -1;
+        var calls = 0;
+        for (var first = 0; first < groups.Length;)
+        {
+            var group = groups[first];
+            var pipeline = pipelines.Pipeline(group);
+            var material = group.Primitive.MaterialId;
+            var end = first + 1;
+            while (end < groups.Length && pipelines.Pipeline(groups[end]) == pipeline
+                && (materials is null || groups[end].Primitive.MaterialId == material)
+                && groups[end].VertexBuffer == group.VertexBuffer && groups[end].IndexBuffer == group.IndexBuffer)
+                end++;
+            var count = end - first;
+            var start = first;
+            first = end;
+            if (!pipeline.IsValid) continue;
+            if (activePipeline != pipeline)
+            {
+                encoder.SetPipeline(pipeline);
+                activePipeline = pipeline;
+            }
+            if (materials is not null && boundMaterial != material)
+            {
+                encoder.SetBindGroup(2, materials.GetBindGroup(material));
+                boundMaterial = material;
+            }
+            encoder.SetGeometry(group);
+            calls += DrawRun(ref encoder, arguments, view, start, count);
+        }
+        return calls;
+    }
+
+    private int DrawRun(ref RenderCommandEncoder encoder, BufferHandle arguments, int view, int first, int count)
+    {
+        var offset = ((ulong)view * (ulong)GroupCount + (ulong)first) * OcclusionCullingFeature.IndirectStride;
+        if (MultiDraw && count > 1)
         {
             encoder.MultiDrawIndexedIndirect(new MultiDrawIndexedIndirectCommand(arguments, offset, (uint)count));
             return 1;
@@ -82,8 +125,13 @@ internal readonly record struct GpuDrivenFrameData(
             encoder.DrawIndexedIndirect(new DrawIndexedIndirectCommand(arguments, offset + (ulong)i * OcclusionCullingFeature.IndirectStride));
         return count;
     }
+}
 
-    /// <summary>Whether two groups read the same buffers, which a run of groups drawn by one multi-draw call must.</summary>
-    public static bool SameGeometry(in GpuDrawGroup a, in GpuDrawGroup b) =>
-        a.VertexBuffer == b.VertexBuffer && a.IndexBuffer == b.IndexBuffer;
+/// <summary>Chooses the pipeline each GPU-driven group draws with in one pass, for
+/// <see cref="GpuDrivenFrameData.DrawGroups{TPipelines}(ref RenderCommandEncoder, BufferHandle, int, TPipelines, MaterialResourceCache?)"/>.</summary>
+/// <remarks>Implemented by a struct, so the draw loop is specialised and allocates nothing.</remarks>
+internal interface IGpuGroupPipelines
+{
+    /// <summary>The pipeline <paramref name="group"/> draws with; an invalid handle skips it.</summary>
+    PipelineHandle Pipeline(in GpuDrawGroup group);
 }

@@ -144,27 +144,15 @@ public sealed class MotionVectorsFeature : IRenderFeature
 
     private static void RecordGpuGroups(MotionVectorsFeature self, ref PassRecording pass)
     {
-        var gpu = self._gpu;
-        if (!gpu.Active) return;
+        if (!self._gpu.Active) return;
         ref var encoder = ref pass.Encoder;
         encoder.SetBindGroup(0, pass.BindGroup(0));
-        var activePipeline = default(PipelineHandle);
-        var groups = gpu.Groups.Span;
-        for (var first = 0; first < groups.Length;)
-        {
-            var group = groups[first];
-            var pipeline = self.GpuPipeline(group.Facing);
-            var end = first + 1;
-            while (end < groups.Length && self.GpuPipeline(groups[end].Facing) == pipeline && GpuDrivenFrameData.SameGeometry(groups[end], group)) end++;
-            if (activePipeline != pipeline)
-            {
-                encoder.SetPipeline(pipeline);
-                activePipeline = pipeline;
-            }
-            encoder.SetGeometry(group);
-            gpu.Draw(ref encoder, GpuDrivenFrameData.CameraView, first, end - first);
-            first = end;
-        }
+        self._gpu.DrawGroups(ref encoder, GpuDrivenFrameData.CameraView, new GpuPipelines(self));
+    }
+
+    private readonly struct GpuPipelines(MotionVectorsFeature feature) : IGpuGroupPipelines
+    {
+        public PipelineHandle Pipeline(in GpuDrawGroup group) => feature.GpuPipeline(group.Facing);
     }
 
     private PipelineHandle GpuPipeline(Facing facing)

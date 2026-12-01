@@ -211,12 +211,15 @@ Preserve these contracts:
   bounding sphere in `GpuMesh.lodSphere`, `PbrLod`'s biases, hysteresis and forced level, the
   instance's `LodBias`), keeping them per slot in `LodStateBuffer` as hysteresis' memory, then
   appends every live slot whose bounds the camera's frustum keeps to the groups of its camera level.
-  A new slot starts without remembered levels, as does every slot when the scene object changes. `Shadow.CullGpu` (`Shaders/gpuShadowCull.slang`, declared by `ShadowFeature` once it
-  has planned the frame's views) does the same for every admitted shadow view, one thread per slot
+  A new slot starts without remembered levels, as does every slot when the scene object changes. `Shadow.CullGpu` (`Shaders/gpuShadowCull.slang`, declared by `GpuShadowCasters`, which
+  `ShadowFeature` owns, once it has planned the frame's views) does the same for every admitted shadow view, one thread per slot
   and view, with `CasterCullingEnabled` and its own records and visible lists. Bounds enclose every
   level of the mesh, and the test is `Visibility.IntersectsFrustum`'s. Passes draw each group with
   one `DrawIndexedIndirect` whose first instance is the group's slice; they declare the arguments as
-  a read and bind the store and visible list through the graph.
+  a read and bind the store and visible list through the graph. Every pass draws its groups through
+  `GpuDrivenFrameData.DrawGroups`, which forms runs and chooses multi-draw; a pass supplies only its
+  pipeline per group (a struct `IGpuGroupPipelines`, so the loop allocates nothing) and, in the
+  main pass, the materials.
 - With `scene.Visibility.OcclusionEnabled` (and `rendering.occlusionCulling`) the camera's shading
   draws split into two phases, and `OcclusionCullingFeature` does not run for the frame. The CPU
   path's draws in that frame are therefore not occlusion-culled, only frustum-culled; they still

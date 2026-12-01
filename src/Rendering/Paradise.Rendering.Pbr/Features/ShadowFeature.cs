@@ -40,31 +40,7 @@ public sealed class ShadowFeature : IRenderFeature
 
     private readonly List<ShadowView> _views = [];
     private GpuDrivenFrameData _gpu;
-    private ShaderProgramDesc? _gpuProgram;
-    private PipelineHandle _gpuPipeline;
-    private BufferHandle _gpuViews;
-    private int _gpuViewCapacity;
-    private byte[] _gpuViewStaging = [];
-    private Matrix4x4[] _gpuViewMatrices = [];
-    private BindGroupLayoutDesc? _gpuCullGroup;
-    private ComputePipelineHandle _gpuReset;
-    private ComputePipelineHandle _gpuCull;
-    private BufferHandle _gpuCullUniforms;
-    private ShadowCullUniformsGpu _gpuCullCounts;
-    private GrowableBuffer _gpuViewProjections;
-    private GrowableBuffer _gpuArguments;
-    private GrowableBuffer _gpuVisible;
-
-    [StructLayout(LayoutKind.Sequential, Size = 48)]
-    private struct ShadowCullUniformsGpu
-    {
-        public uint Slots;
-        public uint Groups;
-        public uint Views;
-        public uint VisibleCapacity;
-        public GpuTableOffsets Tables;
-        public uint Culling;
-    }
+    private readonly GpuShadowCasters _gpuCasters;
     private readonly int[] _firstView = new int[FrameUniformsGpu.MaxSceneLights];
     private readonly int[] _viewCount = new int[FrameUniformsGpu.MaxSceneLights];
     // Retained in the light record for custom shaders; built-ins use per-view texel sizes.
@@ -75,6 +51,7 @@ public sealed class ShadowFeature : IRenderFeature
         _ctx = ctx;
         var renderer = ctx.Renderer;
         _instances = new DepthInstanceBuffer<ShadowDrawUniformsGpu>(renderer, "PbrShadowInstances");
+        _gpuCasters = new GpuShadowCasters(ctx);
 
         // Shader taps clamp to tile texel centers before hardware comparison filtering.
         Sampler = renderer.CreateSampler(new SamplerDesc(
@@ -195,137 +172,15 @@ public sealed class ShadowFeature : IRenderFeature
         if (_views.Count == 0) return;
         var atlas = frame.Graph.AddRasterPass("Shadow.Atlas", RenderPassEvent.Shadows)
             .DepthLayer(array, 0, LoadOp.Clear, clear: 1f);
-        if (_gpu.Active) DeclareGpuCasters(frame.Graph, atlas);
+        _gpuCasters.Declare(frame.Graph, atlas, _gpu, _views, CasterCullingEnabled);
         atlas.Record(this, RecordAtlas);
     }
 
-    /// <summary>Culls the GPU-driven instances against every admitted view on the GPU and declares
-    /// group 0 of the caster program: the instance store, the views' visible lists and every view's
-    /// projection, selected per view by dynamic offset.</summary>
-    private void DeclareGpuCasters(FrameGraph graph, FrameGraph.PassBuilder atlas)
-    {
-        var (arguments, visible) = DeclareGpuCull(graph);
-        if (_gpuProgram is null)
-        {
-            _gpuProgram = ShaderPrograms.WithDynamicBinding(ShaderPrograms.Load("Shaders.shadowGpu"), 0, 2);
-            var view = default(Matrix4x4);
-            ShaderMirror.Uniform(_gpuProgram, "shadowView", ref view).Field("viewProj", ref view).End();
-            _gpuPipeline = _ctx.Renderer.CreateDepthOnlyPipeline(_gpuProgram, TextureFormat.Depth32Float,
-                ShaderPrograms.PositionOnlyLayout(_ctx.Programs.MeshStride));
-        }
-        var stride = (int)_ctx.DrawStride;
-        if (_gpuViewCapacity < _views.Count)
-        {
-            if (_gpuViews.IsValid) _ctx.Renderer.DestroyBuffer(_gpuViews);
-            _gpuViewCapacity = DrawBufferCapacity.Grow(_gpuViewCapacity, _views.Count);
-            _gpuViews = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuShadowViews", (ulong)(_gpuViewCapacity * stride),
-                BufferUsage.Uniform | BufferUsage.CopyDst));
-            _gpuViewStaging = new byte[_gpuViewCapacity * stride];
-        }
-        for (var view = 0; view < _views.Count; view++)
-            MemoryMarshal.Write(_gpuViewStaging.AsSpan(view * stride), _views[view].Vp);
-        _ctx.Renderer.UpdateBuffer<byte>(_gpuViews, 0, _gpuViewStaging.AsSpan(0, _views.Count * stride));
-        atlas.Reads(arguments)
-            .BindGroup(0, "PbrGpuShadow", ShaderPrograms.FindGroup(_gpuProgram, 0),
-            [
-                GraphBinding.TrackedBuffer(0, _gpu.Draws, 0, _gpu.DrawBytes),
-                GraphBinding.TrackedBuffer(1, visible, 0, _gpuVisible.Bytes),
-                GraphBinding.Buffer(2, _gpuViews, 0, (ulong)Unsafe.SizeOf<Matrix4x4>()),
-            ]);
-    }
-
-    /// <summary>The compute pass listing, per admitted view, the GPU-driven instances inside it in the groups
-    /// of their shadow level: the GPU twin of <see cref="CasterVisible"/>.</summary>
-    private (GraphBuffer Arguments, GraphBuffer Visible) DeclareGpuCull(FrameGraph graph)
-    {
-        if (!_gpuReset.IsValid)
-        {
-            var program = ShaderPrograms.Load("Shaders.gpuShadowCull");
-            var uniforms = default(ShadowCullUniformsGpu);
-            ShaderMirror.Uniform(program, "cull", ref uniforms)
-                .Field("counts", ref uniforms.Slots, trailingPadding: 12)
-                .Field("tables", ref uniforms.Tables)
-                .Field("flags", ref uniforms.Culling, trailingPadding: 12)
-                .End();
-            GpuDrivenFeature.ValidateInstances(program);
-            _gpuCullGroup = ShaderPrograms.FindGroup(program, 0);
-            _gpuReset = _ctx.Renderer.CreateComputePipeline(program, "resetArguments");
-            _gpuCull = _ctx.Renderer.CreateComputePipeline(program, "cullShadowViews");
-            _gpuCullUniforms = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuShadowCullUniforms",
-                (ulong)Unsafe.SizeOf<ShadowCullUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
-        }
-        var views = _views.Count;
-        var renderer = _ctx.Renderer;
-        _gpuCullCounts = new ShadowCullUniformsGpu
-        {
-            Slots = (uint)_gpu.SlotCount,
-            Groups = (uint)_gpu.GroupCount,
-            Views = (uint)views,
-            VisibleCapacity = (uint)_gpu.VisibleCapacity,
-            Tables = _gpu.Tables.Offsets,
-            Culling = CasterCullingEnabled ? 1u : 0u,
-        };
-        renderer.UpdateBuffer<ShadowCullUniformsGpu>(_gpuCullUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref _gpuCullCounts, 1));
-        if (_gpuViewMatrices.Length < views) _gpuViewMatrices = new Matrix4x4[DrawBufferCapacity.Grow(_gpuViewMatrices.Length, views)];
-        for (var view = 0; view < views; view++) _gpuViewMatrices[view] = _views[view].Vp;
-        _gpuViewProjections.Write<Matrix4x4>(renderer, "PbrGpuShadowViewProjections", _gpuViewMatrices.AsSpan(0, views));
-        var argumentBytes = (ulong)(views * _gpu.GroupCount) * OcclusionCullingFeature.IndirectStride;
-        var visibleBytes = (ulong)(views * _gpu.VisibleCapacity) * sizeof(uint);
-        _gpuArguments.Ensure(renderer, "PbrGpuShadowArguments", argumentBytes, BufferUsage.Indirect);
-        _gpuVisible.Ensure(renderer, "PbrGpuShadowVisible", visibleBytes);
-        var arguments = graph.ImportBuffer(_gpuArguments.Buffer, GraphResourceScope.GraphOnly);
-        var visible = graph.ImportBuffer(_gpuVisible.Buffer, GraphResourceScope.GraphOnly);
-        var tables = _gpu.Tables;
-        graph.AddComputePass("Shadow.CullGpu", RenderPassEvent.BeforeShadows, 10)
-            .BindGroup(0, "PbrGpuShadowCull", _gpuCullGroup!,
-            [
-                GraphBinding.Buffer(0, _gpuCullUniforms, 0, (ulong)Unsafe.SizeOf<ShadowCullUniformsGpu>()),
-                GraphBinding.Buffer(1, _gpu.InstanceBuffer, 0, _gpu.InstanceBytes),
-                GraphBinding.Buffer(2, tables.Buffer, 0, tables.Bytes),
-                GraphBinding.TrackedBuffer(3, _gpu.Draws, 0, _gpu.DrawBytes),
-                GraphBinding.Buffer(4, _gpuViewProjections.Buffer, 0, _gpuViewProjections.Bytes),
-                GraphBinding.TrackedBuffer(5, arguments, 0, argumentBytes, write: true),
-                GraphBinding.TrackedBuffer(6, visible, 0, visibleBytes, write: true),
-                GraphBinding.TrackedBuffer(7, _gpu.LodStates, 0, _gpu.LodStateBytes),
-            ])
-            .Record(this, RecordGpuCull);
-        return (arguments, visible);
-    }
-
-    private static void RecordGpuCull(ShadowFeature self, ref PassRecording pass, int _)
-    {
-        ref var encoder = ref pass.Encoder;
-        pass.SetBindGroup(0);
-        var counts = self._gpuCullCounts;
-        encoder.SetComputePipeline(self._gpuReset);
-        encoder.Dispatch(new DispatchCommand((counts.Groups * counts.Views + 63) / 64, 1, 1));
-        encoder.SetComputePipeline(self._gpuCull);
-        encoder.Dispatch(new DispatchCommand((counts.Slots + 63) / 64, counts.Views, 1));
-    }
-
     /// <summary>The GPU-driven shadow casters' indirect records, one per view and group.</summary>
-    internal BufferHandle GpuArgumentBuffer => _gpuArguments.Buffer;
+    internal BufferHandle GpuArgumentBuffer => _gpuCasters.ArgumentBuffer;
 
     /// <summary>The GPU-driven shadow casters' visible lists, one per view.</summary>
-    internal BufferHandle GpuVisibleBuffer => _gpuVisible.Buffer;
-
-    private void RecordGpuGroups(ref PassRecording pass, int view)
-    {
-        if (!_gpu.Active) return;
-        ref var encoder = ref pass.Encoder;
-        encoder.SetPipeline(_gpuPipeline);
-        encoder.SetBindGroup(0, pass.BindGroup(0), dynamicOffset: (uint)view * _ctx.DrawStride);
-        var groups = _gpu.Groups.Span;
-        for (var first = 0; first < groups.Length;)
-        {
-            var group = groups[first];
-            var end = first + 1;
-            while (end < groups.Length && GpuDrivenFrameData.SameGeometry(groups[end], group)) end++;
-            encoder.SetGeometry(group);
-            DrawCalls += GpuDrivenFrameData.Draw(ref encoder, _gpuArguments.Buffer, _gpu.GroupCount, view, first, end - first, _gpu.MultiDraw);
-            first = end;
-        }
-    }
+    internal BufferHandle GpuVisibleBuffer => _gpuCasters.VisibleBuffer;
 
     /// <summary>Upload the caster uniforms the recorders staged. Here rather than at the end of
     /// <see cref="Setup"/> because staging happens while the graph RECORDS, which is inside the
@@ -424,7 +279,7 @@ public sealed class ShadowFeature : IRenderFeature
     {
         if (self._ctx.Frame.InstancingEnabled) self.RecordInstanced(ref pass, view);
         else self.RecordDraws(ref pass, view);
-        self.RecordGpuGroups(ref pass, view);
+        self.DrawCalls += self._gpuCasters.Record(ref pass, view);
     }
 
     private void RecordDraws(ref PassRecording pass, int view)
@@ -676,14 +531,7 @@ public sealed class ShadowFeature : IRenderFeature
     {
         var renderer = _ctx.Renderer;
         if (_instancedPipeline.IsValid) renderer.DestroyPipeline(_instancedPipeline);
-        if (_gpuPipeline.IsValid) renderer.DestroyPipeline(_gpuPipeline);
-        if (_gpuViews.IsValid) renderer.DestroyBuffer(_gpuViews);
-        if (_gpuReset.IsValid) renderer.DestroyComputePipeline(_gpuReset);
-        if (_gpuCull.IsValid) renderer.DestroyComputePipeline(_gpuCull);
-        if (_gpuCullUniforms.IsValid) renderer.DestroyBuffer(_gpuCullUniforms);
-        _gpuViewProjections.Dispose(renderer);
-        _gpuArguments.Dispose(renderer);
-        _gpuVisible.Dispose(renderer);
+        _gpuCasters.Dispose();
         if (_instancedSkinnedPipeline.IsValid) renderer.DestroyPipeline(_instancedSkinnedPipeline);
         foreach (var pipeline in _cutoutPipelines)
             if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);

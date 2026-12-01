@@ -239,23 +239,12 @@ public sealed class PrepassFeature : IRenderFeature
         if (!_gpu.Active) return;
         ref var encoder = ref pass.Encoder;
         encoder.SetBindGroup(0, pass.BindGroup(0));
-        var activePipeline = default(PipelineHandle);
-        var groups = _gpu.Groups.Span;
-        for (var first = 0; first < groups.Length;)
-        {
-            var group = groups[first];
-            var pipeline = GpuPipeline(group.Facing);
-            var end = first + 1;
-            while (end < groups.Length && GpuPipeline(groups[end].Facing) == pipeline && GpuDrivenFrameData.SameGeometry(groups[end], group)) end++;
-            if (activePipeline != pipeline)
-            {
-                encoder.SetPipeline(pipeline);
-                activePipeline = pipeline;
-            }
-            encoder.SetGeometry(group);
-            DrawCalls += _gpu.Draw(ref encoder, GpuDrivenFrameData.CameraView, first, end - first);
-            first = end;
-        }
+        DrawCalls += _gpu.DrawGroups(ref encoder, GpuDrivenFrameData.CameraView, new GpuPipelines(this));
+    }
+
+    private readonly struct GpuPipelines(PrepassFeature feature) : IGpuGroupPipelines
+    {
+        public PipelineHandle Pipeline(in GpuDrawGroup group) => feature.GpuPipeline(group.Facing);
     }
 
     private PipelineHandle GpuPipeline(Facing facing)
