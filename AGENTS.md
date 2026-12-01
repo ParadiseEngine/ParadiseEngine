@@ -19,6 +19,7 @@ Paths mentioned inside the references are relative to this repository unless sta
 - Host lifetime, snapshots or feature settings: [hosting and features](docs/development/hosting-features.md).
 - Identity, importers, extraction, references or ozz animation: [assets and animation](docs/development/assets-animation.md).
 - Per-frame allocation, its benchmark and CI budget: [GC allocation](docs/development/gc-allocation.md).
+- Spans, refs or pointers an owner hands out, and when an owner may be disposed: [ownership](docs/development/ownership.md).
 
 ## Build and test
 

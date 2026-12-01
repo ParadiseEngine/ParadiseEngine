@@ -554,7 +554,10 @@ public sealed class AnimationPlayer : IDisposable
     public void Evaluate()
     {
         ThrowIfDisposed();
-        ref var buffers = ref _buffers.Value;
+        // The last step reads the buffers and skeleton after this player's last use, so borrow both for the call.
+        using var borrowedBuffers = _buffers.Borrow();
+        using var skeleton = _skeleton.Borrow();
+        ref var buffers = ref borrowedBuffers.Value;
         var posed = false;
         for (var i = OpaqueLayer(); i < _layerCount; i++)
         {
@@ -586,7 +589,7 @@ public sealed class AnimationPlayer : IDisposable
         }
 
         if (!posed) buffers.Pose.CopyFrom(ref buffers.Rest);
-        LocalToModel.Compute(ref _skeleton.Value, ref buffers.Pose, buffers.Models.ToSpan());
+        LocalToModel.Compute(ref skeleton.Value, ref buffers.Pose, buffers.Models.ToSpan());
     }
 
     public void Dispose()
