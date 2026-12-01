@@ -119,7 +119,7 @@ public sealed partial class SceneFeature : IRenderFeature
     {
         if (_occlusion.Active) pass.Reads(_occlusion.Arguments);
         var culled = _instancing.Culled;
-        if (culled.Active) pass.Reads(culled.Arguments).Reads(culled.Instances);
+        if (culled.Active) pass.Reads(culled.Arguments).Reads(culled.VisibleInstances);
     }
 
     /// <summary>Whether occlusion culling may keep the draw at <paramref name="first"/> batched.</summary>

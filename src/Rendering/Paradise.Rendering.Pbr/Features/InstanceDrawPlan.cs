@@ -6,13 +6,13 @@ namespace Paradise.Rendering.Pbr;
 public readonly record struct InstanceBatch(int Count, PipelineHandle Pipeline);
 
 /// <summary>Opaque instance batches that occlusion culling compacts on the GPU.</summary>
-/// <remarks>The survivors of a batch starting at draw slot <c>first</c> are copied to
-/// <see cref="Group"/>'s instance storage from that slot on, and the batch draws through the
+/// <remarks>The draw slots of a batch's survivors, starting at draw slot <c>first</c>, are listed in
+/// <see cref="Group"/>'s visible instances from that slot on, and the batch draws through the
 /// indexed-indirect record at <see cref="Command"/>, whose first instance is that slot.</remarks>
 public readonly record struct CulledInstanceBatches(
     GraphBuffer Arguments,
     BufferHandle IndirectBuffer,
-    GraphBuffer Instances,
+    GraphBuffer VisibleInstances,
     BindGroupHandle Group)
 {
     public bool Active => IndirectBuffer.IsValid;

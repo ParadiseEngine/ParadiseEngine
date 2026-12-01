@@ -8,9 +8,10 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>Batches consecutive compatible draws using a storage buffer of per-instance transforms.</summary>
 /// <remarks>Opaque regrouping and custom shader instancing require explicit opt-in.
 /// Main-pass batches use frame draw slots; instanced prepasses build their own compact order.
-/// With occlusion culling active and <see cref="IRenderer.SupportsIndirectFirstInstance"/>, opaque
-/// batches stay batched: a compute pass copies each batch's surviving instances into a culled
-/// instance buffer and counts them into the batch's indirect draw.</remarks>
+/// Instanced shaders read <c>instanceDraws[visibleInstances[SV_InstanceID]]</c>: a run's own slots in
+/// order here. With occlusion culling active and <see cref="IRenderer.SupportsIndirectFirstInstance"/>,
+/// opaque batches stay batched: a compute pass lists each batch's surviving slots in a culled visible
+/// list and counts them into the batch's indirect draw.</remarks>
 public sealed class InstancingFeature : IRenderFeature
 {
     private const uint NotBatched = uint.MaxValue;
@@ -20,12 +21,12 @@ public sealed class InstancingFeature : IRenderFeature
     private struct CompactUniformsGpu
     {
         public uint DrawCount;
-        public uint DrawWords;
     }
 
     private readonly PbrContext _ctx;
     private int _capacity;
     private BufferHandle _buffer;
+    private BufferHandle _slots;
     private BindGroupHandle _group;
     private ShaderProgramDesc? _program;
     private bool _uploadPrepared;
@@ -38,7 +39,7 @@ public sealed class InstancingFeature : IRenderFeature
     private int _culledCapacity;
     private BufferHandle _batchStarts;
     private BufferHandle _batchArguments;
-    private BufferHandle _culledInstances;
+    private BufferHandle _culledVisible;
     private BindGroupHandle _culledGroup;
     private uint[] _batchStartData = [];
     private uint[] _batchArgumentData = [];
@@ -59,10 +60,8 @@ public sealed class InstancingFeature : IRenderFeature
     /// <summary>Number of scene draw calls saved by instancing this frame.</summary>
     public int SavedDrawCalls => _ctx.Frame.DrawStatistics.SavedDrawCalls;
 
-    private static uint DrawWords => (uint)(Unsafe.SizeOf<DrawUniformsGpu>() / sizeof(uint));
-
     internal BufferHandle InstanceBuffer => _buffer;
-    internal BufferHandle CulledInstanceBuffer => _culledInstances;
+    internal BufferHandle CulledVisibleBuffer => _culledVisible;
     internal BufferHandle CulledBatchArguments => _batchArguments;
 
     public void Resize(uint width, uint height) { }
@@ -154,34 +153,39 @@ public sealed class InstancingFeature : IRenderFeature
             UniformLayoutValidator.ValidateInstanceDraws(_program, "instanceDraws");
         }
         var capacity = _ctx.DrawCapacity;
-        var bytes = InstanceBytes(capacity);
-        var buffer = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrInstances", bytes,
+        var buffer = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrInstances", InstanceBytes(capacity),
             BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc));
+        var slots = default(BufferHandle);
         BindGroupHandle group;
         try
         {
-            group = CreateInstanceGroup("PbrInstances", buffer, bytes);
+            var identity = new uint[capacity];
+            for (var i = 0; i < identity.Length; i++) identity[i] = (uint)i;
+            slots = _ctx.Renderer.CreateBufferWithData<uint>(new BufferDesc("PbrInstanceSlots", 0, BufferUsage.Storage), identity);
+            group = CreateInstanceGroup("PbrInstances", buffer, capacity, slots);
         }
         catch
         {
+            if (slots.IsValid) _ctx.Renderer.DestroyBuffer(slots);
             _ctx.Renderer.DestroyBuffer(buffer);
             throw;
         }
-        if (_group.IsValid) _ctx.Renderer.DestroyBindGroup(_group);
-        if (_buffer.IsValid) _ctx.Renderer.DestroyBuffer(_buffer);
+        DestroyInstanceResources();
         _capacity = capacity;
         _buffer = buffer;
+        _slots = slots;
         _group = group;
     }
 
     private static ulong InstanceBytes(int count) => (ulong)count * (ulong)Unsafe.SizeOf<DrawUniformsGpu>();
 
-    private BindGroupHandle CreateInstanceGroup(string name, BufferHandle instances, ulong bytes) =>
+    private BindGroupHandle CreateInstanceGroup(string name, BufferHandle instances, int capacity, BufferHandle visible) =>
         _ctx.Renderer.CreateBindGroup(new BindGroupDesc(name, ShaderPrograms.FindGroup(_program!, 0),
         new[]
         {
             BindGroupEntryDesc.ForBuffer(0, _ctx.DrawUniformRing, 0, (ulong)Unsafe.SizeOf<DrawUniformsGpu>()),
-            BindGroupEntryDesc.ForBuffer(1, instances, 0, bytes),
+            BindGroupEntryDesc.ForBuffer(1, instances, 0, InstanceBytes(capacity)),
+            BindGroupEntryDesc.ForBuffer(2, visible, 0, (ulong)capacity * sizeof(uint)),
         }));
 
     /// <summary>Fills each opaque batch's indirect record and slot map and declares the compaction pass.</summary>
@@ -211,27 +215,25 @@ public sealed class InstancingFeature : IRenderFeature
             first += count;
         }
         _compactDraws = draws;
-        var uniforms = new CompactUniformsGpu { DrawCount = (uint)draws, DrawWords = DrawWords };
+        var uniforms = new CompactUniformsGpu { DrawCount = (uint)draws };
         _ctx.Renderer.UpdateBuffer<CompactUniformsGpu>(_compactUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
         _ctx.Renderer.UpdateBuffer<uint>(_batchStarts, 0, starts);
         _ctx.Renderer.UpdateBuffer<uint>(_batchArguments, 0, arguments);
 
         var argumentBytes = (ulong)draws * OcclusionCullingFeature.IndirectStride;
-        var instanceBytes = InstanceBytes(draws);
         var batchArguments = frame.Graph.ImportBuffer(_batchArguments, GraphResourceScope.GraphOnly);
-        var culledInstances = frame.Graph.ImportBuffer(_culledInstances, GraphResourceScope.GraphOnly);
+        var culledVisible = frame.Graph.ImportBuffer(_culledVisible, GraphResourceScope.GraphOnly);
         frame.Graph.AddComputePass("Instancing.CompactCulled", RenderPassEvent.BeforeOpaque, -5)
             .BindGroup(0, "PbrInstanceCompact", _compactGroup!,
             [
                 GraphBinding.Buffer(0, _compactUniforms, 0, (ulong)Unsafe.SizeOf<CompactUniformsGpu>()),
                 GraphBinding.Buffer(1, _batchStarts, 0, (ulong)draws * sizeof(uint)),
                 GraphBinding.TrackedBuffer(2, occlusion.Arguments, 0, argumentBytes),
-                GraphBinding.Buffer(3, _buffer, 0, instanceBytes),
-                GraphBinding.TrackedBuffer(4, batchArguments, 0, argumentBytes, write: true),
-                GraphBinding.TrackedBuffer(5, culledInstances, 0, instanceBytes, write: true),
+                GraphBinding.TrackedBuffer(3, batchArguments, 0, argumentBytes, write: true),
+                GraphBinding.TrackedBuffer(4, culledVisible, 0, (ulong)draws * sizeof(uint), write: true),
             ])
             .Record(this, RecordCompact);
-        return new CulledInstanceBatches(batchArguments, _batchArguments, culledInstances, _culledGroup);
+        return new CulledInstanceBatches(batchArguments, _batchArguments, culledVisible, _culledGroup);
     }
 
     private static void RecordCompact(InstancingFeature self, ref PassRecording pass, int _)
@@ -248,9 +250,7 @@ public sealed class InstancingFeature : IRenderFeature
             var program = ShaderPrograms.Load("Shaders.instanceCompact");
             var uniforms = default(CompactUniformsGpu);
             ShaderMirror.Uniform(program, "compact", ref uniforms)
-                .Field("drawCount", ref uniforms.DrawCount)
-                .Field("drawWords", ref uniforms.DrawWords)
-                .Padding("padding")
+                .Field("counts", ref uniforms.DrawCount, trailingPadding: 12)
                 .End();
             _compactGroup = ShaderPrograms.FindGroup(program, 0);
             _compactPipeline = _ctx.Renderer.CreateComputePipeline(program);
@@ -268,9 +268,9 @@ public sealed class InstancingFeature : IRenderFeature
         _batchArguments = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrInstanceBatchArguments",
             (ulong)capacity * OcclusionCullingFeature.IndirectStride,
             BufferUsage.Storage | BufferUsage.Indirect | BufferUsage.CopyDst | BufferUsage.CopySrc));
-        _culledInstances = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrCulledInstances",
-            InstanceBytes(capacity), BufferUsage.Storage | BufferUsage.CopySrc));
-        _culledGroup = CreateInstanceGroup("PbrCulledInstances", _culledInstances, InstanceBytes(capacity));
+        _culledVisible = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrCulledVisibleInstances",
+            (ulong)capacity * sizeof(uint), BufferUsage.Storage | BufferUsage.CopySrc));
+        _culledGroup = CreateInstanceGroup("PbrCulledInstances", _buffer, capacity, _culledVisible);
         if (_batchStartData.Length < capacity)
         {
             _batchStartData = new uint[capacity];
@@ -282,11 +282,11 @@ public sealed class InstancingFeature : IRenderFeature
     private void DestroyCulledResources()
     {
         if (_culledGroup.IsValid) _ctx.Renderer.DestroyBindGroup(_culledGroup);
-        if (_culledInstances.IsValid) _ctx.Renderer.DestroyBuffer(_culledInstances);
+        if (_culledVisible.IsValid) _ctx.Renderer.DestroyBuffer(_culledVisible);
         if (_batchArguments.IsValid) _ctx.Renderer.DestroyBuffer(_batchArguments);
         if (_batchStarts.IsValid) _ctx.Renderer.DestroyBuffer(_batchStarts);
         _culledGroup = default;
-        _culledInstances = default;
+        _culledVisible = default;
         _batchArguments = default;
         _batchStarts = default;
         _culledCapacity = 0;
@@ -306,10 +306,17 @@ public sealed class InstancingFeature : IRenderFeature
         if (_compactUniforms.IsValid) _ctx.Renderer.DestroyBuffer(_compactUniforms);
         _compactPipeline = default;
         _compactUniforms = default;
+        DestroyInstanceResources();
+        _uploadPrepared = false;
+    }
+
+    private void DestroyInstanceResources()
+    {
         if (_group.IsValid) _ctx.Renderer.DestroyBindGroup(_group);
+        if (_slots.IsValid) _ctx.Renderer.DestroyBuffer(_slots);
         if (_buffer.IsValid) _ctx.Renderer.DestroyBuffer(_buffer);
         _group = default;
+        _slots = default;
         _buffer = default;
-        _uploadPrepared = false;
     }
 }

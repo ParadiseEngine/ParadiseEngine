@@ -177,18 +177,21 @@ public class CustomMaterialOptimizationTests
             InstancedVertexEntryPoint = "vertexMainInstanced",
             InstancedFragmentEntryPoint = "missing",
         })).Throws<InvalidOperationException>();
-        var noStorage = fixture with
+        foreach (var binding in new[] { 1u, 2u })
         {
-            Layout = fixture.Layout with
+            var noStorage = fixture with
             {
-                Groups = fixture.Layout.Groups.Select(group => group.GroupIndex == 0
-                    ? group with { Entries = group.Entries.Where(entry => entry.Binding != 1).ToArray() } : group).ToArray(),
-            },
-        };
-        await Assert.That(() => pbr.RegisterMaterialProgram(noStorage, options: new()
-        {
-            InstancedVertexEntryPoint = "vertexMainInstanced",
-        })).Throws<InvalidOperationException>();
+                Layout = fixture.Layout with
+                {
+                    Groups = fixture.Layout.Groups.Select(group => group.GroupIndex == 0
+                        ? group with { Entries = group.Entries.Where(entry => entry.Binding != binding).ToArray() } : group).ToArray(),
+                },
+            };
+            await Assert.That(() => pbr.RegisterMaterialProgram(noStorage, options: new()
+            {
+                InstancedVertexEntryPoint = "vertexMainInstanced",
+            })).Throws<InvalidOperationException>();
+        }
         await Assert.That(pbr.CustomProgramCountForTest).IsEqualTo(0);
     }
 }

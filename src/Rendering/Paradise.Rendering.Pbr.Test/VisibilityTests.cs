@@ -482,12 +482,9 @@ public class VisibilityTests
             var stride = OcclusionCullingFeature.IndirectStride;
             var batch = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(instancing.CulledBatchArguments, stride, stride)).ToArray();
             await Assert.That(batch).IsEquivalentTo(new[] { target.Primitives[0].IndexCount, (uint)survivors.Length, 0u, 0u, 1u });
-            var size = Unsafe.SizeOf<DrawUniformsGpu>();
-            var source = backend.ReadbackBuffer(instancing.InstanceBuffer, 0, (ulong)((1 + Targets) * size)).ToArray();
-            var culled = backend.ReadbackBuffer(instancing.CulledInstanceBuffer, (ulong)size, (ulong)(survivors.Length * size)).ToArray();
-            var expected = survivors.Select(i => Convert.ToBase64String(source, i * size, size)).Order().ToArray();
-            var compacted = Enumerable.Range(0, survivors.Length).Select(i => Convert.ToBase64String(culled, i * size, size)).Order().ToArray();
-            await Assert.That(compacted).IsEquivalentTo(expected);
+            var listed = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(instancing.CulledVisibleBuffer,
+                sizeof(uint), (ulong)survivors.Length * sizeof(uint))).ToArray();
+            await Assert.That(listed.Order().ToArray()).IsEquivalentTo(survivors.Select(i => (uint)i).ToArray());
         }
 
         scene.Visibility.OcclusionEnabled = false;
