@@ -5,7 +5,7 @@
     Subsystem-local boundaries stay beside their subsystem (Editor.Test, RuntimeAssetBoundaryTests).
   -->
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>

@@ -43,6 +43,17 @@ public class ExportJsonFormatTests
     }
 
     [Test]
+    public async Task color32_channels_are_the_hex_literal_in_channel_order()
+    {
+        var color = ExportJsonReader.ReadMaterial("""{"BaseColorFactor": "#11223344"}""").BaseColorFactor;
+
+        await Assert.That((color.R, color.G, color.B, color.A)).IsEqualTo((0x11 / 255f, 0x22 / 255f, 0x33 / 255f, 0x44 / 255f));
+        await Assert.That(Color32.FromRgba(0.5f, 0f, 1f, 1f).Rgba).IsEqualTo(unchecked((int)0x8000FFFF));
+    }
+
+#if NET11_0_OR_GREATER
+    // The Rgba<byte> conversions exist only where System.Numerics.Colors does (.NET 11).
+    [Test]
     public async Task color32_bytes_are_the_hex_literal_in_channel_order()
     {
         var color = ExportJsonReader.ReadMaterial("""{"BaseColorFactor": "#11223344"}""").BaseColorFactor;
@@ -54,4 +65,5 @@ public class ExportJsonFormatTests
         await Assert.That(Color32.FromBytes(bytes).Rgba).IsEqualTo(color.Rgba);
         await Assert.That(Color32.FromRgba(0.5f, 0f, 1f, 1f).ToBytes()).IsEqualTo(new System.Numerics.Colors.Rgba<byte>(0x80, 0x00, 0xFF, 0xFF));
     }
+#endif
 }

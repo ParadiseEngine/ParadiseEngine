@@ -61,6 +61,6 @@ all eight jitter phases. Save its unfiltered/filtered images for visual inspecti
 
 ```bash
 PARADISE_AA_ARTIFACTS=/tmp/paradise-aa-review \
-  dotnet run --project src/Rendering/Paradise.Rendering.Pbr.Test -- \
+  dotnet run --project src/Rendering/Paradise.Rendering.Pbr.Test -f net11.0 -- \
   --treenode-filter '/*/*/AntiAliasingTests/*' --maximum-parallel-tests 1
 ```

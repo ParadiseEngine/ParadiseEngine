@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>Paradise.Assets.Project.Test</AssemblyName>
     <RootNamespace>Paradise.Assets.Project.Test</RootNamespace>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>

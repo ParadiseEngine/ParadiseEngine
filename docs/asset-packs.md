@@ -231,10 +231,10 @@ Unsupported cubic-animation or multiple-skin GLBs are listed as exclusions in th
 It mirrors SafariPark's removal of stale data-URI copies of BIN buffers before cooking.
 
 ```powershell
-dotnet run -c Release --project src/Assets/Paradise.Assets.Packing.Benchmarks -- . ../SafariPark.Core/Assets ../.scratch/asset-pack-validation
-dotnet publish src/Assets/Paradise.Assets.Packing.Smoke -c Release -r win-x64 -p:PublishAot=true -o ../.scratch/asset-pack-native
+dotnet run -c Release --project src/Assets/Paradise.Assets.Packing.Benchmarks -f net11.0 -- . ../SafariPark.Core/Assets ../.scratch/asset-pack-validation
+dotnet publish src/Assets/Paradise.Assets.Packing.Smoke -f net11.0 -c Release -r win-x64 -p:PublishAot=true -o ../.scratch/asset-pack-native
 ../.scratch/asset-pack-native/Paradise.Assets.Packing.Smoke.exe ../.scratch/asset-pack-validation/smoke.pak
-dotnet publish src/Assets/Paradise.Assets.Packing.BrowserSmoke -c Release -o ../.scratch/asset-pack-browser
+dotnet publish src/Assets/Paradise.Assets.Packing.BrowserSmoke -f net11.0 -c Release -o ../.scratch/asset-pack-browser
 Copy-Item ../.scratch/asset-pack-validation/smoke.pak ../.scratch/asset-pack-browser/wwwroot/smoke.pak
 node src/Assets/Paradise.Assets.Packing.BrowserSmoke/serve.mjs ../.scratch/asset-pack-browser/wwwroot
 ```
@@ -255,8 +255,8 @@ See [the recorded validation results](asset-pack-validation.md) for the tested c
 To measure an existing game's **actual cooked build** without modifying it, use `--build`:
 
 ```powershell
-dotnet run -c Release --project src/Assets/Paradise.Assets.Packing.Benchmarks -- --build C:/proj/mcp/BackpackCult/build ../.scratch/asset-pack-encore
-dotnet run -c Release --project src/Assets/Paradise.Assets.Packing.Benchmarks -- --build C:/proj/mcp/shiningpie/build ../.scratch/asset-pack-shiningpie
+dotnet run -c Release --project src/Assets/Paradise.Assets.Packing.Benchmarks -f net11.0 -- --build C:/proj/mcp/BackpackCult/build ../.scratch/asset-pack-encore
+dotnet run -c Release --project src/Assets/Paradise.Assets.Packing.Benchmarks -f net11.0 -- --build C:/proj/mcp/shiningpie/build ../.scratch/asset-pack-shiningpie
 ```
 
 This reads only manifest-listed outputs plus the manifest, verifies the original hashes,

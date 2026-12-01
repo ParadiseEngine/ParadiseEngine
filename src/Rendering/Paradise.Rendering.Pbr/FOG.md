@@ -160,8 +160,8 @@ thin/rotated/overlapping volumes, input validation, all three light types' shado
 shadow-map bias, AA/bloom ordering, resizing and feature switches. Run them with:
 
 ```sh
-dotnet run --project src/Rendering/Paradise.Rendering.Pbr.Test -- --treenode-filter '/*/*/FroxelFogTests/*' --maximum-parallel-tests 1
-dotnet run --project src/Rendering/Paradise.Rendering.Pbr.Test -- --treenode-filter '/*/*/FogTests/*' --maximum-parallel-tests 1
+dotnet run --project src/Rendering/Paradise.Rendering.Pbr.Test -f net11.0 -- --treenode-filter '/*/*/FroxelFogTests/*' --maximum-parallel-tests 1
+dotnet run --project src/Rendering/Paradise.Rendering.Pbr.Test -f net11.0 -- --treenode-filter '/*/*/FogTests/*' --maximum-parallel-tests 1
 ```
 
 Set `PARADISE_FOG_ARTIFACTS` to a directory to save thin-volume, scattering and shadowed/unshadowed GPU captures.

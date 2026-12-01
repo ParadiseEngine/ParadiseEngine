@@ -13,7 +13,7 @@
     for `paradise shaders` / `paradise pack` without a second rename.
   -->
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <AssemblyName>paradise</AssemblyName>
     <RootNamespace>Paradise.Cli</RootNamespace>

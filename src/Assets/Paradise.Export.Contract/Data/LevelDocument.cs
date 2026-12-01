@@ -3,7 +3,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+#if NET11_0_OR_GREATER
 using System.Numerics.Colors;
+#endif
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -263,6 +265,7 @@ namespace Paradise.Export.Data
             Rgba = rgba;
         }
 
+#if NET11_0_OR_GREATER
         public static Color32 FromRgba(float red, float green, float blue, float alpha = 1f) =>
             FromBytes(new Rgba<byte>(ToByte(red), ToByte(green), ToByte(blue), ToByte(alpha)));
 
@@ -277,6 +280,17 @@ namespace Paradise.Export.Data
         public float G => ToBytes().G / 255f;
         public float B => ToBytes().B / 255f;
         public float A => ToBytes().A / 255f;
+#else
+        // .NET 10 has no System.Numerics.Colors, so the net10.0 build (NativeAOT-LLVM browsers) packs the
+        // same R<<24 | G<<16 | B<<8 | A layout by hand and has no Rgba<byte> conversions.
+        public static Color32 FromRgba(float red, float green, float blue, float alpha = 1f) =>
+            new((ToByte(red) << 24) | (ToByte(green) << 16) | (ToByte(blue) << 8) | ToByte(alpha));
+
+        public float R => (byte)(Rgba >> 24) / 255f;
+        public float G => (byte)(Rgba >> 16) / 255f;
+        public float B => (byte)(Rgba >> 8) / 255f;
+        public float A => (byte)Rgba / 255f;
+#endif
 
         public Vector3 Rgb => new(R, G, B);
         public Vector4 ToVector4() => new(R, G, B, A);
