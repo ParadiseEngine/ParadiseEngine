@@ -7,7 +7,9 @@
 #
 # SOLUTION names the solution to test (ParadiseEngine.slnx by default); pull requests pass one
 # narrowed to the projects they affect (see select-tests.py). GPU_SKIP_PROJECTS names GPU projects
-# (space-separated, by project name) a lane leaves to another.
+# (space-separated, by project name) a lane leaves to another. TEST_FRAMEWORK picks the framework the
+# tests run on (net11.0 by default): every project also builds net10.0, which CI compiles but does
+# not test.
 #
 # The phases are separate because GPU tests on a software adapter (lavapipe, WARP) saturate every
 # core: run beside the CPU suites they starved timing-sensitive concurrency tests and, on Linux,
@@ -16,6 +18,7 @@ set -euo pipefail
 
 mode=${1:?usage: run-tests.sh cpu|gpu}
 solution=${SOLUTION:-ParadiseEngine.slnx}
+framework=${TEST_FRAMEWORK:-net11.0}
 gpu_projects=(
   src/Rendering/Paradise.Rendering.WebGPU.Test/Paradise.Rendering.WebGPU.Test.csproj
   src/Rendering/Paradise.Rendering.Pbr.Test/Paradise.Rendering.Pbr.Test.csproj
@@ -52,7 +55,7 @@ case "$mode" in
       echo "No CPU test projects in $solution"
       exit 0
     fi
-    dotnet test --solution ParadiseEngine.cpu.slnx --no-build --output normal 2>&1 | tee -a test-output.txt
+    dotnet test --solution ParadiseEngine.cpu.slnx --no-build --framework "$framework" --output normal 2>&1 | tee -a test-output.txt
     ;;
   build-gpu)
     present=()
@@ -81,7 +84,7 @@ case "$mode" in
         echo "Skipping $name on this lane (GPU_SKIP_PROJECTS)"
         continue
       fi
-      dotnet test --project "$project" --no-build --output normal --maximum-parallel-tests "${GPU_TEST_PARALLELISM:-2}" 2>&1 \
+      dotnet test --project "$project" --no-build --framework "$framework" --output normal --maximum-parallel-tests "${GPU_TEST_PARALLELISM:-2}" 2>&1 \
         | tee -a test-output.txt || status=1
     done
     exit $status

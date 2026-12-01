@@ -37,7 +37,7 @@
        generators stay netstandard2.0. NativeAOT-LLVM (dotnet/runtimelab), the only NativeAOT
        compiler for browser-wasm until .NET 12, ships for .NET 10 only and cannot compile net11.0
        assemblies, so a browser app is a net10.0 app; net11.0 consumers still get the net11.0
-       builds, and tests run on both runtimes. Where a .NET 11 API has no .NET 10 form, guard it
+       builds. CI compiles both and runs tests on net11.0 only. Where a .NET 11 API has no .NET 10 form, guard it
        with #if NET11_0_OR_GREATER; the net10.0 build fails if one slips in unguarded.
        Drop net10.0 once the SDK publishes browser-wasm with PublishAot. -->
   <PropertyGroup>

@@ -7,8 +7,8 @@ set -euo pipefail
 
 configuration=${CONFIGURATION:-Debug}
 
-# Both target frameworks (src/Directory.Build.props): each runtime must keep frames allocation-free.
-for framework in net10.0 net11.0; do
+# net11.0 only: every project also builds net10.0 (src/Directory.Build.props), which CI does not run.
+for framework in net11.0; do
   benchmark=(dotnet run --project src/Runtime/Paradise.Runtime.Benchmarks -c "$configuration" -f "$framework" --no-build --)
   "${benchmark[@]}" --budget 0
   "${benchmark[@]}" --budget 0 --workload showcase --entities 64

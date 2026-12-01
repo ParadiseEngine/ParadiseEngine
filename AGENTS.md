@@ -46,8 +46,9 @@ clean on both. Shared properties and package versions live in `src/Directory.Bui
 Every project under `src/` targets `$(ParadiseTargetFrameworks)` (`net10.0` and `net11.0`);
 only the Roslyn source generators stay `netstandard2.0` (`TargetFrameworkTests` checks both).
 Browser apps publish with NativeAOT-LLVM, which exists for .NET 10 only; `net11.0` consumers still
-get the `net11.0` builds. Tests run on both runtimes (CI installs .NET 10 beside SDK 11), and
-`dotnet run` of a project needs `-f net11.0` or `-f net10.0`. Guard .NET 11-only APIs with
+get the `net11.0` builds. CI compiles both and tests `net11.0` only; `dotnet test` runs both locally
+when a .NET 10 runtime is installed (`--framework net11.0` to skip it), and `dotnet run` of a
+project needs `-f net11.0` or `-f net10.0`. Guard .NET 11-only APIs with
 `#if NET11_0_OR_GREATER` (see `Paradise.Jobs/ThreadingSupport.cs`) and reference
 `Microsoft.Extensions.Logging.Abstractions` for `net10.0` when a project logs: the `net10.0`
 build fails otherwise. Runtime async is `net11.0`-only.

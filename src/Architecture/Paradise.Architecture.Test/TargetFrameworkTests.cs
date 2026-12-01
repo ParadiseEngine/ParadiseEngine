@@ -3,7 +3,7 @@ namespace Paradise.Architecture.Test;
 /// <summary>
 /// Every project builds for <c>$(ParadiseTargetFrameworks)</c>, net10.0 and net11.0 (src/Directory.Build.props).
 /// NativeAOT-LLVM, the only NativeAOT compiler for browser-wasm until .NET 12, ships for .NET 10 only,
-/// so a browser app is a net10.0 app and can reference any package; tests run on both runtimes.
+/// so a browser app is a net10.0 app and can reference any package. CI tests net11.0 only.
 /// </summary>
 public class TargetFrameworkTests
 {
