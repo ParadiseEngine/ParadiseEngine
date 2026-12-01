@@ -245,6 +245,12 @@ Preserve these contracts:
   (`WebGpuRendererOptions.AllowUnsafeApis`, off by default, a host's explicit choice), and never
   on Metal; `GpuMultiDrawTests` compares it pixel for pixel with the plain path and skips where it is
   absent.
+- `Paradise.Rendering.Pbr.Benchmarks` is the stress scene (up to 50,000 instances of 200 meshes with
+  three levels each); its README has the measurements. The GPU-driven path's renderer CPU time stays
+  at a few milliseconds as instances grow, while the CPU path's grows with them. Every group costs an
+  indirect call per view whether or not it has visible instances. Where indirect calls are
+  expensive, as under Mesa's Dozen on WSL2 (about 0.6 ms each for instanced pipelines), the path
+  pays off only with multi-draw.
 - The mesh, level, level-group and group tables travel packed in one buffer of `uint4`s that
   `Common/gpuTables.slang` decodes, so each cull pass stays within WebGPU's default of eight
   storage buffers per stage. The tables have no reflected layout; `GpuTablesTests` decodes them on

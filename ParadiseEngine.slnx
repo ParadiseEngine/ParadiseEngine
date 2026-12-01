@@ -101,6 +101,9 @@
     <Project Path="src/Rendering/Paradise.Rendering.WebGPU.CoyoteTest/Paradise.Rendering.WebGPU.CoyoteTest.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.WebGPU.Test/Paradise.Rendering.WebGPU.Test.csproj" />
   </Folder>
+  <Folder Name="/Rendering/Benchmarks/">
+    <Project Path="src/Rendering/Paradise.Rendering.Pbr.Benchmarks/Paradise.Rendering.Pbr.Benchmarks.csproj" />
+  </Folder>
   <Folder Name="/Platform/">
     <Project Path="src/Platform/Paradise.Audio/Paradise.Audio.csproj" />
     <Project Path="src/Platform/Paradise.Audio.Wwise/Paradise.Audio.Wwise.csproj" />
