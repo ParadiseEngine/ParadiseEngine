@@ -118,6 +118,31 @@ public class GraphTextureRegistryTests
         await Assert.That(dimension).IsEqualTo(TextureViewDimension.D2Array);
     }
 
+    /// <summary>A 3D texture's depth is not layers: it is sampled and stored through one 3D view.</summary>
+    [Test]
+    public async Task a_volume_is_viewed_whole_in_3d_and_has_no_layer_views()
+    {
+        var factory = new FakeTextureFactory();
+        using var registry = new GraphTextureRegistry(factory);
+        registry.Ensure("froxels", Target(16, 9, layers: 8) with
+        {
+            Dimension = TextureDimension.D3,
+            Usage = TextureUsage.TextureBinding | TextureUsage.StorageBinding,
+        });
+
+        var view = registry.View("froxels");
+        var desc = factory.Views[view];
+
+        await Assert.That(registry.View("froxels")).IsEqualTo(view);
+        await Assert.That(desc.Dimension).IsEqualTo(TextureViewDimension.D3);
+        await Assert.That(desc.BaseArrayLayer).IsEqualTo(0u);
+        await Assert.That(desc.ArrayLayerCount).IsEqualTo(1u);
+        await Assert.That(() => registry.SliceView("froxels", 1)).Throws<InvalidOperationException>();
+        await Assert.That(() => registry.ArrayView("froxels")).Throws<InvalidOperationException>();
+        registry.Release("froxels");
+        await Assert.That(factory.Views.Count).IsEqualTo(0);
+    }
+
     [Test]
     public async Task a_layer_past_the_end_is_refused()
     {

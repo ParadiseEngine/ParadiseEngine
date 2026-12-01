@@ -99,6 +99,34 @@ public class DroppedFrameTests
         await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(frames + 1);
     }
 
+    /// <summary>A frame without froxels frees the grids during setup, so even when it is dropped the
+    /// next froxel frame starts without history rather than blending in the fresh, empty grids.</summary>
+    [Test]
+    public async Task a_dropped_frame_that_freed_the_froxel_grids_leaves_no_history_behind()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var scene = Scene(pbr);
+        scene.Fog = new PbrFog { Enabled = true };
+        var froxels = pbr.Pipeline.Find<FroxelFogFeature>()!;
+        pbr.RenderFrame(scene);
+        pbr.RenderFrame(scene);
+        await Assert.That(froxels.HistoryReady).IsTrue();
+
+        foreach (var freeing in new[] { scene.Fog with { Integration = PbrFogIntegration.RayMarch }, scene.Fog with { Enabled = false } })
+        {
+            var froxelFog = scene.Fog;
+            scene.Fog = freeing;
+            backend.SubmissionsToDrop = 1;
+            pbr.RenderFrame(scene);
+            scene.Fog = froxelFog;
+            pbr.RenderFrame(scene);
+            await Assert.That(froxels.HistoryReady).IsFalse();
+            pbr.RenderFrame(scene);
+            await Assert.That(froxels.HistoryReady).IsTrue();
+        }
+    }
+
     [Test]
     public async Task a_frame_that_throws_before_submitting_leaves_the_gi_atlases_as_they_were()
     {

@@ -66,7 +66,7 @@ The scene setting and engine switch must both allow the effect.
 
 | Stage | Setup order | GPU event |
 | --- | ---: | ---: |
-| Fog | 710 | 1150 |
+| Fog (froxel compute at 1148 / 1149) | 710 | 1150 |
 | Temporal antialiasing (TAA) | 720 | 1200 |
 | Exposure | 730 | 1210 |
 | Depth of field | 740 | 1220 |
