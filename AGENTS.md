@@ -43,10 +43,14 @@ can differ in IDE style diagnostics, which warnings-as-errors makes build errors
 clean on both. Shared properties and package versions live in `src/Directory.Build.props` and
 `src/Directory.Packages.props`.
 
-The browser closure (Rendering, Rendering.Browser, Rendering.Pbr, Assets.Gltf, Features,
-Features.Toml, Geometry, Diagnostics) targets `$(ParadiseBrowserTargetFrameworks)`, `net10.0` and
-`net11.0`, so browser apps can publish with NativeAOT-LLVM, which exists for .NET 10 only. Don't
-use .NET 11-only APIs or reference `net11.0`-only projects there; the `net10.0` build fails if you do.
+Every package targets `$(ParadiseBrowserTargetFrameworks)` (`net10.0` and `net11.0`) unless
+`BrowserTargetTests` lists it as desktop or tooling only (Dawn, SDL, Noesis, Wwise, the asset
+pipeline, export writers, the CLI). Browser apps publish with NativeAOT-LLVM, which exists for
+.NET 10 only; `net11.0` consumers still get the `net11.0` builds. A new package must pick a side.
+In browser-capable packages, guard .NET 11-only APIs with `#if NET11_0_OR_GREATER` (see
+`Paradise.Jobs/ThreadingSupport.cs`), add `Microsoft.Extensions.Logging.Abstractions` for
+`net10.0` when the package logs, and never reference a desktop-only project: the `net10.0` build
+fails otherwise.
 
 Sample applications and their build/deployment CI live in
 [ParadiseSamples](https://github.com/ParadiseEngine/ParadiseSamples). Run sample commands

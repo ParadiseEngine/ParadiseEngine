@@ -33,12 +33,13 @@
     <Link Include="$(MSBuildThisFileDirectory)../.editorconfig" />
   </ItemGroup>
 
-  <!-- The browser closure: the libraries a browser app needs (Rendering, Rendering.Browser,
-       Rendering.Pbr, Assets.Gltf, Features, Features.Toml, Geometry, Diagnostics) also build for
-       net10.0. NativeAOT-LLVM (dotnet/runtimelab), the only NativeAOT compiler for browser-wasm
-       until .NET 12, ships for .NET 10 only and cannot compile net11.0 assemblies. Keep these
-       libraries free of .NET 11-only APIs: their net10.0 build fails if one slips in. Drop net10.0
-       once the SDK publishes browser-wasm with PublishAot. -->
+  <!-- Browser-capable packages (every package but the desktop and tooling ones listed in
+       Paradise.Architecture.Test/BrowserTargetTests.cs) also build for net10.0. NativeAOT-LLVM
+       (dotnet/runtimelab), the only NativeAOT compiler for browser-wasm until .NET 12, ships for
+       .NET 10 only and cannot compile net11.0 assemblies, so a browser app is a net10.0 app.
+       net11.0 consumers still get the net11.0 builds. Where a .NET 11 API has no .NET 10 form,
+       guard it with #if NET11_0_OR_GREATER; the net10.0 build fails if one slips in unguarded.
+       Drop net10.0 once the SDK publishes browser-wasm with PublishAot. -->
   <PropertyGroup>
     <ParadiseBrowserTargetFrameworks>net10.0;net11.0</ParadiseBrowserTargetFrameworks>
   </PropertyGroup>

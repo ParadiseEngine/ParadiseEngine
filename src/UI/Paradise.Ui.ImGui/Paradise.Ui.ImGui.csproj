@@ -2,7 +2,8 @@
   <PropertyGroup>
     <AssemblyName>Paradise.Ui.ImGui</AssemblyName>
     <RootNamespace>Paradise.Ui.ImGui</RootNamespace>
-    <TargetFramework>net11.0</TargetFramework>
+    <!-- Browser-capable: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
+    <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Title>Paradise.Ui.ImGui</Title>

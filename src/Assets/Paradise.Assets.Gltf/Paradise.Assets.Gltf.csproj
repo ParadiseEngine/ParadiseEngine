@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- Browser closure: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
+    <!-- Browser-capable: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
     <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.Assets.Gltf</AssemblyName>
     <RootNamespace>Paradise.Assets.Gltf</RootNamespace>

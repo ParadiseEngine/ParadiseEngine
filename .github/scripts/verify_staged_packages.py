@@ -11,7 +11,7 @@ that names another version, fails restore here instead of breaking consumers aft
 resolving it to a different nuget.org release (NU1603) is an error, not a warning.
 dotnet tool packages (PackageType DotnetTool) cannot be referenced and are skipped.
 
-The packages that also ship lib/net10.0 (the browser closure, built for NativeAOT-LLVM) get a
+The packages that also ship lib/net10.0 (the browser-capable ones, built for NativeAOT-LLVM) get a
 second, net10.0 consumer: one of them depending on a package without a net10.0 build fails there.
 """
 

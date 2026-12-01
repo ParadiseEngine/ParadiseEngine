@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <!-- Browser-capable: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
+    <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.BLOB</AssemblyName>
     <RootNamespace>Paradise.BLOB</RootNamespace>
     <PackageId>Paradise.BLOB</PackageId>
@@ -24,7 +25,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Update="README.md">
+    <!-- Remove then Include, not Update: pack runs in the multi-targeting outer build, which has no default items. -->
+    <None Remove="README.md" />
+    <None Include="README.md">
       <Pack>true</Pack>
       <PackagePath>README.md</PackagePath>
     </None>

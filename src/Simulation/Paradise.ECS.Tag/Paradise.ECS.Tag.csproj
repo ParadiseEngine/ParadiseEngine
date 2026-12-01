@@ -3,7 +3,8 @@
   <Import Project="..\..\Paradise.ECS.Common.props" />
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <!-- Browser-capable: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
+    <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
     <Title>Paradise.ECS.Tag</Title>
     <PackageId>Paradise.ECS.Tag</PackageId>
     <Description>Zero-size tag component support for Paradise.ECS.</Description>

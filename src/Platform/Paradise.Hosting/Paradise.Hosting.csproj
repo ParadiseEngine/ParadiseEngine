@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <!-- Browser-capable: also builds net10.0 for NativeAOT-LLVM (src/Directory.Build.props). -->
+    <TargetFrameworks>$(ParadiseBrowserTargetFrameworks)</TargetFrameworks>
     <IsAotCompatible>true</IsAotCompatible>
     <Description>Game application lifetime, fixed-step execution and snapshot transport.</Description>
     <PackageTags>game;hosting;ecs;nativeaot</PackageTags>
@@ -12,4 +13,9 @@
     <ProjectReference Include="../../Foundation/Paradise.Features.Toml/Paradise.Features.Toml.csproj" />
     <PackageReference Include="Zio" />
   </ItemGroup>
+  <!-- The .NET 11 shared framework includes the logging abstractions; .NET 10 needs the package. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
 </Project>
