@@ -6,13 +6,19 @@ namespace Paradise.ECS;
 /// Thread-safe entity ID allocator using atomic operations.
 /// Backs <see cref="EntityManager"/> entity creation with fresh-ID and free-slot reuse.
 /// </summary>
-/// <remarks>Released IDs are a LIFO array guarded by a monitor. A concurrent stack allocated a node
-/// per release and per copied slot, and snapshot hosts copy every freed ID into a world each tick.</remarks>
+/// <remarks>
+/// Released IDs are a FIFO ring buffer guarded by a monitor: the ID freed longest ago is reused first.
+/// Reusing the newest instead would cycle a few hot slots through their versions under churn, so a
+/// slot's 24-bit version would wrap, and a long-kept stale handle could match again, far sooner.
+/// A concurrent collection allocated a node per release and per copied slot, and snapshot hosts copy
+/// every freed ID into a world each tick.
+/// </remarks>
 public sealed class EntityIdAllocator
 {
     private int _nextFreshId;
     private readonly object _freeGate = new();
     private (int Id, uint Version)[] _freeSlots = [];
+    private int _freeHead; // Index of the oldest free slot, reused next
     private int _freeCount;
     private readonly int _maxEntityId;
 
@@ -27,7 +33,7 @@ public sealed class EntityIdAllocator
 
     /// <summary>
     /// Atomically reserves an entity ID with its version. Thread-safe.
-    /// Fresh IDs get version 1. Reused IDs get pre-computed next version.
+    /// Fresh IDs get version 1. Reused IDs, the one released longest ago first, get their pre-computed next version.
     /// </summary>
     /// <returns>An entity with a reserved ID and version.</returns>
     /// <exception cref="InvalidOperationException">Thrown if the next fresh ID would exceed the maximum entity ID.</exception>
@@ -41,7 +47,9 @@ public sealed class EntityIdAllocator
             {
                 if (_freeCount > 0)
                 {
-                    var slot = _freeSlots[--_freeCount];
+                    var slot = _freeSlots[_freeHead];
+                    if (++_freeHead == _freeSlots.Length) _freeHead = 0;
+                    _freeCount--;
                     return new Entity(slot.Id, slot.Version);
                 }
             }
@@ -68,9 +76,26 @@ public sealed class EntityIdAllocator
     {
         lock (_freeGate)
         {
-            if (_freeCount == _freeSlots.Length) Array.Resize(ref _freeSlots, Math.Max(16, _freeSlots.Length * 2));
-            _freeSlots[_freeCount++] = (id, nextVersion);
+            if (_freeCount == _freeSlots.Length)
+            {
+                var grown = new (int Id, uint Version)[Math.Max(16, _freeSlots.Length * 2)];
+                CopyFreeSlotsInOrder(_freeSlots, _freeHead, _freeCount, grown);
+                _freeSlots = grown;
+                _freeHead = 0;
+            }
+            int tail = _freeHead + _freeCount;
+            if (tail >= _freeSlots.Length) tail -= _freeSlots.Length;
+            _freeSlots[tail] = (id, nextVersion);
+            _freeCount++;
         }
+    }
+
+    /// <summary>Copies a ring's free slots, oldest first, to the start of <paramref name="destination"/>.</summary>
+    private static void CopyFreeSlotsInOrder((int Id, uint Version)[] ring, int head, int count, (int Id, uint Version)[] destination)
+    {
+        int firstRun = Math.Min(count, ring.Length - head);
+        Array.Copy(ring, head, destination, 0, firstRun);
+        Array.Copy(ring, 0, destination, firstRun, count - firstRun);
     }
 
     /// <summary>
@@ -90,7 +115,7 @@ public sealed class EntityIdAllocator
     {
         lock (_freeGate)
         {
-            if (_freeCount > 0) return _freeSlots[_freeCount - 1].Id;
+            if (_freeCount > 0) return _freeSlots[_freeHead].Id;
         }
         return Volatile.Read(ref _nextFreshId);
     }
@@ -99,7 +124,11 @@ public sealed class EntityIdAllocator
     /// <remarks>Call only when no reservations or releases can run concurrently.</remarks>
     public void Clear()
     {
-        lock (_freeGate) _freeCount = 0;
+        lock (_freeGate)
+        {
+            _freeHead = 0;
+            _freeCount = 0;
+        }
         Volatile.Write(ref _nextFreshId, 0);
     }
 
@@ -114,7 +143,8 @@ public sealed class EntityIdAllocator
         _nextFreshId = source._nextFreshId;
         // The slots keep their order, so the copy reuses IDs in the order the source would.
         if (_freeSlots.Length < source._freeCount) _freeSlots = new (int, uint)[source._freeSlots.Length];
-        Array.Copy(source._freeSlots, _freeSlots, source._freeCount);
+        CopyFreeSlotsInOrder(source._freeSlots, source._freeHead, source._freeCount, _freeSlots);
+        _freeHead = 0;
         _freeCount = source._freeCount;
     }
 }
