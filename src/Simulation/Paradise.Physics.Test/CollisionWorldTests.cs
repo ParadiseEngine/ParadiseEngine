@@ -19,6 +19,26 @@ public class CollisionWorldTests
         return CollisionWorld.Build(colliders, transforms);
     }
 
+    /// <summary>A disposed world refuses its own queries and handles rather than reading freed memory (#349).
+    /// A handle taken before disposal is borrowed and not checked; see CollisionWorld.Handle.</summary>
+    [Test]
+    public async Task a_disposed_world_refuses_queries_and_new_handles()
+    {
+        CollisionWorld world = TwoBoxesAlongX();
+        world.Dispose();
+        var ray = new RaycastInput { Start = Vector3.Zero, End = new Vector3(20f, 0f, 0f), Filter = CollisionFilter.Default };
+        var cast = new ColliderCastInput { Collider = Collider.CreateSphere(0.5f), Start = Vector3.Zero, End = new Vector3(20f, 0f, 0f), Orientation = Quaternion.Identity };
+        var distance = new ColliderDistanceInput { Collider = Collider.CreateSphere(0.5f), Transform = RigidTransform.Identity, MaxDistance = 100f };
+
+        await Assert.That(() => world.CastRay(ray, out _)).Throws<ObjectDisposedException>();
+        await Assert.That(() => world.CastCollider(cast, out _)).Throws<ObjectDisposedException>();
+        await Assert.That(() => world.CalculateDistance(distance, out _)).Throws<ObjectDisposedException>();
+        await Assert.That(() => world.NumBodies).Throws<ObjectDisposedException>();
+        await Assert.That(() => world.GetCollider(0)).Throws<ObjectDisposedException>();
+        await Assert.That(() => world.Handle).Throws<ObjectDisposedException>();
+        world.Dispose();
+    }
+
     [Test]
     public async Task cast_ray_returns_the_closest_of_many()
     {

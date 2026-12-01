@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -440,4 +441,105 @@ public class TestBlobAlignment
     }
 
     #pragma warning restore 169, 649
+
+    struct OddPayloads
+    {
+        public BlobString Text;
+        public BlobPtrAny Small;
+        public BlobPtrAny Wide;
+        public BlobPtr<long> Long;
+        public BlobArray<double> Doubles;
+        public BlobArrayAny Mixed;
+    }
+
+    /// <summary>Every payload starts at its own alignment, whatever odd length or smaller alignment the
+    /// payload before it had (#349): end padding alone left 8-byte values 4 bytes off.</summary>
+    [Test]
+    public unsafe void payloads_start_at_their_own_alignment_after_odd_length_payloads()
+    {
+        var builder = new StructBuilder<OddPayloads>();
+        builder.SetBuilder(ref builder.Value.Text, new BlobStringBuilder("abc"));
+        var small = new AnyPtrBuilder();
+        small.SetValue(7);
+        builder.SetBuilder(ref builder.Value.Small, small);
+        var wide = new AnyPtrBuilder<long>(123456789L);
+        builder.SetBuilder(ref builder.Value.Wide, wide);
+        builder.SetPointer(ref builder.Value.Long, 42L);
+        builder.SetArray(ref builder.Value.Doubles, new[] { 1.5, 2.5 });
+        var mixed = new AnyArrayBuilder();
+        mixed.Add((byte)1);
+        mixed.Add(5L);
+        mixed.Add((short)2);
+        mixed.Add(7.5);
+        builder.SetBuilder(ref builder.Value.Mixed, mixed);
+
+        using var blob = builder.CreateManagedBlobAssetReference();
+        ref var value = ref blob.Value;
+        long Address(void* pointer) => (long)pointer - (long)blob.UnsafePtr;
+
+        Assert.AreEqual("abc", value.Text.ToString());
+        Assert.AreEqual(7, value.Small.GetValue<int>());
+        Assert.AreEqual(123456789L, value.Wide.GetValue<long>());
+        Assert.AreEqual(sizeof(long), value.Wide.Size);
+        Assert.AreEqual(0, Address(value.Wide.GetUnsafeValuePtr<long>()) % 8);
+        Assert.AreEqual(42L, value.Long.Value);
+        Assert.AreEqual(0, Address(Unsafe.AsPointer(ref value.Long.Value)) % 8);
+        Assert.AreEqual(0, Address(Unsafe.AsPointer(ref value.Doubles[0])) % 8);
+        Assert.AreEqual(5L, value.Mixed.GetValue<long>(1));
+        Assert.AreEqual(0, Address(value.Mixed.GetUnsafeValuePtr<long>(1)) % 8);
+        Assert.AreEqual((short)2, value.Mixed.GetValue<short>(2));
+        Assert.AreEqual(0, Address(value.Mixed.GetUnsafeValuePtr<short>(2)) % 2);
+        Assert.AreEqual(7.5, value.Mixed.GetValue<double>(3));
+        Assert.AreEqual(0, Address(value.Mixed.GetUnsafeValuePtr<double>(3)) % 8);
+    }
+
+    struct FourByteOnly
+    {
+        public BlobString Text;
+        public BlobArray<int> Ints;
+        public BlobPtr<float> Float;
+    }
+
+    /// <summary>Payloads that need no more than the stream's alignment keep the layout they always had.</summary>
+    [Test]
+    public void payloads_within_the_stream_alignment_keep_their_layout()
+    {
+        var builder = new StructBuilder<FourByteOnly>();
+        builder.SetBuilder(ref builder.Value.Text, new BlobStringBuilder("abcde"));
+        builder.SetArray(ref builder.Value.Ints, new[] { 1, 2, 3 });
+        builder.SetPointer(ref builder.Value.Float, 1.5f);
+
+        var bytes = builder.CreateBlob();
+
+        // Header (8 + 8 + 4 = 20), then "abcde" padded to 8, three ints, one float: no extra padding.
+        Assert.AreEqual(20 + 8 + 12 + 4, bytes.Length);
+    }
+
+    struct AnyAfterText
+    {
+        public BlobString Text;
+        public BlobArrayAny Mixed;
+    }
+
+    /// <summary>The offset table lands where the array records it even when the stream's own alignment is
+    /// below an int's, so the patch position is unaligned as the array starts.</summary>
+    [Test]
+    public void an_any_array_writes_its_offset_table_where_it_records_it_under_a_loose_stream_alignment()
+    {
+        var builder = new StructBuilder<AnyAfterText>();
+        builder.SetBuilder(ref builder.Value.Text, new BlobStringBuilder("abc"));
+        var mixed = new AnyArrayBuilder();
+        mixed.Add(5L);
+        mixed.Add(7);
+        builder.SetBuilder(ref builder.Value.Mixed, mixed);
+
+        using var stream = new BlobMemoryStream { Alignment = 1 };
+        builder.Build(stream);
+        using var blob = new ManagedBlobAssetReference<AnyAfterText>(stream.ToArray());
+
+        Assert.AreEqual("abc", blob.Value.Text.ToString());
+        Assert.AreEqual(2, blob.Value.Mixed.Length);
+        Assert.AreEqual(5L, blob.Value.Mixed.GetValue<long>(0));
+        Assert.AreEqual(7, blob.Value.Mixed.GetValue<int>(1));
+    }
 }

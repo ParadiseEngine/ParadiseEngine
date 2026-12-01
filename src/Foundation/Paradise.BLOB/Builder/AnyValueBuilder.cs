@@ -8,6 +8,8 @@ public class AnyValueBuilder : IBuilder
 
     public int Alignment { get; set; } = 0;
 
+    public int ValueAlignment => Alignment > 0 ? Alignment : 1;
+
     public int DataPosition { get; private set; }
     public int DataSize { get; private set; }
     public int PatchPosition { get; private set; }
