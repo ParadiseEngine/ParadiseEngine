@@ -7,9 +7,10 @@ using Microsoft.CodeAnalysis.CSharp;
 
 namespace Paradise.Authoring.Generators;
 
-/// <summary>Emits an opt-in registry and direct JSON readers for authored records.</summary>
+/// <summary>Emits an opt-in registry and format-neutral readers for authored records.</summary>
 /// <remarks>
-/// Enable with <c>[assembly: AuthoredRegistry]</c>. Direct readers avoid requiring a second
+/// Enable with <c>[assembly: AuthoredRegistry]</c>. Readers walk an <c>IAuthoredValue</c>, so one record
+/// materializes from the baked JSON contract or from canonical TOML, and need no second
 /// <c>JsonSerializable</c> registration that source generators cannot emit for one another.
 /// Field names and enum names compare case-insensitively; enum integers are also accepted.
 /// Groups are nested objects, Vector2/3 and Quaternion use float arrays, and Vector4/Color32
@@ -164,6 +165,10 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
         source.AppendLine("    public global::System.Collections.Generic.IReadOnlyCollection<global::System.Guid> ComponentIds => Ids;");
         source.AppendLine();
         source.AppendLine("    public bool TryRead(global::System.Guid id, global::System.Text.Json.JsonElement data, out object? component)");
+        source.AppendLine("        => TryRead(id, new global::Paradise.Authoring.JsonAuthoredValue(data), out component);");
+        source.AppendLine();
+        source.AppendLine("    public bool TryRead<TValue>(global::System.Guid id, TValue data, out object? component)");
+        source.AppendLine("        where TValue : global::Paradise.Authoring.IAuthoredValue<TValue>");
         source.AppendLine("    {");
         var firstId = true;
         foreach (var type in present)
@@ -182,6 +187,10 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
         source.AppendLine();
         // The fallback. A type name IS a valid `case` label, so this half stays a switch.
         source.AppendLine("    public bool TryReadByType(string fullTypeName, global::System.Text.Json.JsonElement data, out object? component)");
+        source.AppendLine("        => TryReadByType(fullTypeName, new global::Paradise.Authoring.JsonAuthoredValue(data), out component);");
+        source.AppendLine();
+        source.AppendLine("    public bool TryReadByType<TValue>(string fullTypeName, TValue data, out object? component)");
+        source.AppendLine("        where TValue : global::Paradise.Authoring.IAuthoredValue<TValue>");
         source.AppendLine("    {");
         source.AppendLine("        switch (fullTypeName)");
         source.AppendLine("        {");
@@ -269,16 +278,17 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
 
         source.AppendLine();
         source.Append("    private static ").Append(clrType).Append(' ')
-              .Append(ReaderName(clrType)).AppendLine("(global::System.Text.Json.JsonElement json)");
+              .Append(ReaderName(clrType)).AppendLine("<TValue>(TValue json)");
+        source.AppendLine("        where TValue : global::Paradise.Authoring.IAuthoredValue<TValue>");
         source.AppendLine("    {");
         source.Append("        var value = new ").Append(clrType).AppendLine("();");
-        source.AppendLine("        foreach (var property in json.EnumerateObject())");
+        source.AppendLine("        foreach (var property in json.Properties)");
         source.AppendLine("        {");
         var first = true;
         foreach (var field in fields)
         {
             source.Append("            ").Append(first ? "if" : "else if")
-                  .Append(" (string.Equals(property.Name, ").Append(Quote(field.Name))
+                  .Append(" (string.Equals(property.Key, ").Append(Quote(field.Name))
                   .AppendLine(", global::System.StringComparison.OrdinalIgnoreCase))");
             source.AppendLine("            {");
             EmitAssignment(source, field, helpers);
@@ -302,16 +312,16 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
 
     private static void EmitAssignment(StringBuilder source, AuthoredField field, HelperSet helpers)
     {
-        // An explicit JSON null reads as ABSENT for everything except a string: the record's own
-        // initializer stands. Strings pass the null through (GetString() is null for a JSON null),
+        // An explicit null reads as ABSENT for everything except a string: the record's own
+        // initializer stands. Strings pass the null through (GetString() is null for a null),
         // matching what the PropertyNameCaseInsensitive contexts did. Without this guard a null
-        // against any other kind is an InvalidOperationException on the wrong ValueKind — the
-        // addon only writes null for valueless strings today, but the reader should not turn a
-        // future writer change into a crash.
+        // against any other kind throws on the wrong kind — the addon only writes null for
+        // valueless strings today, but the reader should not turn a future writer change into a
+        // crash. TOML has no null, so there the guard never fires.
         var nullable = field.Items is null && field.ClrKind == "string";
         if (!nullable)
         {
-            source.AppendLine("                if (property.Value.ValueKind != global::System.Text.Json.JsonValueKind.Null)");
+            source.AppendLine("                if (property.Value.Kind != global::Paradise.Authoring.AuthoredValueKind.Null)");
             source.AppendLine("                {");
         }
 
@@ -321,7 +331,7 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
             source.Append("                    var items = new global::System.Collections.Generic.List<")
                   .Append(element.HostWrapperType ?? element.ClrType)
                   .Append(element.HostWrapperType is null && element.ClrNullable ? "?" : "").AppendLine(">();");
-            source.AppendLine("                    foreach (var element in property.Value.EnumerateArray())");
+            source.AppendLine("                    foreach (var element in property.Value.Items)");
             source.AppendLine("                    {");
             source.Append("                        items.Add(").Append(ReadExpression(element, "element", helpers)).AppendLine(");");
             source.AppendLine("                    }");
@@ -341,7 +351,7 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
         }
     }
 
-    /// <summary>The expression reading one value of the field's kind from a JsonElement.</summary>
+    /// <summary>The expression reading one value of the field's kind from an authored value.</summary>
     private static string ReadExpression(AuthoredField field, string element, HelperSet helpers)
     {
         // A host-typed field reads its kind's WIRE value and wraps it back into the host struct,
@@ -371,14 +381,14 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
             case "uint": return element + ".GetUInt32()";
             case "ulong": return element + ".GetUInt64()";
             case "bool": return element + ".GetBoolean()";
-            // GetString is null for a JSON null, which is what the addon writes for "no value".
+            // GetString is null for a null, which is what the addon writes for "no value".
             case "string": return element + ".GetString()!";
             case "guid": return "global::System.Guid.Parse(" + element + ".GetString()!)";
             // The addon writes an enum's member NAME (AuthoredEntityCore.ValueOf stores enums as
             // strings, matching JsonStringEnumConverter); a bare integer underlying value is also
             // accepted for tolerance. An unknown name throws — loud beats silently wrong.
             case "enum":
-                return element + ".ValueKind == global::System.Text.Json.JsonValueKind.String"
+                return element + ".Kind == global::Paradise.Authoring.AuthoredValueKind.String"
                     + " ? global::System.Enum.Parse<" + field.ClrType + ">("
                     + element + ".GetString()!, ignoreCase: true)"
                     + " : (" + field.ClrType + ")" + element + ".GetInt64()";
@@ -411,11 +421,12 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
             {
                 source.AppendLine();
                 source.AppendLine("    /// <summary>The addon writes vectors as float arrays.</summary>");
-                source.AppendLine("    private static float[] ReadFloats(global::System.Text.Json.JsonElement json, int count)");
+                source.AppendLine("    private static float[] ReadFloats<TValue>(TValue json, int count)");
+                source.AppendLine("        where TValue : global::Paradise.Authoring.IAuthoredValue<TValue>");
                 source.AppendLine("    {");
                 source.AppendLine("        var values = new float[count];");
                 source.AppendLine("        int i = 0;");
-                source.AppendLine("        foreach (var element in json.EnumerateArray())");
+                source.AppendLine("        foreach (var element in json.Items)");
                 source.AppendLine("        {");
                 source.AppendLine("            if (i >= count) { break; }");
                 source.AppendLine("            values[i++] = element.GetSingle();");
@@ -426,7 +437,8 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
             if (Vector2)
             {
                 source.AppendLine();
-                source.AppendLine("    private static global::System.Numerics.Vector2 ReadVector2(global::System.Text.Json.JsonElement json)");
+                source.AppendLine("    private static global::System.Numerics.Vector2 ReadVector2<TValue>(TValue json)");
+                source.AppendLine("        where TValue : global::Paradise.Authoring.IAuthoredValue<TValue>");
                 source.AppendLine("    {");
                 source.AppendLine("        var v = ReadFloats(json, 2);");
                 source.AppendLine("        return new global::System.Numerics.Vector2(v[0], v[1]);");
@@ -435,7 +447,8 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
             if (Vector3)
             {
                 source.AppendLine();
-                source.AppendLine("    private static global::System.Numerics.Vector3 ReadVector3(global::System.Text.Json.JsonElement json)");
+                source.AppendLine("    private static global::System.Numerics.Vector3 ReadVector3<TValue>(TValue json)");
+                source.AppendLine("        where TValue : global::Paradise.Authoring.IAuthoredValue<TValue>");
                 source.AppendLine("    {");
                 source.AppendLine("        var v = ReadFloats(json, 3);");
                 source.AppendLine("        return new global::System.Numerics.Vector3(v[0], v[1], v[2]);");
@@ -444,7 +457,8 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
             if (Quaternion)
             {
                 source.AppendLine();
-                source.AppendLine("    private static global::System.Numerics.Quaternion ReadQuaternion(global::System.Text.Json.JsonElement json)");
+                source.AppendLine("    private static global::System.Numerics.Quaternion ReadQuaternion<TValue>(TValue json)");
+                source.AppendLine("        where TValue : global::Paradise.Authoring.IAuthoredValue<TValue>");
                 source.AppendLine("    {");
                 source.AppendLine("        var v = ReadFloats(json, 4);");
                 source.AppendLine("        return new global::System.Numerics.Quaternion(v[0], v[1], v[2], v[3]);");
@@ -460,7 +474,8 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
                 source.AppendLine("    /// which is a matrix, and looks like one, and differs from what the contract's own");
                 source.AppendLine("    /// reader returns for the same bytes. What arrives is the column-vector layout; a");
                 source.AppendLine("    /// consumer transposes it to get a System.Numerics row-vector model matrix.</summary>");
-                source.AppendLine("    private static global::System.Numerics.Matrix4x4 ReadMatrix4x4(global::System.Text.Json.JsonElement json)");
+                source.AppendLine("    private static global::System.Numerics.Matrix4x4 ReadMatrix4x4<TValue>(TValue json)");
+                source.AppendLine("        where TValue : global::Paradise.Authoring.IAuthoredValue<TValue>");
                 source.AppendLine("    {");
                 source.AppendLine("        var v = ReadFloats(json, 16);");
                 source.AppendLine("        return new global::System.Numerics.Matrix4x4(");
@@ -474,12 +489,13 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
             {
                 source.AppendLine();
                 source.AppendLine("    /// <summary>Reads authoring color objects with r, g, b and a float channels.</summary>");
-                source.AppendLine("    private static (float R, float G, float B, float A) ReadRgba(global::System.Text.Json.JsonElement json)");
+                source.AppendLine("    private static (float R, float G, float B, float A) ReadRgba<TValue>(TValue json)");
+                source.AppendLine("        where TValue : global::Paradise.Authoring.IAuthoredValue<TValue>");
                 source.AppendLine("    {");
                 source.AppendLine("        float r = 0f, g = 0f, b = 0f, a = 1f;");
-                source.AppendLine("        foreach (var property in json.EnumerateObject())");
+                source.AppendLine("        foreach (var property in json.Properties)");
                 source.AppendLine("        {");
-                source.AppendLine("            switch (property.Name)");
+                source.AppendLine("            switch (property.Key)");
                 source.AppendLine("            {");
                 source.AppendLine("                case \"r\": r = property.Value.GetSingle(); break;");
                 source.AppendLine("                case \"g\": g = property.Value.GetSingle(); break;");
@@ -493,7 +509,8 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
             if (Vector4Color)
             {
                 source.AppendLine();
-                source.AppendLine("    private static global::System.Numerics.Vector4 ReadColorVector4(global::System.Text.Json.JsonElement json)");
+                source.AppendLine("    private static global::System.Numerics.Vector4 ReadColorVector4<TValue>(TValue json)");
+                source.AppendLine("        where TValue : global::Paradise.Authoring.IAuthoredValue<TValue>");
                 source.AppendLine("    {");
                 source.AppendLine("        var (r, g, b, a) = ReadRgba(json);");
                 source.AppendLine("        return new global::System.Numerics.Vector4(r, g, b, a);");
@@ -502,7 +519,8 @@ public sealed class AuthoredRegistryGenerator : IIncrementalGenerator
             if (Color32)
             {
                 source.AppendLine();
-                source.AppendLine("    private static global::Paradise.Export.Data.Color32 ReadColor32(global::System.Text.Json.JsonElement json)");
+                source.AppendLine("    private static global::Paradise.Export.Data.Color32 ReadColor32<TValue>(TValue json)");
+                source.AppendLine("        where TValue : global::Paradise.Authoring.IAuthoredValue<TValue>");
                 source.AppendLine("    {");
                 source.AppendLine("        var (r, g, b, a) = ReadRgba(json);");
                 source.AppendLine("        return global::Paradise.Export.Data.Color32.FromRgba(r, g, b, a);");
