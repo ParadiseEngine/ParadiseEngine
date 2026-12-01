@@ -65,6 +65,7 @@ internal sealed class RecordingRenderer : IRenderer
     public TextureCompressionFormats SupportedTextureCompression => _inner.SupportedTextureCompression;
     public uint UniformBufferOffsetAlignment => _inner.UniformBufferOffsetAlignment;
     public bool SupportsIndirectFirstInstance => !HideIndirectFirstInstance && _inner.SupportsIndirectFirstInstance;
+    public bool SupportsMultiDrawIndirect => _inner.SupportsMultiDrawIndirect;
 
     public void Resize(uint width, uint height) => _inner.Resize(width, height);
 

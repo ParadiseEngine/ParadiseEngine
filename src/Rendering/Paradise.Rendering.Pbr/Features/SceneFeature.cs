@@ -134,40 +134,52 @@ public sealed partial class SceneFeature : IRenderFeature
     }
 
     /// <summary>The camera's GPU-driven groups of <paramref name="view"/>, drawn shaded or, for depth priming, depth-only.</summary>
+    /// <remarks>Consecutive groups sharing a pipeline, a material and buffers draw as one run.</remarks>
     private void EncodeGpuGroups(ref PassRecording pass, bool prime, int view)
     {
         if (!_gpu.Active) return;
         ref var encoder = ref pass.Encoder;
-        var materials = _ctx.Materials;
-        var programs = _ctx.Programs;
         encoder.SetBindGroup(0, pass.BindGroup(0));
         pass.SetBindGroup(1);
         if (!prime) pass.SetBindGroup(3);
+        var groups = _gpu.Groups.Span;
         var activePipeline = default(PipelineHandle);
         var boundMaterial = -1;
-        foreach (var group in _gpu.Groups.Span)
+        for (var first = 0; first < groups.Length;)
         {
-            var primitive = group.Primitive;
-            if (prime && !materials.IsOccluder(primitive.MaterialId)) continue;
-            var pipeline = prime
-                ? programs.GetDepthPrime(instanced: true, skinned: false, group.Facing)
-                : programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing);
+            var group = groups[first];
+            var pipeline = GpuPipeline(group, prime);
+            var end = first + 1;
+            while (end < groups.Length && GpuPipeline(groups[end], prime) == pipeline
+                && (prime || groups[end].Primitive.MaterialId == group.Primitive.MaterialId)
+                && GpuDrivenFrameData.SameGeometry(groups[end], group))
+                end++;
+            var count = end - first;
+            first = end;
+            if (!pipeline.IsValid) continue;
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
                 activePipeline = pipeline;
             }
-            if (!prime && boundMaterial != primitive.MaterialId)
+            var material = group.Primitive.MaterialId;
+            if (!prime && boundMaterial != material)
             {
-                encoder.SetBindGroup(2, materials.GetBindGroup(primitive.MaterialId));
-                boundMaterial = primitive.MaterialId;
+                encoder.SetBindGroup(2, _ctx.Materials.GetBindGroup(material));
+                boundMaterial = material;
             }
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
-            encoder.DrawIndexedIndirect(_gpu.Command(view, group.Index));
-            if (!prime) _ctx.Frame.DrawStatistics.CountIndirectDraw();
+            encoder.SetGeometry(group);
+            var calls = _gpu.Draw(ref encoder, view, end - count, count);
+            if (prime) continue;
+            for (var call = 0; call < calls; call++) _ctx.Frame.DrawStatistics.CountIndirectDraw();
         }
     }
+
+    /// <summary>The pipeline a GPU-driven group draws with in the main pass or depth priming; none for a priming non-occluder.</summary>
+    private PipelineHandle GpuPipeline(in GpuDrawGroup group, bool prime) => prime
+        ? _ctx.Materials.IsOccluder(group.Primitive.MaterialId)
+            ? _ctx.Programs.GetDepthPrime(instanced: true, skinned: false, group.Facing) : default
+        : _ctx.Programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing);
 
     private void DeclareGpuMaterialReads(FrameGraph graph, FrameGraph.PassBuilder pass)
     {
@@ -331,8 +343,7 @@ public sealed partial class SceneFeature : IRenderFeature
             if (count > 1) encoder.SetBindGroup(0, _instancing.GroupFor(opaque));
             else encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(slot * ctx.DrawStride));
             encoder.SetBindGroup(2, materials.GetBindGroup(primitive.MaterialId));
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
+            encoder.SetGeometry(primitive);
             if (indirect)
                 encoder.DrawIndexedIndirect(CulledDraw(originalIndex, count));
             else

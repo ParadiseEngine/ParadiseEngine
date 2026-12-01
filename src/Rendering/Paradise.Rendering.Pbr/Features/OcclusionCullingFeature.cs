@@ -223,8 +223,7 @@ public sealed class OcclusionCullingFeature : IRenderFeature
                 activePipeline = pipeline;
             }
             encoder.SetBindGroup(0, ctx.DrawGroup, (uint)i * ctx.DrawStride);
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
+            encoder.SetGeometry(primitive);
             encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
         }
     }

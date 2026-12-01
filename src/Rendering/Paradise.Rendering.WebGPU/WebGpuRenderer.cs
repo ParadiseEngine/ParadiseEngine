@@ -107,26 +107,40 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
     /// <remarks>Explicit backends never fall back to another API; use <see cref="WebGpuBackend.Default"/> for Dawn's platform selection.</remarks>
     public static WebGpuRenderer CreateWithBackend(in SurfaceDescriptor surface, WebGpuBackend backend,
         bool allowCapture = false, ILogger? logger = null) =>
-        new(in surface, backend, allowCapture, logger);
+        new(in surface, backend, allowCapture, allowUnsafeApis: false, logger);
+
+    /// <summary>Creates a renderer as <paramref name="options"/> describe.</summary>
+    public static WebGpuRenderer Create(in SurfaceDescriptor surface, WebGpuRendererOptions options, ILogger? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return new(in surface, options.Backend, options.AllowCapture, options.AllowUnsafeApis, logger);
+    }
 
     private WebGpuRenderer(in SurfaceDescriptor surface, WebGpuBackend backend, bool allowCapture, ILogger? logger)
+        : this(in surface, backend, allowCapture, allowUnsafeApis: false, logger)
+    {
+    }
+
+    private WebGpuRenderer(in SurfaceDescriptor surface, WebGpuBackend backend, bool allowCapture, bool allowUnsafeApis, ILogger? logger)
     {
         var backendType = WebGpuDevice.NativeBackend(backend);
         var log = logger ?? NullLogger.Instance;
-        var instance = WgWebGPU.CreateInstance()
-            ?? throw new InvalidOperationException("WebGPU.CreateInstance returned null — Dawn natives may be missing.");
+        var instance = allowUnsafeApis
+            ? DawnNative.CreateInstance("allow_unsafe_apis")
+            : WgWebGPU.CreateInstance()
+                ?? throw new InvalidOperationException("WebGPU.CreateInstance returned null — Dawn natives may be missing.");
 
         // The ONE decision, and it is construction rather than behaviour: which target to build.
         // Everything after this line asks the target and never asks which kind it is.
         if (surface.Platform == SurfacePlatform.Headless)
         {
-            _device = WebGpuDevice.Create(instance, compatibleSurface: null, log, backendType);
+            _device = WebGpuDevice.Create(instance, compatibleSurface: null, log, backendType, allowUnsafeApis);
             _target = new OffscreenTarget(_device, surface.Width, surface.Height);
         }
         else
         {
             var nativeSurface = SurfaceFactory.Create(instance, surface);
-            _device = WebGpuDevice.Create(instance, nativeSurface, log, backendType);
+            _device = WebGpuDevice.Create(instance, nativeSurface, log, backendType, allowUnsafeApis);
             _target = new SurfaceTarget(
                 new SurfaceState(_device, nativeSurface, surface.Width, surface.Height, allowCapture));
         }
@@ -137,6 +151,10 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
     /// <summary>Creates a headless renderer with an owned BGRA8Unorm target.</summary>
     public static WebGpuRenderer CreateHeadless(uint width = 1, uint height = 1, ILogger? logger = null) =>
         new(SurfaceDescriptor.Headless(width, height), logger: logger);
+
+    /// <summary>Creates a headless renderer as <paramref name="options"/> describe.</summary>
+    public static WebGpuRenderer CreateHeadless(WebGpuRendererOptions options, uint width = 1, uint height = 1, ILogger? logger = null) =>
+        Create(SurfaceDescriptor.Headless(width, height), options, logger);
 
     /// <summary>Creates a headless renderer using the requested native graphics backend.</summary>
     public static WebGpuRenderer CreateHeadlessWithBackend(WebGpuBackend backend, uint width = 1, uint height = 1, ILogger? logger = null) =>
@@ -362,6 +380,11 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
 
     /// <inheritdoc/>
     public bool SupportsIndirectFirstInstance => _device.SupportsIndirectFirstInstance;
+
+    /// <inheritdoc/>
+    /// <remarks>Only a renderer created with <see cref="WebGpuRendererOptions.AllowUnsafeApis"/> on an adapter
+    /// that offers Dawn's multi-draw indirect.</remarks>
+    public bool SupportsMultiDrawIndirect => _device.SupportsMultiDrawIndirect;
 
     /// <summary>True when per-pass GPU timing can work: the build compiled it in
     /// (<c>-p:ParadiseProfiling=true</c>) and the adapter granted timestamp queries.
@@ -1250,6 +1273,15 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
                         var pass = RequireActiveRenderPass(activePass, activeComputePass);
                         var d = cmd.DrawIndexedIndirect;
                         pass.DrawIndexedIndirect(_device.ResolveBuffer(d.Buffer), d.Offset);
+                        break;
+                    }
+                    case RenderCommandKind.MultiDrawIndexedIndirect:
+                    {
+                        var pass = RequireActiveRenderPass(activePass, activeComputePass);
+                        if (!_device.SupportsMultiDrawIndirect)
+                            throw new NotSupportedException("The device was not granted multi-draw indirect; check SupportsMultiDrawIndirect.");
+                        var d = cmd.MultiDrawIndexedIndirect;
+                        DawnNative.MultiDrawIndexedIndirect(pass, _device.ResolveBuffer(d.Buffer), d.Offset, d.DrawCount);
                         break;
                     }
                     case RenderCommandKind.SetViewport:

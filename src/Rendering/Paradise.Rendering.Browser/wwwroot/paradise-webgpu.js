@@ -557,6 +557,13 @@ export function submitFrame(frame, passCount, opCount) {
                     dv.getUint32(o + 4, true), dv.getUint32(o + 8, true),
                     dv.getUint32(o + 12, true), dv.getUint32(o + 16, true));
                 break;
+            case 16: { // MultiDrawIndexedIndirect: browsers have no multi-draw, so one call per record.
+                const buffer = G.buffers[dv.getUint32(o + 4, true)];
+                const offset = dv.getFloat64(o + 32, true);
+                const count = dv.getUint32(o + 8, true);
+                for (let d = 0; d < count; d++) pass.drawIndexedIndirect(buffer, offset + d * 20);
+                break;
+            }
             default:
                 throw new Error(`Unknown render command opcode ${dv.getUint8(o)}.`);
         }

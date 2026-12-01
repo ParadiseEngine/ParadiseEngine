@@ -31,6 +31,11 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// keep the default.</remarks>
     bool SupportsIndirectFirstInstance => false;
 
+    /// <summary>True when the backend executes <see cref="RenderCommandKind.MultiDrawIndexedIndirect"/>.</summary>
+    /// <remarks>Dawn's <c>multi-draw-indirect</c> feature, offered only behind its unsafe-API switch and
+    /// absent on Metal; a backend without it keeps the default and never receives the command.</remarks>
+    bool SupportsMultiDrawIndirect => false;
+
     /// <summary>Resize the presentation target (surface or offscreen texture) to
     /// <paramref name="width"/> x <paramref name="height"/>. Zero-sized requests are clamped
     /// to 1.</summary>

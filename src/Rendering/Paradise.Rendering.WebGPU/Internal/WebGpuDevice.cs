@@ -98,6 +98,9 @@ internal sealed partial class WebGpuDevice : IDisposable
     /// <summary>True when the adapter granted <c>IndirectFirstInstance</c>, so indirect draws honour a non-zero first instance.</summary>
     public bool SupportsIndirectFirstInstance { get; private set; }
 
+    /// <summary>True when the adapter granted Dawn's multi-draw indirect, requested only on an instance created with <c>allow_unsafe_apis</c>.</summary>
+    public bool SupportsMultiDrawIndirect { get; private set; }
+
     /// <summary>Device-required alignment for dynamic uniform-buffer offsets. Draw-UBO rings
     /// must stride by a multiple of this (WebGPU guarantees ≤ 256; we clamp up to 256 so ring
     /// layouts stay stable across adapters).</summary>
@@ -134,7 +137,7 @@ internal sealed partial class WebGpuDevice : IDisposable
     };
 
     public static WebGpuDevice Create(WgInstance instance, WgSurface? compatibleSurface, ILogger? logger = null,
-        WebGpuSharp.BackendType backendType = WebGpuSharp.BackendType.Undefined)
+        WebGpuSharp.BackendType backendType = WebGpuSharp.BackendType.Undefined, bool allowUnsafeApis = false)
     {
         const ulong AdapterTimeoutNs = 10_000_000_000UL; // 10s — generous for cold first-run on CI
 
@@ -178,6 +181,8 @@ internal sealed partial class WebGpuDevice : IDisposable
         // Without it WebGPU turns an indirect draw with a non-zero first instance into a no-op, so
         // instanced batches culled on the GPU need it to address their slice of the instance buffer.
         var supportsIndirectFirstInstance = adapter.HasFeature(WgFeatureName.IndirectFirstInstance);
+        // Dawn offers multi-draw only behind allow_unsafe_apis, so the adapter lists it only on such an instance.
+        var supportsMultiDraw = allowUnsafeApis && adapter.HasFeature(DawnNative.MultiDrawIndirect);
 
         // Dawn may invoke these callbacks on foreign threads; the captured logger's sinks must
         // be thread-safe. Capturing it lets each host route device diagnostics independently.
@@ -199,12 +204,13 @@ internal sealed partial class WebGpuDevice : IDisposable
                 LogDeviceLost(log, reason, text);
             },
         };
-        var features = new System.Collections.Generic.List<WgFeatureName>(5);
+        var features = new System.Collections.Generic.List<WgFeatureName>(6);
         if (compression.HasFlag(TextureCompressionFormats.Bc)) features.Add(WgFeatureName.TextureCompressionBC);
         if (compression.HasFlag(TextureCompressionFormats.Etc2)) features.Add(WgFeatureName.TextureCompressionETC2);
         if (compression.HasFlag(TextureCompressionFormats.Astc)) features.Add(WgFeatureName.TextureCompressionASTC);
         if (supportsTimestamps) features.Add(WgFeatureName.TimestampQuery);
         if (supportsIndirectFirstInstance) features.Add(WgFeatureName.IndirectFirstInstance);
+        if (supportsMultiDraw) features.Add(DawnNative.MultiDrawIndirect);
         if (features.Count > 0) deviceDesc.RequiredFeatures = features.ToArray();
 
         var device = adapter.RequestDeviceSync(in deviceDesc, AdapterTimeoutNs)
@@ -216,6 +222,7 @@ internal sealed partial class WebGpuDevice : IDisposable
             TextureCompression = compression,
             SupportsTimestampQuery = supportsTimestamps,
             SupportsIndirectFirstInstance = supportsIndirectFirstInstance,
+            SupportsMultiDrawIndirect = supportsMultiDraw,
         };
         var limits = device.GetLimits();
         result.UniformBufferOffsetAlignment = Math.Max(256, limits.MinUniformBufferOffsetAlignment);

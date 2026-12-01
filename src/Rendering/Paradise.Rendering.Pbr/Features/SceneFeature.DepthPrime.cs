@@ -77,8 +77,7 @@ public sealed partial class SceneFeature
             }
             if (count > 1) encoder.SetBindGroup(0, _instancing.GroupFor(opaque: true));
             else encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(slot * ctx.DrawStride));
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
+            encoder.SetGeometry(primitive);
             if (_occlusion.Active)
                 encoder.DrawIndexedIndirect(CulledDraw(slot, count));
             else

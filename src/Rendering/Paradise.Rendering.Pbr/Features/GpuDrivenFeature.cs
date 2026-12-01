@@ -182,7 +182,7 @@ public sealed class GpuDrivenFeature : IRenderFeature
             arguments, _arguments.Buffer, draws, _scene.DrawBuffer, _scene.DrawBytes, visible, _visible.Buffer, visibleBytes,
             _scene.InstanceBuffer, _scene.InstanceBytes, _scene.PreviousModelBuffer, _scene.PreviousModelBytes,
             lodStates, _scene.LodStateBytes, _scene.Tables, _scene.DrawOrder, groups, _scene.SlotCount, visibleCapacity, _scene.Frame,
-            worldMin, worldMax, occlusion));
+            worldMin, worldMax, occlusion, _ctx.Renderer.SupportsMultiDrawIndirect));
     }
 
     /// <summary>Where, after the first phase's depth priming at <see cref="RenderPassEvent.Opaque"/> plus

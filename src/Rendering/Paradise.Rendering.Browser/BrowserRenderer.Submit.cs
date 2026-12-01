@@ -147,6 +147,14 @@ public sealed partial class BrowserRenderer
                     WriteF32(op, 24, v.MaxDepth);
                     break;
                 }
+                case RenderCommandKind.MultiDrawIndexedIndirect:
+                {
+                    var d = cmd.MultiDrawIndexedIndirect;
+                    WriteU32(op, 4, _buffers.Resolve(d.Buffer.Index, d.Buffer.Generation, "Buffer"));
+                    WriteU32(op, 8, d.DrawCount);
+                    WriteF64(op, 32, d.Offset);
+                    break;
+                }
                 case RenderCommandKind.SetScissorRect:
                 {
                     var s = cmd.SetScissorRect;

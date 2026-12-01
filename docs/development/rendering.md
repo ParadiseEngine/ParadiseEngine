@@ -233,6 +233,18 @@ Preserve these contracts:
   shadow views are not occlusion culled. Draws left to the CPU path are not occlusion culled in such a
   frame. Keep the pyramid test's texel reads loop-free: a loop over the texels made Mesa's Dozen hang
   compiling the pipeline.
+- Groups are numbered in draw order, so a run of groups sharing pipeline, material and buffers has its
+  indirect records end to end. On a backend with `IRenderer.SupportsMultiDrawIndirect` such a run is
+  one `RenderCommandKind.MultiDrawIndexedIndirect` (`wgpuRenderPassEncoderMultiDrawIndexedIndirect`
+  through a P/Invoke, `DawnNative`); elsewhere one indirect draw per group. Every draw of a
+  multi-draw reads the same vertex and index buffers, so a renderer on such a backend uploads rigid,
+  static primitives into `GeometryPool` pages: `PbrPrimitive.VertexByteOffset` and
+  `IndexByteOffset` place them, CPU-path draws bind those ranges (`GeometryBinding.SetGeometry`), and
+  GPU-driven groups bind the whole page with the base vertex and first index in their records. Dawn
+  offers the feature only on an instance created with its `allow_unsafe_apis` toggle
+  (`WebGpuRendererOptions.AllowUnsafeApis`, off by default, a host's explicit choice), and never
+  on Metal; `GpuMultiDrawTests` compares it pixel for pixel with the plain path and skips where it is
+  absent.
 - The mesh, level, level-group and group tables travel packed in one buffer of `uint4`s that
   `Common/gpuTables.slang` decodes, so each cull pass stays within WebGPU's default of eight
   storage buffers per stage. The tables have no reflected layout; `GpuTablesTests` decodes them on

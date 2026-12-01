@@ -184,8 +184,7 @@ public sealed class PrepassFeature : IRenderFeature
                 boundMaterial = primitive.MaterialId;
             }
             encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(i * ctx.DrawStride));
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
+            encoder.SetGeometry(primitive);
             encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
             DrawCalls++;
         }
@@ -228,8 +227,7 @@ public sealed class PrepassFeature : IRenderFeature
             for (var index = batch.First; index >= 0; index = _batches.Next(index))
                 _instances.Staging[_instances.Count++] = _ctx.Frame.GetUniforms(_ctx.Opaque[index]);
             encoder.SetBindGroup(0, _instances.Group);
-            encoder.SetVertexBuffer(0, geometry.VertexBuffer, 0, geometry.VertexByteLength);
-            encoder.SetIndexBuffer(geometry.IndexBuffer, IndexFormat.Uint32, 0, geometry.IndexByteLength);
+            encoder.SetGeometry(geometry);
             encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)batch.Count, 0, 0, (uint)first));
             DrawCalls++;
             SavedDrawCalls += batch.Count - 1;
@@ -242,21 +240,29 @@ public sealed class PrepassFeature : IRenderFeature
         ref var encoder = ref pass.Encoder;
         encoder.SetBindGroup(0, pass.BindGroup(0));
         var activePipeline = default(PipelineHandle);
-        foreach (var group in _gpu.Groups.Span)
+        var groups = _gpu.Groups.Span;
+        for (var first = 0; first < groups.Length;)
         {
-            ref var pipeline = ref _gpuPipelines[PipelineVariants.FacingIndex(group.Facing)];
-            if (!pipeline.IsValid) pipeline = CreateVariant(_gpuProgram!, skinned: false, group.Facing);
+            var group = groups[first];
+            var pipeline = GpuPipeline(group.Facing);
+            var end = first + 1;
+            while (end < groups.Length && GpuPipeline(groups[end].Facing) == pipeline && GpuDrivenFrameData.SameGeometry(groups[end], group)) end++;
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
                 activePipeline = pipeline;
             }
-            var primitive = group.Primitive;
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
-            encoder.DrawIndexedIndirect(_gpu.Command(GpuDrivenFrameData.CameraView, group.Index));
-            DrawCalls++;
+            encoder.SetGeometry(group);
+            DrawCalls += _gpu.Draw(ref encoder, GpuDrivenFrameData.CameraView, first, end - first);
+            first = end;
         }
+    }
+
+    private PipelineHandle GpuPipeline(Facing facing)
+    {
+        ref var pipeline = ref _gpuPipelines[PipelineVariants.FacingIndex(facing)];
+        if (!pipeline.IsValid) pipeline = CreateVariant(_gpuProgram!, skinned: false, facing);
+        return pipeline;
     }
 
     private PipelineHandle Pipeline(int variant)

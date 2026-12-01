@@ -32,7 +32,8 @@ internal readonly record struct GpuDrivenFrameData(
     uint Frame,
     Vector3 WorldMin,
     Vector3 WorldMax,
-    bool Occlusion)
+    bool Occlusion,
+    bool MultiDraw)
 {
     public static FrameDataKey<GpuDrivenFrameData> Key { get; } = new("Pbr.GpuDriven");
 
@@ -60,4 +61,29 @@ internal readonly record struct GpuDrivenFrameData(
     /// <summary>The indirect draw of group <paramref name="group"/> in <paramref name="view"/>.</summary>
     public DrawIndexedIndirectCommand Command(int view, int group) =>
         new(ArgumentBuffer, ((ulong)view * (ulong)GroupCount + (ulong)group) * OcclusionCullingFeature.IndirectStride);
+
+    /// <summary>Draws the run of <paramref name="count"/> groups from <paramref name="first"/> in <paramref name="view"/>; see <see cref="Draw(ref RenderCommandEncoder, BufferHandle, int, int, int, int, bool)"/>.</summary>
+    public int Draw(ref RenderCommandEncoder encoder, int view, int first, int count) =>
+        Draw(ref encoder, ArgumentBuffer, GroupCount, view, first, count, MultiDraw);
+
+    /// <summary>Draws a run of groups from consecutive indirect records: one multi-draw call where
+    /// <paramref name="multiDraw"/>, one indirect call per group otherwise.</summary>
+    /// <remarks>Every group of the run must share the pipeline, bind groups and buffers bound for it.</remarks>
+    /// <returns>The calls issued.</returns>
+    public static int Draw(ref RenderCommandEncoder encoder, BufferHandle arguments, int groupCount, int view, int first, int count, bool multiDraw)
+    {
+        var offset = ((ulong)view * (ulong)groupCount + (ulong)first) * OcclusionCullingFeature.IndirectStride;
+        if (multiDraw && count > 1)
+        {
+            encoder.MultiDrawIndexedIndirect(new MultiDrawIndexedIndirectCommand(arguments, offset, (uint)count));
+            return 1;
+        }
+        for (var i = 0; i < count; i++)
+            encoder.DrawIndexedIndirect(new DrawIndexedIndirectCommand(arguments, offset + (ulong)i * OcclusionCullingFeature.IndirectStride));
+        return count;
+    }
+
+    /// <summary>Whether two groups read the same buffers, which a run of groups drawn by one multi-draw call must.</summary>
+    public static bool SameGeometry(in GpuDrawGroup a, in GpuDrawGroup b) =>
+        a.VertexBuffer == b.VertexBuffer && a.IndexBuffer == b.IndexBuffer;
 }

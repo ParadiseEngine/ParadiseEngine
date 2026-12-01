@@ -95,7 +95,20 @@ occluder depth pass: depth priming draws what was visible last frame, `GpuDriven
 builds a hierarchical depth pyramid from it, and `GpuDriven.CullOcclusion` adds what the pyramid
 shows visible and the first phase did not draw, in a late priming pass and the main pass. A
 disocclusion therefore draws in the same frame, and `GpuOcclusionTests` checks the phases, the
-pyramid and each slot's decision against a CPU reference, and the image against unculled frames. An instance is eligible
+pyramid and each slot's decision against a CPU reference, and the image against unculled frames.
+
+Where the backend can multi-draw (`IRenderer.SupportsMultiDrawIndirect`), each run of groups that
+share a pipeline, a material and buffers is one `MultiDrawIndexedIndirect` call. That needs every
+draw of the run to read the same buffers, so such a renderer uploads rigid, static primitives into
+shared pages (`PbrPrimitive.VertexByteOffset` and `IndexByteOffset` say where). Dawn offers the
+feature only on an instance created with `allow_unsafe_apis`, which a host asks for explicitly:
+
+```csharp
+var renderer = WebGpuRenderer.Create(surface, new WebGpuRendererOptions { AllowUnsafeApis = true });
+```
+
+It is off by default, and Metal never offers multi-draw; without it each group draws with its own
+indirect call and the image is the same. An instance is eligible
 when every level of its mesh is rigid, static, bounded and drawn by an opaque, non-cutout program
 that supports instancing; skinned, dynamic, blended and alpha-tested instances keep the CPU path in
 the same frame. The path needs instancing and `IRenderer.SupportsIndirectFirstInstance`, and the

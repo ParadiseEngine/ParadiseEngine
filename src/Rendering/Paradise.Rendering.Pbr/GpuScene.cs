@@ -61,8 +61,10 @@ internal struct GpuTableOffsets
 internal readonly record struct GpuTables(BufferHandle Buffer, ulong Bytes, GpuTableOffsets Offsets);
 
 /// <summary>One primitive in one winding that the GPU-driven path draws with one indirect call per view.</summary>
-/// <param name="Index">The group's index in the GPU tables and in each view's indirect records.</param>
-internal readonly record struct GpuDrawGroup(int Index, PbrPrimitive Primitive, Facing Facing, int ProgramId);
+/// <param name="Index">The group's index in the GPU tables and in each view's indirect records, which is its place in draw order.</param>
+/// <param name="VertexBuffer">The buffer the group binds whole: a pooled primitive's page, or the primitive's own.</param>
+internal readonly record struct GpuDrawGroup(int Index, PbrPrimitive Primitive, Facing Facing, int ProgramId,
+    BufferHandle VertexBuffer = default, ulong VertexBytes = 0, BufferHandle IndexBuffer = default, ulong IndexBytes = 0);
 
 /// <summary>The persistent GPU instance store of the GPU-driven path and the group table its passes draw.</summary>
 /// <remarks>Each instance keeps one slot, keyed by its identity, for as long as it stays in the scene;
@@ -126,6 +128,7 @@ internal sealed class GpuScene : IDisposable
     private GpuGroupGpu[] _groupRecords = [];
     private int[] _occurrences = [];
     private uint[] _tableWords = [];
+    private int[] _remap = [];
     private GpuTableOffsets _tableOffsets;
 
     private BufferHandle _drawBuffer;
@@ -434,18 +437,32 @@ internal sealed class GpuScene : IDisposable
         {
             if (_meshes[m] is null) _meshRecords[m] = default;
         }
+        // Groups are numbered in draw order, so the records of a run of groups that share their
+        // pipeline, material and buffers lie end to end, which one multi-draw call reads.
         _groups.CopyTo(_drawOrder);
         Array.Sort(_drawOrder, 0, _groups.Count, DrawOrderComparer.Instance);
+        if (_remap.Length < _groups.Count) _remap = new int[_drawOrder.Length];
         var offset = 0;
-        foreach (var group in _drawOrder.AsSpan(0, _groups.Count))
+        for (var position = 0; position < _groups.Count; position++)
         {
-            _groupRecords[group.Index] = new GpuGroupGpu
+            var group = _drawOrder[position];
+            _remap[group.Index] = position;
+            var primitive = group.Primitive;
+            var pooled = primitive.Ownership?.Pooled;
+            _groupRecords[position] = new GpuGroupGpu
             {
-                IndexCount = group.Primitive.IndexCount,
+                IndexCount = primitive.IndexCount,
+                FirstIndex = pooled?.FirstIndex ?? 0,
+                BaseVertex = (int)(pooled?.BaseVertex ?? 0),
                 VisibleOffset = (uint)offset,
             };
             offset += _capacities[group.Index];
+            _drawOrder[position] = pooled is { } page
+                ? group with { Index = position, VertexBuffer = page.Vertices, VertexBytes = page.VertexPageBytes, IndexBuffer = page.Indices, IndexBytes = page.IndexPageBytes }
+                : group with { Index = position, VertexBuffer = primitive.VertexBuffer, VertexBytes = primitive.VertexByteLength, IndexBuffer = primitive.IndexBuffer, IndexBytes = primitive.IndexByteLength };
         }
+        var levelGroups = CollectionsMarshal.AsSpan(_levelGroups);
+        for (var i = 0; i < levelGroups.Length; i++) levelGroups[i] = (uint)_remap[levelGroups[i]];
         VisibleCapacity = offset;
         PackTables();
     }
@@ -561,6 +578,8 @@ internal sealed class GpuScene : IDisposable
             order = PipelineVariants.FacingIndex(x.Facing).CompareTo(PipelineVariants.FacingIndex(y.Facing));
             if (order != 0) return order;
             order = x.Primitive.MaterialId.CompareTo(y.Primitive.MaterialId);
+            if (order != 0) return order;
+            order = x.Primitive.VertexBuffer.Index.CompareTo(y.Primitive.VertexBuffer.Index);
             return order != 0 ? order : x.Index.CompareTo(y.Index);
         }
     }

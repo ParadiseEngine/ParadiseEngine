@@ -149,24 +149,33 @@ public sealed class MotionVectorsFeature : IRenderFeature
         ref var encoder = ref pass.Encoder;
         encoder.SetBindGroup(0, pass.BindGroup(0));
         var activePipeline = default(PipelineHandle);
-        foreach (var group in gpu.Groups.Span)
+        var groups = gpu.Groups.Span;
+        for (var first = 0; first < groups.Length;)
         {
-            var facing = group.Facing.DepthOnly;
-            ref var pipeline = ref self._gpuPipelines[PipelineVariants.FacingIndex(facing)];
-            if (!pipeline.IsValid)
-                pipeline = self._ctx.Renderer.CreatePipeline(self._gpuProgram!, TextureFormat.Rgba16Float,
-                    depthStencilFormat: TextureFormat.Depth32Float, depthWriteEnabled: true, depthCompare: PbrTargets.NearerDepth,
-                    cullMode: facing.Cull, frontFace: facing.FrontFace);
+            var group = groups[first];
+            var pipeline = self.GpuPipeline(group.Facing);
+            var end = first + 1;
+            while (end < groups.Length && self.GpuPipeline(groups[end].Facing) == pipeline && GpuDrivenFrameData.SameGeometry(groups[end], group)) end++;
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
                 activePipeline = pipeline;
             }
-            var primitive = group.Primitive;
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
-            encoder.DrawIndexedIndirect(gpu.Command(GpuDrivenFrameData.CameraView, group.Index));
+            encoder.SetGeometry(group);
+            gpu.Draw(ref encoder, GpuDrivenFrameData.CameraView, first, end - first);
+            first = end;
         }
+    }
+
+    private PipelineHandle GpuPipeline(Facing facing)
+    {
+        facing = facing.DepthOnly;
+        ref var pipeline = ref _gpuPipelines[PipelineVariants.FacingIndex(facing)];
+        if (!pipeline.IsValid)
+            pipeline = _ctx.Renderer.CreatePipeline(_gpuProgram!, TextureFormat.Rgba16Float,
+                depthStencilFormat: TextureFormat.Depth32Float, depthWriteEnabled: true, depthCompare: PbrTargets.NearerDepth,
+                cullMode: facing.Cull, frontFace: facing.FrontFace);
+        return pipeline;
     }
 
     private void EnsureResources()
@@ -261,8 +270,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
             var offset = self._drawCount++ * (int)ctx.DrawStride;
             MemoryMarshal.Write(self._drawRing!.Staging.AsSpan(offset), in draw);
             encoder.SetBindGroup(0, self._drawRing!.Group, dynamicOffset: (uint)offset);
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
+            encoder.SetGeometry(primitive);
             encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
         }
     }

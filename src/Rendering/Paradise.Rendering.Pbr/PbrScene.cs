@@ -245,15 +245,25 @@ public sealed record PbrPrimitive(
     bool Dynamic = false)
 {
     internal PbrGeometryOwnership? Ownership { get; init; }
+
+    /// <summary>Where the vertices start in <see cref="VertexBuffer"/>, which a pooled primitive shares with others.</summary>
+    /// <remarks>Bind <see cref="VertexByteLength"/> bytes from here; zero unless the renderer pools geometry for multi-draw.</remarks>
+    public ulong VertexByteOffset { get; init; }
+
+    /// <summary>Where the indices start in <see cref="IndexBuffer"/>, which a pooled primitive shares with others.</summary>
+    public ulong IndexByteOffset { get; init; }
 }
 
 internal sealed class PbrGeometryOwnership(
-    object owner, BufferHandle vertices, BufferHandle indices, int traceMesh)
+    object owner, BufferHandle vertices, BufferHandle indices, int traceMesh, PooledGeometry? pooled = null)
 {
     public object Owner { get; } = owner;
     public BufferHandle Vertices { get; } = vertices;
     public BufferHandle Indices { get; } = indices;
     public int TraceMesh { get; } = traceMesh;
+
+    /// <summary>The pool ranges the geometry occupies, or null for buffers of its own.</summary>
+    public PooledGeometry? Pooled { get; } = pooled;
     public bool Released { get; set; }
 }
 

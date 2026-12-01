@@ -315,14 +315,15 @@ public sealed class ShadowFeature : IRenderFeature
         ref var encoder = ref pass.Encoder;
         encoder.SetPipeline(_gpuPipeline);
         encoder.SetBindGroup(0, pass.BindGroup(0), dynamicOffset: (uint)view * _ctx.DrawStride);
-        foreach (var group in _gpu.Groups.Span)
+        var groups = _gpu.Groups.Span;
+        for (var first = 0; first < groups.Length;)
         {
-            var primitive = group.Primitive;
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
-            encoder.DrawIndexedIndirect(new DrawIndexedIndirectCommand(_gpuArguments.Buffer,
-                ((ulong)view * (ulong)_gpu.GroupCount + (ulong)group.Index) * OcclusionCullingFeature.IndirectStride));
-            DrawCalls++;
+            var group = groups[first];
+            var end = first + 1;
+            while (end < groups.Length && GpuDrivenFrameData.SameGeometry(groups[end], group)) end++;
+            encoder.SetGeometry(group);
+            DrawCalls += GpuDrivenFrameData.Draw(ref encoder, _gpuArguments.Buffer, _gpu.GroupCount, view, first, end - first, _gpu.MultiDraw);
+            first = end;
         }
     }
 
@@ -470,8 +471,7 @@ public sealed class ShadowFeature : IRenderFeature
             var slot = _stagedDraws;
             MemoryMarshal.Write(_drawUniforms.Staging.AsSpan(slot * (int)_ctx.DrawStride), in uniforms);
             encoder.SetBindGroup(0, _drawUniforms.Group, dynamicOffset: (uint)(slot * _ctx.DrawStride));
-            encoder.SetVertexBuffer(0, primitive.VertexBuffer, 0, primitive.VertexByteLength);
-            encoder.SetIndexBuffer(primitive.IndexBuffer, IndexFormat.Uint32, 0, primitive.IndexByteLength);
+            encoder.SetGeometry(primitive);
             encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
             _stagedDraws++;
             DrawCalls++;
@@ -552,8 +552,7 @@ public sealed class ShadowFeature : IRenderFeature
                 };
             }
             encoder.SetBindGroup(0, _instances.Group);
-            encoder.SetVertexBuffer(0, geometry.VertexBuffer, 0, geometry.VertexByteLength);
-            encoder.SetIndexBuffer(geometry.IndexBuffer, IndexFormat.Uint32, 0, geometry.IndexByteLength);
+            encoder.SetGeometry(geometry);
             encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)batch.Count, 0, 0, (uint)first));
             DrawCalls++;
             SavedDrawCalls += batch.Count - 1;
