@@ -186,6 +186,37 @@ public class FroxelFogTests
         await Assert.That((int)lit - shadowed).IsGreaterThan(50);
     }
 
+    /// <summary>Extinctions past Rgba16Float's range are capped rather than stored as Inf, which the
+    /// accumulate would turn into NaN for the whole column and the history would keep.</summary>
+    [Test]
+    public async Task dense_height_fog_saturates_to_the_march_colour_instead_of_overflowing()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = Scene();
+        scene.ClearColor = new ColorRgba(0, 0, 0, 1);
+        scene.Fog = scene.Fog with
+        {
+            Density = 0.02f, HeightFalloff = 1, BaseHeight = 18, Color = new Vector3(0.3f, 0.5f, 0.7f),
+            LightScattering = true, Albedo = new Vector3(0.9f), Anisotropy = 0, TemporalBlend = 0.9f,
+        };
+        scene.Lights.Add(new PbrLight { Type = PbrLightType.Directional, Direction = -Vector3.UnitZ, Intensity = 4 });
+
+        for (var frame = 0; frame < 6; frame++) pbr.RenderFrame(scene);
+        var froxels = Pixels(backend);
+        scene.Fog = scene.Fog with { Integration = PbrFogIntegration.RayMarch };
+        pbr.RenderFrame(scene);
+        var marched = Pixels(backend);
+
+        foreach (var (x, y) in new[] { (Size / 2, Size / 2), (Size / 4, Size / 4), (Size * 3 / 4, Size * 3 / 4) })
+        {
+            for (var channel = 0; channel < 3; channel++)
+                await Assert.That((int)Pixel(froxels, x, y, channel: channel)).IsEqualTo(Pixel(marched, x, y, channel: channel)).Within(2);
+        }
+        await Assert.That(new[] { 0, 1, 2 }.Max(channel => Pixel(froxels, Size / 2, Size / 2, channel: channel))).IsGreaterThan((byte)100);
+    }
+
     [Test]
     public async Task cells_below_the_floor_hold_no_fog()
     {
@@ -354,5 +385,6 @@ public class FroxelFogTests
         return pixels;
     }
 
-    private static byte Pixel(byte[] pixels, uint x, uint y, uint width = Size) => pixels[(int)((y * width + x) * 4)];
+    private static byte Pixel(byte[] pixels, uint x, uint y, uint width = Size, int channel = 0) =>
+        pixels[(int)((y * width + x) * 4) + channel];
 }

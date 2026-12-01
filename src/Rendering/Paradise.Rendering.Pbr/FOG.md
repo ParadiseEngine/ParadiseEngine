@@ -95,7 +95,10 @@ The grid's slices span `StartDistance..MaxDistance` along each ray, not the came
 so cells sit where there is fog: set the two to where the scene's fog actually is. Slices crowd
 toward the start (`distance = start + range·s²`), where a froxel is narrowest. The grid is three
 Rgba16Float 3D textures of the given size (two alternating scattering grids and the accumulated
-one): 7.4 MB each at the default. Each axis is clamped to 1–512.
+one): 7.4 MB each at the default. Each axis is clamped to 1–512. Half floats cannot hold the
+extinction of very dense height fog, so a cell caps it (and, for bright light, lowers it further)
+where the cell is already opaque within millimetres: dense fog saturates to its colour, as the
+march's 32-bit result does.
 
 Each frame samples every cell at a different point inside it and blends the result with the
 previous frame's grid, reprojected through the previous camera, by `TemporalBlend` (clamped to

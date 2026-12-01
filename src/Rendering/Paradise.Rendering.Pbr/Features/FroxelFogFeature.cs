@@ -103,8 +103,8 @@ public sealed class FroxelFogFeature : IRenderFeature
             uniforms.HeightDistance.Z, uniforms.HeightDistance.W, viewProjection,
             Matrix4x4.Invert(viewProjection, out var inverse) ? inverse : Matrix4x4.Identity,
             _ctx.Scene.Camera.Position, uniforms.Albedo.W > 0.5f);
-        HistoryReady = blend > 0f && _historyValid && _current.SameGrid(_history);
-        EnsureTargets(grid);
+        var recreated = EnsureTargets(grid);
+        HistoryReady = blend > 0f && _historyValid && !recreated && _current.SameGrid(_history);
 
         var jitter = blend > 0f ? Jitter(_jitterIndex) : new Vector3(0.5f);
         uniforms.Froxels = new Vector4(grid.Width, grid.Height, grid.Depth, HistoryReady ? blend : 0f);
@@ -183,16 +183,22 @@ public sealed class FroxelFogFeature : IRenderFeature
         _applyPipeline = _ctx.Renderer.CreatePipeline(apply, PbrTargets.HdrFormat);
     }
 
-    private void EnsureTargets(PbrFroxelGrid grid)
+    /// <summary>Declares the grids; true when a scattering grid was (re)created, holding no history.</summary>
+    private bool EnsureTargets(PbrFroxelGrid grid)
     {
         var desc = new TextureDesc(null, (uint)grid.Width, (uint)grid.Height, (uint)grid.Depth, 1, 1,
             TextureDimension.D3, PbrTargets.HdrFormat, TextureUsage.TextureBinding | TextureUsage.StorageBinding);
-        foreach (var name in PbrTargets.FogScattering) _ctx.Targets.Ensure(name, desc);
+        var recreated = false;
+        foreach (var name in PbrTargets.FogScattering) recreated |= _ctx.Targets.Ensure(name, desc);
         _ctx.Targets.Ensure(PbrTargets.FogIntegrated, desc);
+        return recreated;
     }
 
+    /// <summary>Frees the grids, and the history in them, at once rather than at the frame's end: a
+    /// dropped frame still freed them.</summary>
     private void ReleaseTargets()
     {
+        _historyValid = false;
         foreach (var name in PbrTargets.FogScattering) _ctx.Targets.Release(name);
         _ctx.Targets.Release(PbrTargets.FogIntegrated);
     }

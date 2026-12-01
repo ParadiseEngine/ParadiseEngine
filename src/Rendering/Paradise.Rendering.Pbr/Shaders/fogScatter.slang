@@ -6,6 +6,12 @@
 [[vk::binding(1, 0)]] SamplerState historySampler;
 [[vk::binding(2, 0)]] [format("rgba16f")] WTexture3D<float4> scatteringOut;
 
+// Rgba16Float tops out at 65504. Dense height fog reaches extinctions far beyond that, and source
+// radiance times extinction sooner still; an Inf cell turns its whole column NaN in the accumulate.
+// Past these caps a cell is opaque within millimetres, which is the march's fp32 answer too.
+static const float MaxStoredExtinction = 2048;
+static const float MaxStoredValue = 60000;
+
 // rgb: radiance scattered toward the eye times extinction, a: extinction. Both scale with density,
 // so filtering between cells, or blending with history, never brightens a thin cell with a dense
 // neighbour's colour.
@@ -13,9 +19,13 @@ float4 cellScattering(float3 position, float3 direction, float2 pixel)
 {
     float4 medium = fogMediumAt(position);
     if (medium.a <= 0.000001) return float4(0);
-    float3 radiance = fog.colorDensity.rgb * medium.a;
-    if (fog.scattering.z > 0.5) radiance += medium.rgb * incidentLight(position, direction, pixel);
-    return float4(radiance, medium.a);
+    float3 source = fog.colorDensity.rgb;
+    if (fog.scattering.z > 0.5) source += medium.rgb / medium.a * incidentLight(position, direction, pixel);
+    source = min(source, MaxStoredValue);
+    // Capping the extinction, not the product, keeps source = rgb / a exact.
+    float brightest = max(max(source.r, source.g), max(source.b, 1e-6));
+    float extinction = min(medium.a, min(MaxStoredExtinction, MaxStoredValue / brightest));
+    return float4(source * extinction, extinction);
 }
 
 // Where last frame's grid held this point, as a texture coordinate; false where it held no cell.
