@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.Rendering.WebGPU</AssemblyName>
     <RootNamespace>Paradise.Rendering.WebGPU</RootNamespace>
     <PackageId>Paradise.Rendering.WebGPU</PackageId>

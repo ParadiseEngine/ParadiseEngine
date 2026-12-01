@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.Physics</AssemblyName>
     <RootNamespace>Paradise.Physics</RootNamespace>
     <PackageId>Paradise.Physics</PackageId>
@@ -28,7 +28,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Update="README.md">
+    <!-- Remove then Include, not Update: pack runs in the multi-targeting outer build, which has no default items. -->
+    <None Remove="README.md" />
+    <None Include="README.md">
       <Pack>true</Pack>
       <PackagePath>README.md</PackagePath>
     </None>

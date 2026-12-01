@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <AssemblyName>Paradise.Windowing.Sdl</AssemblyName>
     <RootNamespace>Paradise.Windowing.Sdl</RootNamespace>
     <PackageId>Paradise.Windowing.Sdl</PackageId>
@@ -22,6 +22,11 @@
   <ItemGroup>
     <ProjectReference Include="../Paradise.Windowing/Paradise.Windowing.csproj" />
     <PackageReference Include="ppy.SDL3-CS" />
+  </ItemGroup>
+
+  <!-- The .NET 11 shared framework includes the logging abstractions; .NET 10 needs the package. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>
 
 </Project>

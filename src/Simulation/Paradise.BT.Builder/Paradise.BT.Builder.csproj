@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <Title>Paradise.BT.Builder</Title>
     <Authors>ParadiseEngine</Authors>
     <Description>Authoring DSL base classes for Paradise.BT behavior trees.</Description>

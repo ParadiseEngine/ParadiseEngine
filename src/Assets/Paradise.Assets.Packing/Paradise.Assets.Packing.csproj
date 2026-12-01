@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <Description>Seekable, independently compressed Zstandard asset packs exposed as a read-only Zio filesystem.</Description>
     <PackageTags>assets;zstandard;filesystem;zio;nativeaot</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -10,6 +10,8 @@
   <ItemGroup>
     <PackageReference Include="Zio" />
     <PackageReference Include="ZstdSharp.Port" />
-    <None Update="README.md" Pack="true" PackagePath="/" />
+    <!-- Remove then Include, not Update: pack runs in the multi-targeting outer build, which has no default items. -->
+    <None Remove="README.md" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>
