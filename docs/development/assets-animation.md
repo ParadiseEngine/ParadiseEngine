@@ -19,8 +19,9 @@ slot, name, index, hash, skeleton }` (`asset` only for one model of a `.blend` h
 aligned native MeshBlob data (magic/version first); skeletons and clips cook to ozz archives. Clip
 lookup uses name, then content hash, then index.
 
-The GLB determines rigid versus skinned kind. A skinned document names its `.skeleton`; MeshBlob
-v3 stores that skeleton's **built path**. Kind mismatches are build errors; when the GLB gains or
+The GLB determines rigid versus skinned kind. A skinned document names its `.skeleton`, its own
+model's or a shared one (see [shared skeletons](#shared-skeletons)); MeshBlob v3 stores that
+skeleton's **built path**. Kind mismatches are build errors; when the GLB gains or
 loses its rig, replace the stale document with a fresh identity.
 
 Every GLB read of a model source goes through `ModelSource.ReadGlb`. A `.gltf` is a direct source
@@ -411,6 +412,37 @@ and inserts slerped keys for rotation arcs wider than 15°. Quantization is 16-b
 A clip with root motion carries `AnimationBlob.RootMotionJoint`; its archive is ozz's followed by a
 `paradise-root-motion` v1 object (tag, version, one int32 joint) in the same archive, which ozz's own
 loader stops before. A clip without root motion writes exactly ozz's bytes.
+
+#### Shared skeletons
+
+A skeleton document is an avatar other models' parts may bind to: a `.skinnedmesh` names any
+`.skeleton`, and an `.anim` may name one with an optional `skeleton = { guid, path }` (absent: its
+own model's, today's cook). Sharing is opt-in by pointing a document at another model's skeleton;
+extract keeps minting one skeleton per model and keeps an author's binding to another model's on
+re-extraction. A part bound to its own model's skeleton cooks byte-for-byte as before.
+
+Bound to another model's skeleton, the cook matches joints by name as ozz's `gltf2ozz` does with
+skeleton import disabled, with no retargeting (`SkeletonBinding`):
+
+- A skinned mesh's palette is re-indexed to the skeleton's joints; a skinned draw's node keeps its
+  joint when the skeleton has one of that name and is −1 (the model's origin) otherwise.
+- A clip's tracks are re-addressed to the skeleton's joints and cooked over it, so its track count
+  is the skeleton's joint count. Unanimated paths take the skeleton's rest pose; a root-motion joint
+  follows by name.
+- Build errors, naming the joint: a skin joint the skeleton lacks, and a matched joint (a skin
+  joint, an animated node, the root-motion joint, or an ancestor of one) whose name occurs more than
+  once on either side or whose parent has another name in the skeleton. Name equality alone is not
+  compatibility.
+- A warning, not an error: skeleton joints the clip's model lacks (they hold rest pose, as a face rig
+  an animation pack does not drive should) and animated nodes the skeleton lacks (dropped).
+
+The skeleton reference must name a `.skeleton` document. `verify` reports a dangling reference
+(the reference check), one naming another kind, and every binding error above, through the same
+cooked-model memo as the other model checks; the missing-joint warning is reported by `verify` and
+logged by the build. The skeleton's document and model are inputs of the part that binds to it, so
+editing either re-cooks the part, and `ReferenceGraph` records the `skeleton` site for `mv`, `rm`,
+`refs` and `verify --fix`. `SharedSkeletonTests` holds a clip cooked against a shared skeleton to
+`GltfAnimationRig` on its own GLB within the golden tolerance.
 
 `OzzParityTests` compares generated archives byte-for-byte against native fixtures. The glTF
 reference sampler lives only in pipeline tests. `Paradise.Animation.Benchmarks` compares blob,

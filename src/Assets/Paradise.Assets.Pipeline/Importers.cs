@@ -492,6 +492,19 @@ internal static class MeshReferenceStep
 
             case MeshSlot.SkinnedMesh:
                 if (Mesh(cooked, slot, context.Source, resolution.Path, errors) is not { } skinned) return true;
+                if (!SharedSkeleton(context, document, errors, out var meshAvatar)) return true;
+
+                if (meshAvatar is not null)
+                {
+                    var bindProblems = new List<string>();
+                    if (SkeletonBinding.Mesh(skinned, cooked, meshAvatar.Archive, meshAvatar.Path, bindProblems) is not { } rebound)
+                    {
+                        foreach (var bindProblem in bindProblems) errors.Add($"{context.Source}: {resolution.Path}: {bindProblem}");
+                        return true;
+                    }
+
+                    skinned = rebound;
+                }
 
                 // The blob names the skeleton by its BUILT path: the runtime opens the mesh, reads
                 // where its skeleton is, and opens that, deriving nothing.
@@ -535,9 +548,27 @@ internal static class MeshReferenceStep
                     return true;
                 }
 
+                if (!SharedSkeleton(context, document, errors, out var clipAvatar)) return true;
+
+                var skeletonArchive = cooked.Skeleton;
+                if (clipAvatar is not null)
+                {
+                    var bindProblems = new List<string>();
+                    if (SkeletonBinding.Clip(clip, rootMotionJoint, cooked, clipAvatar.Archive, clipAvatar.Path, bindProblems, out var boundRootMotion, out var note) is not { } rebound)
+                    {
+                        foreach (var bindProblem in bindProblems) errors.Add($"{context.Source}: {resolution.Path}: {bindProblem}");
+                        return true;
+                    }
+
+                    if (note is not null) ImporterLog.ClipBoundWithRestJoints(context.Log, context.Source, note);
+                    clip = rebound;
+                    rootMotionJoint = boundRootMotion;
+                    skeletonArchive = clipAvatar.Archive;
+                }
+
                 try
                 {
-                    blob = GltfCook.BuildClip(clip, cooked.Skeleton, settings is null ? null : GlbImportSettings.ReadOptimization(settings), rootMotionJoint);
+                    blob = GltfCook.BuildClip(clip, skeletonArchive, settings is null ? null : GlbImportSettings.ReadOptimization(settings), rootMotionJoint);
                 }
                 catch (ArgumentException failure)
                 {
@@ -551,6 +582,63 @@ internal static class MeshReferenceStep
         context.Output.WriteAllBytes("/" + context.Source, blob);
         return true;
     }
+
+    /// <summary>A skeleton cooked from another model than the part's, as the cook binds to it: its <c>ozz-skeleton</c> archive and its document's path.</summary>
+    internal sealed record Avatar(byte[] Archive, string Path);
+
+    /// <summary>
+    /// The skeleton <paramref name="document"/> binds to when it is another model's, read and cooked
+    /// through the context so its document and model are this part's inputs; null when the document
+    /// names no skeleton or its own model's, which cooks as it always did.
+    /// </summary>
+    /// <returns>False with the problem reported when the reference resolves to nothing, to something other than a skeleton document, or to a skeleton that will not cook.</returns>
+    private static bool SharedSkeleton(ImportContext context, MeshReferenceDocument document, List<string> errors, out Avatar? avatar)
+    {
+        avatar = null;
+        if (document.Skeleton is not { } reference) return true;
+
+        var resolution = context.Resolve(reference);
+        if (!resolution.Found)
+        {
+            errors.Add($"{context.Source}: as its skeleton, references '{reference.Path}' (guid {DocumentGuid.Format(reference.Guid)}), which no asset under assets/ carries");
+            return false;
+        }
+
+        if (SkeletonProblem(resolution.Asset, resolution.Path) is { } wrongKind)
+        {
+            errors.Add($"{context.Source}: {wrongKind}");
+            return false;
+        }
+
+        var problems = new List<string>();
+        if (Read(context.FileSystem, resolution.Asset, resolution.Path, MeshSlot.Skeleton, problems) is not { } skeleton)
+        {
+            foreach (var problem in problems) errors.Add($"{context.Source}: as its skeleton, {problem}");
+            return false;
+        }
+
+        if (IsSameModel(document, skeleton)) return true;
+
+        if (Model(context, skeleton, context.Resolve(skeleton.Source), errors) is not { } model) return false;
+        if (model.Skeleton is null)
+        {
+            errors.Add($"{context.Source}: as its skeleton, {resolution.Path} names '{skeleton.Source.Path}', which has no node tree to cook a skeleton from");
+            return false;
+        }
+
+        avatar = new Avatar(model.Skeleton, resolution.Path);
+        return true;
+    }
+
+    /// <summary>Why <paramref name="asset"/> cannot be a part's skeleton, or null when it is a <c>.skeleton</c> document.</summary>
+    internal static string? SkeletonProblem(UPath asset, string path)
+        => MeshReferenceDocument.SlotOf(asset) == MeshSlot.Skeleton
+            ? null
+            : $"names '{path}' as its skeleton, which is not a {MeshReferenceDocument.SkeletonSuffix} document";
+
+    /// <summary>Whether the skeleton is of the part's own model, the binding the per-model cook already has.</summary>
+    internal static bool IsSameModel(MeshReferenceDocument part, MeshReferenceDocument skeleton)
+        => part.Source.Guid == skeleton.Source.Guid && part.Asset?.Guid == skeleton.Asset?.Guid;
 
     /// <summary>The reference document at <paramref name="asset"/>, or null with the problem reported when it does not parse or names a slot other than the <paramref name="slot"/> its extension cooks.</summary>
     internal static MeshReferenceDocument? Read(IFileSystem fileSystem, UPath asset, string source, MeshSlot slot, List<string> errors)
@@ -1108,4 +1196,7 @@ internal static partial class ImporterLog
 
     [LoggerMessage(EventId = 32, Level = LogLevel.Information, Message = "{Source}: {Note}")]
     public static partial void PresetNote(ILogger logger, string source, string note);
+
+    [LoggerMessage(EventId = 33, Level = LogLevel.Warning, Message = "clip: {Source} is bound to a shared skeleton by joint name — {Note}")]
+    public static partial void ClipBoundWithRestJoints(ILogger logger, string source, string note);
 }

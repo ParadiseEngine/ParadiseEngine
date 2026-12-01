@@ -676,6 +676,7 @@ public static partial class AssetExtractor
 
             if (existing is not null && existing.Source.Guid == wanted.Source.Guid && existing.Asset?.Guid == wanted.Asset?.Guid && existing.Slot == wanted.Slot)
             {
+                wanted = KeepSharedSkeleton(index, existing, wanted);
                 if (existing != wanted)
                 {
                     // Written under the file name it has: a renamed collection keeps its documents.
@@ -706,6 +707,33 @@ public static partial class AssetExtractor
                     ? $"{relative}: names {(existing.Asset is null ? "the whole of the source" : $"its asset {existing.Asset}")}, not {(wanted.Asset is null ? "the whole source" : $"asset {wanted.Asset}")}; delete it, or re-run with `--take-source` to overwrite it"
                     : $"{relative}: names '{existing.Source.Path}', not this source; delete it, or re-run with `--take-source` to overwrite it");
             return recorded;
+        }
+
+        /// <summary>
+        /// The author's choice of a shared skeleton survives re-extraction: a document bound to a
+        /// skeleton other than one of its own model's keeps that binding, since sharing is opt-in by
+        /// pointing a document at it. One nothing carries is kept too (verify reports it) unless its
+        /// path is where this model's own skeleton is minted, a re-minted skeleton's stale identity.
+        /// </summary>
+        private MeshReferenceDocument KeepSharedSkeleton(AssetIndex index, MeshReferenceDocument existing, MeshReferenceDocument wanted)
+        {
+            if (existing.Skeleton is not { } chosen || chosen.Guid == wanted.Skeleton?.Guid) return wanted;
+
+            var resolution = index.Resolve(chosen);
+            if (!resolution.Found) return chosen.Path == wanted.Skeleton?.Path ? wanted : wanted with { Skeleton = chosen };
+            if (MeshReferenceDocument.SlotOf(resolution.Asset) == MeshSlot.Skeleton)
+            {
+                try
+                {
+                    if (MeshReferenceStep.IsSameModel(wanted, MeshReferenceDocument.Load(fileSystem, resolution.Asset))) return wanted;
+                }
+                catch (Exception error) when (error is FormatException or IOException)
+                {
+                    // Not readable now; keep the author's binding and let verify name the fault.
+                }
+            }
+
+            return wanted with { Skeleton = chosen };
         }
 
         /// <summary>One extracted file under the sync rule (an image today): the source side is what it extracts to now, the document side is the file on disk. <see langword="null"/> when a foreign file was refused.</summary>

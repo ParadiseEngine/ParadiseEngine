@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Paradise.Assets.Documents;
 using Paradise.Assets.Gltf.Test;
 using Paradise.Assets.Project;
+using Paradise.Authoring;
 
 using Zio;
 using Zio.FileSystems;
@@ -115,6 +116,27 @@ public class AssetExtractorTests
 
         var findings = ProjectVerifier.Verify(fileSystem, s_layout);
         await Assert.That(findings.Where(f => f.Severity == VerifySeverity.Error)).IsEmpty();
+    }
+
+    [Test]
+    public async Task re_extraction_keeps_a_skinned_mesh_bound_to_another_models_skeleton()
+    {
+        // Sharing a skeleton is opt-in by pointing the document at it; the tool-owned document
+        // must not snap back to the skeleton minted beside it on the next drain.
+        using var fileSystem = Project(SkinnedCrateGlb());
+        await Assert.That(AssetExtractor.Extract(fileSystem, s_layout, Glb).Errors).IsEmpty();
+        fileSystem.CreateDirectory("/game/assets/rigs");
+        fileSystem.WriteAllBytes("/game/assets/rigs/avatar.glb", SkinnedCrateGlb());
+        var avatar = new AssetReference(ProjectVerifierTests.Mint(fileSystem, "/game/assets/rigs/avatar.glb"), "rigs/avatar.glb");
+        fileSystem.WriteAllBytes("/game/assets/rigs/avatar.skeleton", new MeshReferenceDocument(avatar, MeshSlot.Skeleton).WriteBytes());
+        var shared = new AssetReference(ProjectVerifierTests.Mint(fileSystem, "/game/assets/rigs/avatar.skeleton"), "rigs/avatar.skeleton");
+        const string skinned = "/game/assets/models/crate.skinnedmesh";
+        fileSystem.WriteAllBytes(skinned, (MeshReferenceDocument.Load(fileSystem, skinned) with { Skeleton = shared }).WriteBytes());
+
+        var result = AssetExtractor.Extract(fileSystem, s_layout, Glb);
+
+        await Assert.That(result.Errors).IsEmpty();
+        await Assert.That(MeshReferenceDocument.Load(fileSystem, skinned).Skeleton).IsEqualTo(shared);
     }
 
     [Test]

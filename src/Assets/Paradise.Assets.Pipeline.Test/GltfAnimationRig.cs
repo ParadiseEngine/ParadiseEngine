@@ -86,6 +86,9 @@ public sealed class GltfAnimationRig
     /// <summary>The node's world-space origin in the pose evaluated by <see cref="EvaluatePose"/>: where root motion is measured.</summary>
     public Vector3 WorldTranslation(int nodeIndex) => WorldOf(nodeIndex).Translation;
 
+    /// <summary>The node's world matrix in the pose evaluated by <see cref="EvaluatePose"/>: what a skeleton's model matrix of the joint of the same name is held to.</summary>
+    public Matrix4x4 WorldMatrix(int nodeIndex) => WorldOf(nodeIndex);
+
     /// <summary>Root snap, the reference way: moves the node so its origin stands over <paramref name="rest"/> on the
     /// ground plane at the height it has, solving its local translation through the inverse of its parent's world matrix.</summary>
     public void SnapOverRest(int nodeIndex, Vector3 rest)
