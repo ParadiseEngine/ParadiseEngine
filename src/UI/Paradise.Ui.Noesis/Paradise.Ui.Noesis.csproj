@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>Paradise.Ui.Noesis</AssemblyName>
     <RootNamespace>Paradise.Ui.Noesis</RootNamespace>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Title>Paradise.Ui.Noesis</Title>
@@ -21,4 +21,9 @@
     <!-- NoesisViewCore implements the shared UI input contract. -->
     <ProjectReference Include="..\Paradise.Ui\Paradise.Ui.csproj" />
   </ItemGroup>
+  <!-- The .NET 11 shared framework includes the logging abstractions; .NET 10 needs the package. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
 </Project>

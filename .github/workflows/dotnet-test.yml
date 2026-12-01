@@ -77,7 +77,8 @@ jobs:
         run: dotnet build ${{ matrix.project }} -c Release -p:ParadiseRuntimeAsync=false
       - name: Explore interleavings
         if: env.EXPLORE == 'true'
-        run: dotnet run --project ${{ matrix.project }} -c Release --no-build -- 200
+        # Every project also builds net10.0; CI explores net11.0 only.
+        run: dotnet run --project ${{ matrix.project }} -c Release -f net11.0 --no-build -- 200
 
   # What publishing packs, checked on every change rather than first at release: every packable
   # project packs, and a consumer of the staged libraries at exactly that version restores and
@@ -247,6 +248,47 @@ jobs:
           artifacts/managed-aot/ManagedAotSmoke
           dotnet publish tools/ecs-managed-aot/ManagedAotSmoke.csproj -c Release -p:ManagedSmokeTags=false -o artifacts/managed-plain-aot
           artifacts/managed-plain-aot/ManagedAotSmoke
+
+  # Browser apps compile with NativeAOT-LLVM (dotnet/runtimelab), which exists for .NET 10 only, so
+  # they run the engine's net10.0 builds (src/Directory.Build.props). This publishes the managed ECS
+  # smoke for browser-wasm with it and runs it in Node, so those builds are executed, not just compiled.
+  nativeaot-llvm:
+    needs: changes
+    if: needs.changes.outputs.aot == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      # The Emscripten release NativeAOT-LLVM is tested with (runtimelab install-emscripten.ps1).
+      EMSCRIPTEN_VERSION: 3.1.56
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Cache Emscripten
+        id: emsdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ runner.os }}-${{ env.EMSCRIPTEN_VERSION }}
+      - name: Install Emscripten
+        if: steps.emsdk-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk
+          ~/emsdk/emsdk install "$EMSCRIPTEN_VERSION"
+          ~/emsdk/emsdk activate "$EMSCRIPTEN_VERSION"
+      - name: Publish and run the managed ECS smoke on browser-wasm
+        run: |
+          export EMSDK="$HOME/emsdk"
+          for tags in true false; do
+            out="artifacts/managed-llvm-$tags"
+            dotnet publish tools/ecs-managed-aot/ManagedAotSmoke.csproj -c Release -p:ManagedSmokeLlvm=true \
+              -p:ManagedSmokeTags="$tags" -o "$out"
+            node "$out/ManagedAotSmoke.js" | tee "$out.log"
+            grep -q MANAGED-AOT-OK "$out.log"
+          done
 
   # The Win32 and Cocoa paths (surfaces, watch trays, path handling) only run on their platforms.
   # Both lanes build everything and run the CPU suite. macOS runners expose Metal, so a third lane

@@ -10,6 +10,9 @@ staging feed and everything else from nuget.org. A Paradise dependency that was 
 that names another version, fails restore here instead of breaking consumers after the push;
 resolving it to a different nuget.org release (NU1603) is an error, not a warning.
 dotnet tool packages (PackageType DotnetTool) cannot be referenced and are skipped.
+
+The packages that also ship lib/net10.0 (all of them, built for NativeAOT-LLVM browsers) get a
+second, net10.0 consumer: one of them depending on a package without a net10.0 build fails there.
 """
 
 from __future__ import annotations
@@ -24,8 +27,10 @@ from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 
-def staged_libraries(feed: Path, version: str) -> list[str]:
+def staged_libraries(feed: Path, version: str) -> tuple[list[str], list[str]]:
+    """Every staged library id, and those of them that ship a net10.0 build."""
     ids = []
+    net10 = []
     for package in sorted(feed.glob(f"*.{version}.nupkg")):
         with zipfile.ZipFile(package) as archive:
             nuspec = next(name for name in archive.namelist() if name.endswith(".nuspec") and "/" not in name)
@@ -36,10 +41,12 @@ def staged_libraries(feed: Path, version: str) -> list[str]:
         if "DotnetTool" in types:
             continue
         ids.append(package_id)
-    return ids
+        if any(name.startswith("lib/net10.0/") for name in archive.namelist()):
+            net10.append(package_id)
+    return ids, net10
 
 
-def write_consumer(work: Path, feed: Path, version: str, ids: list[str]) -> None:
+def write_consumer(work: Path, feed: Path, version: str, ids: list[str], framework: str) -> None:
     patterns = "\n".join(f"      <package pattern={quoteattr(package_id)} />" for package_id in ids)
     (work / "nuget.config").write_text(f"""<?xml version="1.0" encoding="utf-8"?>
 <configuration>
@@ -63,7 +70,7 @@ def write_consumer(work: Path, feed: Path, version: str, ids: list[str]) -> None
         f"    <PackageReference Include={quoteattr(package_id)} Version={quoteattr(f'[{version}]')} />" for package_id in ids)
     (work / "StagedConsumer.csproj").write_text(f"""<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFramework>{framework}</TargetFramework>
     <Nullable>enable</Nullable>
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
     <!-- An unstaged dependency would otherwise resolve to an older nuget.org release with only a
@@ -89,29 +96,38 @@ def main() -> int:
         return 2
     feed = Path(sys.argv[1]).resolve()
     version = sys.argv[2]
-    ids = staged_libraries(feed, version)
+    ids, net10 = staged_libraries(feed, version)
     if not ids:
         print(f"::error::No library packages at version {version} in {feed}")
         return 1
-    print(f"Consuming {len(ids)} staged packages at {version}: {' '.join(ids)}", flush=True)
+    consumers = [("net11.0", ids)] + ([("net10.0", net10)] if net10 else [])
+    for framework, consumed in consumers:
+        if consume(feed, version, consumed, framework) != 0:
+            return 1
+    return 0
+
+
+def consume(feed: Path, version: str, ids: list[str], framework: str) -> int:
+    print(f"Consuming {len(ids)} staged packages at {version} from {framework}: {' '.join(ids)}", flush=True)
 
     # Outside the repository, so its Directory.Build/Packages props and global.json stay out of it.
     with tempfile.TemporaryDirectory(prefix="staged-consumer-") as directory:
         work = Path(directory) / "consumer"
         work.mkdir()
-        write_consumer(work, feed, version, ids)
+        write_consumer(work, feed, version, ids, framework)
         # A private package folder, so a package cached from an earlier run cannot stand in for a
         # staged one. Beside the project, not inside it: the SDK's default **/*.cs glob would
         # compile sources that packages ship as content.
         environment = dict(os.environ, NUGET_PACKAGES=str(Path(directory) / "packages"))
         if run(["dotnet", "restore", "StagedConsumer.csproj"], work, environment) != 0:
-            print("::error::The staged packages do not restore as a consumer sees them: a Paradise dependency "
-                  "is missing from the staging feed or names another version.")
+            print(f"::error::The staged packages do not restore as a {framework} consumer sees them: a Paradise "
+                  "dependency is missing from the staging feed, names another version or has no build for "
+                  f"{framework}.")
             return 1
         if run(["dotnet", "build", "StagedConsumer.csproj", "--no-restore", "-c", "Release"], work, environment) != 0:
-            print("::error::A consumer of the staged packages does not build.")
+            print(f"::error::A {framework} consumer of the staged packages does not build.")
             return 1
-    print("The staged packages restore and build as a consumer.")
+    print(f"The staged packages restore and build as a {framework} consumer.")
     return 0
 
 
