@@ -29,6 +29,30 @@ public class GraphTextureRegistryTests
         await Assert.That(factory.ViewsCreated).IsEqualTo(1);
     }
 
+    /// <summary>A recreation that fails leaves nothing that matches the new shape, so the next Ensure
+    /// tries again rather than reporting an unchanged target with a destroyed texture (#349).</summary>
+    [Test]
+    public async Task a_failed_recreation_is_retried_by_the_next_declaration()
+    {
+        var factory = new FakeTextureFactory();
+        using var registry = new GraphTextureRegistry(factory);
+        registry.Ensure("hdr", Target(64, 64));
+
+        factory.FailNextTexture = true;
+        await Assert.That(() => registry.Ensure("hdr", Target(128, 128))).Throws<InvalidOperationException>();
+        // The failed target is undeclared, so a consumer falls back rather than binding a dead texture.
+        await Assert.That(registry.Contains("hdr")).IsFalse();
+        await Assert.That(factory.Textures.Count).IsEqualTo(0);
+
+        await Assert.That(registry.Ensure("hdr", Target(128, 128))).IsTrue();
+        var texture = registry.Texture("hdr");
+        await Assert.That(factory.Textures.ContainsKey(texture)).IsTrue();
+        await Assert.That(factory.Textures[texture].Width).IsEqualTo(128u);
+        await Assert.That(factory.Textures.Count).IsEqualTo(1);
+        // The failed shape is not remembered either: the old one is a change again.
+        await Assert.That(registry.Ensure("hdr", Target(64, 64))).IsTrue();
+    }
+
     [Test]
     public async Task a_changed_shape_replaces_the_texture_and_every_view_over_it()
     {

@@ -56,10 +56,13 @@ public class RenderPipelineTests
                 SawTexture = frame.Blackboard.TryGet(Consumes, out _);
         }
 
+        public bool ThrowOnDispose { get; init; }
+
         public void Dispose()
         {
             Log.Add("dispose " + Definition.Name);
             Disposed = true;
+            if (ThrowOnDispose) throw new InvalidOperationException("dispose " + Definition.Name + " failed");
         }
     }
 
@@ -383,6 +386,38 @@ public class RenderPipelineTests
         switches.Set(a.Definition.Id, false);
 
         await Assert.That(a.EnabledChanges).IsEmpty();
+    }
+
+    /// <summary>One feature failing to dispose does not leak the others: every feature is disposed, and the
+    /// failures surface afterwards, together when there are several (#349).</summary>
+    [Test]
+    public async Task dispose_disposes_every_feature_even_when_some_throw()
+    {
+        var log = new List<string>();
+        var a = new Probe("a") { Log = log };
+        var b = new Probe("b") { Log = log, ThrowOnDispose = true };
+        var c = new Probe("c") { Log = log };
+        var d = new Probe("d") { Log = log, ThrowOnDispose = true };
+        var pipeline = new RenderPipeline(8, 8, new FeatureSwitches()).Add(a).Add(b).Add(c).Add(d);
+
+        var error = await Assert.That(pipeline.Dispose).Throws<AggregateException>();
+
+        await Assert.That(new[] { a, b, c, d }.All(probe => probe.Disposed)).IsTrue();
+        await Assert.That(log.Where(entry => entry.StartsWith("dispose", StringComparison.Ordinal)))
+            .IsEquivalentTo(["dispose test.d", "dispose test.c", "dispose test.b", "dispose test.a"], CollectionOrdering.Matching);
+        await Assert.That(error!.InnerExceptions.Count).IsEqualTo(2);
+        pipeline.Dispose();
+    }
+
+    [Test]
+    public async Task a_single_dispose_failure_is_rethrown_as_itself()
+    {
+        var a = new Probe("a");
+        var b = new Probe("b") { ThrowOnDispose = true };
+        var pipeline = new RenderPipeline(8, 8, new FeatureSwitches()).Add(a).Add(b);
+
+        await Assert.That(pipeline.Dispose).Throws<InvalidOperationException>().WithMessageContaining("dispose test.b", StringComparison.Ordinal);
+        await Assert.That(a.Disposed).IsTrue();
     }
 
     [Test]

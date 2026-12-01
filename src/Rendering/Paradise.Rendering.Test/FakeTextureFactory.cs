@@ -14,8 +14,16 @@ internal sealed class FakeTextureFactory : ITextureFactory
     public int TexturesCreated { get; private set; }
     public int ViewsCreated { get; private set; }
 
+    /// <summary>Makes the next CreateTexture throw, as a device out of memory does.</summary>
+    public bool FailNextTexture { get; set; }
+
     public TextureHandle CreateTexture(in TextureDesc desc)
     {
+        if (FailNextTexture)
+        {
+            FailNextTexture = false;
+            throw new InvalidOperationException("Injected texture creation failure.");
+        }
         var handle = new TextureHandle(_next++, 1);
         Textures.Add(handle, desc);
         TexturesCreated++;
