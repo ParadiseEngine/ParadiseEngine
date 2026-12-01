@@ -1,3 +1,4 @@
+using Paradise.Animation;
 using Paradise.Assets.Documents;
 using Paradise.Assets.Gltf;
 using Paradise.Assets.Project;
@@ -126,7 +127,7 @@ public static class ProjectVerifier
                     break;
 
                 case AssetClass.MeshReference when settled?.Invoke(path) != true:
-                    VerifyMeshReference(fileSystem, sources, path, cooked, models, findings);
+                    VerifyMeshReference(fileSystem, sources, path, cooked, models, findings, errorsOnly);
                     break;
 
                 case AssetClass.Foreign when !errorsOnly && ImporterChain.Extractor(chain, fileSystem, layout, path) is { } extractor:
@@ -300,7 +301,7 @@ public static class ProjectVerifier
 
     /// <summary>A document parses, its slot is its extension, and the GLB it names still has the part — by the build's own rule, so a stale document is a finding here and not a build failure later.</summary>
     /// <param name="models">Each source's models, read once per verify: reading them re-hashes the source and parses its converted GLB, and a character's clips name one source hundreds of times.</param>
-    private static void VerifyMeshReference(IFileSystem fileSystem, AssetIndex sources, UPath path, Dictionary<(UPath Source, Guid? Asset), CookedGlb?> cooked, Dictionary<UPath, IReadOnlyList<ModelAsset>?> models, List<VerifyFinding> findings)
+    private static void VerifyMeshReference(IFileSystem fileSystem, AssetIndex sources, UPath path, Dictionary<(UPath Source, Guid? Asset), CookedGlb?> cooked, Dictionary<UPath, IReadOnlyList<ModelAsset>?> models, List<VerifyFinding> findings, bool errorsOnly)
     {
         MeshReferenceDocument document;
         try
@@ -356,22 +357,7 @@ public static class ProjectVerifier
                 $"in asset, the name hint says '{named.Name}' but guid '{DocumentGuid.Format(named.Guid)}' is asset collection '{current}' of '{resolution.Path}'; the guid resolves it, so this builds — run `paradise assets verify --fix` (or `watch`) to catch the name up"));
         }
 
-        var key = (resolution.Asset, document.Asset?.Guid);
-        if (!cooked.TryGetValue(key, out var glb))
-        {
-            try
-            {
-                glb = GltfCook.Cook(GltfSceneReader.ReadGeometry(ModelSource.ReadGlb(fileSystem, resolution.Asset, asset: document.Asset?.Guid, index: sources)));
-            }
-            catch (Exception error) when (error is InvalidDataException or NotSupportedException)
-            {
-                glb = null;   // the GLB's own problem, reported when it is built or extracted
-            }
-
-            cooked[key] = glb;
-        }
-
-        if (glb is null) return;
+        if (Cooked(fileSystem, sources, resolution.Asset, document.Asset?.Guid, cooked) is not { } glb) return;
         var missing = document.Slot switch
         {
             MeshSlot.Skeleton when glb.Skeleton is null => "has no node tree to cook a skeleton from",
@@ -384,11 +370,96 @@ public static class ProjectVerifier
             return;
         }
 
-        if (document.Slot == MeshSlot.Clip && MeshReferenceStep.Clip(glb, document, out var clipIndex, out _) is not null
-            && MeshReferenceStep.RootMotionJoint(ReadableSidecar(fileSystem, resolution.Asset), glb, document, clipIndex, resolution.Asset, out var rootProblem) is null)
+        var rootMotionJoint = AnimationBlob.NoRootMotion;
+        if (document.Slot == MeshSlot.Clip && MeshReferenceStep.Clip(glb, document, out var clipIndex, out _) is not null)
         {
-            findings.Add(new VerifyFinding(VerifySeverity.Error, path, $"cannot cook its root motion: '{resolution.Path}' {rootProblem}"));
+            if (MeshReferenceStep.RootMotionJoint(ReadableSidecar(fileSystem, resolution.Asset), glb, document, clipIndex, resolution.Asset, out var rootProblem) is { } joint)
+            {
+                rootMotionJoint = joint;
+            }
+            else
+            {
+                findings.Add(new VerifyFinding(VerifySeverity.Error, path, $"cannot cook its root motion: '{resolution.Path}' {rootProblem}"));
+                return;
+            }
         }
+
+        VerifySkeletonBinding(fileSystem, sources, path, document, glb, rootMotionJoint, cooked, findings, errorsOnly);
+    }
+
+    /// <summary>The model <paramref name="source"/> cooks to, once per verify; null when it will not cook, which its own build or extract reports.</summary>
+    private static CookedGlb? Cooked(IFileSystem fileSystem, AssetIndex sources, UPath source, Guid? asset, Dictionary<(UPath Source, Guid? Asset), CookedGlb?> cooked)
+    {
+        var key = (source, asset);
+        if (cooked.TryGetValue(key, out var glb)) return glb;
+        try
+        {
+            glb = GltfCook.Cook(GltfSceneReader.ReadGeometry(ModelSource.ReadGlb(fileSystem, source, asset: asset, index: sources)));
+        }
+        catch (Exception error) when (error is InvalidDataException or NotSupportedException)
+        {
+            glb = null;
+        }
+
+        cooked[key] = glb;
+        return glb;
+    }
+
+    /// <summary>
+    /// A part bound to another model's skeleton binds by the build's own rule: the reference names a
+    /// <c>.skeleton</c> document, and the part's joints match the skeleton's by name and parent. A
+    /// dangling reference is the reference check's finding; a skeleton document that does not parse
+    /// or cook is that document's own.
+    /// </summary>
+    private static void VerifySkeletonBinding(
+        IFileSystem fileSystem, AssetIndex sources, UPath path, MeshReferenceDocument document, CookedGlb glb, int rootMotionJoint,
+        Dictionary<(UPath Source, Guid? Asset), CookedGlb?> cooked, List<VerifyFinding> findings, bool errorsOnly)
+    {
+        if (document.Skeleton is not { } reference) return;
+        var bound = sources.Resolve(reference);
+        if (!bound.Found) return;
+
+        if (MeshReferenceStep.SkeletonProblem(bound.Asset, bound.Path) is { } wrongKind)
+        {
+            findings.Add(new VerifyFinding(VerifySeverity.Error, path, wrongKind));
+            return;
+        }
+
+        MeshReferenceDocument skeleton;
+        try
+        {
+            skeleton = MeshReferenceDocument.Load(fileSystem, bound.Asset);
+        }
+        catch (FormatException)
+        {
+            return;
+        }
+
+        if (skeleton.Slot != MeshSlot.Skeleton || MeshReferenceStep.IsSameModel(document, skeleton)) return;
+
+        var model = sources.Resolve(skeleton.Source);
+        if (!model.Found || !ModelSource.IsModel(model.Asset)) return;
+        if (Cooked(fileSystem, sources, model.Asset, skeleton.Asset?.Guid, cooked) is not { Skeleton: { } archive }) return;
+
+        var problems = new List<string>();
+        string? note = null;
+        switch (document.Slot)
+        {
+            case MeshSlot.SkinnedMesh when glb.Mesh.Skin is not null:
+                SkeletonBinding.Mesh(glb.Mesh, glb, archive, bound.Path, problems);
+                break;
+
+            case MeshSlot.Clip when MeshReferenceStep.Clip(glb, document, out _) is { } clip:
+                SkeletonBinding.Clip(clip, rootMotionJoint, glb, archive, bound.Path, problems, out _, out note);
+                break;
+        }
+
+        foreach (var problem in problems)
+        {
+            findings.Add(new VerifyFinding(VerifySeverity.Error, path, $"cannot bind to its skeleton: {problem}"));
+        }
+
+        if (note is not null && !errorsOnly) findings.Add(new VerifyFinding(VerifySeverity.Warning, path, note));
     }
 
     /// <summary>The sidecar at <paramref name="asset"/>'s, or null when it is absent or does not parse, which its own verification reports.</summary>

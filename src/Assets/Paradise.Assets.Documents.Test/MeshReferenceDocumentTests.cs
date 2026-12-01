@@ -47,7 +47,21 @@ public class MeshReferenceDocumentTests
     }
 
     [Test]
-    public async Task a_skinned_mesh_names_its_skeleton_and_nothing_else_may()
+    public async Task a_clip_may_name_the_skeleton_it_is_cooked_against_and_omits_it_by_default()
+    {
+        var avatar = new AssetReference(Guid.Parse("22222222-2222-4333-8444-555555555555"), "rigs/human.skeleton");
+        var shared = new MeshReferenceDocument(s_source, MeshSlot.Clip, "Run", 0, Skeleton: avatar);
+
+        await Assert.That(MeshReferenceDocument.Parse(shared.Write(), "pack.Run.anim")).IsEqualTo(shared);
+        await Assert.That(shared.Write()).Contains("skeleton = { guid = \"22222222-2222-4333-8444-555555555555\", path = \"rigs/human.skeleton\" }");
+        await Assert.That(new MeshReferenceDocument(s_source, MeshSlot.Clip, "Run", 0).Write()).DoesNotContain("skeleton");
+
+        var onSkeleton = await Assert.That(() => MeshReferenceDocument.Parse(new MeshReferenceDocument(s_source, MeshSlot.Skeleton, Skeleton: avatar).Write(), "pack.skeleton")).Throws<FormatException>();
+        await Assert.That(onSkeleton!.Message).Contains("carries no 'skeleton'");
+    }
+
+    [Test]
+    public async Task a_skinned_mesh_names_its_skeleton_and_no_other_geometry_may()
     {
         // Its own kind, not a mesh with a flag: the palette indexes one skeleton's joints, so the
         // document says which, and a game accepts a .skinnedmesh where a rig is required.

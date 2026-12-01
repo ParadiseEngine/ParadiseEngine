@@ -29,9 +29,12 @@ public enum MeshSlot
 /// <c>.skinnedmesh</c> where a rig is required and a <c>.mesh</c> where one is not — the picker
 /// cannot offer the wrong one and <c>verify</c> refuses it before a build. The GLB decides which
 /// is minted; an author never does.
+/// A clip may name a <see cref="Skeleton"/> too, and a skinned mesh may name one of another model:
+/// that skeleton is then an avatar the part binds to by joint name, so a rig authored once drives
+/// every character and animation pack that shares its joint names.
 /// </remarks>
 /// <param name="Hash">SHA-256 of the part's cooked bytes as of the last extract; a clip renamed in the DCC is found by it.</param>
-/// <param name="Skeleton">The <c>.skeleton</c> document a <see cref="MeshSlot.SkinnedMesh"/>'s palette is bound to; required for that slot, absent for every other.</param>
+/// <param name="Skeleton">The <c>.skeleton</c> document a <see cref="MeshSlot.SkinnedMesh"/>'s palette is bound to, required for that slot; for a <see cref="MeshSlot.Clip"/>, the skeleton its tracks are cooked against, absent for its own model's; absent for every other slot.</param>
 /// <param name="Asset">Which model of a source holding several (a <c>.blend</c>'s asset collections) the part is of; null for a source that is one model.</param>
 public sealed record MeshReferenceDocument(AssetReference Source, MeshSlot Slot, string? Name = null, int? Index = null, string? Hash = null, AssetReference? Skeleton = null, ModelAsset? Asset = null)
 {
@@ -129,7 +132,7 @@ public sealed record MeshReferenceDocument(AssetReference Source, MeshSlot Slot,
         }
 
         if (slot == MeshSlot.SkinnedMesh && skeleton is null) throw Fail("a skinnedmesh names the 'skeleton' document its palette is bound to, as { guid, path }");
-        if (slot != MeshSlot.SkinnedMesh && skeleton is not null) throw Fail($"a {slotText} carries no 'skeleton'; only a skinnedmesh is bound to one");
+        if (slot is not (MeshSlot.SkinnedMesh or MeshSlot.Clip) && skeleton is not null) throw Fail($"a {slotText} carries no 'skeleton'; only a skinnedmesh or a clip is bound to one");
 
         ModelAsset? asset = null;
         if (TomlDocumentReader.OptionalTable(table, "asset", "at the document root", Fail) is { } assetTable)
