@@ -325,6 +325,59 @@ public sealed class WorldEntityTests : IDisposable
         await Assert.That(_world.EntityCount).IsEqualTo(4);
     }
 
+    /// <summary>GetEntity on a dead ID returns an invalid handle, so nothing reaches the dead slot through it,
+    /// and despawning it, or a forged handle at the slot's pending version, releases nothing (#429).</summary>
+    [Test]
+    public async Task GetEntity_OnADeadId_ReturnsAHandleThatIsNotAlive()
+    {
+        var spawned = _world.Spawn();
+        var other = _world.Spawn();
+        _world.Despawn(spawned);
+
+        var fromId = _world.GetEntity(spawned.Id);
+        var forged = new Entity(spawned.Id, spawned.Version + 1);
+
+        await Assert.That(fromId.IsValid).IsFalse();
+        await Assert.That(_world.IsAlive(fromId)).IsFalse();
+        await Assert.That(_world.IsAlive(forged)).IsFalse();
+        await Assert.That(_world.HasComponent<TestPosition>(forged)).IsFalse();
+        await Assert.That(_world.Despawn(fromId)).IsFalse();
+        _world.Despawn(forged);
+        await Assert.That(_world.EntityCount).IsEqualTo(1);
+
+        // The ID was released once, so it is reused once, at the pending version, and the handle
+        // taken while the slot was dead does not come alive with it.
+        var reused = _world.Spawn();
+        var fresh = _world.Spawn();
+        await Assert.That(reused).IsEqualTo(forged);
+        await Assert.That(fresh.Id).IsNotEqualTo(reused.Id);
+        await Assert.That(fresh.Id).IsNotEqualTo(other.Id);
+        await Assert.That(_world.IsAlive(fromId)).IsFalse();
+        await Assert.That(_world.GetEntity(reused.Id)).IsEqualTo(reused);
+        await Assert.That(_world.EntityCount).IsEqualTo(3);
+    }
+
+    /// <summary>After a clear the allocator restarts at ID 0; despawning through GetEntity(0) must not put
+    /// that ID on the free list a second time, or the next two spawns would share it (#429).</summary>
+    [Test]
+    public async Task GetEntity_AfterClear_CannotReleaseAnIdTwice()
+    {
+        _world.Spawn();
+        _world.Spawn();
+        _world.Clear();
+
+        _world.Despawn(_world.GetEntity(0));
+        var first = _world.Spawn();
+        var second = _world.Spawn();
+
+        await Assert.That(first).IsNotEqualTo(second);
+        await Assert.That(first.Id).IsNotEqualTo(second.Id);
+        await Assert.That(_world.IsAlive(first)).IsTrue();
+        await Assert.That(_world.IsAlive(second)).IsTrue();
+        await Assert.That(_world.EntityCount).IsEqualTo(2);
+        await Assert.That(_world.EntityManager.AliveCount).IsEqualTo(2);
+    }
+
     /// <summary>An archetype fills at the last index a packed location can hold; one more spawn is
     /// refused before an entity is created, instead of wrapping into a corrupt location (#349).</summary>
     [Test]

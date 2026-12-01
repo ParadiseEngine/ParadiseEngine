@@ -296,10 +296,56 @@ public sealed class EntityLocationTests
     [Test]
     public async Task AfterDestroy_AdvancesTheVersionAndRetiresWhereItWouldWrap()
     {
-        await Assert.That(EntityLocation.AfterDestroy(1)).IsEqualTo(new EntityLocation(2, -1, -1));
-        await Assert.That(EntityLocation.AfterDestroy(EntityLocation.MaxVersion - 1))
-            .IsEqualTo(new EntityLocation(EntityLocation.MaxVersion, -1, -1));
+        var destroyed = EntityLocation.AfterDestroy(1);
+        await Assert.That(destroyed.Version).IsEqualTo(2u);
+        await Assert.That(destroyed.ArchetypeId).IsEqualTo(-1);
+        await Assert.That(destroyed.IsDestroyed).IsTrue();
+        await Assert.That(destroyed.IsRetired).IsFalse();
+
+        var last = EntityLocation.AfterDestroy(EntityLocation.MaxVersion - 1);
+        await Assert.That(last.Version).IsEqualTo(EntityLocation.MaxVersion);
+        await Assert.That(last.IsDestroyed).IsTrue();
+
         await Assert.That(EntityLocation.AfterDestroy(EntityLocation.MaxVersion)).IsEqualTo(EntityLocation.Retired);
+        await Assert.That(EntityLocation.Retired.IsDestroyed).IsTrue();
+    }
+
+    #endregion
+
+    #region Destroyed Tests
+
+    /// <summary>A destroyed slot holds the version its next entity will take, but no handle carrying that
+    /// version matches it until that entity is created (#429).</summary>
+    [Test]
+    public async Task Destroyed_MatchesNoHandleAtItsPendingVersion()
+    {
+        var destroyed = EntityLocation.AfterDestroy(1);
+
+        await Assert.That(destroyed.MatchesEntity(new Entity(0, 1))).IsFalse();
+        await Assert.That(destroyed.MatchesEntity(new Entity(0, 2))).IsFalse();
+        await Assert.That(destroyed.HandleVersion).IsEqualTo(0u);
+        await Assert.That(destroyed.IsValid).IsFalse();
+        await Assert.That(destroyed.ToString()).Contains("Destroyed");
+
+        // The entity that reuses the slot is matched again once it is created and placed.
+        var created = new EntityLocation(2, -1, -1);
+        await Assert.That(created.IsDestroyed).IsFalse();
+        await Assert.That(created.MatchesEntity(new Entity(0, 2))).IsTrue();
+        await Assert.That(created.HandleVersion).IsEqualTo(2u);
+    }
+
+    /// <summary>Only the destroyed marker reads as destroyed: an unused slot, one just created, and live
+    /// ones at the packing edges, including a live entity at the last global index, do not.</summary>
+    [Test]
+    public async Task Destroyed_IsDistinctFromUnusedCreatedAndLiveLocations()
+    {
+        await Assert.That(default(EntityLocation).IsDestroyed).IsFalse();
+        await Assert.That(EntityLocation.Invalid.IsDestroyed).IsFalse();
+        await Assert.That(new EntityLocation(1, -1, -1).IsDestroyed).IsFalse();
+        await Assert.That(new EntityLocation(EntityLocation.MaxVersion, -1, -1).IsDestroyed).IsFalse();
+        await Assert.That(new EntityLocation(1, 0, EntityLocation.MaxGlobalIndex).IsDestroyed).IsFalse();
+        await Assert.That(new EntityLocation(EntityLocation.MaxVersion, EntityLocation.MaxArchetypeId, EntityLocation.MaxGlobalIndex).IsDestroyed).IsFalse();
+        await Assert.That(new EntityLocation(1, 0, EntityLocation.MaxGlobalIndex).MatchesEntity(new Entity(0, 1))).IsTrue();
     }
 
     #endregion

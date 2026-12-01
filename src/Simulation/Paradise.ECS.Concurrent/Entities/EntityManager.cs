@@ -113,7 +113,8 @@ public sealed class EntityManager : IEntityManager, IDisposable
             ulong currentPacked = Volatile.Read(ref locations[entity.Id]);
             var current = EntityLocation.FromPacked(currentPacked);
 
-            if (current.Version != entity.Version)
+            // A destroyed slot holds its next entity's version; destroying it again would release the ID twice.
+            if (!current.MatchesEntity(entity))
                 return;
 
             // Prepare new location with incremented version and invalid archetype, or retire the slot
@@ -155,7 +156,7 @@ public sealed class EntityManager : IEntityManager, IDisposable
             return false;
 
         var packed = EntityLocation.FromPacked(Volatile.Read(ref locations[entity.Id]));
-        return packed.Version == entity.Version;
+        return packed.MatchesEntity(entity);
     }
 
     /// <summary>
@@ -224,7 +225,7 @@ public sealed class EntityManager : IEntityManager, IDisposable
         }
 
         location = EntityLocation.FromPacked(Volatile.Read(ref locations[entity.Id]));
-        if (location.Version != entity.Version)
+        if (!location.MatchesEntity(entity))
         {
             location = EntityLocation.Invalid;
             return false;

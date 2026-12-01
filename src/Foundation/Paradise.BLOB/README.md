@@ -126,7 +126,7 @@ Access relative-offset data through a mutable `ref`; avoid readonly receivers an
 - `StringBuilder<TEncoding>` and `SetString(...)` for encoded blob strings.
 - `PtrBuilderWithNewValue<T>` and `SetPointer(...)` for blob pointers.
 - `TreeBuilder<T>` and `AnyTreeBuilder` for preordered trees with subtree end indices.
-- `SortedArrayBuilder<TKey, TValue>` for hash-ordered key/value lookup tables.
+- `SortedArrayBuilder<TKey, TValue>` for key/value lookup tables. Keys are sorted and matched by their bytes, not by `GetHashCode` or `Equals`, so a table built in one process reads the same in any other.
 
 ## Notes
 

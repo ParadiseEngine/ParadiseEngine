@@ -1,8 +1,10 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
 namespace Paradise.BLOB;
 
+/// <summary>Builds a <see cref="BlobSortedArray{TKey, TValue}"/>, storing keys in the order of their bytes.</summary>
 public class SortedArrayBuilder<TKey, TValue> : Builder<BlobSortedArray<TKey, TValue>>
     where TKey : unmanaged
     where TValue : unmanaged
@@ -35,7 +37,14 @@ public class SortedArrayBuilder<TKey, TValue> : Builder<BlobSortedArray<TKey, TV
     protected override void BuildImpl(IBlobStream stream, ref BlobSortedArray<TKey, TValue> data)
     {
         var builder = new StructBuilder<BlobSortedArray<TKey, TValue>> { DataAlignment = DataAlignment, PatchAlignment = PatchAlignment };
-        var nodes = Builders.OrderBy(node => node.Key.GetHashCode()).ToArray();
+        var nodes = Builders.ToArray();
+        Array.Sort(nodes, static (left, right) => BlobSortedArray<TKey, TValue>.CompareKeys(left.Key, right.Key));
+        for (int i = 1; i < nodes.Length; i++)
+        {
+            // The dictionary holds keys distinct by Equals; a lookup tells keys apart by their bytes.
+            if (BlobSortedArray<TKey, TValue>.CompareKeys(nodes[i - 1].Key, nodes[i].Key) == 0)
+                throw new ArgumentException($"Keys {nodes[i - 1].Key} and {nodes[i].Key} have the same bytes, so a lookup cannot tell them apart.");
+        }
         builder.SetArray(ref builder.Value.Keys, nodes.Select(node => node.Key));
         builder.SetArray(ref builder.Value.Values, nodes.Select(node => node.Value));
         builder.Build(stream);

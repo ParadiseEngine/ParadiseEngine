@@ -516,12 +516,15 @@ public sealed class World<TMask, TConfig> : IWorld<TMask, TConfig>
 
     /// <summary>The Entity handle for a given entity ID.</summary>
     /// <param name="entityId">The entity ID.</param>
-    /// <returns>The Entity handle with current version.</returns>
+    /// <returns>
+    /// The handle of the entity alive at that ID, or an invalid handle (version 0) where no entity is:
+    /// it never names, now or later, an entity that reuses the ID.
+    /// </returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Entity GetEntity(int entityId)
     {
         var location = _entityManager.GetLocation(entityId);
-        return new Entity(entityId, location.Version);
+        return new Entity(entityId, location.HandleVersion);
     }
 
     private void MoveEntity(

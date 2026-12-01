@@ -108,6 +108,25 @@ public class EntityManagerTests : IDisposable
         await Assert.That(entity2.Version).IsGreaterThan(entity1.Version);
     }
 
+    /// <summary>A handle at a destroyed slot's pending version is neither alive, locatable nor destroyable (#429).</summary>
+    [Test]
+    public async Task Destroy_AtADestroyedSlotsPendingVersion_IsANoOp()
+    {
+        var entity = _manager.Create();
+        _ = _manager.Create();
+        _manager.Destroy(entity);
+        var pending = new Entity(entity.Id, entity.Version + 1);
+        int count = _manager.AliveCount;
+
+        await Assert.That(_manager.IsAlive(pending)).IsFalse();
+        await Assert.That(_manager.TryGetLocation(pending, out _)).IsFalse();
+        _manager.Destroy(pending);
+
+        await Assert.That(_manager.AliveCount).IsEqualTo(count);
+        await Assert.That(_manager.Create()).IsEqualTo(pending);
+        await Assert.That(_manager.Create().Id).IsNotEqualTo(pending.Id);
+    }
+
     [Test]
     public async Task AliveCount_IncrementsOnCreate()
     {

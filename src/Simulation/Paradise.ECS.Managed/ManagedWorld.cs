@@ -81,7 +81,7 @@ public sealed partial class ManagedWorld<TMask, TConfig, TInner> : IWorld<TMask,
     public Entity GetEntity(int entityId)
     {
         var location = EntityManager.GetLocation(entityId);
-        return new Entity(entityId, location.Version);
+        return new Entity(entityId, location.HandleVersion);
     }
 
     public void AddManaged<T>(Entity entity, T? value) where T : class, IManagedComponent
