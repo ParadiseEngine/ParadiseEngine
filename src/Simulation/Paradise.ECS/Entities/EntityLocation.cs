@@ -13,7 +13,8 @@ namespace Paradise.ECS;
 /// - Bits 24-43 (20 bits): ArchetypeId + 1 (0 = invalid/-1, 1-1,048,575 = 0-1,048,574)
 /// - Bits 44-63 (20 bits): GlobalIndex + 1 (0 = invalid/-1, 1-1,048,575 = 0-1,048,574)
 ///
-/// The Version field allows detecting stale entity handles.
+/// The Version field allows detecting stale entity handles. A slot whose version would wrap past
+/// <see cref="MaxVersion"/> is <see cref="Retired"/> instead: version 0, so no handle matches it, and never reused.
 /// ChunkIndex and IndexInChunk can be derived from GlobalIndex using the archetype's EntitiesPerChunk.
 /// The 64-bit packed format allows using <see cref="Interlocked.CompareExchange(ref long, long, long)"/>
 /// for lock-free atomic updates.
@@ -124,6 +125,32 @@ public readonly struct EntityLocation : IEquatable<EntityLocation>
     /// <summary>An invalid/empty entity location.</summary>
     public static readonly EntityLocation Invalid = new(0, -1, -1);
 
+    /// <summary>
+    /// The location of a slot retired for good: one more version would wrap to 1, and a handle kept
+    /// from an earlier cycle could then match again. Its version is 0, so no handle is alive in it,
+    /// and its archetype is -1. It differs from <see cref="Invalid"/> (an unused slot) only in its index bits,
+    /// which no live location pairs with version 0.
+    /// </summary>
+    public static readonly EntityLocation Retired = new(RetiredPacked);
+
+    private const ulong RetiredPacked = IndexMask << IndexShift;
+
+    /// <summary>Whether this is the location of a <see cref="Retired"/> slot.</summary>
+    public bool IsRetired
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _packed == RetiredPacked;
+    }
+
+    /// <summary>
+    /// The location a slot holding <paramref name="version"/> takes when its entity is destroyed: invalid at
+    /// the next version, or <see cref="Retired"/> where that version would wrap.
+    /// </summary>
+    /// <param name="version">The slot's current, nonzero version.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static EntityLocation AfterDestroy(uint version)
+        => version < MaxVersion ? new EntityLocation(version + 1, -1, -1) : Retired;
+
     /// <summary>Checks if this location matches the given entity's version.</summary>
     /// <param name="entity">The entity to check.</param>
     /// <returns>True if the versions match and are nonzero; this does not compare entity IDs or require an archetype.</returns>
@@ -156,6 +183,6 @@ public readonly struct EntityLocation : IEquatable<EntityLocation>
     {
         return IsValid
             ? $"EntityLocation(Ver: {Version}, Arch: {ArchetypeId}, Index: {GlobalIndex})"
-            : "EntityLocation(Invalid)";
+            : IsRetired ? "EntityLocation(Retired)" : "EntityLocation(Invalid)";
     }
 }

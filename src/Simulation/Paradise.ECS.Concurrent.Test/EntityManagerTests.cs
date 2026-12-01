@@ -275,4 +275,33 @@ public class EntityManagerTests : IDisposable
 
         await Assert.That(() => manager.IsAlive(entity)).Throws<ObjectDisposedException>();
     }
+
+    /// <summary>Destroying an entity at the last version retires its slot: no handle from any cycle
+    /// matches it, and its ID is never handed out again (#431).</summary>
+    [Test]
+    public async Task Destroy_AtTheLastVersion_RetiresTheSlotForGood()
+    {
+        var created = _manager.Create();
+        _manager.SetLocation(created, new EntityLocation(EntityLocation.MaxVersion, -1, -1));
+        var last = new Entity(created.Id, EntityLocation.MaxVersion);
+
+        _manager.Destroy(last);
+        _manager.Destroy(last);
+
+        await Assert.That(_manager.GetLocation(last.Id).IsRetired).IsTrue();
+        await Assert.That(_manager.IsAlive(last)).IsFalse();
+        await Assert.That(_manager.IsAlive(new Entity(last.Id, 1))).IsFalse();
+        await Assert.That(_manager.TryGetLocation(last, out _)).IsFalse();
+        await Assert.That(_manager.AliveCount).IsEqualTo(0);
+        await Assert.That(_manager.PeekNextId()).IsEqualTo(last.Id + 1);
+
+        var ids = new HashSet<int>();
+        for (int i = 0; i < 8; i++)
+        {
+            var entity = _manager.Create();
+            ids.Add(entity.Id);
+            _manager.Destroy(entity);
+        }
+        await Assert.That(ids.Contains(last.Id)).IsFalse();
+    }
 }

@@ -58,6 +58,9 @@ public static class Program
             ("ConcurrentReserveRelease_NeverHandsOneIdToTwoHolders", EntityIdAllocatorTests.ConcurrentReserveRelease_NeverHandsOneIdToTwoHolders),
             ("ConcurrentRelease_KeepsEverySlotAndVersion", EntityIdAllocatorTests.ConcurrentRelease_KeepsEverySlotAndVersion),
             ("ConcurrentReserve_FreeAndFreshIdsStayDistinct", EntityIdAllocatorTests.ConcurrentReserve_FreeAndFreshIdsStayDistinct),
+
+            // Slot retirement at the last version
+            ("RetirementRacingChurn_NeverReusesTheRetiredId", EntityRetirementTests.RetirementRacingChurn_NeverReusesTheRetiredId),
         };
 
         // Optional second argument selects one exact test name for focused checks.

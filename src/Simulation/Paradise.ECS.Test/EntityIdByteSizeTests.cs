@@ -130,6 +130,36 @@ public sealed class EntityIdByteSizeTests
         await Assert.That(world.EntityCount).IsEqualTo(256);
     }
 
+    /// <summary>In a small ID space a retired ID stays used up: with every other ID taken, spawning is
+    /// refused at the ID limit, and after a clear the world refills every ID but the retired one (#431).</summary>
+    [Test]
+    public async Task ByteConfig_RetiredIdStaysUsedUpAtTheLimit()
+    {
+        using var chunkManager = ChunkManager.Create(new ByteEntityIdConfig());
+        using var sharedMetadata = new SharedArchetypeMetadata<SmallBitSet<ulong>, ByteEntityIdConfig>(ComponentRegistry.Shared.TypeInfos, new ByteEntityIdConfig());
+        var world = new World<SmallBitSet<ulong>, ByteEntityIdConfig>(new ByteEntityIdConfig(), sharedMetadata, chunkManager);
+
+        for (int i = 0; i < 256; i++)
+            world.Spawn();
+        var location = world.EntityManager.GetLocation(100);
+        ((EntityManager)world.EntityManager).SetLocation(100, new EntityLocation(EntityLocation.MaxVersion, location.ArchetypeId, location.GlobalIndex));
+        world.Despawn(new Entity(100, EntityLocation.MaxVersion));
+
+        await Assert.That(world.Spawn).Throws<InvalidOperationException>()
+            .WithMessageContaining("Entity ID 256 exceeds maximum of 255", StringComparison.Ordinal);
+
+        world.Clear();
+        var ids = new HashSet<int>();
+        for (int i = 0; i < 255; i++)
+            ids.Add(world.Spawn().Id);
+
+        await Assert.That(ids.Count).IsEqualTo(255);
+        await Assert.That(ids.Contains(100)).IsFalse();
+        await Assert.That(world.Spawn).Throws<InvalidOperationException>()
+            .WithMessageContaining("Entity ID 256 exceeds maximum of 255", StringComparison.Ordinal);
+        await Assert.That(world.EntityCount).IsEqualTo(255);
+    }
+
     #endregion
 
     #region ShortEntityIdConfig Tests
