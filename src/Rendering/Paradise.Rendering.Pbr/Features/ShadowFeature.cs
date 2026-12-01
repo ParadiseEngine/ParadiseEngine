@@ -286,6 +286,7 @@ public sealed class ShadowFeature : IRenderFeature
                 GraphBinding.Buffer(4, _gpuViewProjections.Buffer, 0, _gpuViewProjections.Bytes),
                 GraphBinding.TrackedBuffer(5, arguments, 0, argumentBytes, write: true),
                 GraphBinding.TrackedBuffer(6, visible, 0, visibleBytes, write: true),
+                GraphBinding.TrackedBuffer(7, _gpu.LodStates, 0, _gpu.LodStateBytes),
             ])
             .Record(this, RecordGpuCull);
         return (arguments, visible);

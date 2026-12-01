@@ -22,6 +22,8 @@ internal readonly record struct GpuDrivenFrameData(
     ulong InstanceBytes,
     BufferHandle PreviousModelBuffer,
     ulong PreviousModelBytes,
+    GraphBuffer LodStates,
+    ulong LodStateBytes,
     GpuTables Tables,
     ReadOnlyMemory<GpuDrawGroup> Groups,
     int GroupCount,

@@ -55,7 +55,8 @@ internal sealed class LodSelection
         return levels;
     }
 
-    private static float Finite(float value) => float.IsFinite(value) ? MathF.Max(value, 0f) : 1f;
+    /// <summary>A bias or band as selection applies it: non-negative, and one where it is not finite.</summary>
+    internal static float Finite(float value) => float.IsFinite(value) ? MathF.Max(value, 0f) : 1f;
 
     /// <summary>The level for <paramref name="size"/>, leaving <paramref name="previous"/> only once
     /// the size is past a threshold by the <paramref name="hysteresis"/> fraction.</summary>

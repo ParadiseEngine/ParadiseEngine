@@ -340,7 +340,7 @@ internal sealed partial class TraceScene : IDisposable
     /// <param name="gpuInstances">Instances the GPU-driven path draws, which ray-traced AO traces at level 0.</param>
     public void BuildFrame(List<FrameDraw> opaque,
         MaterialResourceCache materials, PbrScene? scene = null, bool rayTracedAo = true, bool globalIllumination = true,
-        List<GpuDrivenInstance>? gpuInstances = null)
+        List<PbrInstance>? gpuInstances = null)
     {
         if (_geometryDirty) MergeGeometry();
         _materialSlots.Clear();
@@ -351,7 +351,7 @@ internal sealed partial class TraceScene : IDisposable
             foreach (var (instance, primitive, _) in opaque)
                 AddInstance(_visible, instance, primitive);
             if (gpuInstances is not null)
-                foreach (var (instance, _) in gpuInstances)
+                foreach (var instance in gpuInstances)
                     foreach (var primitive in instance.Mesh.Primitives)
                         AddInstance(_visible, instance, primitive);
         }

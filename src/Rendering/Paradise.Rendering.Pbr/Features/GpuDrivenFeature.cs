@@ -11,11 +11,13 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>Active when <see cref="PbrVisibility.GpuDriven"/> asks for it, instancing is on and the
 /// backend honours a non-zero indirect first instance. Instances whose every level is rigid, static,
 /// bounded and drawn by an instanced opaque program leave the CPU draw lists; the rest keep the CPU
-/// path in the same frame. A compute pass lists each instance the camera's frustum keeps in the groups
-/// of its level of detail; <see cref="ShadowFeature"/> culls the same store for each shadow view.</remarks>
+/// path in the same frame. A compute pass selects each instance's levels of detail by projected size,
+/// as <see cref="PbrLod"/> describes and the CPU path's selection does, with the hysteresis state kept
+/// per slot, and lists each instance the camera's frustum keeps in the groups of its level;
+/// <see cref="ShadowFeature"/> culls the same store for each shadow view at the shadow level.</remarks>
 public sealed class GpuDrivenFeature : IRenderFeature
 {
-    [StructLayout(LayoutKind.Sequential, Size = 112)]
+    [StructLayout(LayoutKind.Sequential, Size = 128)]
     private struct CullUniformsGpu
     {
         public Matrix4x4 ViewProj;
@@ -24,7 +26,9 @@ public sealed class GpuDrivenFeature : IRenderFeature
         public uint Views;
         public uint VisibleCapacity;
         public GpuTableOffsets Tables;
+        public Vector4 Lod;
         public uint FrustumCulling;
+        public uint ForcedLevel;
     }
 
     private readonly PbrContext _ctx;
@@ -37,6 +41,7 @@ public sealed class GpuDrivenFeature : IRenderFeature
     private GrowableBuffer _arguments;
     private GrowableBuffer _visible;
     private bool _wasActive;
+    private PbrScene? _source;
 
     internal GpuDrivenFeature(PbrContext ctx)
     {
@@ -82,6 +87,12 @@ public sealed class GpuDrivenFeature : IRenderFeature
             return;
         }
         _wasActive = true;
+        // Another scene starts without remembered levels, as the CPU path's selection does.
+        if (!ReferenceEquals(_source, _ctx.Scene))
+        {
+            _source = _ctx.Scene;
+            _scene.Clear();
+        }
         EnsurePipelines();
         _scene.Sync(_ctx.Frame.GpuInstances, _ctx.Materials);
         if (_scene.LiveCount == 0 || _scene.GroupCount == 0) return;
@@ -99,7 +110,9 @@ public sealed class GpuDrivenFeature : IRenderFeature
             Views = (uint)views,
             VisibleCapacity = (uint)visibleCapacity,
             Tables = _scene.Tables.Offsets,
+            Lod = LodParameters(_ctx.Scene.Lod, _ctx.Scene.Camera.Projection.M22),
             FrustumCulling = frame.Blackboard.TryGet(VisibilityFrameData.Key, out _) ? 1u : 0u,
+            ForcedLevel = _ctx.Scene.Lod.ForcedLevel >= 0 ? (uint)_ctx.Scene.Lod.ForcedLevel : uint.MaxValue,
         };
         _ctx.Renderer.UpdateBuffer<CullUniformsGpu>(_uniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref _cull, 1));
 
@@ -107,6 +120,7 @@ public sealed class GpuDrivenFeature : IRenderFeature
         var arguments = graph.ImportBuffer(_arguments.Buffer, GraphResourceScope.GraphOnly);
         var visible = graph.ImportBuffer(_visible.Buffer, GraphResourceScope.GraphOnly);
         var draws = graph.ImportBuffer(_scene.DrawBuffer, GraphResourceScope.GraphOnly);
+        var lodStates = graph.ImportBuffer(_scene.LodStateBuffer, GraphResourceScope.GraphOnly);
         var argumentBytes = (ulong)(views * groups) * OcclusionCullingFeature.IndirectStride;
         var visibleBytes = (ulong)(views * visibleCapacity) * sizeof(uint);
         graph.AddComputePass("GpuDriven.Cull", RenderPassEvent.BeforeShadows)
@@ -118,14 +132,19 @@ public sealed class GpuDrivenFeature : IRenderFeature
                 GraphBinding.TrackedBuffer(3, draws, 0, _scene.DrawBytes, write: true),
                 GraphBinding.TrackedBuffer(4, arguments, 0, argumentBytes, write: true),
                 GraphBinding.TrackedBuffer(5, visible, 0, visibleBytes, write: true),
+                GraphBinding.TrackedBuffer(6, lodStates, 0, _scene.LodStateBytes, write: true),
             ])
             .Record(this, RecordCull);
         _scene.TryGetWorldBounds(out var worldMin, out var worldMax);
         frame.Blackboard.Publish(GpuDrivenFrameData.Key, new GpuDrivenFrameData(
             arguments, _arguments.Buffer, draws, _scene.DrawBuffer, _scene.DrawBytes, visible, _visible.Buffer, visibleBytes,
             _scene.InstanceBuffer, _scene.InstanceBytes, _scene.PreviousModelBuffer, _scene.PreviousModelBytes,
-            _scene.Tables, _scene.DrawOrder, groups, _scene.SlotCount, visibleCapacity, _scene.Frame, worldMin, worldMax));
+            lodStates, _scene.LodStateBytes, _scene.Tables, _scene.DrawOrder, groups, _scene.SlotCount, visibleCapacity, _scene.Frame, worldMin, worldMax));
     }
+
+    /// <summary>The selection settings as LodSelection applies them: biases and hysteresis made finite, and the projection's Y scale.</summary>
+    private static Vector4 LodParameters(PbrLod lod, float projectionScaleY) => new(LodSelection.Finite(lod.Bias),
+        LodSelection.Finite(lod.ShadowBias), Math.Clamp(LodSelection.Finite(lod.Hysteresis), 0f, 0.9f), projectionScaleY);
 
     private static void RecordCull(GpuDrivenFeature self, ref PassRecording pass, int _)
     {
@@ -157,6 +176,7 @@ public sealed class GpuDrivenFeature : IRenderFeature
             .Field("viewProj", ref uniforms.ViewProj)
             .Field("counts", ref uniforms.Slots, trailingPadding: 12)
             .Field("tables", ref uniforms.Tables)
+            .Field("lod", ref uniforms.Lod)
             .Field("flags", ref uniforms.FrustumCulling, trailingPadding: 12)
             .End();
         ValidateInstances(program);
@@ -170,7 +190,7 @@ public sealed class GpuDrivenFeature : IRenderFeature
         ShaderMirror.Storage(program, "instances", ref instance)
             .Field("mesh", ref instance.Mesh)
             .Field("flags", ref instance.Flags)
-            .Field("levels", ref instance.Levels)
+            .Field("lodBias", ref instance.LodBias)
             .Field("firstFrame", ref instance.FirstFrame)
             .End();
         UniformLayoutValidator.ValidateInstanceDraws(program, "instanceDraws");

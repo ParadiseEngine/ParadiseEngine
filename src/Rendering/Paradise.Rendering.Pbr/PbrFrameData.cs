@@ -37,7 +37,8 @@ internal sealed class PbrFrameData
     /// instances, and those of a shadow level of detail the camera does not draw.</summary>
     public List<FrameDraw> ShadowsOnly { get; } = [];
     /// <summary>The instances the GPU-driven path draws instead of these lists, when <see cref="GpuDriven"/>.</summary>
-    public List<GpuDrivenInstance> GpuInstances { get; } = [];
+    /// <remarks>Their levels of detail are selected on the GPU, so <see cref="LodSelection"/> never sees them.</remarks>
+    public List<PbrInstance> GpuInstances { get; } = [];
     public bool GpuDriven { get; private set; }
     public DrawUniformsGpu[] Draws { get; private set; } = [];
     public int DrawCount => checked(Opaque.Count + Blend.Count);
@@ -69,8 +70,7 @@ internal sealed class PbrFrameData
             if (mesh.Primitives.Length == 0) continue;
             if (GpuDriven && !instance.ShadowsOnly && GpuEligible(mesh, materials))
             {
-                GpuInstances.Add(new GpuDrivenInstance(instance, mesh.Lods.Length == 0 ? default
-                    : _lods.Select(instance, scene.Lod, viewProjection, projectionScaleY)));
+                GpuInstances.Add(instance);
                 continue;
             }
             var objectIndex = Objects.Count;
@@ -109,7 +109,7 @@ internal sealed class PbrFrameData
     private bool GpuEligible(PbrMesh mesh, MaterialResourceCache materials)
     {
         if (_gpuEligible.TryGetValue(mesh, out var eligible)) return eligible;
-        eligible = true;
+        eligible = mesh.Lods.Length <= GpuScene.MaxLevel;
         for (var level = 0; level <= mesh.Lods.Length && eligible; level++)
         {
             foreach (var primitive in mesh.Level(level))

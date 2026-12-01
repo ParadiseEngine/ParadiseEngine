@@ -73,7 +73,10 @@ through a switch. Shadow casters select their own level with the size further sc
 `scene.Lod.ShadowBias` (default 0.5); where it differs from the camera's, shadow maps draw only
 the shadow level and camera passes only theirs. `scene.Lod.ForcedLevel` pins every instance to
 one level for debugging. Probe GI traces level 0 or `GiMesh`; ray-traced AO traces the level
-the camera draws. `LodSelection` is the CPU reference a GPU selection path can be compared with.
+the camera draws. Instances the GPU-driven path draws select their levels on the GPU, in
+`GpuDriven.Cull`, by the same rules with the hysteresis state kept per store slot; `LodSelection`
+is the CPU reference `GpuLodTests` compares that selection with, frame by frame. Ray-traced AO
+traces level 0 of those instances.
 
 ### GPU-driven instances
 
@@ -83,7 +86,7 @@ scene.Visibility.GpuDriven = true;
 
 Eligible opaque instances then leave the CPU draw lists: `GpuDrivenFeature` keeps each in a slot of
 a persistent GPU instance store, keyed by the instance, and uploads a slot only when its transform,
-flags or level of detail change. A compute pass, `GpuDriven.Cull`, lists every instance inside the
+flags or LOD bias change. A compute pass, `GpuDriven.Cull`, lists every instance inside the
 camera's frustum in the groups of its level, one group per primitive and winding, and
 `Shadow.CullGpu` does the same for each shadow view, cascades included, in place of
 `ShadowFeature`'s CPU caster test. Each pass draws a group with one indexed-indirect call. An instance is eligible

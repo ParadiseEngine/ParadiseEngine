@@ -167,7 +167,8 @@ bounds so offscreen shadow casters are not lost.
 
 Levels of detail are chosen in frame extraction (`LodSelection`), before any of this: a
 `PbrMesh.Lods` level replaces the instance's primitives in every list it reaches, so batching,
-culling and motion history see an ordinary draw of the same `PbrInstance`. When the shadow
+culling and motion history see an ordinary draw of the same `PbrInstance`. GPU-driven instances
+select theirs on the GPU instead (see below). When the shadow
 level differs from the camera's, the camera draws carry `FrameDraw.CastsShadow = false` and the
 shadow level's opaque primitives join `PbrFrameData.ShadowsOnly`.
 
@@ -199,15 +200,18 @@ Preserve these contracts:
 
 - An instance keeps one slot while it stays in `scene.Instances`, keyed by its identity, as
   `PbrSceneBuilder` keeps one instance per key. A slot's `DrawUniformsGpu` and `GpuInstance`
-  records upload only when its transform, flags, mesh or levels change; the CPU writes every field
+  records upload only when its transform, flags, mesh or LOD bias change; the CPU writes every field
   but `mvp`, which the cull pass writes per frame from the camera's view projection. Previous model
   matrices for motion follow the same change-only rule.
 - Groups are one per (primitive, winding) of every mesh in use, ordered by program, facing and
   material, and rebuilt only when meshes or their instance counts change. Each group owns a slice of
   every view's visible list sized for every instance that could select it, so no prefix sum runs.
 - `GpuDriven.Cull` (`Shaders/gpuCull.slang`) resets the camera's indexed-indirect records from the
-  group table, then appends every live slot whose bounds the camera's frustum keeps to the groups of
-  its level. `Shadow.CullGpu` (`Shaders/gpuShadowCull.slang`, declared by `ShadowFeature` once it
+  group table, selects every live slot's camera and shadow levels as `LodSelection` does (level 0's
+  bounding sphere in `GpuMesh.lodSphere`, `PbrLod`'s biases, hysteresis and forced level, the
+  instance's `LodBias`), keeping them per slot in `LodStateBuffer` as hysteresis' memory, then
+  appends every live slot whose bounds the camera's frustum keeps to the groups of its camera level.
+  A new slot starts without remembered levels, as does every slot when the scene object changes. `Shadow.CullGpu` (`Shaders/gpuShadowCull.slang`, declared by `ShadowFeature` once it
   has planned the frame's views) does the same for every admitted shadow view, one thread per slot
   and view, with `CasterCullingEnabled` and its own records and visible lists. Bounds enclose every
   level of the mesh, and the test is `Visibility.IntersectsFrustum`'s. Passes draw each group with

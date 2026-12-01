@@ -136,7 +136,11 @@ public class MotionVectorsTests
         instance.LodBias = 0.1f;
         instance.Model = Matrix4x4.CreateTranslation(0.25f, 0.125f, 0f);
         pbr.RenderFrame(scene);
-        if (gpuDriven) await Assert.That(pbr.FrameForTest.GpuInstances[0].Levels.Camera).IsEqualTo(1);
+        if (gpuDriven)
+        {
+            var store = pbr.Pipeline.Find<GpuDrivenFeature>()!.Scene;
+            await Assert.That(GpuDrivenTests.LodStates(backend, store)[store.SlotOf(instance)] & 0xFF).IsEqualTo(1u);
+        }
         else await Assert.That(ReferenceEquals(pbr.FrameForTest.Opaque[0].Primitive, coarse)).IsTrue();
         var moving = Center(backend);
         await Assert.That(moving.X).IsBetween(190f, 192f);

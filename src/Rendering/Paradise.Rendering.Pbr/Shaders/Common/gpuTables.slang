@@ -1,13 +1,13 @@
 // Decodes GpuScene's group tables, packed into one buffer of uint4 so a cull pass stays within
 // WebGPU's default of eight storage buffers per stage. The including file declares
 // StructuredBuffer<uint4> tables and a uniform cull whose uint4 tables holds where each table
-// starts, in uint4s: meshes (three each), levels, level groups (four to a uint4) and groups.
+// starts, in uint4s: meshes (four each), levels, level groups (four to a uint4) and groups.
 #ifndef PARADISE_PBR_GPU_TABLES_SLANG
 #define PARADISE_PBR_GPU_TABLES_SLANG
 
 GpuMesh gpuMesh(uint index)
 {
-    uint at = cull.tables.x + index * 3;
+    uint at = cull.tables.x + index * 4;
     uint4 head = tables[at];
     GpuMesh mesh;
     mesh.firstLevel = head.x;
@@ -16,6 +16,7 @@ GpuMesh gpuMesh(uint index)
     mesh.padding1 = head.w;
     mesh.boundsMin = asfloat(tables[at + 1]);
     mesh.boundsMax = asfloat(tables[at + 2]);
+    mesh.lodSphere = asfloat(tables[at + 3]);
     return mesh;
 }
 

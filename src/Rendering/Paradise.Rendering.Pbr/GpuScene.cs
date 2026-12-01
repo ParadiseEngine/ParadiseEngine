@@ -4,20 +4,17 @@ using System.Runtime.InteropServices;
 
 namespace Paradise.Rendering.Pbr;
 
-/// <summary>An instance frame extraction hands to the GPU-driven path, with the levels of detail chosen for it.</summary>
-internal readonly record struct GpuDrivenInstance(PbrInstance Instance, LodLevels Levels);
-
 /// <summary>Mirror of gpuDriven.slang <c>GpuInstance</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct GpuInstanceGpu
 {
     public uint Mesh;
     public uint Flags;
-    public uint Levels;
+    public float LodBias;
     public uint FirstFrame;
 }
 
-/// <summary>Mirror of gpuDriven.slang <c>GpuMesh</c>, three uint4s of the packed tables.</summary>
+/// <summary>Mirror of gpuDriven.slang <c>GpuMesh</c>, four uint4s of the packed tables.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct GpuMeshGpu
 {
@@ -27,6 +24,7 @@ internal struct GpuMeshGpu
     private readonly uint _padding1;
     public Vector4 BoundsMin;
     public Vector4 BoundsMax;
+    public Vector4 LodSphere;
 }
 
 /// <summary>Mirror of gpuDriven.slang <c>GpuLevel</c>, one uint4 of the packed tables.</summary>
@@ -77,6 +75,9 @@ internal sealed class GpuScene : IDisposable
     public const uint Live = 1;
     public const uint Mirrored = 2;
 
+    /// <summary>The coarsest level a GPU-driven mesh may have, as the 8 bits of a slot's level state hold it.</summary>
+    public const int MaxLevel = 254;
+
     private sealed class MeshEntry(PbrMesh mesh)
     {
         public PbrMesh Mesh { get; } = mesh;
@@ -84,6 +85,7 @@ internal sealed class GpuScene : IDisposable
         public int Mirrored;
         public Vector3 Min;
         public Vector3 Max;
+        public Vector4 LodSphere;
     }
 
     private readonly IRenderer _renderer;
@@ -97,6 +99,8 @@ internal sealed class GpuScene : IDisposable
     private Matrix4x4[] _previous = [];
     private bool[] _dirty = [];
     private bool[] _previousDirty = [];
+    private readonly List<int> _unsetLevels = [];
+    private uint[] _unset = [];
     private readonly List<int> _dirtySlots = [];
     private readonly List<int> _previousDirtySlots = [];
     private List<int> _moved = [];
@@ -127,6 +131,7 @@ internal sealed class GpuScene : IDisposable
     private BufferHandle _drawBuffer;
     private BufferHandle _instanceBuffer;
     private BufferHandle _previousBuffer;
+    private BufferHandle _lodStateBuffer;
     private int _slotCapacity;
     private GrowableBuffer _tableBuffer;
 
@@ -158,6 +163,10 @@ internal sealed class GpuScene : IDisposable
     public ulong InstanceBytes => (ulong)_slotCapacity * (ulong)Unsafe.SizeOf<GpuInstanceGpu>();
     public BufferHandle PreviousModelBuffer => _previousBuffer;
     public ulong PreviousModelBytes => (ulong)_slotCapacity * (ulong)Unsafe.SizeOf<Matrix4x4>();
+
+    /// <summary>Each slot's levels of detail from its last frame, written by the cull pass; see gpuDriven.slang.</summary>
+    public BufferHandle LodStateBuffer => _lodStateBuffer;
+    public ulong LodStateBytes => (ulong)_slotCapacity * sizeof(uint);
     public GpuTables Tables => new(_tableBuffer.Buffer, _tableBuffer.Bytes, _tableOffsets);
 
     internal ReadOnlySpan<GpuMeshGpu> MeshRecords => _meshRecords.AsSpan(0, Math.Max(1, _meshCount));
@@ -197,6 +206,7 @@ internal sealed class GpuScene : IDisposable
         _movedNext.Clear();
         _dirtySlots.Clear();
         _previousDirtySlots.Clear();
+        _unsetLevels.Clear();
         Array.Clear(_dirty);
         Array.Clear(_previousDirty);
         _groups.Clear();
@@ -207,12 +217,12 @@ internal sealed class GpuScene : IDisposable
     }
 
     /// <summary>Brings the store up to the frame's instances and uploads what changed.</summary>
-    public void Sync(List<GpuDrivenInstance> instances, MaterialResourceCache materials)
+    public void Sync(List<PbrInstance> instances, MaterialResourceCache materials)
     {
         _frame++;
         UploadedSlots = 0;
         var seen = 0;
-        foreach (var (instance, levels) in instances)
+        foreach (var instance in instances)
         {
             if (!_slotOf.TryGetValue(instance, out var slot))
             {
@@ -224,7 +234,7 @@ internal sealed class GpuScene : IDisposable
             }
             _seen[slot] = _frame;
             seen++;
-            Update(slot, instance, levels);
+            Update(slot, instance);
         }
         if (seen != _liveCount) ReleaseUnseen();
         foreach (var slot in _moved)
@@ -251,10 +261,11 @@ internal sealed class GpuScene : IDisposable
         _records[slot] = new GpuInstanceGpu { Mesh = uint.MaxValue, FirstFrame = _frame };
         _previous[slot] = model;
         MarkPreviousDirty(slot);
+        _unsetLevels.Add(slot);
         return slot;
     }
 
-    private void Update(int slot, PbrInstance instance, LodLevels levels)
+    private void Update(int slot, PbrInstance instance)
     {
         ref var draw = ref _draws[slot];
         ref var record = ref _records[slot];
@@ -262,12 +273,12 @@ internal sealed class GpuScene : IDisposable
         var mirrored = model.GetDeterminant() < 0f;
         var mesh = MeshIndexOf(instance.Mesh);
         var flags = Live | (mirrored ? Mirrored : 0u);
-        var packedLevels = (uint)levels.Camera | ((uint)levels.Shadow << 16);
+        var lodBias = LodSelection.Finite(instance.LodBias);
         var highlight = new Vector4(instance.Highlight, 0f,
             instance.GiMode == PbrGiMode.Disabled ? 1f : 0f, instance.ReceivesDecals ? 0f : 1f);
         var placed = record.Mesh != uint.MaxValue;
         var moved = placed && draw.Model != model;
-        if (placed && record.Mesh == (uint)mesh && record.Flags == flags && record.Levels == packedLevels
+        if (placed && record.Mesh == (uint)mesh && record.Flags == flags && record.LodBias.Equals(lodBias)
             && !moved && draw.Highlight == highlight)
             return;
 
@@ -292,7 +303,7 @@ internal sealed class GpuScene : IDisposable
         draw.Highlight = highlight;
         record.Mesh = (uint)mesh;
         record.Flags = flags;
-        record.Levels = packedLevels;
+        record.LodBias = lodBias;
         if (!_dirty[slot])
         {
             _dirty[slot] = true;
@@ -334,6 +345,7 @@ internal sealed class GpuScene : IDisposable
         if (_meshes.Length <= index) Array.Resize(ref _meshes, DrawBufferCapacity.Grow(_meshes.Length, index + 1));
         var entry = new MeshEntry(mesh);
         MeshBounds(mesh, out entry.Min, out entry.Max);
+        entry.LodSphere = LodSphere(mesh.Primitives);
         _meshes[index] = entry;
         _meshIndex.Add(mesh, index);
         _structureDirty = true;
@@ -352,6 +364,19 @@ internal sealed class GpuScene : IDisposable
                 max = Vector3.Max(max, primitive.LocalMax);
             }
         }
+    }
+
+    /// <summary>Level 0's bounds as LodSelection.ScreenSize measures them: center and half diagonal.</summary>
+    private static Vector4 LodSphere(PbrPrimitive[] primitives)
+    {
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        foreach (var primitive in primitives)
+        {
+            min = Vector3.Min(min, primitive.LocalMin);
+            max = Vector3.Max(max, primitive.LocalMax);
+        }
+        return new Vector4((min + max) * 0.5f, (max - min).Length() * 0.5f);
     }
 
     private void CountInstance(int mesh, bool mirrored, int delta)
@@ -460,6 +485,7 @@ internal sealed class GpuScene : IDisposable
             LevelCount = (uint)levelCount,
             BoundsMin = new Vector4(entry.Min, 0f),
             BoundsMax = new Vector4(entry.Max, 0f),
+            LodSphere = entry.LodSphere,
         };
         for (var level = 0; level < levelCount; level++)
         {
@@ -557,6 +583,21 @@ internal sealed class GpuScene : IDisposable
             foreach (var slot in dirty) _dirty[slot] = false;
             _dirtySlots.Clear();
         }
+        if (_unsetLevels.Count > 0)
+        {
+            var unset = CollectionsMarshal.AsSpan(_unsetLevels);
+            unset.Sort();
+            foreach (var (start, count) in Runs(unset))
+            {
+                if (_unset.Length < count)
+                {
+                    _unset = new uint[DrawBufferCapacity.Grow(_unset.Length, count)];
+                    _unset.AsSpan().Fill(uint.MaxValue);
+                }
+                _renderer.UpdateBuffer<uint>(_lodStateBuffer, (ulong)start * sizeof(uint), _unset.AsSpan(0, count));
+            }
+            _unsetLevels.Clear();
+        }
         if (_previousDirtySlots.Count > 0)
         {
             var dirty = CollectionsMarshal.AsSpan(_previousDirtySlots);
@@ -609,14 +650,18 @@ internal sealed class GpuScene : IDisposable
             BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc));
         _previousBuffer = _renderer.CreateBuffer(new BufferDesc("PbrGpuPreviousModels", PreviousModelBytes,
             BufferUsage.Storage | BufferUsage.CopyDst));
+        _lodStateBuffer = _renderer.CreateBuffer(new BufferDesc("PbrGpuLodStates", LodStateBytes,
+            BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc));
         _dirtySlots.Clear();
         _previousDirtySlots.Clear();
+        _unsetLevels.Clear();
         for (var slot = 0; slot < _slotCount; slot++)
         {
             _dirty[slot] = true;
             _dirtySlots.Add(slot);
             _previousDirty[slot] = true;
             _previousDirtySlots.Add(slot);
+            _unsetLevels.Add(slot);
         }
     }
 
@@ -650,7 +695,8 @@ internal sealed class GpuScene : IDisposable
         if (_drawBuffer.IsValid) _renderer.DestroyBuffer(_drawBuffer);
         if (_instanceBuffer.IsValid) _renderer.DestroyBuffer(_instanceBuffer);
         if (_previousBuffer.IsValid) _renderer.DestroyBuffer(_previousBuffer);
-        _drawBuffer = _instanceBuffer = _previousBuffer = default;
+        if (_lodStateBuffer.IsValid) _renderer.DestroyBuffer(_lodStateBuffer);
+        _drawBuffer = _instanceBuffer = _previousBuffer = _lodStateBuffer = default;
         _slotCapacity = 0;
     }
 

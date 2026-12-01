@@ -310,9 +310,11 @@ public sealed class PbrInstance
 }
 
 /// <summary>How instances choose among their mesh's <see cref="PbrMesh.Lods"/>.</summary>
-/// <remarks>Selection runs on the CPU at frame extraction, by the projected size of level 0's bounds,
-/// once for the camera and once for shadow casters. Each instance remembers its levels between frames
-/// so it changes level only after crossing a threshold by the hysteresis band.</remarks>
+/// <remarks>Selection runs by the projected size of level 0's bounds, once for the camera and once for
+/// shadow casters: on the CPU at frame extraction, or on the GPU in the cull pass for instances the
+/// GPU-driven path draws (<see cref="PbrVisibility.GpuDriven"/>), with the same rules. Each instance
+/// remembers its levels between frames so it changes level only after crossing a threshold by the
+/// hysteresis band.</remarks>
 public sealed class PbrLod
 {
     /// <summary>Multiplies every instance's projected size; below one picks coarser levels sooner.</summary>

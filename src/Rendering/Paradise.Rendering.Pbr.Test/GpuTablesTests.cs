@@ -53,6 +53,7 @@ public class GpuTablesTests
                 .Padding("padding1")
                 .Field("boundsMin", ref mesh.BoundsMin)
                 .Field("boundsMax", ref mesh.BoundsMax)
+                .Field("lodSphere", ref mesh.LodSphere)
                 .End();
             var level = default(GpuLevelGpu);
             ShaderMirror.Storage(program, "levels", ref level)

@@ -11,9 +11,16 @@ struct GpuInstance
 {
     uint mesh;
     uint flags;
-    uint levels;     // the camera's level of detail in the low 16 bits, the shadow casters' in the high 16
+    float lodBias;   // PbrInstance.LodBias, finite and non-negative
     uint firstFrame; // the frame the slot was filled, which has no motion history yet
 };
+
+// The levels of detail a slot drew last frame, which hysteresis starts from, as LodSelection
+// remembers them per instance: the camera's in bits 0-7, the shadow casters' in bits 8-15.
+static const uint GpuLodUnset = 0xFFFFFFFF;
+uint gpuLodCamera(uint state) { return state & 0xFF; }
+uint gpuLodShadow(uint state) { return (state >> 8) & 0xFF; }
+uint gpuLodState(uint camera, uint shadow) { return camera | (shadow << 8); }
 
 // DrawUniforms as the instance store holds it: the GPU writes mvp, the CPU the rest.
 struct GpuInstanceDraw
@@ -33,6 +40,7 @@ struct GpuMesh
     uint padding1;
     float4 boundsMin;
     float4 boundsMax;
+    float4 lodSphere; // level 0's bounds as center and half diagonal: what every level's projected size is measured by
 };
 
 // A level's groups, listed once for unmirrored instances and once for mirrored ones.
