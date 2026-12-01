@@ -326,7 +326,7 @@ public class PostProcessingGpuTests
         var passes = pbr.LastPassNames.ToArray();
         await Assert.That(Array.IndexOf(passes, "Exposure.Apply")).IsLessThan(Array.IndexOf(passes, "Bloom.Bright"));
         await Assert.That(Array.IndexOf(passes, "Composite")).IsLessThan(Array.IndexOf(passes, "Post.ColorGrading"));
-        var ordered = new[] { "Test.PostPattern", "Fog.Integrate", "Taa.Resolve", "Exposure.Apply",
+        var ordered = new[] { "Test.PostPattern", "Fog.Froxels.Apply", "Taa.Resolve", "Exposure.Apply",
             "Post.DepthOfField", "Post.MotionBlur", "Bloom.Bright", "Composite", "Post.ColorGrading",
             "Post.LensDistortion", "Post.ChromaticAberration", "Post.Vignette", "Post.FilmGrain",
             "Post.Sharpening", "Fxaa.Resolve", "Presentation" };
