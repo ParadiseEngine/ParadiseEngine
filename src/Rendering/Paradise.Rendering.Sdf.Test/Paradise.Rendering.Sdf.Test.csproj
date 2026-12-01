@@ -13,6 +13,9 @@
 
   <ItemGroup>
     <SlangShader Include="Shaders/*.slang" />
+    <!-- Fixtures include the renderer's shaders as a game's shaders include the packaged copy. -->
+    <SlangIncludeDir Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Sdf/Shaders/" />
+    <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Sdf/Shaders/Common/**/*.slang" />
   </ItemGroup>
 
   <ItemGroup>

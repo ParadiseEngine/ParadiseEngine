@@ -1,10 +1,15 @@
 <Project>
 
-  <!-- Provide packaged Slang tooling and PBR includes for game shaders. An existing source override
-         takes precedence through SlangTargetsImported. -->
+  <!-- Provide the PBR shader includes, and the packaged Slang tooling unless it is already imported,
+         to game shaders. A source override that imported Slang.targets itself supplies its own include
+         paths; another Paradise package that imported it (ParadisePackagedSlang) does not. -->
+
+  <PropertyGroup Condition="'$(SlangTargetsImported)' != 'true' Or '$(ParadisePackagedSlang)' == 'true'">
+    <ParadisePbrShaderDir Condition="'$(ParadisePbrShaderDir)' == ''">$(MSBuildThisFileDirectory)../shaders/</ParadisePbrShaderDir>
+  </PropertyGroup>
 
   <PropertyGroup Condition="'$(SlangTargetsImported)' != 'true'">
-    <ParadisePbrShaderDir Condition="'$(ParadisePbrShaderDir)' == ''">$(MSBuildThisFileDirectory)../shaders/</ParadisePbrShaderDir>
+    <ParadisePackagedSlang>true</ParadisePackagedSlang>
     <SlangManifestPath Condition="'$(SlangManifestPath)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../tools/slang/slang.manifest.json'))</SlangManifestPath>
     <SlangBootstrapProject Condition="'$(SlangBootstrapProject)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../tools/slang/SlangBootstrap.csproj'))</SlangBootstrapProject>
     <!-- The bootstrap csproj lives in the NuGet cache; its obj/bin must land in the consumer's

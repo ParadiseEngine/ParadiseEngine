@@ -206,6 +206,48 @@ if (SdfMath.TryScreenPointToRay(mouse, viewport, view * projection, out var orig
 }
 ```
 
+## GPU queries
+
+The same field is available to a game's own shaders: baking splats or meshes from it, colliding
+particles with it, or answering many queries at once. The package ships its shader sources and
+adds them to the Slang include path of any project with `SlangShader` items, as
+`Paradise.Rendering.Pbr` does; it brings the Slang toolchain too, so a game that references only
+this package can compile shaders.
+
+`Common/sdfShapes.slang` holds the packed shapes and the whole-list fold. Upload
+`SdfField.Shapes` as its `sdfShapes` buffer, and pass the shape count:
+
+```slang
+#define SDF_SHAPES_BINDING 2 // left out, the shapes sit at (1, 0) as in the renderer's passes
+#include "Common/sdfShapes.slang"
+
+[[vk::binding(0, 0)]] ConstantBuffer<Bake> bake;
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void bakeMain(uint3 id : SV_DispatchThreadID)
+{
+    float3 p = samplePoint(id.x);
+    SdfSurface surface;
+    float distance = sdfFieldSurface(p, bake.shapeCount, surface);
+    float3 normal = sdfFieldNormal(p, bake.shapeCount, 1e-3);
+    // ...
+}
+```
+
+```csharp
+var program = ShaderProgramLoader.Load(typeof(MyBake).Assembly, "Shaders.myBake");
+SdfUniformLayout.ValidateShapes(program); // the shader's SdfShape still matches SdfShapeGpu
+var shapes = renderer.CreateBufferWithData(
+    new BufferDesc("Bake.Shapes", (ulong)(field.Count * Unsafe.SizeOf<SdfShapeGpu>()), BufferUsage.Storage), field.Shapes);
+```
+
+`sdfFieldDistance`, `sdfFieldSurface` and `sdfFieldNormal` return what `SdfField.Distance`,
+`Sample` and `Normal` return: they fold every shape in list order with the same bounding-sphere
+skip. `SdfFieldGpuTests` holds them to the CPU field at points through and on the surface of
+every primitive and operation. They do no per-ray shape selection: that belongs to marching,
+and `Common/sdfField.slang`, which the renderer's passes include, adds it on top.
+
 `Common/sdf.slang` and `SdfMath.cs` are twins and must change together. `SdfRendererGpuTests`
 renders every primitive and operation and requires each pixel away from a silhouette to match
 the CPU field's coverage and blended material. `SdfLightingGpuTests` checks the optional

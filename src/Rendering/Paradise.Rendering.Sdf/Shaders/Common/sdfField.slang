@@ -1,6 +1,7 @@
-// The scene's field as every SDF pass reads it: the frame and shape bindings, per-ray shape
-// selection, the fold, marched shadows, direct lighting, probe lookups and traced reflections.
-// SdfField.cs folds the shapes identically on the CPU; SdfUniforms.cs mirrors the layouts below.
+// The scene's field as every SDF pass reads it: the frame binding, per-ray shape selection, the
+// fold, marched shadows, direct lighting, probe lookups and traced reflections. The shapes, their
+// binding and the whole-list fold are in sdfShapes.slang, which SdfField.cs mirrors on the CPU;
+// SdfUniforms.cs mirrors the layouts.
 //
 // Every ray first selects the shapes it can come near, once, and its samples fold only those:
 // walking the whole list per sample was most of the frame. Ground planes join a ray's field only
@@ -12,7 +13,7 @@
 #ifndef PARADISE_SDF_FIELD_SLANG
 #define PARADISE_SDF_FIELD_SLANG
 
-#include "sdf.slang"
+#include "sdfShapes.slang"
 #include "sdfGi.slang"
 
 static const int SDF_MAX_LIGHTS = 8;
@@ -25,17 +26,6 @@ static const int SDF_MAX_CANDIDATES = 32;
 
 // Ambient occlusion samples up to this far along the normal and reads occluders as far again.
 static const float SDF_AO_REACH = 0.13;
-
-struct SdfShape
-{
-    float4x4 worldToLocal;
-    float4 size;             // kind-specific local dimensions
-    float4 params;           // x kind, y operation, z smoothness, w uniform scale
-    float4 bounds;           // xyz world center, w conservative world radius
-    float4 albedoRoughness;  // rgb linear albedo, a roughness
-    float4 emissiveMetallic; // rgb linear emission, a metallic
-    float4 cull;             // x: distance past the bounds within which a ray still selects the shape, y: 1 always selected
-};
 
 struct SdfLight
 {
@@ -62,7 +52,6 @@ struct SdfFrameUniforms
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SdfFrameUniforms> sdfFrame;
-[[vk::binding(1, 0)]] StructuredBuffer<SdfShape> sdfShapes;
 #ifdef SDF_PROBES
 // Irradiance probes, read with Load only. Declared, like everything that reads them, only for
 // the programs that light from probes.
@@ -80,30 +69,6 @@ static float gPlanesFrom = 0.0;
 static float gBandFrom = 0.0;
 static float gBandUntil = 0.0;
 static float gRayT = 0.0;
-
-struct SdfSurface
-{
-    float3 albedo;
-    float roughness;
-    float3 emissive;
-    float metallic;
-};
-
-// A union cannot change the result while the shape's bounding sphere is farther than the
-// accumulated distance plus the blend radius; other operations always evaluate.
-bool sdfCanSkip(int index, float3 p, float accumulated, float smoothness)
-{
-    if (sdfShapes[index].params.y > 0.5) return false;
-    float4 bounds = sdfShapes[index].bounds;
-    return length(p - bounds.xyz) - bounds.w >= accumulated + smoothness;
-}
-
-float sdfEvaluate(int index, float3 p)
-{
-    float3 local = mul(sdfShapes[index].worldToLocal, float4(p, 1.0)).xyz;
-    float4 params = sdfShapes[index].params;
-    return sdfPrimitive(params.x, local, sdfShapes[index].size) * params.w;
-}
 
 // Selects the shapes a ray can read, and where its union planes begin to matter.
 //
