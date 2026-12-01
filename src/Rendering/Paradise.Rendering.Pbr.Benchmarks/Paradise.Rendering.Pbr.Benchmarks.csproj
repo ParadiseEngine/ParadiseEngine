@@ -4,7 +4,7 @@
     instances of 200 meshes with three levels of detail, CPU path against GPU-driven. See README.md.
   -->
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
   </PropertyGroup>

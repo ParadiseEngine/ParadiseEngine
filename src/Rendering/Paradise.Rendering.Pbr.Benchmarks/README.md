@@ -6,8 +6,8 @@ ground plane and up to 50,000 instances of 200 meshes, each with three levels of
 materials and lit by a shadowing sun with four cascades. It renders headless at 1280x720.
 
 ```sh
-dotnet run -c Release -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks
-dotnet run -c Release -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 50000 --moving 500 --only multi-draw
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 50000 --moving 500 --only multi-draw
 ```
 
 Options:
