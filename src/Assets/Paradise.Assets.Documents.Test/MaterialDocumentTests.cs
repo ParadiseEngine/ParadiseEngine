@@ -42,6 +42,23 @@ public class MaterialDocumentTests
         await Assert.That(error.Message).Contains("{ guid, path }");
     }
 
+    /// <summary>A slot shaped like a reference but malformed is refused by name, not read as no texture: that dropped
+    /// the dependency and baked the material without it, and the build still succeeded (#349).</summary>
+    [Test]
+    [Arguments("{ guid = \"not-a-guid\", path = \"textures/grass.png\" }", "UUID")]
+    [Arguments("{ guid = \"00000000-0000-0000-0000-000000000000\", path = \"textures/grass.png\" }", "UUID")]
+    [Arguments("{ path = \"textures/grass.png\" }", "{ guid, path }")]
+    [Arguments("{ guid = \"11111111-2222-4333-8444-555555555555\" }", "{ guid, path }")]
+    [Arguments("{ guid = \"11111111-2222-4333-8444-555555555555\", path = \"\" }", "empty")]
+    public async Task a_malformed_texture_reference_is_refused_by_slot(string slot, string problem)
+    {
+        var error = await Assert.That(() => MaterialDocument.Parse($"NormalTexture = {slot}\n", "grass.material")).Throws<FormatException>();
+
+        await Assert.That(error!.Message).Contains("grass.material");
+        await Assert.That(error.Message).Contains("NormalTexture");
+        await Assert.That(error.Message).Contains(problem);
+    }
+
     [Test]
     public async Task rewrite_follows_a_slot_and_leaves_every_other_field_byte_for_byte()
     {

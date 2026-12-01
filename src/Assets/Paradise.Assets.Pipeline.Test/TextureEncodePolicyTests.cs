@@ -6,18 +6,18 @@ namespace Paradise.Assets.Pipeline.Test;
 
 public class TextureEncodePolicyTests
 {
+    /// <summary>Colour is encoded sRGB, so its mipmaps are filtered in linear light; everything else is linear data.
+    /// Godot's linear retag is the GLB workflows' business, not the encode's (#349).</summary>
     [Test]
-    [Arguments(TextureEncodingPreset.UastcColorSrgb, false)]
-    [Arguments(TextureEncodingPreset.UastcColorLinear, false)]
-    [Arguments(TextureEncodingPreset.UastcDataLinear, false)]
-    [Arguments(TextureEncodingPreset.UastcNormalLinear, true)]
-    public async Task presets_use_linear_container_tags_and_only_normals_use_normal_mode(TextureEncodingPreset preset, bool normalMode)
+    [Arguments(TextureEncodingPreset.UastcColorSrgb, false, "--format R8G8B8A8_SRGB --assign-tf srgb")]
+    [Arguments(TextureEncodingPreset.UastcColorLinear, false, "--format R8G8B8A8_UNORM --assign-tf linear")]
+    [Arguments(TextureEncodingPreset.UastcDataLinear, false, "--format R8G8B8A8_UNORM --assign-tf linear")]
+    [Arguments(TextureEncodingPreset.UastcNormalLinear, true, "--format R8G8B8A8_UNORM --assign-tf linear")]
+    public async Task colour_is_encoded_srgb_data_linear_and_only_normals_use_normal_mode(TextureEncodingPreset preset, bool normalMode, string colourSpace)
     {
         var arguments = TextureEncodePolicy.CreateArguments(preset, "cooked images/out.ktx2", "source images/in.png", TextureQuality.Full);
 
-        // The linear tag avoids Godot's double sRGB decode; runtime sampling uses the material slot.
-        await Assert.That(arguments).Contains("--format R8G8B8A8_UNORM");
-        await Assert.That(arguments).Contains("--assign-tf linear");
+        await Assert.That(arguments).Contains(colourSpace);
         await Assert.That(arguments).Contains("--encode uastc");
         await Assert.That(arguments).Contains("--generate-mipmap");
         await Assert.That(arguments).Contains("--uastc-quality 2");

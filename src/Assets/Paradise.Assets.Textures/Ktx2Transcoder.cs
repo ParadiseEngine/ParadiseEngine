@@ -7,8 +7,8 @@ namespace Paradise.Assets.Textures;
 /// <remarks>Basis (BasisLZ/UASTC) color and data sources prefer BC, ASTC, then ETC2; normal maps
 /// require BC5 or EAC RG11 and otherwise use RGBA32. Pre-compressed BC1/3/4/5/7, ETC2 RGBA8,
 /// EAC RG11 and ASTC 4×4 payloads pass through verbatim when their family is granted. The
-/// texture's usage, not the container, decides sRGB: the pipeline tags every container linear (see
-/// <c>Ktx2Header.ForceLinearTransfer</c>). Malformed or unsupported input returns the empty
+/// texture's usage, not the container, decides sRGB: the pipeline tags the containers it embeds in GLBs
+/// linear for the editor host (see <c>Ktx2Header.ForceLinearTransfer</c>), so a tag is no guide. Malformed or unsupported input returns the empty
 /// sentinel rather than throwing, so callers substitute their 1×1 defaults; a missing native
 /// libktx surfaces as <see cref="DllNotFoundException"/> ("transcoding unavailable").</remarks>
 public static class Ktx2Transcoder

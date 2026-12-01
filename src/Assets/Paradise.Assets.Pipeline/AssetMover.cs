@@ -73,10 +73,17 @@ public static partial class AssetMover
             }
             else
             {
-                Rename(from, to, fileSystem.MoveFile);
-                moved.AddRange(mapping.Values);
                 var sidecar = SidecarMeta.PathFor(from);
-                if (fileSystem.FileExists(sidecar)) Rename(sidecar, SidecarMeta.PathFor(to), fileSystem.MoveFile);
+                var hasSidecar = fileSystem.FileExists(sidecar);
+                Rename(from, to, fileSystem.MoveFile);
+                if (hasSidecar && MoveSidecarOrRollBack(fileSystem, before, from, to) is { } stranded)
+                {
+                    moved.AddRange(mapping.Values);
+                    errors.Add(stranded);
+                    return new MoveResult(false, errors, moved, [], []);
+                }
+
+                moved.AddRange(mapping.Values);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -170,7 +177,41 @@ public static partial class AssetMover
         return new MoveResult(errors.Count == 0, errors, moved, rewritten, warnings);
     }
 
+    /// <summary>Moves the sidecar after its asset, or puts the asset back when the sidecar cannot follow.</summary>
+    /// <remarks>
+    /// An asset apart from its sidecar has lost its identity: a build would mint it a new guid and every reference
+    /// would dangle. When the sidecar fails, the asset moves back and the failure is rethrown, so nothing moved.
+    /// </remarks>
+    /// <returns>Null when the sidecar followed; otherwise, when the asset could not move back either, the error saying where each now is.</returns>
+    private static string? MoveSidecarOrRollBack(IFileSystem fileSystem, AssetIndex before, UPath from, UPath to)
+    {
+        var sidecar = SidecarMeta.PathFor(from);
+        try
+        {
+            Rename(sidecar, SidecarMeta.PathFor(to), fileSystem.MoveFile);
+            return null;
+        }
+        catch (Exception sidecarError) when (sidecarError is IOException or UnauthorizedAccessException)
+        {
+            try
+            {
+                Rename(to, from, fileSystem.MoveFile);
+            }
+            catch (Exception restoreError) when (restoreError is IOException or UnauthorizedAccessException)
+            {
+                return $"'{before.Relative(to)}' moved but its sidecar could not follow ({sidecarError.Message}), and moving it back failed " +
+                    $"({restoreError.Message}); move '{before.Relative(sidecar)}' beside it by hand, or the asset loses its identity";
+            }
+
+            throw;
+        }
+    }
+
     /// <summary>A case-only rename goes through a temporary name: on a case-insensitive disk the destination "exists" and a direct move is refused, yet it is the rename the case-exact reference rule makes most likely.</summary>
+    /// <remarks>
+    /// When the second hop fails, the entry moves back from the temporary name before the failure is rethrown; if that
+    /// fails too, the error names the temporary name, the only place the entry is then found.
+    /// </remarks>
     internal static void Rename(UPath from, UPath to, Action<UPath, UPath> move)
     {
         if (from == to) return;
@@ -182,7 +223,25 @@ public static partial class AssetMover
 
         var staging = from.GetDirectory() / $"{from.GetName()}.{Guid.NewGuid():N}.moving";
         move(from, staging);
-        move(staging, to);
+        try
+        {
+            move(staging, to);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            try
+            {
+                move(staging, from);
+            }
+            catch (Exception restoreError) when (restoreError is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException(
+                    $"'{from}' is now at '{staging}': renaming it to '{to}' failed ({error.Message}) and so did renaming it back ({restoreError.Message})",
+                    error);
+            }
+
+            throw;
+        }
     }
 
     /// <summary>
@@ -298,6 +357,26 @@ public static partial class AssetMover
     private static bool IsCaseOnlyRename(UPath from, UPath to)
         => from != to && string.Equals(from.FullName, to.FullName, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Whether the directory holds an entry spelled exactly as <paramref name="path"/>'s name.</summary>
+    /// <remarks>
+    /// For a case-only rename "exists" says nothing: a case-insensitive disk finds the source under the new spelling.
+    /// The listing keeps each entry's own spelling, so an exact match there is a second entry that only a
+    /// case-sensitive disk can hold, and the rename would land on it.
+    /// </remarks>
+    private static bool HasEntrySpelled(IFileSystem fileSystem, UPath path)
+    {
+        var directory = path.GetDirectory();
+        if (!fileSystem.DirectoryExists(directory)) return false;
+
+        var name = path.GetName();
+        foreach (var entry in fileSystem.EnumeratePaths(directory))
+        {
+            if (string.Equals(entry.GetName(), name, StringComparison.Ordinal)) return true;
+        }
+
+        return false;
+    }
+
     /// <summary>Resolves <c>mv a dir/</c> to <c>dir/a</c> and refuses everything a plain rename would silently get wrong.</summary>
     private static string? Problem(IFileSystem fileSystem, AssetProjectLayout layout, ref UPath from, ref UPath to)
     {
@@ -315,10 +394,10 @@ public static partial class AssetMover
 
         if (!to.IsInDirectory(layout.Assets, recursive: true)) return $"'{to}' is not under {layout.Assets}; a build cannot ship what it does not own";
         if (SidecarMeta.IsSidecarPath(to)) return $"'{to.GetName()}' would be taken for a sidecar; assets cannot end in {SidecarMeta.Suffix}";
-        if (!caseOnly && (fileSystem.FileExists(to) || fileSystem.DirectoryExists(to))) return $"'{to}' already exists; mv never overwrites";
+        if (caseOnly ? HasEntrySpelled(fileSystem, to) : fileSystem.FileExists(to) || fileSystem.DirectoryExists(to)) return $"'{to}' already exists; mv never overwrites";
         if (isDirectory && !caseOnly && to.IsInDirectory(from, recursive: true)) return $"'{to}' is inside '{from}'; a directory cannot move into itself";
         if (!isDirectory && to.GetExtensionWithDot() is null or "") return $"'{to.GetName()}' has no extension; nothing in the build could handle it";
-        if (!isDirectory && !caseOnly && fileSystem.FileExists(SidecarMeta.PathFor(to)))
+        if (!isDirectory && (caseOnly ? HasEntrySpelled(fileSystem, SidecarMeta.PathFor(to)) : fileSystem.FileExists(SidecarMeta.PathFor(to))))
         {
             return $"'{SidecarMeta.PathFor(to).GetName()}' already exists beside the destination; it would then describe two assets";
         }

@@ -39,10 +39,15 @@ public static class MaterialDocument
 
         foreach (var key in TextureKeys)
         {
-            if (model.Value(key) is { } value && value is not CanonicalInlineTable)
+            if (model.Value(key) is not { } value) continue;
+            if (value is not CanonicalInlineTable)
             {
                 throw Fail($"'{key}' must be an asset reference {{ guid, path }} (or {{}} for none), not {Describe(value)}");
             }
+
+            // A slot that does not read as a reference would otherwise read as no texture: the build would drop the
+            // dependency and bake the material without it, and still report success.
+            AssetReferenceCodec.Read(value, $"in '{key}'", Fail);
         }
 
         return model;

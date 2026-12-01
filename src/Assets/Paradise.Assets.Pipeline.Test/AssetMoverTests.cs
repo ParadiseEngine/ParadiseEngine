@@ -461,6 +461,108 @@ public class AssetMoverTests
         await Assert.That(AssetIndex.Scan(fileSystem, "/game/assets").Files.Select(f => f.FullName)).IsEquivalentTo(files, CollectionOrdering.Matching);
     }
 
+    /// <summary>On a case-sensitive disk <c>crate.glb</c> and <c>Crate.glb</c> are two assets: the case-only rename of one
+    /// onto the other is refused like any move onto an existing file, not stranded halfway through (#349).</summary>
+    /// <remarks>On the disk: Zio's MemoryFileSystem lists only one of two names differing in case.</remarks>
+    [Test]
+    public async Task a_case_only_rename_onto_a_second_entry_spelled_that_way_is_refused()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"paradise_mv_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(root, "assets", "models"));
+        File.WriteAllText(Path.Combine(root, "assets", "project.toml"), "name = \"x\"\nschema_version = 1\n");
+        try
+        {
+            File.WriteAllBytes(Path.Combine(root, "assets", "models", "crate.glb"), [1]);
+            if (File.Exists(Path.Combine(root, "assets", "models", "Crate.glb")))
+            {
+                Skip.Test("the temporary directory's disk folds case, so it cannot hold both spellings");
+                return;
+            }
+
+            using var physical = new Zio.FileSystems.PhysicalFileSystem();
+            var layout = new AssetProjectLayout(physical.ConvertPathFromInternal(root));
+            new SidecarMeta(s_crate) { Importer = "glb" }.Save(physical, layout.Assets / "models/crate.glb.meta");
+            physical.WriteAllBytes(layout.Assets / "models/Crate.glb", [2]);
+            new SidecarMeta(Guid.NewGuid()) { Importer = "glb" }.Save(physical, layout.Assets / "models/Crate.glb.meta");
+
+            var result = AssetMover.Move(physical, layout, layout.Assets / "models/crate.glb", layout.Assets / "models/Crate.glb");
+
+            await Assert.That(result.Succeeded).IsFalse();
+            await Assert.That(result.Errors[0]).Contains("already exists");
+            await Assert.That(Directory.EnumerateFiles(Path.Combine(root, "assets", "models")).Select(f => Path.GetFileName(f)!))
+                .IsEquivalentTo(new[] { "crate.glb", "crate.glb.meta", "Crate.glb", "Crate.glb.meta" });
+            await Assert.That(File.ReadAllBytes(Path.Combine(root, "assets", "models", "crate.glb"))).IsEquivalentTo(new byte[] { 1 });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>A case-only rename whose second hop fails moves back from its temporary name: the asset is where it
+    /// was, with its sidecar, and nothing is left under a <c>.moving</c> name (#349).</summary>
+    [Test]
+    public async Task a_case_only_rename_whose_second_hop_fails_moves_back()
+    {
+        using var inner = ProjectVerifierTests.CreateProject();
+        ProjectVerifierTests.AddAssetWithSidecar(inner, "/game/assets/models/crate.glb");
+        var files = AssetIndex.Scan(inner, "/game/assets").Files.Select(f => f.FullName).ToList();
+        using var fileSystem = new FailingMoves(inner, to => to == "/game/assets/models/Crate.glb");
+
+        var result = AssetMover.Move(fileSystem, s_layout, "/game/assets/models/crate.glb", "/game/assets/models/Crate.glb");
+
+        await Assert.That(result.Succeeded).IsFalse();
+        await Assert.That(result.Moved).IsEmpty();
+        await Assert.That(AssetIndex.Scan(inner, "/game/assets").Files.Select(f => f.FullName)).IsEquivalentTo(files, CollectionOrdering.Matching);
+    }
+
+    /// <summary>Where the way back fails too, the error names the temporary name: the one place the asset is.</summary>
+    [Test]
+    public async Task a_case_only_rename_that_cannot_move_back_names_where_the_asset_is()
+    {
+        using var inner = ProjectVerifierTests.CreateProject();
+        ProjectVerifierTests.AddAssetWithSidecar(inner, "/game/assets/models/crate.glb");
+        using var fileSystem = new FailingMoves(inner, to => to.GetName() is "Crate.glb" or "crate.glb");
+
+        var result = AssetMover.Move(fileSystem, s_layout, "/game/assets/models/crate.glb", "/game/assets/models/Crate.glb");
+        var staged = inner.EnumerateFiles("/game/assets/models", "*.moving").Single();
+
+        await Assert.That(result.Succeeded).IsFalse();
+        await Assert.That(result.Errors[0]).Contains(staged.GetName());
+    }
+
+    /// <summary>An asset whose sidecar cannot follow it moves back: apart from its sidecar it would lose its identity (#349).</summary>
+    [Test]
+    public async Task a_file_whose_sidecar_cannot_follow_moves_back()
+    {
+        using var inner = ProjectVerifierTests.CreateProject();
+        inner.WriteAllBytes("/game/assets/models/crate.glb", [1]);
+        ProjectVerifierTests.Mint(inner, "/game/assets/models/crate.glb", s_crate);
+        using var fileSystem = new FailingMoves(inner, to => to == "/game/assets/props/crate.glb.meta");
+
+        var result = AssetMover.Move(fileSystem, s_layout, "/game/assets/models/crate.glb", "/game/assets/props/crate.glb");
+
+        await Assert.That(result.Succeeded).IsFalse();
+        await Assert.That(result.Moved).IsEmpty();
+        await Assert.That(inner.FileExists("/game/assets/models/crate.glb")).IsTrue();
+        await Assert.That(SidecarMeta.Load(inner, "/game/assets/models/crate.glb.meta").Guid).IsEqualTo(s_crate);
+        await Assert.That(inner.FileExists("/game/assets/props/crate.glb")).IsFalse();
+    }
+
+    /// <summary>A filesystem whose file moves to chosen destinations fail, as a locked file or a full disk does.</summary>
+    private sealed class FailingMoves(IFileSystem fallback, Func<UPath, bool> fails) : ComposeFileSystem(fallback, owned: false)
+    {
+        protected override UPath ConvertPathToDelegate(UPath path) => path;
+
+        protected override UPath ConvertPathFromDelegate(UPath path) => path;
+
+        protected override void MoveFileImpl(UPath srcPath, UPath destPath)
+        {
+            if (fails(destPath)) throw new IOException($"injected failure moving to '{destPath}'");
+            base.MoveFileImpl(srcPath, destPath);
+        }
+    }
+
     private static void WriteLevel(MemoryFileSystem fileSystem, UPath path, string meshPath)
     {
         var document = new PrefabDocument();

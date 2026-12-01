@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 
 namespace Paradise.Assets.Pipeline;
 
-/// <summary>The few bytes of a KTX2 container the pipeline reads or pokes: identifier, dimensions, level count, and the colour-space tags.</summary>
+/// <summary>The few bytes of a KTX2 container the pipeline reads or pokes: identifier, dimensions, level count, the section ranges, and the colour-space tags.</summary>
 public static class Ktx2Header
 {
     public static ReadOnlySpan<byte> Identifier => [0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -12,7 +12,13 @@ public static class Ktx2Header
     private const int PixelHeightOffset = 24;
     private const int LevelCountOffset = 40;
     private const int DfdByteOffsetField = 48;
+    private const int DfdByteLengthField = 52;
+    private const int KvdByteOffsetField = 56;
+    private const int KvdByteLengthField = 60;
+    private const int SgdByteOffsetField = 64;
+    private const int SgdByteLengthField = 72;
     private const int HeaderLength = 80;
+    private const int LevelIndexEntryLength = 24;
 
     private const byte TransferLinear = 1;
     private const byte TransferSrgb = 2;
@@ -52,8 +58,55 @@ public static class Ktx2Header
             return false;
         }
 
+        return SectionsFit(bytes, levelCount, out error);
+    }
+
+    /// <summary>Whether the level index, every level, and the DFD, KVD and SGD sections lie inside the file.</summary>
+    /// <remarks>The header alone survives a truncated write, a cut-off download or a damaged cache entry; the ranges it records are what show the rest is missing.</remarks>
+    private static bool SectionsFit(byte[] bytes, uint levelCount, out string error)
+    {
+        error = "";
+        long length = bytes.Length;
+        if (levelCount > (length - HeaderLength) / LevelIndexEntryLength)
+        {
+            error = $"the index of {levelCount} levels runs past the end of the {length}-byte file.";
+            return false;
+        }
+
+        for (var level = 0; level < levelCount; level++)
+        {
+            var entry = bytes.AsSpan(HeaderLength + (level * LevelIndexEntryLength));
+            var offset = BinaryPrimitives.ReadUInt64LittleEndian(entry);
+            var size = BinaryPrimitives.ReadUInt64LittleEndian(entry[8..]);
+            if (size == 0 || !Fits(offset, size, length))
+            {
+                error = $"level {level} ({size} bytes at {offset}) does not lie inside the {length}-byte file.";
+                return false;
+            }
+        }
+
+        var dfdOffset = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(DfdByteOffsetField));
+        var dfdLength = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(DfdByteLengthField));
+        if (dfdLength == 0 || !Fits(dfdOffset, dfdLength, length))
+        {
+            error = $"the data format descriptor ({dfdLength} bytes at {dfdOffset}) does not lie inside the {length}-byte file.";
+            return false;
+        }
+
+        var kvdOffset = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(KvdByteOffsetField));
+        var kvdLength = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(KvdByteLengthField));
+        var sgdOffset = BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(SgdByteOffsetField));
+        var sgdLength = BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(SgdByteLengthField));
+        if ((kvdLength > 0 && !Fits(kvdOffset, kvdLength, length)) || (sgdLength > 0 && !Fits(sgdOffset, sgdLength, length)))
+        {
+            error = $"the key/value or supercompression data does not lie inside the {length}-byte file.";
+            return false;
+        }
+
         return true;
     }
+
+    private static bool Fits(ulong offset, ulong size, long length) => offset <= (ulong)length && size <= (ulong)length - offset;
 
     /// <summary>
     /// Retags an sRGB container as linear, in place: the DFD transfer function and, for the

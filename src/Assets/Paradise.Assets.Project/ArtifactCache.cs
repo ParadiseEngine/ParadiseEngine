@@ -10,7 +10,8 @@ namespace Paradise.Assets.Project;
 /// One directory shared with the Blender addon (<c>.editor/cache</c>, <see cref="ArtifactDigest"/>
 /// keys, <c>&lt;kind&gt;/&lt;key&gt;&lt;ext&gt;</c> entries), so artifacts with matching keys and
 /// formats can be shared. Stores publish a temporary sibling by rename and preserve an existing
-/// entry for the same key; callers must derive keys from all inputs, and cached bytes are trusted.
+/// entry for the same key; callers must derive keys from all inputs. Cached bytes are trusted unless the caller
+/// fetches with a check that can refuse them.
 /// Fetch copies through the destination filesystem, which owns atomic publication. Recoverable
 /// copy failures return a miss and attempt to delete the destination; cleanup may itself fail.
 /// Cache operations may run concurrently, but callers must coordinate writes to a shared destination.
@@ -106,6 +107,46 @@ public sealed partial class ArtifactCache
             using var source = _fileSystem.OpenFile(entry, FileMode.Open, FileAccess.Read, FileShare.Read);
             using var target = destinationFileSystem.OpenFile(destination, FileMode.Create, FileAccess.Write, FileShare.None);
             source.CopyTo(target);
+        }
+        catch (Exception error) when (IsRecoverable(error))
+        {
+            TryDelete(destinationFileSystem, destination);
+            LogReuseFailed(_log, entry, error.Message);
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>As <see cref="TryFetch(string, string, IFileSystem, UPath)"/>, reusing the entry only when <paramref name="problem"/> finds nothing wrong with its bytes.</summary>
+    /// <remarks>
+    /// A rejected entry is deleted and reported as a miss, so the caller regenerates it and its <see cref="Store"/>
+    /// replaces the bad bytes: a truncated or damaged entry would otherwise be copied into every build and certified
+    /// as that build's output.
+    /// </remarks>
+    /// <param name="problem">Why the bytes are not a usable artifact, or null when they are.</param>
+    public bool TryFetch(string kind, string key, IFileSystem destinationFileSystem, UPath destination, Func<byte[], string?> problem)
+    {
+        ArgumentNullException.ThrowIfNull(destinationFileSystem);
+        ArgumentNullException.ThrowIfNull(problem);
+        destination.AssertNotNull(nameof(destination));
+
+        if (!TryGetEntryPath(kind, key, destination, out var entry)) return false;
+        if (!_fileSystem!.FileExists(entry)) return false;
+
+        try
+        {
+            var bytes = _fileSystem.ReadAllBytes(entry);
+            if (problem(bytes) is { } reason)
+            {
+                LogCorrupt(_log, entry, reason);
+                TryDelete(_fileSystem, entry);
+                return false;
+            }
+
+            CreateParentDirectory(destinationFileSystem, destination);
+            using var target = destinationFileSystem.OpenFile(destination, FileMode.Create, FileAccess.Write, FileShare.None);
+            target.Write(bytes);
         }
         catch (Exception error) when (IsRecoverable(error))
         {
@@ -269,4 +310,7 @@ public sealed partial class ArtifactCache
 
     [LoggerMessage(EventId = 22, Level = LogLevel.Warning, Message = "Artifact cache: '{Root}' is unusable ({Reason}); caching is off.")]
     private static partial void LogRootUnusable(ILogger logger, UPath root, string reason);
+
+    [LoggerMessage(EventId = 23, Level = LogLevel.Warning, Message = "Artifact cache: '{Entry}' is corrupt ({Reason}); discarding it and regenerating.")]
+    private static partial void LogCorrupt(ILogger logger, UPath entry, string reason);
 }
