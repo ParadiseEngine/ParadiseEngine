@@ -89,6 +89,25 @@ public class PipelineDescTests
         await Assert.That(clockwise.ContentHash()).IsNotEqualTo(counterClockwise.ContentHash());
     }
 
+    /// <summary>A pipeline writing extra color targets is a different native pipeline, and the
+    /// targets' formats and order are part of what it is.</summary>
+    [Test]
+    public async Task additional_color_formats_are_part_of_pipeline_identity()
+    {
+        var one = BuildSample();
+        var two = BuildSample() with { AdditionalColorFormats = new[] { TextureFormat.Rgba16Float } };
+        var three = BuildSample() with { AdditionalColorFormats = new[] { TextureFormat.Rgba16Float, TextureFormat.Rgba8Unorm } };
+        var swapped = BuildSample() with { AdditionalColorFormats = new[] { TextureFormat.Rgba8Unorm, TextureFormat.Rgba16Float } };
+
+        await Assert.That(one.AdditionalColorFormats.Length).IsEqualTo(0);
+        await Assert.That(two).IsNotEqualTo(one);
+        await Assert.That(three).IsNotEqualTo(two);
+        await Assert.That(swapped).IsNotEqualTo(three);
+        await Assert.That(three.ContentHash()).IsNotEqualTo(swapped.ContentHash());
+        await Assert.That(three).IsEqualTo(BuildSample("other") with { AdditionalColorFormats = new[] { TextureFormat.Rgba16Float, TextureFormat.Rgba8Unorm } });
+        await Assert.That(three.ContentHash()).IsEqualTo((BuildSample("other") with { AdditionalColorFormats = new[] { TextureFormat.Rgba16Float, TextureFormat.Rgba8Unorm } }).ContentHash());
+    }
+
     [Test]
     public async Task content_hash_differs_when_vertex_layout_differs()
     {

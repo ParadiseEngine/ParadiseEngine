@@ -73,6 +73,10 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// attributes and the draw produces nothing without erroring.</param>
     /// <param name="cullMode">Faces to discard.</param>
     /// <param name="frontFace">The winding of a front face; clockwise for a mirrored draw.</param>
+    /// <param name="additionalColorFormats">The formats of color attachments 1 and up, which the
+    /// fragment stage writes as <c>SV_Target1</c> onward, for a pass with as many attachments; every
+    /// target takes <paramref name="blend"/>. At most
+    /// <see cref="RenderPassDesc.MaxColorAttachments"/> targets in all.</param>
     PipelineHandle CreatePipeline(
         in ShaderProgramDesc program,
         TextureFormat colorFormat,
@@ -85,7 +89,8 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
         string? fragmentEntryPoint = null,
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
-        FrontFace frontFace = FrontFace.CounterClockwise);
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        ReadOnlyMemory<TextureFormat> additionalColorFormats = default);
 
     /// <summary>Build a depth-only pipeline, with no color target, such as a shadow caster's.</summary>
     /// <param name="vertexLayouts">Overrides the program's reflected vertex layout, so a caster whose

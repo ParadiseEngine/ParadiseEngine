@@ -628,9 +628,14 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
         // and the draw produces nothing without erroring.
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
-        FrontFace frontFace = FrontFace.CounterClockwise)
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (additionalColorFormats.Length >= RenderPassDesc.MaxColorAttachments)
+            throw new ArgumentException(
+                $"At most {RenderPassDesc.MaxColorAttachments} color targets per pipeline (got {additionalColorFormats.Length + 1}).",
+                nameof(additionalColorFormats));
 
         ShaderModuleDesc? vsModule = null;
         ShaderModuleDesc? fsModule = null;
@@ -685,6 +690,7 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
                 Topology = topology,
                 StripIndexFormat = stripIndexFormat,
                 ColorFormat = colorFormat,
+                AdditionalColorFormats = additionalColorFormats.ToArray(),
                 DepthStencilFormat = depthStencilFormat,
                 DepthWriteEnabled = depthWriteEnabled,
                 DepthCompare = depthCompare,
@@ -1369,21 +1375,16 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
     private unsafe WgRenderPassEncoder BeginPass(
         WgCommandEncoderHandle encoder, RenderPassDesc pass, WgTextureViewHandle backbuffer, WebGpuSharp.PassTimestampWrites? timing = null)
     {
-        // Either ZERO color attachments (a depth-only pass, e.g. a shadow layer fill), or a SINGLE
-        // color attachment — targeting either the backbuffer (ColorView invalid) or an offscreen
-        // texture view (ColorView valid, e.g. the SSAO position pre-pass). Multi-attachment is still
-        // deferred (the ColorAttachments[i] slots past 0 stay reserved).
+        // Zero color attachments (a depth-only pass, e.g. a shadow layer fill), or up to
+        // MaxColorAttachments, each targeting either the backbuffer (ColorView invalid) or an
+        // offscreen texture view (ColorView valid, e.g. the SSAO position pre-pass).
         var colorCount = pass.ColorAttachmentCount;
-        if (colorCount > 1)
-            throw new NotSupportedException(
-                $"At most one color attachment per pass is supported (got {colorCount}). " +
-                "Multi-attachment rendering is deferred.");
 
         // Every attachment stays on the stack instead of an array per pass.
-        var color = default(WebGpuSharp.FFI.RenderPassColorAttachmentFFI);
-        if (colorCount == 1)
+        var colors = stackalloc WebGpuSharp.FFI.RenderPassColorAttachmentFFI[RenderPassDesc.MaxColorAttachments];
+        for (var slot = 0; slot < colorCount; slot++)
         {
-            var src = pass.Colors.Slot0;
+            var src = pass[slot];
             // Offscreen color target when a ColorView is supplied; otherwise the backbuffer.
             var colorView = src.ColorView.IsValid
             ? WgMarshal.GetHandle(_device.ResolveTextureView(src.ColorView))
@@ -1391,7 +1392,7 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
                 "SubmitOffscreen streams must render only into explicit ColorView targets — " +
                 "this pass targets the backbuffer. Use Submit for the frame's presenting stream.");
             // Reject unmapped enum values instead of silently treating them as Clear/Discard.
-            color = new WebGpuSharp.FFI.RenderPassColorAttachmentFFI
+            colors[slot] = new WebGpuSharp.FFI.RenderPassColorAttachmentFFI
             {
                 View = colorView,
                 LoadOp = src.Load switch
@@ -1457,7 +1458,7 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
             {
                 Label = WebGpuSharp.FFI.StringViewFFI.CreateExplicitlySized(labelBytes, label.Length),
                 ColorAttachmentCount = (nuint)colorCount,
-                ColorAttachments = colorCount == 0 ? null : &color,
+                ColorAttachments = colorCount == 0 ? null : colors,
                 DepthStencilAttachment = hasDepth ? &depthAttachment : null,
                 TimestampWrites = timing is null ? null : &timestamps,
             };

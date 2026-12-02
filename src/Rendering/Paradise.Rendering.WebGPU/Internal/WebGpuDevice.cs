@@ -701,50 +701,53 @@ internal sealed partial class WebGpuDevice : IDisposable
             };
         }
 
-        var colorTargets = new WgColorTargetState[]
+        // Standard alpha compositing for AlphaBlend, additive accumulation for Additive, null
+        // (opaque) otherwise; every color target takes the same.
+        WgBlendState? blend = desc.Blend switch
         {
-            new WgColorTargetState
+            BlendMode.AlphaBlend => new WgBlendState
             {
-                Format = FormatConversions.ToWgpu(desc.ColorFormat),
-                // Standard alpha compositing for AlphaBlend, additive accumulation for Additive,
-                // null (opaque) otherwise.
-                Blend = desc.Blend switch
+                Color = new WgBlendComponent
                 {
-                    BlendMode.AlphaBlend => new WgBlendState
-                    {
-                        Color = new WgBlendComponent
-                        {
-                            Operation = WgBlendOperation.Add,
-                            SrcFactor = WgBlendFactor.SrcAlpha,
-                            DstFactor = WgBlendFactor.OneMinusSrcAlpha,
-                        },
-                        Alpha = new WgBlendComponent
-                        {
-                            Operation = WgBlendOperation.Add,
-                            SrcFactor = WgBlendFactor.One,
-                            DstFactor = WgBlendFactor.OneMinusSrcAlpha,
-                        },
-                    },
-                    BlendMode.Additive => new WgBlendState
-                    {
-                        Color = new WgBlendComponent
-                        {
-                            Operation = WgBlendOperation.Add,
-                            SrcFactor = WgBlendFactor.One,
-                            DstFactor = WgBlendFactor.One,
-                        },
-                        Alpha = new WgBlendComponent
-                        {
-                            Operation = WgBlendOperation.Add,
-                            SrcFactor = WgBlendFactor.One,
-                            DstFactor = WgBlendFactor.One,
-                        },
-                    },
-                    _ => null,
+                    Operation = WgBlendOperation.Add,
+                    SrcFactor = WgBlendFactor.SrcAlpha,
+                    DstFactor = WgBlendFactor.OneMinusSrcAlpha,
                 },
-                WriteMask = WebGpuSharp.ColorWriteMask.All,
+                Alpha = new WgBlendComponent
+                {
+                    Operation = WgBlendOperation.Add,
+                    SrcFactor = WgBlendFactor.One,
+                    DstFactor = WgBlendFactor.OneMinusSrcAlpha,
+                },
             },
+            BlendMode.Additive => new WgBlendState
+            {
+                Color = new WgBlendComponent
+                {
+                    Operation = WgBlendOperation.Add,
+                    SrcFactor = WgBlendFactor.One,
+                    DstFactor = WgBlendFactor.One,
+                },
+                Alpha = new WgBlendComponent
+                {
+                    Operation = WgBlendOperation.Add,
+                    SrcFactor = WgBlendFactor.One,
+                    DstFactor = WgBlendFactor.One,
+                },
+            },
+            _ => null,
         };
+        var additional = desc.AdditionalColorFormats.Span;
+        var colorTargets = new WgColorTargetState[1 + additional.Length];
+        for (var i = 0; i < colorTargets.Length; i++)
+        {
+            colorTargets[i] = new WgColorTargetState
+            {
+                Format = FormatConversions.ToWgpu(i == 0 ? desc.ColorFormat : additional[i - 1]),
+                Blend = blend,
+                WriteMask = WebGpuSharp.ColorWriteMask.All,
+            };
+        }
 
         var pipelineDesc = new WgRenderPipelineDescriptor
         {

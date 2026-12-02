@@ -119,10 +119,11 @@ internal sealed class RecordingRenderer : IRenderer
         string? fragmentEntryPoint = null,
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
-        FrontFace frontFace = FrontFace.CounterClockwise)
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
     {
         var handle = _inner.CreatePipeline(in program, colorFormat, topology, stripIndexFormat, depthStencilFormat,
-            blend, depthWriteEnabled, depthCompare, fragmentEntryPoint, vertexEntryPoint, cullMode, frontFace);
+            blend, depthWriteEnabled, depthCompare, fragmentEntryPoint, vertexEntryPoint, cullMode, frontFace, additionalColorFormats);
         Programs[handle] = program;
         return handle;
     }

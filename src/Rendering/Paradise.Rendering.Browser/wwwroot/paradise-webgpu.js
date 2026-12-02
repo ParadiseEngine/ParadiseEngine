@@ -372,9 +372,9 @@ export function createPipeline(slot, descJson) {
             desc.fragment = {
                 module: G.modules[d.fs],
                 entryPoint: d.fsEntry,
-                targets: d.colorFormat
-                    ? [{ format: d.colorFormat, blend: blendState(d.blend), writeMask: GPUColorWrite.ALL }]
-                    : [],
+                // colorFormats names attachment 0 and up; every target takes the same blend.
+                targets: (d.colorFormats ?? [])
+                    .map(format => ({ format, blend: blendState(d.blend), writeMask: GPUColorWrite.ALL })),
             };
         }
         if (d.depth) {
@@ -438,8 +438,12 @@ export function destroyComputePipeline(index) {
 
 // Binary record sizes; mirrored by BrowserRenderer.Submit.cs. The frame buffer is
 // [passCount x PASS_STRIDE bytes][opCount x OP_STRIDE bytes], little-endian throughout.
-const PASS_STRIDE = 64;
+const PASS_STRIDE = 256;
 const OP_STRIDE = 48;
+// A pass record: the color count, the depth attachment from byte 4, then one COLOR_STRIDE slot per
+// color attachment from COLORS_OFFSET.
+const COLORS_OFFSET = 28;
+const COLOR_STRIDE = 28;
 
 const LOAD_OPS = ['load', 'clear'];
 const STORE_OPS = ['store', 'discard'];
@@ -460,30 +464,31 @@ export function submitFrame(frame, passCount, opCount) {
                 const p = dv.getUint32(o + 4, true) * PASS_STRIDE;
                 const colorCount = dv.getUint32(p, true);
                 const desc = { colorAttachments: [] };
-                if (colorCount > 0) {
-                    const viewIndex = dv.getInt32(p + 12, true);
+                for (let slot = 0; slot < colorCount; slot++) {
+                    const c = p + COLORS_OFFSET + slot * COLOR_STRIDE;
+                    const viewIndex = dv.getInt32(c + 8, true);
                     if (viewIndex < 0 && backbuffer === null) backbuffer = G.context.getCurrentTexture().createView();
                     desc.colorAttachments.push({
                         view: viewIndex < 0 ? backbuffer : G.textureViews[viewIndex],
-                        loadOp: LOAD_OPS[dv.getUint32(p + 4, true)],
-                        storeOp: STORE_OPS[dv.getUint32(p + 8, true)],
+                        loadOp: LOAD_OPS[dv.getUint32(c, true)],
+                        storeOp: STORE_OPS[dv.getUint32(c + 4, true)],
                         clearValue: {
-                            r: dv.getFloat32(p + 16, true),
-                            g: dv.getFloat32(p + 20, true),
-                            b: dv.getFloat32(p + 24, true),
-                            a: dv.getFloat32(p + 28, true),
+                            r: dv.getFloat32(c + 12, true),
+                            g: dv.getFloat32(c + 16, true),
+                            b: dv.getFloat32(c + 20, true),
+                            a: dv.getFloat32(c + 24, true),
                         },
                     });
                 }
-                if (dv.getInt32(p + 32, true) !== 0) {
-                    const depthViewIndex = dv.getInt32(p + 40, true);
+                if (dv.getInt32(p + 4, true) !== 0) {
+                    const depthViewIndex = dv.getInt32(p + 12, true);
                     desc.depthStencilAttachment = {
                         view: depthViewIndex < 0
-                            ? G.textures[dv.getInt32(p + 36, true)].view
+                            ? G.textures[dv.getInt32(p + 8, true)].view
                             : G.textureViews[depthViewIndex],
-                        depthLoadOp: LOAD_OPS[dv.getUint32(p + 44, true)],
-                        depthStoreOp: STORE_OPS[dv.getUint32(p + 48, true)],
-                        depthClearValue: dv.getFloat32(p + 52, true),
+                        depthLoadOp: LOAD_OPS[dv.getUint32(p + 16, true)],
+                        depthStoreOp: STORE_OPS[dv.getUint32(p + 20, true)],
+                        depthClearValue: dv.getFloat32(p + 24, true),
                     };
                 }
                 pass = encoder.beginRenderPass(desc);

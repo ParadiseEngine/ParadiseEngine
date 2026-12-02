@@ -172,43 +172,44 @@ public sealed partial class BrowserRenderer
         SubmitFrameJs(new ArraySegment<byte>(_frameBuffer, 0, required), passes.Length, commands.Length);
     }
 
+    /// <remarks>The record: the color count, the depth attachment from byte 4, then one
+    /// <see cref="BrowserFrameLayout.ColorStride"/>-byte slot per color attachment from
+    /// <see cref="BrowserFrameLayout.ColorsOffset"/>, each targeting the backbuffer, or an offscreen
+    /// view when ColorView is set. paradise-webgpu.js decodes the same layout.</remarks>
     private void EncodePass(Span<byte> record, RenderPassDesc pass)
     {
-        // Either zero color attachments (a depth-only pass, e.g. a shadow layer fill) or one —
-        // targeting the backbuffer, or an offscreen view when ColorView is set. Multi-attachment
-        // rendering is deferred on both backends.
         var colorCount = pass.ColorAttachmentCount;
-        if (colorCount > 1)
-            throw new NotSupportedException(
-                $"At most one color attachment per pass is supported (got {colorCount}). " +
-                "Multi-attachment rendering is deferred.");
-
         WriteU32(record, 0, (uint)colorCount);
-        if (colorCount == 1)
+        for (var slot = 0; slot < colorCount; slot++)
         {
-            var color = pass.Colors.Slot0;
-            WriteU32(record, 4, (uint)LoadOpCode(color.Load));
-            WriteU32(record, 8, (uint)StoreOpCode(color.Store));
-            WriteI32(record, 12, color.ColorView.IsValid
+            var color = pass[slot];
+            var at = BrowserFrameLayout.ColorsOffset + slot * BrowserFrameLayout.ColorStride;
+            WriteU32(record, at, (uint)LoadOpCode(color.Load));
+            WriteU32(record, at + 4, (uint)StoreOpCode(color.Store));
+            WriteI32(record, at + 8, color.ColorView.IsValid
                 ? (int)_textureViews.Resolve(color.ColorView.Index, color.ColorView.Generation, "TextureView")
                 : -1);
-            WriteF32(record, 16, (float)color.ClearValue.R);
-            WriteF32(record, 20, (float)color.ClearValue.G);
-            WriteF32(record, 24, (float)color.ClearValue.B);
-            WriteF32(record, 28, (float)color.ClearValue.A);
+            WriteF32(record, at + 12, (float)color.ClearValue.R);
+            WriteF32(record, at + 16, (float)color.ClearValue.G);
+            WriteF32(record, at + 20, (float)color.ClearValue.B);
+            WriteF32(record, at + 24, (float)color.ClearValue.A);
         }
 
-        if (pass.Depth is not { } depth) return;
-        WriteU32(record, 32, 1u);
-        WriteU32(record, 36, _textures.Resolve(depth.DepthTexture.Index, depth.DepthTexture.Generation, "Texture"));
+        if (pass.Depth is not { } depth)
+        {
+            WriteU32(record, 4, 0u);
+            return;
+        }
+        WriteU32(record, 4, 1u);
+        WriteU32(record, 8, _textures.Resolve(depth.DepthTexture.Index, depth.DepthTexture.Generation, "Texture"));
         // An explicit view renders into one layer of a depth array; without one the texture's own
         // full view is the target.
-        WriteI32(record, 40, depth.DepthView.IsValid
+        WriteI32(record, 12, depth.DepthView.IsValid
             ? (int)_textureViews.Resolve(depth.DepthView.Index, depth.DepthView.Generation, "TextureView")
             : -1);
-        WriteU32(record, 44, (uint)LoadOpCode(depth.DepthLoad));
-        WriteU32(record, 48, (uint)StoreOpCode(depth.DepthStore));
-        WriteF32(record, 52, depth.ClearDepth);
+        WriteU32(record, 16, (uint)LoadOpCode(depth.DepthLoad));
+        WriteU32(record, 20, (uint)StoreOpCode(depth.DepthStore));
+        WriteF32(record, 24, depth.ClearDepth);
     }
 
     // Unknown enum values fail during encoding rather than silently becoming Load/Store.
@@ -246,6 +247,9 @@ public sealed partial class BrowserRenderer
 /// Platform-neutral so the wire-contract tests can read them off the browser.</remarks>
 internal static class BrowserFrameLayout
 {
-    public const int PassStride = 64;
+    /// <summary>The color count and depth attachment, then up to eight color attachments.</summary>
+    public const int PassStride = 256;
     public const int OpStride = 48;
+    public const int ColorsOffset = 28;
+    public const int ColorStride = 28;
 }

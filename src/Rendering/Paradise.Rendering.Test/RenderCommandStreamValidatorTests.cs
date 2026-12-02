@@ -107,10 +107,27 @@ public class RenderCommandStreamValidatorTests
     }
 
     [Test]
-    public async Task more_than_one_color_attachment_is_not_supported()
+    public async Task a_pass_may_declare_every_color_attachment()
     {
-        var stream = Stream([new RenderPassDesc(colorAttachmentCount: 2)], [], _ => { });
-        await Assert.That(() => RenderCommandStreamValidator.Validate(in stream, allowBackbuffer: true)).ThrowsExactly<NotSupportedException>();
+        var pass = new RenderPassDesc(colorAttachmentCount: RenderPassDesc.MaxColorAttachments);
+        for (var slot = 0; slot < pass.ColorAttachmentCount; slot++)
+            pass[slot] = new ColorAttachmentDesc(RenderViewHandle.Invalid, LoadOp.Clear, StoreOp.Store, ColorRgba.Black, s_offscreenView);
+        var stream = Stream([pass], [], encoder => { encoder.BeginPass(0); encoder.EndPass(); });
+
+        await Assert.That(() => RenderCommandStreamValidator.Validate(in stream, allowBackbuffer: false)).ThrowsNothing();
+    }
+
+    [Test]
+    public async Task offscreen_submission_rejects_a_backbuffer_target_in_any_slot()
+    {
+        var pass = new RenderPassDesc(colorAttachmentCount: 2);
+        pass[0] = new ColorAttachmentDesc(RenderViewHandle.Invalid, LoadOp.Clear, StoreOp.Store, ColorRgba.Black, s_offscreenView);
+        pass[1] = new ColorAttachmentDesc(RenderViewHandle.Invalid, LoadOp.Clear, StoreOp.Store, ColorRgba.Black);
+        var stream = Stream([pass], [], encoder => { encoder.BeginPass(0); encoder.EndPass(); });
+
+        await Assert.That(() => RenderCommandStreamValidator.Validate(in stream, allowBackbuffer: true)).ThrowsNothing();
+        await Assert.That(() => RenderCommandStreamValidator.Validate(in stream, allowBackbuffer: false))
+            .ThrowsExactly<InvalidOperationException>().WithMessageContaining("explicit ColorView targets", StringComparison.Ordinal);
     }
 
     [Test]
