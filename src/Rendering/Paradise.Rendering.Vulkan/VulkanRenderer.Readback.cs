@@ -73,8 +73,11 @@ public sealed unsafe partial class VulkanRenderer
 
     private void DisposeTimestamps()
     {
-        foreach (var pool in _timingPools)
-            if (pool.IsNotNull) _device.Api.vkDestroyQueryPool(pool);
+        for (var i = 0; i < _timingPools.Length; i++)
+        {
+            if (_timingPools[i].IsNotNull) _device.Api.vkDestroyQueryPool(_timingPools[i]);
+            _timingPools[i] = VkQueryPool.Null;
+        }
     }
 
     /// <summary>Resets the next query pool when this presenting submission is timed.</summary>

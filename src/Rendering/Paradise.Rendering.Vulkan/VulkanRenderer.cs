@@ -251,7 +251,6 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
         }
         finally
         {
-            DisposeTimestamps();
             foreach (var pipeline in _renderPipelines.Values()) pipeline.Lease?.Dispose();
             foreach (var pipeline in _computePipelines.Values()) pipeline.Lease?.Dispose();
             foreach (var pipeline in _rayTracingPipelines.Values()) ReleaseRayTracingPipeline(pipeline);

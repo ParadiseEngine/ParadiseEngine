@@ -42,4 +42,34 @@ public class ValidationTests
         await Assert.That(thrown!.Messages.Count).IsGreaterThan(0);
         await Assert.That(renderer.ValidationErrorCount).IsGreaterThan(0);
     }
+
+    [Test]
+    public async Task disposing_a_renderer_that_drew_reports_no_validation_errors()
+    {
+        var options = new VulkanRendererOptions { Validation = true };
+        VulkanRenderer? renderer;
+        try
+        {
+            renderer = VulkanTest.CreateOrSkip(8, 8, options);
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains("VK_LAYER_KHRONOS_validation", StringComparison.Ordinal))
+        {
+            GpuRequirement.Skip(error.Message);
+            return;
+        }
+        if (renderer is null) return;
+
+        try
+        {
+            renderer.PassTimingEnabled = true;
+            renderer.Submit(new ClearFrame(ColorRgba.Black).Record());
+            renderer.ReadbackColor(out _, out _);
+        }
+        finally
+        {
+            renderer.Dispose();
+        }
+
+        await Assert.That(renderer.ValidationErrorCount).IsEqualTo(0);
+    }
 }
