@@ -9,7 +9,8 @@
 # narrowed to the projects they affect (see select-tests.py). GPU_SKIP_PROJECTS names GPU projects
 # (space-separated, by project name) a lane leaves to another. TEST_FRAMEWORK picks the framework the
 # tests run on (net11.0 by default): every project also builds net10.0, which CI compiles but does
-# not test.
+# not test. GPU_EXTRA_BACKENDS (space-separated PARADISE_RENDER_BACKEND values, such as vulkan) runs the
+# suites that select their backend through TestBackend once more on each.
 #
 # The phases are separate because GPU tests on a software adapter (lavapipe, WARP) saturate every
 # core: run beside the CPU suites they starved timing-sensitive concurrency tests and, on Linux,
@@ -21,10 +22,16 @@ solution=${SOLUTION:-ParadiseEngine.slnx}
 framework=${TEST_FRAMEWORK:-net11.0}
 gpu_projects=(
   src/Rendering/Paradise.Rendering.WebGPU.Test/Paradise.Rendering.WebGPU.Test.csproj
+  src/Rendering/Paradise.Rendering.Vulkan.Test/Paradise.Rendering.Vulkan.Test.csproj
   src/Rendering/Paradise.Rendering.Pbr.Test/Paradise.Rendering.Pbr.Test.csproj
   src/Rendering/Paradise.Rendering.Sdf.Test/Paradise.Rendering.Sdf.Test.csproj
   src/UI/Paradise.Ui.ImGui.Test/Paradise.Ui.ImGui.Test.csproj
   src/UI/Paradise.Ui.Noesis.Test/Paradise.Ui.Noesis.Test.csproj
+)
+# GPU suites whose renderer comes from TestBackend, so they can run on every backend.
+backend_projects=(
+  src/Rendering/Paradise.Rendering.Pbr.Test/Paradise.Rendering.Pbr.Test.csproj
+  src/Rendering/Paradise.Rendering.Sdf.Test/Paradise.Rendering.Sdf.Test.csproj
 )
 
 projects_in() {
@@ -86,6 +93,15 @@ case "$mode" in
       fi
       dotnet test --project "$project" --no-build --framework "$framework" --output normal --maximum-parallel-tests "${GPU_TEST_PARALLELISM:-2}" 2>&1 \
         | tee -a test-output.txt || status=1
+    done
+    for backend in ${GPU_EXTRA_BACKENDS:-}; do
+      for project in "${backend_projects[@]}"; do
+        name=$(basename "$project" .csproj)
+        if ! in_solution "$project" || skipped_on_lane "$project"; then continue; fi
+        echo "Running $name on the $backend backend"
+        PARADISE_RENDER_BACKEND="$backend" dotnet test --project "$project" --no-build --framework "$framework" --output normal \
+          --maximum-parallel-tests "${GPU_TEST_PARALLELISM:-2}" 2>&1 | tee -a test-output.txt || status=1
+      done
     done
     exit $status
     ;;
