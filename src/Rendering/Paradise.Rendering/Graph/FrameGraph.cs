@@ -310,7 +310,7 @@ public sealed partial class FrameGraph
             }
             else if (pass.Kind == PassKind.Compute)
             {
-                encoder.BeginComputePass();
+                encoder.BeginComputePass(pass.Async);
                 pass.Invoke!(pass.Recorder!, pass.Context!, ref recording, pass.Argument);
                 encoder.EndComputePass();
             }
@@ -325,6 +325,7 @@ public sealed partial class FrameGraph
         return new RenderCommandStream(writer.WrittenMemory[start..], tables.Descriptions.AsMemory(0, rasterCount))
         {
             HostPasses = tables.HostPasses.AsMemory(0, hostSlot),
+            PassNames = _livePassNames,
         };
     }
 
@@ -677,6 +678,7 @@ public sealed partial class FrameGraph
         public GroupDecls GroupDecls;
         public GroupHandles Groups;
         public bool NeverCull;
+        public bool Async;
         public bool Live;
     }
 
@@ -852,6 +854,19 @@ public sealed partial class FrameGraph
         public PassBuilder NeverCull()
         {
             _graph.PassAt(_index).NeverCull = true;
+            return this;
+        }
+
+        /// <summary>Let this compute pass run on an asynchronous compute queue, overlapping the graphics passes
+        /// around it that touch none of its resources (<see cref="IRenderer.SupportsAsyncCompute"/>).</summary>
+        /// <remarks>A hint for work that depends on nothing rendered earlier in the frame, such as light binning
+        /// from uploaded data; elsewhere the pass runs in order.</remarks>
+        public PassBuilder AsyncCompute()
+        {
+            ref var pass = ref _graph.PassAt(_index);
+            if (pass.Kind != PassKind.Compute)
+                throw new InvalidOperationException($"Pass '{pass.Name}' is not a compute pass; only compute passes run asynchronously.");
+            pass.Async = true;
             return this;
         }
 

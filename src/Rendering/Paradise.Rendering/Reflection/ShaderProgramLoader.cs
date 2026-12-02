@@ -30,6 +30,9 @@ public static class ShaderProgramLoader
     /// <see cref="ShaderModuleDesc"/> per Slang entry point (each carrying the same WGSL blob; the
     /// entry point name + stage selects what the WebGPU shader stage compiles). Vertex layouts
     /// are keyed by entry point; VertexBuffers retains the first vertex entry's layout.</summary>
+    /// <remarks>When the assembly also embeds <c>.spv</c> (Slang.targets compiles both), every module carries it as
+    /// <see cref="ShaderModuleDesc.Spirv"/>, read only when a SPIR-V backend first asks. Slang lays out both targets
+    /// from one reflection, so the bindings and uniform offsets apply to either.</remarks>
     public static ShaderProgramDesc Load(Assembly assembly, string logicalNamePrefix)
     {
         ArgumentNullException.ThrowIfNull(assembly);
@@ -41,7 +44,20 @@ public static class ShaderProgramLoader
         var reflection = JsonSerializer.Deserialize(reflectionJson, SlangReflectionJsonContext.Default.SlangReflection)
             ?? throw new InvalidOperationException($"Reflection JSON for '{logicalNamePrefix}' deserialized to null.");
 
-        return BuildProgramDesc(wgsl, reflection);
+        var spirvName = logicalNamePrefix + ".spv";
+        var spirv = assembly.GetManifestResourceInfo(spirvName) is null
+            ? null
+            : new ShaderBinary(() => ReadResourceBytes(assembly, spirvName));
+        return BuildProgramDesc(wgsl, reflection, spirv);
+    }
+
+    private static byte[] ReadResourceBytes(Assembly assembly, string logicalName)
+    {
+        using var stream = assembly.GetManifestResourceStream(logicalName)
+            ?? throw new InvalidOperationException($"Embedded resource '{logicalName}' not found in '{assembly.GetName().Name}'.");
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        return bytes;
     }
 
     private static string ReadResourceString(Assembly assembly, string logicalName)
@@ -55,7 +71,7 @@ public static class ShaderProgramLoader
     }
 
     /// <summary>Translate a Slang reflection record into a <see cref="ShaderProgramDesc"/>.</summary>
-    internal static ShaderProgramDesc BuildProgramDesc(string wgsl, SlangReflection reflection)
+    internal static ShaderProgramDesc BuildProgramDesc(string wgsl, SlangReflection reflection, ShaderBinary? spirv = null)
     {
         var entryPoints = reflection.EntryPoints ?? Array.Empty<SlangEntryPoint>();
 
@@ -63,7 +79,7 @@ public static class ShaderProgramLoader
         for (var i = 0; i < entryPoints.Length; i++)
         {
             var ep = entryPoints[i];
-            modules[i] = new ShaderModuleDesc(wgsl, ep.Name, ParseStage(ep.Stage));
+            modules[i] = new ShaderModuleDesc(wgsl, ep.Name, ParseStage(ep.Stage)) { Spirv = spirv };
         }
 
         var vertexBuffers = ExtractVertexBuffers(entryPoints);
@@ -77,19 +93,26 @@ public static class ShaderProgramLoader
         // Writable storage excludes Vertex in BuildLayout.
         var hasCompute = false;
         var hasRaster = false;
+        var extendedStages = ShaderStage.None;
         foreach (var ep in entryPoints)
         {
-            if (string.Equals(ep.Stage, "compute", StringComparison.Ordinal)) hasCompute = true;
-            else hasRaster = true;
+            var stage = ParseStage(ep.Stage);
+            if (stage == ShaderStage.Compute) hasCompute = true;
+            else if (stage is ShaderStage.Vertex or ShaderStage.Fragment) hasRaster = true;
+            else extendedStages |= stage;
         }
         var defaultVisibility = (hasCompute, hasRaster) switch
         {
             (true, false) => ShaderStage.Compute,
+            (false, false) when extendedStages != ShaderStage.None => ShaderStage.None,
             (false, _) => ShaderStage.Vertex | ShaderStage.Fragment,
             (true, true) => ShaderStage.Vertex | ShaderStage.Fragment | ShaderStage.Compute,
         };
+        // A mesh program's fragment stage reads the same bindings as its mesh stage.
+        if ((extendedStages & (ShaderStage.Mesh | ShaderStage.Task)) != 0) extendedStages |= ShaderStage.Fragment;
+        defaultVisibility |= extendedStages;
         var parameters = reflection.Parameters ?? Array.Empty<SlangParameter>();
-        var (layout, uniformBlocks) = BuildLayout(parameters, defaultVisibility, hasCompute);
+        var (layout, uniformBlocks) = BuildLayout(parameters, defaultVisibility, hasCompute, extendedStages);
 
         return new ShaderProgramDesc(modules, layout, vertexBuffers)
         {
@@ -107,7 +130,7 @@ public static class ShaderProgramLoader
     /// WebGPU), except write-access storage resources, which drop Vertex visibility — WebGPU
     /// rejects write storage in the vertex stage.</summary>
     private static (PipelineLayoutDesc Layout, UniformBlockDesc[] UniformBlocks) BuildLayout(
-        SlangParameter[] parameters, ShaderStage defaultVisibility, bool hasCompute)
+        SlangParameter[] parameters, ShaderStage defaultVisibility, bool hasCompute, ShaderStage extendedStages)
     {
         if (parameters.Length == 0)
         {
@@ -132,18 +155,28 @@ public static class ShaderProgramLoader
             }
 
             var group = binding.Space ?? 0; // slangc omits `space` for group 0
-            var type = p.Type ?? throw new InvalidOperationException(
+            var declared = p.Type ?? throw new InvalidOperationException(
                 $"Global shader parameter '{p.Name ?? "<unnamed>"}' has no type node.");
+            // An array of resources binds as one entry of Count elements; zero is unbounded (bindless).
+            var count = 1u;
+            var type = declared;
+            if (declared is { Kind: "array", ElementType: { } element })
+            {
+                count = declared.ElementCount ?? 0;
+                type = element;
+            }
 
             // Override known depth-texture/comparison-sampler names because Slang reflection omits
             // that distinction. Layouts must match the WGSL types patched by Slang.targets.
             // Writable storage cannot use Vertex visibility; mixed files choose Compute only. Put
             // fragment-write storage in a separate file until a shared Compute|Fragment case is
             // supported.
-            var writeVisibility = hasCompute ? ShaderStage.Compute : ShaderStage.Fragment;
+            var writeVisibility = (hasCompute ? ShaderStage.Compute : ShaderStage.Fragment) | extendedStages;
             var isRw = type.Access is "write" or "readWrite";
             var entry = type.Kind switch
             {
+                "resource" when type.BaseShape == "accelerationStructure" => new BindGroupLayoutEntryDesc(
+                    binding.Index, defaultVisibility, BindingResourceType.AccelerationStructure),
                 "constantBuffer" => BuildConstantBufferEntry(p, binding, type, group, uniformBlocks, defaultVisibility),
                 // The well-known names take the file's default visibility, not Fragment: a compute
                 // tracer samples the shadow array and the pre-pass depth too, and an entry the
@@ -185,8 +218,15 @@ public static class ShaderProgramLoader
                 _ => throw new NotSupportedException(
                     $"Global shader parameter '{p.Name ?? "<unnamed>"}' has unsupported type kind " +
                     $"'{type.Kind}'{(type.BaseShape is null ? "" : $" (baseShape '{type.BaseShape}')")}. " +
-                    "Supported: ConstantBuffer<T>, Texture2D, Texture3D, (RW)StructuredBuffer, (R)WTexture2D, (R)WTexture3D, SamplerState."),
+                    "Supported: ConstantBuffer<T>, Texture2D, Texture3D, (RW)StructuredBuffer, (R)WTexture2D, (R)WTexture3D, SamplerState, " +
+                    "RaytracingAccelerationStructure and arrays of them."),
             };
+            if (count != 1)
+            {
+                if (entry.Type == BindingResourceType.UniformBuffer)
+                    throw new NotSupportedException($"Global shader parameter '{p.Name ?? "<unnamed>"}' is an array of constant buffers.");
+                entry = entry with { Count = count };
+            }
 
             if (!groups.TryGetValue(group, out var entries))
             {
@@ -361,6 +401,12 @@ public static class ShaderProgramLoader
         "vertex" => ShaderStage.Vertex,
         "fragment" => ShaderStage.Fragment,
         "compute" => ShaderStage.Compute,
+        "mesh" => ShaderStage.Mesh,
+        "amplification" => ShaderStage.Task,
+        "raygeneration" => ShaderStage.RayGeneration,
+        "miss" => ShaderStage.Miss,
+        "closesthit" => ShaderStage.ClosestHit,
+        "anyhit" => ShaderStage.AnyHit,
         _ => throw new InvalidOperationException($"Unknown Slang stage '{stage}'."),
     };
 

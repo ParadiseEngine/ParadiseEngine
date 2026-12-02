@@ -75,6 +75,24 @@ public readonly record struct ShaderHandle(uint Index, uint Generation)
     public static readonly ShaderHandle Invalid = default;
 }
 
+/// <summary>Opaque handle to a ray-tracing acceleration structure, bottom or top level. Default value is invalid.</summary>
+/// <remarks>Only a backend whose <see cref="IRenderer.SupportsRayQuery"/> or
+/// <see cref="IRenderer.SupportsRayTracingPipeline"/> is true creates them.</remarks>
+[StructLayout(LayoutKind.Sequential, Size = 16)]
+public readonly record struct AccelerationStructureHandle(uint Index, uint Generation)
+{
+    public bool IsValid => Generation != 0;
+    public static readonly AccelerationStructureHandle Invalid = default;
+}
+
+/// <summary>Opaque handle to a ray-tracing pipeline and its shader binding table. Default value is invalid.</summary>
+[StructLayout(LayoutKind.Sequential, Size = 16)]
+public readonly record struct RayTracingPipelineHandle(uint Index, uint Generation)
+{
+    public bool IsValid => Generation != 0;
+    public static readonly RayTracingPipelineHandle Invalid = default;
+}
+
 /// <summary>Opaque handle to a backend GPU texture view used as a render attachment. Default value is invalid.</summary>
 [StructLayout(LayoutKind.Sequential, Size = 16)]
 public readonly record struct RenderViewHandle(uint Index, uint Generation)

@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace Paradise.Rendering.WebGPU.Internal;
+namespace Paradise.Rendering.Internal;
 
 /// <summary>Generation-tracked slot allocator mapping <c>(uint Index, uint Generation)</c>
 /// handles to backend objects of type <typeparamref name="T"/>. Generation 0 is reserved as the
@@ -82,6 +82,14 @@ internal sealed class SlotTable<T> where T : class
 
         _free.Push(index);
         return true;
+    }
+
+    /// <summary>The live values, for teardown.</summary>
+    public IEnumerable<T> Values()
+    {
+        foreach (var slot in _slots)
+            if (slot.Value is not null)
+                yield return slot.Value;
     }
 
     public void Clear()

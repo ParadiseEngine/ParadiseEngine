@@ -162,6 +162,7 @@ public readonly struct PipelineDesc : IEquatable<PipelineDesc>
             if (x.HasDynamicOffset != y.HasDynamicOffset) return false;
             if (x.StorageFormat != y.StorageFormat) return false;
             if (x.Access != y.Access) return false;
+            if (x.Count != y.Count) return false;
         }
         return true;
     }
@@ -204,6 +205,7 @@ public readonly struct PipelineDesc : IEquatable<PipelineDesc>
                 h.Add(entries[j].HasDynamicOffset);
                 h.Add(entries[j].StorageFormat);
                 h.Add(entries[j].Access);
+                h.Add(entries[j].Count);
             }
         }
         var push = layout.PushConstants;

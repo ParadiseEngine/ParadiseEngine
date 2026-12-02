@@ -463,6 +463,8 @@ internal sealed partial class WebGpuDevice : IDisposable
         for (var i = 0; i < desc.Entries.Length; i++)
         {
             var e = desc.Entries[i];
+            if (e.Count != 1)
+                throw new NotSupportedException($"Binding {e.Binding} is an array of {e.Count} resources; WebGPU binds one resource per entry.");
             var entry = new WgBindGroupLayoutEntry
             {
                 Binding = e.Binding,
@@ -592,7 +594,8 @@ internal sealed partial class WebGpuDevice : IDisposable
               .Append(e.MinBufferSize).Append(':')
               .Append(e.HasDynamicOffset ? '1' : '0').Append(':')
               .Append((int)e.StorageFormat).Append(':')
-              .Append((int)e.Access).Append('|');
+              .Append((int)e.Access).Append(':')
+              .Append(e.Count).Append('|');
         }
         return sb.ToString();
     }

@@ -36,6 +36,41 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// absent on Metal; a backend without it keeps the default and never receives the command.</remarks>
     bool SupportsMultiDrawIndirect => false;
 
+    /// <summary>True when the backend executes <see cref="RenderCommandKind.MultiDrawIndexedIndirectCount"/>, whose
+    /// draw count a GPU pass writes.</summary>
+    /// <remarks>Vulkan's <c>drawIndirectCount</c>; WebGPU has no equivalent.</remarks>
+    bool SupportsMultiDrawIndirectCount => false;
+
+    /// <summary>True when bind group layouts may hold unbounded, partially bound resource arrays
+    /// (<see cref="BindGroupLayoutEntryDesc.Count"/> zero) that shaders index dynamically: bindless tables.</summary>
+    /// <remarks>Vulkan's descriptor indexing. WebGPU allows neither.</remarks>
+    bool SupportsBindless => false;
+
+    /// <summary>True when compute passes begun with <see cref="RenderCommandEncoder.BeginComputePass(bool)"/> run on
+    /// a separate compute queue, overlapping the graphics work that does not touch their resources.</summary>
+    /// <remarks>Without it such passes run in stream order, which is always correct.</remarks>
+    bool SupportsAsyncCompute => false;
+
+    /// <summary>True when compute and fragment shaders can trace rays against acceleration structures inline
+    /// (<c>RayQuery</c>), and <see cref="CreateBottomLevelAccelerationStructure"/> and its siblings work.</summary>
+    bool SupportsRayQuery => false;
+
+    /// <summary>True when <see cref="CreateRayTracingPipeline"/> and <see cref="RenderCommandKind.TraceRays"/> work.</summary>
+    bool SupportsRayTracingPipeline => false;
+
+    /// <summary>True when <see cref="CreateMeshPipeline"/> and <see cref="RenderCommandKind.DrawMeshTasks"/> work.</summary>
+    bool SupportsMeshShaders => false;
+
+    /// <summary>True when compute shaders may use subgroup (wave) operations: ballot, broadcast, arithmetic and
+    /// shuffle within <see cref="SubgroupSize"/> invocations.</summary>
+    bool SupportsSubgroupOperations => false;
+
+    /// <summary>Invocations per subgroup when <see cref="SupportsSubgroupOperations"/>, otherwise zero.</summary>
+    uint SubgroupSize => 0;
+
+    /// <summary>True when shaders may perform 64-bit integer atomics on storage buffers.</summary>
+    bool SupportsShaderInt64Atomics => false;
+
     /// <summary>Resize the presentation target (surface or offscreen texture) to
     /// <paramref name="width"/> x <paramref name="height"/>. Zero-sized requests are clamped
     /// to 1.</summary>
@@ -111,11 +146,60 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// <paramref name="entryPoint"/>. The layout comes from <c>program.Layout</c> when it carries
     /// groups (the reflected path), otherwise the backend's implicit layout — exactly like the
     /// render path. Bind and dispatch inside a
-    /// <see cref="RenderCommandEncoder.BeginComputePass"/> block.</summary>
+    /// <see cref="RenderCommandEncoder.BeginComputePass()"/> block.</summary>
     ComputePipelineHandle CreateComputePipeline(in ShaderProgramDesc program, string? entryPoint = null);
 
     /// <summary>Destroy a compute pipeline.</summary>
     void DestroyComputePipeline(ComputePipelineHandle handle);
+
+    /// <summary>Build a mesh-shading pipeline: an optional task stage, a mesh stage and a fragment stage.</summary>
+    /// <remarks>Requires <see cref="SupportsMeshShaders"/>. Entry points select among modules as in
+    /// <see cref="CreatePipeline(in ShaderProgramDesc, TextureFormat, PrimitiveTopology, IndexFormat, TextureFormat?, BlendMode, bool, CompareFunction, string?, string?, CullMode, FrontFace)"/>;
+    /// a null <paramref name="taskEntryPoint"/> builds no task stage.</remarks>
+    PipelineHandle CreateMeshPipeline(
+        in ShaderProgramDesc program,
+        TextureFormat colorFormat,
+        TextureFormat? depthStencilFormat = null,
+        BlendMode blend = BlendMode.Opaque,
+        bool depthWriteEnabled = true,
+        CompareFunction depthCompare = CompareFunction.Less,
+        string? meshEntryPoint = null,
+        string? fragmentEntryPoint = null,
+        string? taskEntryPoint = null,
+        CullMode cullMode = CullMode.None,
+        FrontFace frontFace = FrontFace.CounterClockwise) =>
+        throw new NotSupportedException($"{GetType().Name} has no mesh shaders; check SupportsMeshShaders.");
+
+    /// <summary>Build a ray-tracing pipeline from a program's ray generation, miss and closest-hit entry points.</summary>
+    /// <remarks>Requires <see cref="SupportsRayTracingPipeline"/>. The shader binding table has the program's one ray
+    /// generation shader, its miss shaders in entry-point order and one triangle hit group per closest-hit shader,
+    /// paired with the any-hit shader of the same position when there is one.</remarks>
+    RayTracingPipelineHandle CreateRayTracingPipeline(in ShaderProgramDesc program, uint maxRecursionDepth = 1) =>
+        throw new NotSupportedException($"{GetType().Name} has no ray-tracing pipelines; check SupportsRayTracingPipeline.");
+
+    /// <summary>Destroy a ray-tracing pipeline.</summary>
+    void DestroyRayTracingPipeline(RayTracingPipelineHandle handle) =>
+        throw new NotSupportedException($"{GetType().Name} has no ray-tracing pipelines.");
+
+    /// <summary>Build a bottom-level acceleration structure over one triangle mesh before the next submission.</summary>
+    /// <remarks>Requires <see cref="SupportsRayQuery"/> or <see cref="SupportsRayTracingPipeline"/>. The vertex
+    /// and index buffers are read when the build runs and may be destroyed after the next submission.</remarks>
+    AccelerationStructureHandle CreateBottomLevelAccelerationStructure(in BottomLevelAccelerationStructureDesc desc) =>
+        throw new NotSupportedException($"{GetType().Name} has no acceleration structures; check SupportsRayQuery.");
+
+    /// <summary>Create a top-level acceleration structure for up to <paramref name="maxInstances"/> instances.</summary>
+    /// <remarks>It is empty until <see cref="BuildTopLevelAccelerationStructure"/>.</remarks>
+    AccelerationStructureHandle CreateTopLevelAccelerationStructure(string? name, uint maxInstances) =>
+        throw new NotSupportedException($"{GetType().Name} has no acceleration structures; check SupportsRayQuery.");
+
+    /// <summary>Rebuild a top-level acceleration structure from <paramref name="instances"/> before the next submission.</summary>
+    /// <remarks>Submitted work keeps tracing the previous contents; the build runs ahead of the next stream.</remarks>
+    void BuildTopLevelAccelerationStructure(AccelerationStructureHandle topLevel, ReadOnlySpan<AccelerationStructureInstanceDesc> instances) =>
+        throw new NotSupportedException($"{GetType().Name} has no acceleration structures; check SupportsRayQuery.");
+
+    /// <summary>Invalidate an acceleration structure handle and release its storage after submitted work completes.</summary>
+    void DestroyAccelerationStructure(AccelerationStructureHandle handle) =>
+        throw new NotSupportedException($"{GetType().Name} has no acceleration structures.");
 
     /// <summary>Submit a recorded stream, acquiring and presenting the color target.</summary>
     /// <remarks>One presenting call per frame. Any number of SubmitOffscreen calls may precede

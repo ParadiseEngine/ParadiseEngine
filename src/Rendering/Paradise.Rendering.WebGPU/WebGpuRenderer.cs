@@ -36,7 +36,7 @@ namespace Paradise.Rendering.WebGPU;
 /// <remarks>IPresentationTarget handles acquisition and presentation. Destroy calls invalidate
 /// handles immediately; WebGPU retains native resources until their submitted work completes.
 /// Native overlay, capture and raw descriptor APIs remain on this concrete backend.</remarks>
-public sealed class WebGpuRenderer : IRenderer, IDisposable
+public sealed class WebGpuRenderer : IReadbackRenderer
 {
     private readonly WebGpuDevice _device;
     private readonly IPresentationTarget _target;
@@ -1335,6 +1335,11 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
                         pass.DispatchWorkgroups(d.WorkgroupCountX, d.WorkgroupCountY, d.WorkgroupCountZ);
                         break;
                     }
+                    case RenderCommandKind.MultiDrawIndexedIndirectCount:
+                    case RenderCommandKind.DrawMeshTasks:
+                    case RenderCommandKind.SetRayTracingPipeline:
+                    case RenderCommandKind.TraceRays:
+                        throw new NotSupportedException($"WebGPU cannot execute {cmd.Kind}; check the matching IRenderer capability.");
                     default:
                         throw new InvalidOperationException($"Unknown RenderCommandKind '{cmd.Kind}'.");
                 }
