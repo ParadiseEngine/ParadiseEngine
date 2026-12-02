@@ -63,8 +63,10 @@ public sealed class SdfField
             ref readonly var other = ref _shapes[later];
             var carried = other.Params.Z > 0f ? _reach[later] : 0f;
             if (carried <= reach) continue;
-            var gap = (new Vector3(other.Bounds.X, other.Bounds.Y, other.Bounds.Z) - center).Length() - shape.Bounds.W - other.Bounds.W;
-            if (gap <= RayMarginPerBlend * carried) reach = carried;
+            // Within the margin of each other's bounds, compared squared: Set runs every frame and
+            // over every pair. A plane's radius squares to infinity, which still compares.
+            var within = RayMarginPerBlend * carried + shape.Bounds.W + other.Bounds.W;
+            if ((new Vector3(other.Bounds.X, other.Bounds.Y, other.Bounds.Z) - center).LengthSquared() <= within * within) reach = carried;
         }
         return reach;
     }
