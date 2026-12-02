@@ -28,6 +28,8 @@ public readonly record struct VulkanHostPassContext(
 /// <summary>The renderer's native Vulkan objects, for integrations such as upscalers (DLSS, FSR, XeSS) and UI libraries.</summary>
 /// <remarks>Borrowed: the renderer owns and destroys them. Submit only through the renderer, or on these queues after
 /// waiting for its work.</remarks>
+/// <param name="ApiVersion">The Vulkan version the device runs: 1.3, or 1.2 with <c>VK_KHR_dynamic_rendering</c> and
+/// <c>VK_KHR_synchronization2</c> enabled, whose <c>KHR</c> entry points stand in for the 1.3 ones.</param>
 public readonly record struct VulkanNativeHandles(
     VkInstance Instance,
     VkPhysicalDevice PhysicalDevice,
@@ -36,4 +38,5 @@ public readonly record struct VulkanNativeHandles(
     uint GraphicsQueueFamily,
     VkQueue ComputeQueue,
     uint ComputeQueueFamily,
-    VmaAllocator Allocator);
+    VmaAllocator Allocator,
+    VkVersion ApiVersion);

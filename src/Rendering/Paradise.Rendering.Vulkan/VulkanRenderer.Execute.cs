@@ -186,7 +186,7 @@ public sealed unsafe partial class VulkanRenderer
             signalSemaphoreInfoCount = signalCount,
             pSignalSemaphoreInfos = signals,
         };
-        var result = _device.Api.vkQueueSubmit2(_graphics.Queue, 1, &submit, default);
+        var result = _device.QueueSubmit2(_graphics.Queue, 1, &submit, default);
         if (result != VkResult.Success)
         {
             ThrowIfValidationFailed();
@@ -313,7 +313,7 @@ public sealed unsafe partial class VulkanRenderer
             signalSemaphoreInfoCount = 1,
             pSignalSemaphoreInfos = &signal,
         };
-        var result = _device.Api.vkQueueSubmit2(compute.Queue, 1, &submit, default);
+        var result = _device.QueueSubmit2(compute.Queue, 1, &submit, default);
         if (result != VkResult.Success)
         {
             ThrowIfValidationFailed();
@@ -377,7 +377,7 @@ public sealed unsafe partial class VulkanRenderer
                         break;
                     }
                     case RenderCommandKind.EndPass:
-                        api.vkCmdEndRendering(cmd);
+                        _device.CmdEndRendering(cmd);
                         WriteTimestamp(cmd, timed, passOrdinal, begin: false);
                         passOrdinal++;
                         EndLabel(cmd, ref labelled);
@@ -688,7 +688,7 @@ public sealed unsafe partial class VulkanRenderer
             pColorAttachments = color is null ? null : &colorInfo,
             pDepthAttachment = depth is null ? null : &depthInfo,
         };
-        _device.Api.vkCmdBeginRendering(cmd, &rendering);
+        _device.CmdBeginRendering(cmd, &rendering);
         var viewport = new VkViewport { x = 0, y = height, width = width, height = -(float)height, minDepth = 0, maxDepth = 1 };
         _device.Api.vkCmdSetViewport(cmd, 0, 1, &viewport);
         var scissor = new VkRect2D { extent = new VkExtent2D { width = width, height = height } };
@@ -722,7 +722,7 @@ public sealed unsafe partial class VulkanRenderer
             dstAccessMask = VkAccessFlags2.MemoryRead | VkAccessFlags2.MemoryWrite,
         };
         var dependency = new VkDependencyInfo { memoryBarrierCount = 1, pMemoryBarriers = &barrier };
-        _device.Api.vkCmdPipelineBarrier2(cmd, &dependency);
+        _device.CmdPipelineBarrier2(cmd, &dependency);
     }
 
     private void TransitionForPresent(VkCommandBuffer cmd, ViewResource backbuffer)
@@ -742,7 +742,7 @@ public sealed unsafe partial class VulkanRenderer
             subresourceRange = new VkImageSubresourceRange { aspectMask = VkImageAspectFlags.Color, levelCount = 1, layerCount = 1 },
         };
         var dependency = new VkDependencyInfo { imageMemoryBarrierCount = 1, pImageMemoryBarriers = &barrier };
-        _device.Api.vkCmdPipelineBarrier2(cmd, &dependency);
+        _device.CmdPipelineBarrier2(cmd, &dependency);
         state = default;
         state.Layout = VkImageLayout.PresentSrcKHR;
     }
@@ -839,7 +839,7 @@ public sealed unsafe partial class VulkanRenderer
                 imageMemoryBarrierCount = (uint)_imageBarrierCount,
                 pImageMemoryBarriers = images,
             };
-            _device.Api.vkCmdPipelineBarrier2(cmd, &dependency);
+            _device.CmdPipelineBarrier2(cmd, &dependency);
         }
         _memoryBarrier = new VkMemoryBarrier2();
         _imageBarrierCount = 0;

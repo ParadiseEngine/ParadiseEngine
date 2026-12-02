@@ -25,6 +25,11 @@ public sealed record VulkanRendererOptions
     /// or test can exercise the fallback path on capable hardware.</summary>
     public VulkanFeatures DisabledFeatures { get; init; }
 
+    /// <summary>Runs as on a Vulkan 1.2 device, with dynamic rendering and synchronization2 through their extensions,
+    /// even where the device has Vulkan 1.3: the path Mesa's Dozen takes under WSL2.</summary>
+    /// <remarks>Defaults to the <c>PARADISE_VULKAN_1_2</c> environment variable (<c>1</c> or <c>true</c>).</remarks>
+    public bool LimitToVulkan12 { get; init; } = EnvironmentFlag("PARADISE_VULKAN_1_2");
+
     /// <summary>How a window's frames reach the display.</summary>
     public VulkanPresentMode PresentMode { get; init; } = VulkanPresentMode.Fifo;
 

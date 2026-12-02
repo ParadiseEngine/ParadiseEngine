@@ -91,7 +91,7 @@ public sealed unsafe partial class VulkanRenderer
     {
         if (!timed || ordinal >= MaxTimedPasses) return;
         var stage = begin ? VkPipelineStageFlags2.TopOfPipe : VkPipelineStageFlags2.BottomOfPipe;
-        _device.Api.vkCmdWriteTimestamp2(cmd, stage, _timingPools[_timingPool], (uint)(ordinal * 2 + (begin ? 0 : 1)));
+        _device.CmdWriteTimestamp2(cmd, stage, _timingPools[_timingPool], (uint)(ordinal * 2 + (begin ? 0 : 1)));
         if (!begin) _timedPasses[_timingPool] = ordinal + 1;
     }
 

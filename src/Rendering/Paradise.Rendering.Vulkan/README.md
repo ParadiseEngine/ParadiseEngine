@@ -1,6 +1,7 @@
 # Paradise.Rendering.Vulkan
 
-A native Vulkan 1.3 backend for `Paradise.Rendering`, beside the Dawn/WebGPU one (#479). Both run the same command
+A native Vulkan 1.3 backend for `Paradise.Rendering`, beside the Dawn/WebGPU one (#479). A Vulkan 1.2 device with
+`VK_KHR_dynamic_rendering` and `VK_KHR_synchronization2` works too, which is what Mesa's Dozen offers under WSL2. Both run the same command
 streams and the same renderers (PBR, SDF). Dawn stays the default, the macOS and browser backend and the
 reference the pixel tests compare against. Vulkan adds the device's advanced features, each behind an
 `IRenderer` capability that is false on Dawn, so a renderer that checks the capability keeps its WebGPU path
@@ -12,7 +13,7 @@ using var renderer = VulkanRenderer.Create(surface, new VulkanRendererOptions { 
 using var headless = VulkanRenderer.CreateHeadless(new VulkanRendererOptions(), 1280, 720);
 ```
 
-`VulkanRenderer.IsSupported()` says whether a Vulkan 1.3 loader is present without creating anything;
+`VulkanRenderer.IsSupported()` says whether a recent enough Vulkan loader is present without creating anything;
 `Create` throws `VulkanUnavailableException` when no device qualifies.
 
 ## Capabilities
@@ -95,5 +96,9 @@ barriers around it, and a host pass waits for all async work in flight.
 
 `Paradise.Rendering.Vulkan.Test` covers the raster conventions, compute, validation, readback, every optional
 feature and the async paths. With `PARADISE_RENDER_BACKEND=vulkan`, the PBR and SDF GPU suites run on this
-backend as well, and both compare their frames with Dawn's on the same device. CI runs all three on lavapipe
-under the validation layer.
+backend as well, and both compare their frames with Dawn's on the same device; `PARADISE_VULKAN_1_2=1` runs them on
+the Vulkan 1.2 path. CI runs the Vulkan and SDF suites on lavapipe under the validation layer.
+
+Each test creates its own device. Run the GPU suites with a bounded `--maximum-parallel-tests`, as CI does: on an
+RX 6900 XT under Windows, a dozen devices rendering at once made the driver end the test process, while four
+ran the PBR suite cleanly.

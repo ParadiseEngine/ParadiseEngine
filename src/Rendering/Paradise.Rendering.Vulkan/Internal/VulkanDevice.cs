@@ -37,8 +37,9 @@ internal sealed class DeviceFeatures
 }
 
 /// <summary>Owns the instance, physical and logical device, queues and memory allocator.</summary>
-/// <remarks>Requires Vulkan 1.3 with dynamic rendering, synchronization2 and timeline semaphores; every other
-/// feature is negotiated and reported through <see cref="Features"/>.</remarks>
+/// <remarks>Requires dynamic rendering, synchronization2 and timeline semaphores: Vulkan 1.3, or Vulkan 1.2 with
+/// <c>VK_KHR_dynamic_rendering</c> and <c>VK_KHR_synchronization2</c>, which is what Mesa's Dozen offers under WSL2.
+/// Every other feature is negotiated and reported through <see cref="Features"/>.</remarks>
 internal sealed unsafe class VulkanDevice : IDisposable
 {
     private static readonly object s_loaderGate = new();
@@ -68,11 +69,16 @@ internal sealed unsafe class VulkanDevice : IDisposable
     public VkFormat DepthStencilFormat { get; }
     public VkSurfaceKHR Surface { get; }
 
+    /// <summary>Whether the device runs Vulkan 1.3; otherwise 1.2 with the dynamic rendering and synchronization2
+    /// extensions, whose entry points the wrappers below call instead.</summary>
+    public bool Core13 { get; }
+
     private VulkanDevice(VkInstance instance, VkInstanceApi instanceApi, VkDebugUtilsMessengerEXT messenger, GCHandle validationHandle,
         ValidationLog validation, bool validationEnabled, VkSurfaceKHR surface, VkPhysicalDevice physicalDevice, VkDevice device,
         VkDeviceApi api, VmaAllocator allocator, uint graphicsFamily, uint computeFamily, DeviceFeatures features,
-        VkPhysicalDeviceLimits limits, string name, VkPhysicalDeviceType type, float timestampPeriod, VkFormat depthStencilFormat)
+        VkPhysicalDeviceLimits limits, string name, VkPhysicalDeviceType type, float timestampPeriod, VkFormat depthStencilFormat, bool core13)
     {
+        Core13 = core13;
         Instance = instance;
         InstanceApi = instanceApi;
         _messenger = messenger;
@@ -107,6 +113,33 @@ internal sealed unsafe class VulkanDevice : IDisposable
 
     public bool HasAsyncCompute => ComputeFamily != GraphicsFamily;
 
+    public void CmdPipelineBarrier2(VkCommandBuffer cmd, VkDependencyInfo* dependency)
+    {
+        if (Core13) Api.vkCmdPipelineBarrier2(cmd, dependency);
+        else Api.vkCmdPipelineBarrier2KHR(cmd, dependency);
+    }
+
+    public VkResult QueueSubmit2(VkQueue queue, uint count, VkSubmitInfo2* submits, VkFence fence) =>
+        Core13 ? Api.vkQueueSubmit2(queue, count, submits, fence) : Api.vkQueueSubmit2KHR(queue, count, submits, fence);
+
+    public void CmdBeginRendering(VkCommandBuffer cmd, VkRenderingInfo* rendering)
+    {
+        if (Core13) Api.vkCmdBeginRendering(cmd, rendering);
+        else Api.vkCmdBeginRenderingKHR(cmd, rendering);
+    }
+
+    public void CmdEndRendering(VkCommandBuffer cmd)
+    {
+        if (Core13) Api.vkCmdEndRendering(cmd);
+        else Api.vkCmdEndRenderingKHR(cmd);
+    }
+
+    public void CmdWriteTimestamp2(VkCommandBuffer cmd, VkPipelineStageFlags2 stage, VkQueryPool pool, uint query)
+    {
+        if (Core13) Api.vkCmdWriteTimestamp2(cmd, stage, pool, query);
+        else Api.vkCmdWriteTimestamp2KHR(cmd, stage, pool, query);
+    }
+
     /// <summary>Loads the Vulkan loader once per process.</summary>
     /// <exception cref="VulkanUnavailableException">No loader library is installed.</exception>
     public static void EnsureLoader()
@@ -133,8 +166,10 @@ internal sealed unsafe class VulkanDevice : IDisposable
     public static VulkanDevice Create(VulkanRendererOptions options, Func<VkInstanceApi, VkSurfaceKHR>? createSurface, ILogger logger)
     {
         EnsureLoader();
-        if (vkEnumerateInstanceVersion() < VkVersion.Version_1_3)
-            throw new VulkanUnavailableException($"The Vulkan loader supports only {vkEnumerateInstanceVersion()}; 1.3 is required.");
+        var loaderVersion = vkEnumerateInstanceVersion();
+        if (loaderVersion < VkVersion.Version_1_2)
+            throw new VulkanUnavailableException($"The Vulkan loader supports only {loaderVersion}; 1.2 or later is required.");
+        var instanceVersion = loaderVersion >= VkVersion.Version_1_3 && !options.LimitToVulkan12 ? VkVersion.Version_1_3 : VkVersion.Version_1_2;
 
         var availableExtensions = InstanceExtensions();
         var extensions = new List<string>();
@@ -174,7 +209,7 @@ internal sealed unsafe class VulkanDevice : IDisposable
                     applicationVersion = new VkVersion(1, 0, 0),
                     pEngineName = appName,
                     engineVersion = new VkVersion(1, 0, 0),
-                    apiVersion = VkVersion.Version_1_3,
+                    apiVersion = instanceVersion,
                 };
                 var messengerInfo = new VkDebugUtilsMessengerCreateInfoEXT
                 {
@@ -205,7 +240,7 @@ internal sealed unsafe class VulkanDevice : IDisposable
             }
 
             if (createSurface is not null) surface = createSurface(instanceApi);
-            return CreateDevice(options, instance, instanceApi, messenger, validationHandle, validation, surface, debugUtils);
+            return CreateDevice(options, instance, instanceApi, messenger, validationHandle, validation, surface, debugUtils, instanceVersion);
         }
         catch
         {
@@ -221,7 +256,8 @@ internal sealed unsafe class VulkanDevice : IDisposable
     }
 
     private static VulkanDevice CreateDevice(VulkanRendererOptions options, VkInstance instance, VkInstanceApi api,
-        VkDebugUtilsMessengerEXT messenger, GCHandle validationHandle, ValidationLog validation, VkSurfaceKHR surface, bool debugUtils)
+        VkDebugUtilsMessengerEXT messenger, GCHandle validationHandle, ValidationLog validation, VkSurfaceKHR surface, bool debugUtils,
+        VkVersion instanceVersion)
     {
         uint count = 0;
         api.vkEnumeratePhysicalDevices(&count, null).CheckResult();
@@ -232,6 +268,7 @@ internal sealed unsafe class VulkanDevice : IDisposable
         VkPhysicalDevice chosen = default;
         var chosenScore = -1;
         var chosenFamily = 0u;
+        var chosenCore13 = false;
         var rejected = new List<string>();
         foreach (var candidate in devices)
         {
@@ -242,16 +279,31 @@ internal sealed unsafe class VulkanDevice : IDisposable
                 rejected.Add($"{name}: not '{options.DeviceName}'");
                 continue;
             }
-            if (properties.apiVersion < VkVersion.Version_1_3)
+            if (properties.apiVersion < VkVersion.Version_1_2)
             {
                 rejected.Add($"{name}: Vulkan {properties.apiVersion}");
                 continue;
             }
+            var core13 = properties.apiVersion >= VkVersion.Version_1_3 && instanceVersion >= VkVersion.Version_1_3;
+            if (!core13)
+            {
+                var extensions = DeviceExtensions(api, candidate);
+                if (!extensions.Contains("VK_KHR_dynamic_rendering") || !extensions.Contains("VK_KHR_synchronization2"))
+                {
+                    rejected.Add($"{name}: Vulkan {properties.apiVersion} without VK_KHR_dynamic_rendering and VK_KHR_synchronization2");
+                    continue;
+                }
+            }
             var v12 = new VkPhysicalDeviceVulkan12Features();
             var v13 = new VkPhysicalDeviceVulkan13Features { pNext = &v12 };
-            var features2 = new VkPhysicalDeviceFeatures2 { pNext = &v13 };
+            var dynamicRendering = new VkPhysicalDeviceDynamicRenderingFeatures { pNext = &v12 };
+            var synchronization2 = new VkPhysicalDeviceSynchronization2Features { pNext = &dynamicRendering };
+            var features2 = new VkPhysicalDeviceFeatures2 { pNext = core13 ? &v13 : &synchronization2 };
             api.vkGetPhysicalDeviceFeatures2(candidate, &features2);
-            if (!v13.dynamicRendering || !v13.synchronization2 || !v12.timelineSemaphore)
+            var required = core13
+                ? v13.dynamicRendering && v13.synchronization2
+                : dynamicRendering.dynamicRendering && synchronization2.synchronization2;
+            if (!required || !v12.timelineSemaphore)
             {
                 rejected.Add($"{name}: no dynamic rendering, synchronization2 or timeline semaphores");
                 continue;
@@ -261,25 +313,29 @@ internal sealed unsafe class VulkanDevice : IDisposable
                 rejected.Add($"{name}: no graphics queue that can present");
                 continue;
             }
-            var score = properties.deviceType switch
+            // The device type decides; between two of a type, the one with Vulkan 1.3.
+            var score = 2 * properties.deviceType switch
             {
                 VkPhysicalDeviceType.DiscreteGpu => 4,
                 VkPhysicalDeviceType.IntegratedGpu => 3,
                 VkPhysicalDeviceType.VirtualGpu => 2,
                 VkPhysicalDeviceType.Cpu => 1,
                 _ => 0,
-            };
+            } + (core13 ? 1 : 0);
             if (score > chosenScore)
             {
                 chosen = candidate;
                 chosenScore = score;
                 chosenFamily = family;
+                chosenCore13 = core13;
             }
         }
         if (chosen.IsNull)
-            throw new VulkanUnavailableException("No Vulkan 1.3 device qualifies: " + string.Join("; ", rejected));
+            throw new VulkanUnavailableException(
+                "No device with Vulkan 1.3, or 1.2 with dynamic rendering and synchronization2, qualifies: " + string.Join("; ", rejected));
 
-        return CreateLogicalDevice(options, instance, api, messenger, validationHandle, validation, surface, chosen, chosenFamily, debugUtils);
+        return CreateLogicalDevice(options, instance, api, messenger, validationHandle, validation, surface, chosen, chosenFamily, debugUtils,
+            chosenCore13);
     }
 
     private static uint? GraphicsFamilyOf(VkInstanceApi api, VkPhysicalDevice device, VkSurfaceKHR surface)
@@ -304,7 +360,7 @@ internal sealed unsafe class VulkanDevice : IDisposable
 
     private static VulkanDevice CreateLogicalDevice(VulkanRendererOptions options, VkInstance instance, VkInstanceApi api,
         VkDebugUtilsMessengerEXT messenger, GCHandle validationHandle, ValidationLog validation, VkSurfaceKHR surface,
-        VkPhysicalDevice physical, uint graphicsFamily, bool debugUtils)
+        VkPhysicalDevice physical, uint graphicsFamily, bool debugUtils, bool core13)
     {
         var disabled = options.DisabledFeatures;
         api.vkGetPhysicalDeviceProperties(physical, out var properties);
@@ -334,7 +390,8 @@ internal sealed unsafe class VulkanDevice : IDisposable
         var queryRq = new VkPhysicalDeviceRayQueryFeaturesKHR();
         var queryRt = new VkPhysicalDeviceRayTracingPipelineFeaturesKHR();
         var queryMesh = new VkPhysicalDeviceMeshShaderFeaturesEXT();
-        var query = new VkPhysicalDeviceFeatures2 { pNext = &query13 };
+        // A Vulkan 1.2 device knows no 1.3 structure; there query13 stays zeroed and only optional features read it.
+        var query = new VkPhysicalDeviceFeatures2 { pNext = core13 ? &query13 : &query12 };
         if (Has("VK_KHR_acceleration_structure")) { queryAs.pNext = query.pNext; query.pNext = &queryAs; }
         if (Has("VK_KHR_ray_query")) { queryRq.pNext = query.pNext; query.pNext = &queryRq; }
         if (Has("VK_KHR_ray_tracing_pipeline")) { queryRt.pNext = query.pNext; query.pNext = &queryRt; }
@@ -436,13 +493,15 @@ internal sealed unsafe class VulkanDevice : IDisposable
             computeFullSubgroups = query13.computeFullSubgroups,
             shaderZeroInitializeWorkgroupMemory = query13.shaderZeroInitializeWorkgroupMemory,
         };
+        var enableDynamicRendering = new VkPhysicalDeviceDynamicRenderingFeatures { pNext = &enable12, dynamicRendering = true };
+        var enableSynchronization2 = new VkPhysicalDeviceSynchronization2Features { pNext = &enableDynamicRendering, synchronization2 = true };
         var enableAs = new VkPhysicalDeviceAccelerationStructureFeaturesKHR { accelerationStructure = true };
         var enableRq = new VkPhysicalDeviceRayQueryFeaturesKHR { rayQuery = true };
         var enableRt = new VkPhysicalDeviceRayTracingPipelineFeaturesKHR { rayTracingPipeline = true };
         var enableMesh = new VkPhysicalDeviceMeshShaderFeaturesEXT { meshShader = true, taskShader = features.TaskShaders };
         var enable = new VkPhysicalDeviceFeatures2
         {
-            pNext = &enable13,
+            pNext = core13 ? &enable13 : &enableSynchronization2,
             features = new VkPhysicalDeviceFeatures
             {
                 multiDrawIndirect = core.multiDrawIndirect,
@@ -471,6 +530,11 @@ internal sealed unsafe class VulkanDevice : IDisposable
         };
 
         var enabledExtensions = new List<string>();
+        if (!core13)
+        {
+            enabledExtensions.Add("VK_KHR_dynamic_rendering");
+            enabledExtensions.Add("VK_KHR_synchronization2");
+        }
         if (surface.IsNotNull || Has("VK_KHR_swapchain")) enabledExtensions.Add("VK_KHR_swapchain");
         if (Has("VK_KHR_portability_subset")) enabledExtensions.Add("VK_KHR_portability_subset");
         if (features.AccelerationStructures)
@@ -522,7 +586,7 @@ internal sealed unsafe class VulkanDevice : IDisposable
             physicalDevice = physical,
             device = device,
             instance = instance,
-            vulkanApiVersion = VkVersion.Version_1_3,
+            vulkanApiVersion = core13 ? VkVersion.Version_1_3 : VkVersion.Version_1_2,
         };
         if (Vma.vmaCreateAllocator(in allocatorInfo, out var allocator) != VkResult.Success)
         {
@@ -533,7 +597,7 @@ internal sealed unsafe class VulkanDevice : IDisposable
         var depthStencil = SupportsDepthAttachment(api, physical, VkFormat.D24UnormS8Uint) ? VkFormat.D24UnormS8Uint : VkFormat.D32SfloatS8Uint;
         return new VulkanDevice(instance, api, messenger, validationHandle, validation, options.Validation, surface,
             physical, device, deviceApi, allocator, graphicsFamily, computeFamily, features, properties.limits,
-            NativeStrings.Read(properties.deviceName), properties.deviceType, properties.limits.timestampPeriod, depthStencil);
+            NativeStrings.Read(properties.deviceName), properties.deviceType, properties.limits.timestampPeriod, depthStencil, core13);
     }
 
     private static bool SupportsDepthAttachment(VkInstanceApi api, VkPhysicalDevice device, VkFormat format)

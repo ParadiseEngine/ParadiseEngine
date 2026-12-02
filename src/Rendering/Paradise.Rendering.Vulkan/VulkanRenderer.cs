@@ -14,7 +14,8 @@ using static Vortice.Vulkan.Vulkan;
 namespace Paradise.Rendering.Vulkan;
 
 /// <summary>Implements <see cref="IRenderer"/> on Vulkan 1.3 with dynamic rendering, synchronization2 and timeline
-/// semaphores, for a window surface or an owned headless target.</summary>
+/// semaphores, for a window surface or an owned headless target. A Vulkan 1.2 device with the dynamic rendering and
+/// synchronization2 extensions (Mesa's Dozen under WSL2) works too.</summary>
 /// <remarks>Destroy calls invalidate handles at once; native storage is retired after the timeline passes the last
 /// submission that could use it. Barriers are derived per resource from how each pass binds it. Optional device
 /// features (ray queries and pipelines, mesh shaders, bindless, async compute, indirect count) are reported through
@@ -95,7 +96,7 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
     }
 
     /// <summary>Creates a renderer for a window surface or a headless B8G8R8A8 target.</summary>
-    /// <exception cref="VulkanUnavailableException">No Vulkan 1.3 device qualifies.</exception>
+    /// <exception cref="VulkanUnavailableException">No device qualifies.</exception>
     public static VulkanRenderer Create(in SurfaceDescriptor surface, VulkanRendererOptions? options = null, ILogger? logger = null) =>
         new(in surface, options ?? new VulkanRendererOptions(), logger);
 
@@ -107,13 +108,13 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
     public static VulkanRenderer CreateHeadless(VulkanRendererOptions options, uint width = 1, uint height = 1, ILogger? logger = null) =>
         Create(SurfaceDescriptor.Headless(width, height), options, logger);
 
-    /// <summary>Whether a Vulkan 1.3 device can be created on this machine, without creating one.</summary>
+    /// <summary>Whether this machine's Vulkan loader is recent enough for the backend, without creating a device.</summary>
     public static bool IsSupported()
     {
         try
         {
             VulkanDevice.EnsureLoader();
-            return vkEnumerateInstanceVersion() >= VkVersion.Version_1_3;
+            return vkEnumerateInstanceVersion() >= VkVersion.Version_1_2;
         }
         catch (VulkanUnavailableException)
         {
@@ -178,7 +179,8 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             return new VulkanNativeHandles(_device.Instance, _device.PhysicalDevice, _device.Device, _device.GraphicsQueue,
-                _device.GraphicsFamily, _device.ComputeQueue, _device.ComputeFamily, _device.Allocator);
+                _device.GraphicsFamily, _device.ComputeQueue, _device.ComputeFamily, _device.Allocator,
+                _device.Core13 ? VkVersion.Version_1_3 : VkVersion.Version_1_2);
         }
     }
 

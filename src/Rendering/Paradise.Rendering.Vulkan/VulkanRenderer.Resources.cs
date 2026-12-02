@@ -117,7 +117,7 @@ public sealed unsafe partial class VulkanRenderer
             barrier.dstAccessMask |= VkAccessFlags2.AccelerationStructureWriteKHR | VkAccessFlags2.AccelerationStructureReadKHR | VkAccessFlags2.ShaderRead;
         }
         var dependency = new VkDependencyInfo { memoryBarrierCount = 1, pMemoryBarriers = &barrier };
-        _device.Api.vkCmdPipelineBarrier2(_uploads, &dependency);
+        _device.CmdPipelineBarrier2(_uploads, &dependency);
         return _uploads;
     }
 
@@ -131,7 +131,7 @@ public sealed unsafe partial class VulkanRenderer
             dstAccessMask = VkAccessFlags2.TransferWrite,
         };
         var dependency = new VkDependencyInfo { memoryBarrierCount = 1, pMemoryBarriers = &barrier };
-        _device.Api.vkCmdPipelineBarrier2(commands, &dependency);
+        _device.CmdPipelineBarrier2(commands, &dependency);
         _copyGeneration++;
     }
 
@@ -350,7 +350,7 @@ public sealed unsafe partial class VulkanRenderer
                 },
             };
             var dependency = new VkDependencyInfo { imageMemoryBarrierCount = 1, pImageMemoryBarriers = &barrier };
-            _device.Api.vkCmdPipelineBarrier2(commands, &dependency);
+            _device.CmdPipelineBarrier2(commands, &dependency);
             state.Layout = VkImageLayout.TransferDstOptimal;
             state.WriteStages = VkPipelineStageFlags2.Copy;
             state.WriteAccess = VkAccessFlags2.TransferWrite;

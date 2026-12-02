@@ -88,7 +88,17 @@ public class HeadlessSmokeTests
     [Test]
     public async Task a_headless_descriptor_builds_the_same_renderer_as_create_headless()
     {
-        using var renderer = VulkanRenderer.Create(SurfaceDescriptor.Headless(48, 24));
+        VulkanRenderer renderer;
+        try
+        {
+            renderer = VulkanRenderer.Create(SurfaceDescriptor.Headless(48, 24));
+        }
+        catch (VulkanUnavailableException error)
+        {
+            GpuRequirement.Skip($"No Vulkan device on this host: {error.Message}");
+            return;
+        }
+        using var owned = renderer;
         renderer.RenderClearFrame(ColorRgba.Black);
         var pixels = renderer.ReadbackColor(out var width, out var height);
         await Assert.That(width).IsEqualTo(48u);
@@ -125,8 +135,16 @@ public class HeadlessSmokeTests
                     pColorAttachments = &attachment,
                 };
                 var api = Vortice.Vulkan.Vulkan.GetApi(context.Device.Instance, context.Device.Device);
-                api.vkCmdBeginRendering(context.CommandBuffer, &rendering);
-                api.vkCmdEndRendering(context.CommandBuffer);
+                if (context.Device.ApiVersion >= Vortice.Vulkan.VkVersion.Version_1_3)
+                {
+                    api.vkCmdBeginRendering(context.CommandBuffer, &rendering);
+                    api.vkCmdEndRendering(context.CommandBuffer);
+                }
+                else
+                {
+                    api.vkCmdBeginRenderingKHR(context.CommandBuffer, &rendering);
+                    api.vkCmdEndRenderingKHR(context.CommandBuffer);
+                }
             }
         }), FrameGraph.Backbuffer);
 
