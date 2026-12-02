@@ -54,7 +54,7 @@ public struct SdfFrameUniformsGpu
     public Vector4 FogShape;      // x height falloff (0 = uniform), y base height, z start distance, w max opacity
     public Vector4 Reflections;   // x roughest surface that traces its reflection (negative = none), y steps, z longest ray, w 1 = shadowed
     public Vector4 CameraPosition; // xyz the eye, or a point on an orthographic camera's plane
-    public Vector4 Occlusion;     // x how far ambient occlusion reaches from a surface
+    public Vector4 Occlusion;     // x how far ambient occlusion reaches from a surface, 0 where it does not run
     public SdfLightArray Lights;
 }
 

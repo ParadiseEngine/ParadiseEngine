@@ -49,7 +49,7 @@ struct SdfFrameUniforms
     float4 fogShape;      // x height falloff (0 = uniform), y base height, z start distance, w max opacity
     float4 reflections;   // x roughest surface that traces its reflection (negative = none), y steps, z longest ray, w 1 = shadowed
     float4 cameraPosition; // xyz the eye, or a point on an orthographic camera's plane
-    float4 occlusion;      // x how far ambient occlusion reaches from a surface
+    float4 occlusion;      // x how far ambient occlusion reaches from a surface, 0 where it does not run
     SdfLight lights[SDF_MAX_LIGHTS];
 };
 
@@ -229,31 +229,6 @@ float sceneDistance(float3 p)
         accumulated = sdfCombine(params.y, accumulated, sdfEvaluate(i, p), params.z, weight);
     }
     return accumulated;
-}
-
-SdfSurface sceneSurface(float3 p)
-{
-    float accumulated = SDF_FAR;
-    float4 albedoRoughness = float4(0.0, 0.0, 0.0, 0.0);
-    float4 emissiveMetallic = float4(0.0, 0.0, 0.0, 0.0);
-    bool every = gCandidateCount < 0;
-    int count = every ? (int)sdfFrame.counts.x : gCandidateCount;
-    for (int n = 0; n < count; n++)
-    {
-        int i = every ? n : gCandidates[n];
-        float4 params = sdfShapes[i].params;
-        if (sdfLeftOut(i, params, p, accumulated)) continue;
-        float weight;
-        accumulated = sdfCombine(params.y, accumulated, sdfEvaluate(i, p), params.z, weight);
-        albedoRoughness = albedoRoughness * (1.0 - weight) + sdfShapes[i].albedoRoughness * weight;
-        emissiveMetallic = emissiveMetallic * (1.0 - weight) + sdfShapes[i].emissiveMetallic * weight;
-    }
-    SdfSurface surface;
-    surface.albedo = albedoRoughness.rgb;
-    surface.roughness = albedoRoughness.a;
-    surface.emissive = emissiveMetallic.rgb;
-    surface.metallic = emissiveMetallic.a;
-    return surface;
 }
 
 // The blended material and the field's unit gradient at p in one fold, for a surface hit: each

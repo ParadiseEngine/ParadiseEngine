@@ -61,6 +61,7 @@ internal static class BenchScenes
         return scene;
     }
 
+    /// <summary>Probes that light every pixel without weighing them by whether the field is clear on the way.</summary>
     private static SdfScene Unweighed(SdfScene scene)
     {
         scene.Gi = scene.Gi with { Visibility = false };
