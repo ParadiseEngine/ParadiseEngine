@@ -269,13 +269,15 @@ float softShadow(float3 origin, float3 direction, float maxDistance, float sharp
         float clearance = sceneDistance(origin + direction * t);
         if (clearance < 0.0005) return 0.0;
         // The two spheres' circle of intersection lies back from t along the ray and gap from it.
-        // Spheres that do not meet in a circle (a minimum step longer than both clearances, or a
-        // field that grew where planes left it) leave only this sample's own estimate.
+        // It means something only between the two samples. Spheres that do not meet in a circle
+        // there leave only this sample's own estimate: a minimum step longer than both
+        // clearances, a field that grew where planes left it, or a ray leaving a flat face along
+        // its normal, whose spheres touch only behind the ray's origin.
         float back = 0.0;
         if (previous < SDF_FAR)
         {
             float meet = (clearance * clearance + stepped * stepped - previous * previous) / (2.0 * stepped);
-            if (meet <= clearance) back = max(meet, 0.0);
+            if (meet < clearance && meet < stepped) back = max(meet, 0.0);
         }
         float gap = sqrt(clearance * clearance - back * back);
         visibility = min(visibility, sharpness * gap / max(t - back, 1e-4));

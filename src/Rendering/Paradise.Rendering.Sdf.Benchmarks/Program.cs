@@ -16,10 +16,11 @@ if (args.Length == 3 && args[0] == "--diff")
 }
 
 var options = Options.Parse(args);
-using (var probe = WebGpuRenderer.CreateHeadless(16, 16))
+if (options.Timestamps)
 {
+    using var probe = WebGpuRenderer.CreateHeadless(16, 16);
     if (!probe.SupportsPassTiming)
-        throw new InvalidOperationException("No pass timestamps: build with -p:ParadiseProfiling=true on an adapter with timestamp queries.");
+        throw new InvalidOperationException("No pass timestamps: build with -p:ParadiseProfiling=true on an adapter with timestamp queries, or pass --timestamps false.");
 }
 
 Console.WriteLine($"{options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");

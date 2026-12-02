@@ -291,6 +291,34 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task faces_lit_straight_along_their_normal_are_not_shadowed_by_themselves()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // A shadow ray leaving a flat face along its normal reads a field that grows exactly as
+        // fast as it travels, so consecutive samples' spheres touch only behind the ray's origin.
+        var scene = TestFrame.LinearScene(TestFrame.Orthographic(new Vector3(0f, 6f, 0.01f), Vector3.Zero, 6f));
+        scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(-0.9f, 0.5f, 0f), new Vector3(0.6f, 0.5f, 0.6f)) with { Material = Matte(0.5f) });
+        scene.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0.9f, 0.4f, 0f), 0.6f, 0.4f) with { Material = Matte(0.5f) });
+        scene.Lights.Add(new SdfLight { Direction = Vector3.UnitY });
+        var shadowed = TestFrame.Render(backend, renderer, scene);
+        scene.Tracing = scene.Tracing with { Shadows = false };
+        var unshadowed = TestFrame.Render(backend, renderer, scene);
+
+        foreach (var worldX in new[] { -1.3f, -0.9f, -0.5f, 0.6f, 0.9f, 1.2f })
+        {
+            var x = (int)((worldX / 3f * 0.5f + 0.5f) * Size);
+            for (var y = Center - 4; y <= Center + 4; y += 2)
+            {
+                var lit = TestFrame.Pixel(unshadowed, Size, x, y);
+                await Assert.That(lit.R).IsGreaterThan(150);
+                await Assert.That(TestFrame.Near(TestFrame.Pixel(shadowed, Size, x, y), lit, 1)).IsTrue();
+            }
+        }
+    }
+
+    [Test]
     public async Task the_penumbra_reads_nothing_the_shadow_selection_leaves_out()
     {
         using var backend = TestFrame.Backend(Size);
