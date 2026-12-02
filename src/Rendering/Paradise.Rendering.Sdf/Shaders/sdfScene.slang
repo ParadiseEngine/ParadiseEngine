@@ -1,2 +1,2 @@
-// The scene pass lit by the sky alone, without traced reflections. Common/sdfSceneMain.slang is the pass itself.
+// The scene pass, the one program every frame runs. Common/sdfSceneMain.slang is the pass itself.
 #include "Common/sdfSceneMain.slang"

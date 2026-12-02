@@ -150,18 +150,86 @@ public class SdfFieldTests
     }
 
     [Test]
+    public async Task the_folded_gradient_matches_the_tapped_normal_on_every_primitive_and_operation()
+    {
+        // Every kind, turned and scaled, under every operation, blended and then hard. Where the
+        // taps agree with themselves at two spacings the surface is smooth there, and the closed
+        // form must agree with them; on edges and creases they disagree with each other.
+        var blended = TestFrame.ParityScene().Shapes;
+        var hard = blended.Select(shape => shape with { Smoothness = 0f }).ToList();
+        var random = new Random(476);
+        var compared = 0;
+        var worst = 0f;
+        foreach (var shapes in new[] { blended, hard })
+        {
+            var field = Field([.. shapes]);
+            for (var ray = 0; ray < 4000; ray++)
+            {
+                var origin = Vector3.Normalize(Next(random, 2f) + new Vector3(0f, 1.2f, 0f)) * 6f;
+                var target = new Vector3((random.NextSingle() - 0.5f) * 4f, random.NextSingle() * 1.6f, (random.NextSingle() - 0.5f) * 4f);
+                var direction = Vector3.Normalize(target - origin);
+                if (!field.TryRaycast(origin, direction, 20f, out var distance, 512, 1e-6f)) continue;
+                var point = origin + direction * distance;
+                var fine = field.Normal(point, 1e-4f);
+                if (Vector3.Dot(fine, field.Normal(point, 1e-3f)) < MathF.Cos(0.5f * MathF.PI / 180f)) continue;
+                compared++;
+                worst = MathF.Max(worst, MathF.Acos(Math.Clamp(Vector3.Dot(fine, field.Gradient(point)), -1f, 1f)) * 180f / MathF.PI);
+            }
+        }
+
+        await Assert.That(compared).IsGreaterThan(3000);
+        await Assert.That(worst).IsLessThan(1f);
+    }
+
+    [Test]
+    public async Task ray_margins_follow_only_the_blends_that_can_reach_a_shape()
+    {
+        var field = Field(
+            SdfShape.Sphere(Vector3.Zero, 0.5f),
+            SdfShape.Sphere(new Vector3(2f, 0f, 0f), 0.5f) with { Smoothness = 0.4f },
+            SdfShape.Sphere(new Vector3(4.5f, 0f, 0f), 0.5f) with { Smoothness = 1f },
+            SdfShape.Sphere(new Vector3(20f, 0f, 0f), 0.5f),
+            SdfShape.Plane() with { Smoothness = 0.3f });
+
+        // The first sphere is within the second's margin, and the second within the third's, so
+        // the third's blend reaches the first through the second. The fourth is out of everything's
+        // reach but the plane's, which is unbounded.
+        await Assert.That(field.Shapes[0].Cull.X).IsEqualTo(2.5f).Within(1e-6f);
+        await Assert.That(field.Shapes[1].Cull.X).IsEqualTo(2.5f).Within(1e-6f);
+        await Assert.That(field.Shapes[2].Cull.X).IsEqualTo(2.5f).Within(1e-6f);
+        await Assert.That(field.Shapes[3].Cull.X).IsEqualTo(0.75f).Within(1e-6f);
+        await Assert.That(field.Shapes[4].Cull.X).IsEqualTo(0.75f).Within(1e-6f);
+
+        // Without the plane, and with the bridge moved away, the first sphere keeps no margin.
+        field.Set([
+            SdfShape.Sphere(Vector3.Zero, 0.5f),
+            SdfShape.Sphere(new Vector3(0f, 0f, 9f), 0.5f) with { Smoothness = 0.4f },
+            SdfShape.Sphere(new Vector3(4.5f, 0f, 0f), 0.5f) with { Smoothness = 1f },
+        ]);
+        await Assert.That(field.Shapes[0].Cull.X).IsEqualTo(0f);
+        await Assert.That(field.Shapes[1].Cull.X).IsEqualTo(1f).Within(1e-6f);
+
+        // A hard shape is reached by the blend beside it but carries it no further, and neither
+        // does a hard plane.
+        field.Set([
+            SdfShape.Sphere(Vector3.Zero, 0.5f),
+            SdfShape.Plane(-5f),
+            SdfShape.Sphere(new Vector3(2f, 0f, 0f), 0.5f),
+            SdfShape.Sphere(new Vector3(4.5f, 0f, 0f), 0.5f) with { Smoothness = 1f },
+        ]);
+        await Assert.That(field.Shapes[0].Cull.X).IsEqualTo(0f);
+        await Assert.That(field.Shapes[1].Cull.X).IsEqualTo(2.5f).Within(1e-6f);
+        await Assert.That(field.Shapes[2].Cull.X).IsEqualTo(2.5f).Within(1e-6f);
+    }
+
+    [Test]
     public async Task shapes_a_ray_stays_a_margin_from_do_not_move_what_it_hits()
     {
         // The renderer leaves a shape out of a ray that stays farther than Cull.X from its bounds.
         // Blends make that inexact in principle: a chain of them can carry a far shape's pull to a
         // surface. Clusters of heavily blended spheres are the worst case, traced here in double
         // precision so that marching noise cannot hide or fake a difference.
-        var random = new Random(7);
-        var rays = 0;
-        var leftOut = 0;
-        var changed = 0;
-        var worst = 0.0;
-        for (var scene = 0; scene < 200; scene++)
+        var result = MarginStress(new Random(7), random =>
         {
             var blend = new[] { 0.2f, 0.6f, 1f }[random.Next(3)];
             var shapes = new SdfShape[random.Next(3, 10)];
@@ -172,6 +240,65 @@ public class SdfFieldTests
                     Smoothness = random.NextSingle() < 0.8f ? blend : 0f,
                 };
             }
+            return shapes;
+        });
+
+        // The test must be leaving shapes out, or it shows nothing.
+        await Assert.That(result.LeftOut).IsGreaterThan(result.Rays);
+        await Assert.That(result.Changed).IsEqualTo(0);
+        // Under the renderer's default hit threshold at any distance.
+        await Assert.That(result.Worst).IsLessThan(1e-3);
+    }
+
+    [Test]
+    public async Task hard_shapes_out_of_reach_of_a_later_wide_blend_do_not_move_what_it_hits()
+    {
+        // Hard and lightly blended shapes, then widely blended ones some way off, and sometimes a
+        // chain of spheres, most of them blended, reaching from one group toward the other: the
+        // margins follow only the blends that reach a shape, and leaving out what they do not
+        // reach changes no hit.
+        var result = MarginStress(new Random(469), random =>
+        {
+            var shapes = new List<SdfShape>();
+            for (var i = random.Next(3, 7); i > 0; i--)
+            {
+                shapes.Add(SdfShape.Sphere(Next(random, 3.2f), 0.25f + 0.45f * random.NextSingle()) with
+                {
+                    Smoothness = random.NextSingle() < 0.3f ? 0.15f : 0f,
+                });
+            }
+            var away = Vector3.Normalize(Next(random, 2f) + new Vector3(0.01f, 0f, 0f)) * (4.5f + 3f * random.NextSingle());
+            var links = random.Next(3);
+            for (var i = 1; i <= links; i++)
+            {
+                shapes.Add(SdfShape.Sphere(away * (i / (links + 1f)) + Next(random, 0.6f), 0.3f + 0.3f * random.NextSingle()) with
+                {
+                    Smoothness = random.NextSingle() < 0.7f ? 0.6f : 0f,
+                });
+            }
+            for (var i = random.Next(1, 3); i > 0; i--)
+                shapes.Add(SdfShape.Sphere(away + Next(random, 1.5f), 0.4f + 0.4f * random.NextSingle()) with { Smoothness = 1f });
+            return [.. shapes];
+        });
+
+        await Assert.That(result.LeftOut).IsGreaterThan(result.Rays);
+        await Assert.That(result.Changed).IsEqualTo(0);
+        await Assert.That(result.Worst).IsLessThan(1e-3);
+    }
+
+    private readonly record struct MarginResult(int Rays, int LeftOut, int Changed, double Worst);
+
+    /// <summary>Traces 40 rays through each of 200 scenes, once with every shape and once without
+    /// those each ray stays a margin from, and compares the first surfaces.</summary>
+    private static MarginResult MarginStress(Random random, Func<Random, SdfShape[]> scene)
+    {
+        var rays = 0;
+        var leftOut = 0;
+        var changed = 0;
+        var worst = 0.0;
+        for (var s = 0; s < 200; s++)
+        {
+            var shapes = scene(random);
             var field = Field(shapes);
             var all = new bool[shapes.Length];
             Array.Fill(all, true);
@@ -195,12 +322,7 @@ public class SdfFieldTests
                 else if (!double.IsNaN(full)) worst = Math.Max(worst, Math.Abs(full - culled));
             }
         }
-
-        // The test must be leaving shapes out, or it shows nothing.
-        await Assert.That(leftOut).IsGreaterThan(rays);
-        await Assert.That(changed).IsEqualTo(0);
-        // Under the renderer's default hit threshold at any distance.
-        await Assert.That(worst).IsLessThan(1e-3);
+        return new MarginResult(rays, leftOut, changed, worst);
     }
 
     /// <summary>Distance along a ray to the first surface of the chosen spheres' fold, or NaN.</summary>

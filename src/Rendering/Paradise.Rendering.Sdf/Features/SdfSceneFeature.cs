@@ -3,27 +3,45 @@ using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Sdf;
 
-/// <summary>Sphere-traces the scene's distance field into HDR color and device depth.</summary>
-/// <remarks>The pass has one program per combination of its two optional parts, light from the
-/// irradiance probes and traced reflections, and each frame runs the one it needs. Code that
-/// marches the field costs frame time even where a uniform switches it off, so a frame without
-/// probes or reflections runs a program that does not contain them.</remarks>
+/// <summary>Sphere-traces the scene's distance field into HDR color and device depth, and in frames
+/// with probes but no reflections adds the probes' light in a pass of its own.</summary>
+/// <remarks>Code that marches the field costs frame time even where a uniform switches it off.
+/// The scene pass therefore has a program lit by the sky, one with traced reflections and one with
+/// reflections and probes, and each frame runs the one it needs. A frame with probes and no
+/// reflections runs the first, and the ambient pass recovers each hit from depth and adds the
+/// difference the probes make to the sky's light: a program that looks probes up was measurably
+/// slower at every pixel, whether or not it read one.</remarks>
 public sealed class SdfSceneFeature : IRenderFeature
 {
-    private static readonly string[] s_programs =
-    [
-        "Shaders.sdfScene", "Shaders.sdfSceneReflections", "Shaders.sdfSceneProbes", "Shaders.sdfSceneProbesReflections",
-    ];
-
     private readonly SdfContext _ctx;
-    private readonly Variant?[] _variants = new Variant?[s_programs.Length];
+    private readonly Variant _scene;
+    private readonly Variant _sceneReflections;
+    private readonly Variant _sceneProbesReflections;
+    private readonly Variant _ambient;
 
     internal SdfSceneFeature(SdfContext ctx)
     {
         _ctx = ctx;
         // Every program up front: a broken one fails construction rather than a frame, and the
         // first frame with probes or reflections does not stall on a pipeline build.
-        for (var index = 0; index < s_programs.Length; index++) Ensure(index);
+        _scene = CreateScene("Shaders.sdfScene", probes: false);
+        _sceneReflections = CreateScene("Shaders.sdfSceneReflections", probes: false);
+        _sceneProbesReflections = CreateScene("Shaders.sdfSceneProbesReflections", probes: true);
+        var ambient = SdfContext.LoadProgram("Shaders.sdfAmbient");
+        SdfUniformLayout.ValidateScene(ambient, probes: true);
+        // Adds the difference the probes make to what the scene pass wrote.
+        _ambient = new Variant(_ctx.Renderer.CreatePipeline(ambient, SdfTargets.HdrFormat, blend: BlendMode.Additive),
+            SdfContext.FindGroup(ambient, 0));
+    }
+
+    private Variant CreateScene(string name, bool probes)
+    {
+        var program = SdfContext.LoadProgram(name);
+        SdfUniformLayout.ValidateScene(program, probes);
+        // Every fragment writes its own depth, including 1 for the sky, so nothing may be rejected.
+        var pipeline = _ctx.Renderer.CreatePipeline(program, SdfTargets.HdrFormat,
+            depthStencilFormat: SdfTargets.DepthFormat, depthWriteEnabled: true, depthCompare: CompareFunction.Always);
+        return new Variant(pipeline, SdfContext.FindGroup(program, 0));
     }
 
     public FeatureDefinition Definition => SdfFeatures.Scene;
@@ -63,51 +81,57 @@ public sealed class SdfSceneFeature : IRenderFeature
         LightCount = data.LightCount;
         UsedProbes = frame.Blackboard.TryGet(SdfResults.Probes, out var probes);
         UsedReflections = _ctx.Scene.Reflections.Enabled;
-        var index = (UsedProbes ? 2 : 0) | (UsedReflections ? 1 : 0);
-        var variant = Ensure(index);
 
         var graph = frame.Graph;
         var hdr = graph.Texture(SdfTargets.Hdr);
-        var pass = graph.AddRasterPass("Sdf.Scene", RenderPassEvent.Opaque)
-            .Color(0, hdr, LoadOp.Clear, clear: new ColorRgba(0f, 0f, 0f, 1f))
-            .Depth(graph.Texture(SdfTargets.Depth), LoadOp.Clear, clear: 1f);
+        var depth = graph.Texture(SdfTargets.Depth);
         var frameUniforms = GraphBinding.Buffer(0, data.FrameBuffer, 0, SdfSceneData.FrameBytes);
         var shapes = GraphBinding.Buffer(1, data.ShapeBuffer, 0, SdfSceneData.ShapeBytes);
-        if (UsedProbes)
-        {
-            pass.BindGroup(0, "SdfSceneProbes", variant.Layout,
-            [
-                frameUniforms, shapes,
-                GraphBinding.Texture(2, probes),
-                GraphBinding.Buffer(3, _ctx.GiUniforms, 0, SdfContext.GiBytes),
-            ]);
-        }
+        var index = UsedReflections ? (UsedProbes ? 2 : 1) : 0;
+        var scenePass = graph.AddRasterPass("Sdf.Scene", RenderPassEvent.Opaque)
+            .Color(0, hdr, LoadOp.Clear, clear: new ColorRgba(0f, 0f, 0f, 1f))
+            .Depth(depth, LoadOp.Clear, clear: 1f);
+        var probeAtlas = UsedProbes ? GraphBinding.Texture(2, probes) : default;
+        var probeUniforms = GraphBinding.Buffer(3, _ctx.GiUniforms, 0, SdfContext.GiBytes);
+        if (index == 2)
+            scenePass.BindGroup(0, "SdfSceneProbes", Scene(index).Layout, [frameUniforms, shapes, probeAtlas, probeUniforms]);
         else
+            scenePass.BindGroup(0, "SdfScene", Scene(index).Layout, [frameUniforms, shapes]);
+        scenePass.Record(this, RecordScene, index);
+
+        if (UsedProbes && !UsedReflections)
         {
-            pass.BindGroup(0, "SdfScene", variant.Layout, [frameUniforms, shapes]);
+            graph.AddRasterPass("Sdf.Ambient", RenderPassEvent.Opaque, offset: 1)
+                .Color(0, hdr, LoadOp.Load)
+                .BindGroup(0, "SdfAmbient", _ambient.Layout,
+                [
+                    frameUniforms, shapes, probeAtlas, probeUniforms,
+                    GraphBinding.Texture(4, depth),
+                ])
+                .Record(this, RecordAmbient);
         }
-        pass.Record(this, Record, index);
         frame.Blackboard.Publish(SdfResults.SceneColor, hdr);
     }
 
-    private Variant Ensure(int index)
+    private Variant Scene(int index) => index switch
     {
-        if (_variants[index] is { } existing) return existing;
-        var program = SdfContext.LoadProgram(s_programs[index]);
-        SdfUniformLayout.ValidateScene(program, probes: (index & 2) != 0);
-        // Every fragment writes its own depth, including 1 for the sky, so nothing may be rejected.
-        var pipeline = _ctx.Renderer.CreatePipeline(program, SdfTargets.HdrFormat,
-            depthStencilFormat: SdfTargets.DepthFormat, depthWriteEnabled: true, depthCompare: CompareFunction.Always);
-        return _variants[index] = new Variant(pipeline, SdfContext.FindGroup(program, 0));
-    }
+        0 => _scene,
+        1 => _sceneReflections,
+        _ => _sceneProbesReflections,
+    };
 
-    private static void Record(SdfSceneFeature self, ref PassRecording pass, int index) =>
-        SdfContext.DrawFullscreen(ref pass, self._variants[index]!.Pipeline);
+    private static void RecordScene(SdfSceneFeature self, ref PassRecording pass, int index) =>
+        SdfContext.DrawFullscreen(ref pass, self.Scene(index).Pipeline);
+
+    private static void RecordAmbient(SdfSceneFeature self, ref PassRecording pass, int _) =>
+        SdfContext.DrawFullscreen(ref pass, self._ambient.Pipeline);
 
     public void Dispose()
     {
-        foreach (var variant in _variants)
-            if (variant is not null) _ctx.Renderer.DestroyPipeline(variant.Pipeline);
+        _ctx.Renderer.DestroyPipeline(_scene.Pipeline);
+        _ctx.Renderer.DestroyPipeline(_sceneReflections.Pipeline);
+        _ctx.Renderer.DestroyPipeline(_sceneProbesReflections.Pipeline);
+        _ctx.Renderer.DestroyPipeline(_ambient.Pipeline);
     }
 
     private sealed record Variant(PipelineHandle Pipeline, BindGroupLayoutDesc Layout);

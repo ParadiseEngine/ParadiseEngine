@@ -39,7 +39,7 @@ public struct SdfLightArray
     private SdfLightGpu _element0;
 }
 
-/// <summary>Mirror of sdfField.slang <c>SdfFrameUniforms</c> (784 B).</summary>
+/// <summary>Mirror of sdfField.slang <c>SdfFrameUniforms</c> (800 B).</summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct SdfFrameUniformsGpu
 {
@@ -54,6 +54,7 @@ public struct SdfFrameUniformsGpu
     public Vector4 FogShape;      // x height falloff (0 = uniform), y base height, z start distance, w max opacity
     public Vector4 Reflections;   // x roughest surface that traces its reflection (negative = none), y steps, z longest ray, w 1 = shadowed
     public Vector4 CameraPosition; // xyz the eye, or a point on an orthographic camera's plane
+    public Vector4 Occlusion;     // x how far ambient occlusion reaches from a surface, 0 where it does not run
     public SdfLightArray Lights;
 }
 
@@ -114,6 +115,7 @@ public static class SdfUniformLayout
             .Field("fogShape", ref frame.FogShape)
             .Field("reflections", ref frame.Reflections)
             .Field("cameraPosition", ref frame.CameraPosition)
+            .Field("occlusion", ref frame.Occlusion)
             .Field("lights", ref frame.Lights)
             .End();
 

@@ -354,18 +354,30 @@ Preserve these contracts:
   equals the hard minimum outside its radius. Keep `SdfShapeGpu.Bounds` conservative.
 - Each ray selects its shapes once (`sdfSelectCandidates`) and its samples fold only those, in
   list order. A sample at ray parameter t reads surfaces within `pad + slope·t`; any new kind of
-  sample must be inside the reach its ray was selected with, as the normal taps and occlusion
-  samples are inside the eye ray's. Occlusion runs before the lights because each shadow ray
+  sample must be inside the reach its ray was selected with, as the occlusion samples are inside
+  the eye ray's. A hit's normal comes from the fold that blends its material
+  (`sceneSurfaceNormal`): each shape's closed-form gradient mixed by the factor that mixes its
+  distance (`sdfGradientWeight`), which the polynomial blends' correction term leaves alone.
+  `SdfField.Gradient` is its CPU twin; `SdfField.Normal` and `sdfFieldNormal` keep the tetrahedral
+  taps for game shaders. Occlusion runs before the lights because each shadow ray
   replaces the selection, and so do a probe lookup with visibility, a reflection ray and a
   probe ray: whatever reads the field after one of them selects again.
 - Field code costs frame time where a uniform switches it off: the reflection and probe code,
-  present but never run, slowed the plain frame by a quarter on the measured path. The scene
-  pass is therefore one body, `Common/sdfSceneMain.slang`, compiled by four entry files that
-  define `SDF_PROBES` and `SDF_REFLECTIONS` or not, and `SdfSceneFeature` picks the program per
-  frame. Put new optional field code behind a define and a program of its own, not behind a
-  branch, and keep the plain program free of it.
+  present but never run, slowed the plain frame by a quarter on the measured path, and on Dawn
+  over Dozen a scene program that looks probes up ran 20–24% slower per pixel whether or not it
+  read one (#470, #472). The scene pass is therefore one body, `Common/sdfSceneMain.slang`,
+  compiled by three entry files: plain (`sdfScene`), with `SDF_REFLECTIONS`, and with both
+  defines. A frame with probes and no reflections runs the plain program, and `Sdf.Ambient`
+  (`sdfAmbient.slang`) recovers each hit from `SdfTargets.Depth`, folds the field there again for
+  its normal and material, and adds the difference the probes make to the sky's ambient light,
+  through the fog, with additive blending. That is exact because the ambient term is linear in
+  irradiance and mirror radiance (`sdfAmbientWeights`) and fog is linear in color. Put new
+  optional field code behind a define and a program of its own, or a pass of its own, not behind
+  a branch, and keep the plain program free of it.
 - The probe bindings (`sdfProbes`, `sdfGi`) exist only in programs that define `SDF_PROBES`, so
-  the plain programs keep the two-entry group. `ValidateScene` is told which kind it checks.
+  the plain programs keep the two-entry group; the ambient pass adds the scene's depth at
+  binding 4 (`sdfDepthTexture`, read as unfilterable float). `ValidateScene` is told which kind
+  it checks.
 - A probe stores the mean of the radiance around it and three times the mean of radiance times
   direction; a surface reads irradiance over π as `m + ⅔ v·n`. The factors 3 and ⅔ belong
   together and assume ray directions that average to zero with outer products averaging to a
@@ -383,10 +395,19 @@ Preserve these contracts:
 - The composite writes the backbuffer unless a feature requires `FrameRequirements.DisplayColor`;
   then it writes `SdfTargets.DisplayColor` with the linear entry point, and that feature is the
   one that encodes and presents.
-- `SdfShapeGpu.Cull.X` is 2.5 times the largest blend radius from the shape onward. It is not a
-  proof: chains of blends can carry a far shape's pull to a surface.
+- `SdfShapeGpu.Cull.X` is 2.5 times the largest blend radius that can reach the shape: its own,
+  or that of a later blending shape whose margin reaches its bounds (`SdfField.Reach`), which
+  follows chains of blends; hard shapes pass nothing on, and a blending plane reaches every shape
+  before it. It is not a proof: chains of blends can carry a far shape's pull to a surface.
   `shapes_a_ray_stays_a_margin_from_do_not_move_what_it_hits` measures the shift, under a
-  thousandth of the radius at 2.5 and a hundredth at 1.25. Intersections are never left out.
+  thousandth of the radius at 2.5 and a hundredth at 1.25, and
+  `hard_shapes_out_of_reach_of_a_later_wide_blend_do_not_move_what_it_hits` does the same for
+  wide blends after hard shapes. Intersections are never left out.
+- A ray that passes a shape's bounding sphere is tested again against the shape's local box,
+  grown by the same reach (`sdfMissesExtent`), so long, thin shapes are not selected by rays
+  that pass inside their sphere and far from them. The test runs as a second pass over the
+  candidates: folded into the first loop it made the base scene program 15–25% slower on
+  Dozen, through code generation rather than the work it adds.
 - A union plane takes part in a ray only from where the ray reaches it (`gPlanesFrom`) or beside
   selected shapes with a margin (`gBandFrom`–`gBandUntil`), and `sdfAdvance` stops the march at
   each start. Samples that belong to no march set `gPlanesFrom` to zero first. A ray reaches a

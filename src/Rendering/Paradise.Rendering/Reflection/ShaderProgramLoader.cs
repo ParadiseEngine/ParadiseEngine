@@ -24,6 +24,9 @@ public static class ShaderProgramLoader
     private const string CaptureDepthTextureName = "captureDepthTexture";
     // Full-precision temporal depth history uses R32Float, which is not filterable by default.
     private const string HistoryDepthTextureName = "historyDepthTexture";
+    // The SDF scene pass's device depth, read back by the passes that shade from it (Depth32Float
+    // viewed as unfilterable float, textureLoad only).
+    private const string SdfDepthTextureName = "sdfDepthTexture";
 
     /// <summary>Load <paramref name="logicalNamePrefix"/>.wgsl + .reflection.json from
     /// <paramref name="assembly"/>. Returns a <see cref="ShaderProgramDesc"/> with one
@@ -194,7 +197,7 @@ public static class ShaderProgramLoader
                     binding.Index, defaultVisibility, BindingResourceType.DepthTextureArray),
                 "resource" when p.Name == PrepassDepthTextureName => new BindGroupLayoutEntryDesc(
                     binding.Index, defaultVisibility, BindingResourceType.UnfilterableFloatTexture),
-                "resource" when p.Name is CaptureDepthTextureName or HistoryDepthTextureName => new BindGroupLayoutEntryDesc(
+                "resource" when p.Name is CaptureDepthTextureName or HistoryDepthTextureName or SdfDepthTextureName => new BindGroupLayoutEntryDesc(
                     binding.Index, defaultVisibility, BindingResourceType.UnfilterableFloatTexture),
                 // WTexture2D / RWTexture2D → WGSL texture_storage_2d<format, access>. The
                 // [format("...")] attribute is REQUIRED: without it slangc silently defaults the

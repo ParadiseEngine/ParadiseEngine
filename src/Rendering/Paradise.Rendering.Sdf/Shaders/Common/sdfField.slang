@@ -24,7 +24,8 @@ static const float SDF_PI = 3.14159265358979;
 // A ray near more shapes than this folds the whole list, as if nothing were selected.
 static const int SDF_MAX_CANDIDATES = 32;
 
-// Ambient occlusion samples up to this far along the normal and reads occluders as far again.
+// The reach ambient occlusion was tuned at: its samples' heights and weight scale with the
+// frame's reach relative to this, so a scene built at another scale occludes alike.
 static const float SDF_AO_REACH = 0.13;
 
 struct SdfLight
@@ -48,6 +49,7 @@ struct SdfFrameUniforms
     float4 fogShape;      // x height falloff (0 = uniform), y base height, z start distance, w max opacity
     float4 reflections;   // x roughest surface that traces its reflection (negative = none), y steps, z longest ray, w 1 = shadowed
     float4 cameraPosition; // xyz the eye, or a point on an orthographic camera's plane
+    float4 occlusion;      // x how far ambient occlusion reaches from a surface, 0 where it does not run
     SdfLight lights[SDF_MAX_LIGHTS];
 };
 
@@ -70,14 +72,70 @@ static float gBandFrom = 0.0;
 static float gBandUntil = 0.0;
 static float gRayT = 0.0;
 
+// Whether a ray from origin along direction, up to reach, stays farther than margin from shape
+// index's local box: the shape within it, grown by margin, which holds everything within margin of
+// the shape. A bounding sphere many times wider than a long, thin shape lets rays select it that
+// pass far from it; this tests them against the shape's own extent. Spheres and planes, whose
+// bounds are already their extent, always pass.
+bool sdfMissesExtent(int index, float3 origin, float3 direction, float reach, float margin)
+{
+    float4 params = sdfShapes[index].params;
+    float4 size = sdfShapes[index].size;
+    float3 extent;
+    if (params.x < 0.5 || params.x > 4.5) return false;
+    else if (params.x < 1.5) extent = size.xyz;
+    else if (params.x < 2.5) extent = float3(size.x, size.x + size.y, size.x);
+    else if (params.x < 3.5) extent = float3(size.x, size.y, size.x);
+    else extent = float3(size.x + size.y, size.y, size.x + size.y);
+    extent += margin / params.w;
+    // In local space a unit of t is still a unit along the ray, scaled by 1 / scale.
+    float3 from = mul(sdfShapes[index].worldToLocal, float4(origin, 1.0)).xyz;
+    float3 along = mul(sdfShapes[index].worldToLocal, float4(direction, 0.0)).xyz;
+    // Never exactly zero, so no slab bound is 0 x infinity.
+    float3 inverse = 1.0 / float3(
+        along.x < 0.0 ? min(along.x, -1e-12) : max(along.x, 1e-12),
+        along.y < 0.0 ? min(along.y, -1e-12) : max(along.y, 1e-12),
+        along.z < 0.0 ? min(along.z, -1e-12) : max(along.z, 1e-12));
+    float3 near = (-extent - from) * inverse;
+    float3 far = (extent - from) * inverse;
+    float3 enter = min(near, far);
+    float3 leave = max(near, far);
+    float first = max(max(enter.x, enter.y), max(enter.z, 0.0));
+    float last = min(min(leave.x, leave.y), min(leave.z, reach));
+    return first > last;
+}
+
+// An eye ray: from the near plane through a point of the screen, as far as the far plane or the
+// tracing distance allows. The scene pass builds the same ray from its fragment's NDC.
+struct SdfEyeRay
+{
+    float3 origin;
+    float3 direction;
+    float reach;
+};
+
+SdfEyeRay sdfEyeRay(float2 ndc)
+{
+    float4 nearPoint = mul(sdfFrame.invViewProj, float4(ndc, 0.0, 1.0));
+    float4 farPoint = mul(sdfFrame.invViewProj, float4(ndc, 1.0, 1.0));
+    SdfEyeRay ray;
+    ray.origin = nearPoint.xyz / nearPoint.w;
+    float3 span = farPoint.xyz / farPoint.w - ray.origin;
+    float spanLength = length(span);
+    ray.direction = span / max(spanLength, 1e-6);
+    ray.reach = min(spanLength, sdfFrame.counts.w);
+    return ray;
+}
+
 // Selects the shapes a ray can read, and where its union planes begin to matter.
 //
 // A sample at ray parameter t reads surfaces within pad + slope * t of it: the hit threshold of a
 // primary ray, the penumbra cone of a shadow ray. A shape is left out when the ray stays farther
-// than that, plus the shape's own margin, from its bounding sphere. The margin (cull.x, 2.5 times
-// the largest blend radius from the shape onward) is the distance at which a blend with a later
-// shape can no longer carry the shape's influence to a surface. Leaving a shape out only ever
-// lengthens steps through space the ray never touches the shape in, so the hit is unchanged.
+// than that, plus the shape's own margin, from its bounding sphere or, once inside the sphere,
+// from its local box. The margin (cull.x, 2.5 times the largest blend radius that can reach the
+// shape, SdfField.Reach) is the distance at which a blend with a later shape can no longer carry
+// the shape's influence to a surface. Leaving a shape out only ever lengthens steps through space
+// the ray never touches the shape in, so the hit is unchanged.
 //
 // planePad + planeSlope * t is the same reach for the march alone. A union plane is infinite, so
 // it is always selected, but a ray above it reads it in only two places: where the ray descends
@@ -109,6 +167,22 @@ void sdfSelectCandidates(float3 origin, float3 direction, float reach, float pad
         gCandidates[selected] = i;
         selected++;
     }
+
+    // The sphere test keeps rays that pass far from a long, thin shape inside a wide sphere.
+    int kept = 0;
+    for (int n = 0; n < selected; n++)
+    {
+        int i = gCandidates[n];
+        float4 bounds = sdfShapes[i].bounds;
+        float4 cull = sdfShapes[i].cull;
+        float along = clamp(dot(bounds.xyz - origin, direction), 0.0, reach);
+        // The farthest a ray can be along when it comes within reach of anything in the bounds.
+        float last = slope < 1.0 ? (along + bounds.w + cull.x + pad) / (1.0 - slope) : reach;
+        if (cull.y < 0.5 && sdfMissesExtent(i, origin, direction, reach, cull.x + pad + slope * min(reach, last))) continue;
+        gCandidates[kept] = i;
+        kept++;
+    }
+    selected = kept;
     gCandidateCount = selected;
 
     float planesFrom = SDF_FAR;
@@ -135,7 +209,7 @@ void sdfSelectCandidates(float3 origin, float3 direction, float reach, float pad
             else if (closing > 1e-6) planesFrom = min(planesFrom, gap / closing);
             continue;
         }
-        // No margin: neither this shape nor any after it blends, so the ground beside it is flat.
+        // No margin: no blend reaches this shape, so the ground beside it is flat.
         if (cull.x <= 0.0) continue;
         float4 bounds = sdfShapes[i].bounds;
         float3 toCenter = bounds.xyz - origin;
@@ -179,9 +253,13 @@ float sceneDistance(float3 p)
     return accumulated;
 }
 
-SdfSurface sceneSurface(float3 p)
+// The blended material and the field's unit gradient at p in one fold, for a surface hit: each
+// shape's closed-form gradient, turned to world space, mixed by the same factor that mixes the
+// distances. SdfField.Gradient is the CPU twin.
+SdfSurface sceneSurfaceNormal(float3 p, out float3 normal)
 {
     float accumulated = SDF_FAR;
+    float3 gradient = float3(0.0, 1.0, 0.0);
     float4 albedoRoughness = float4(0.0, 0.0, 0.0, 0.0);
     float4 emissiveMetallic = float4(0.0, 0.0, 0.0, 0.0);
     bool every = gCandidateCount < 0;
@@ -191,30 +269,27 @@ SdfSurface sceneSurface(float3 p)
         int i = every ? n : gCandidates[n];
         float4 params = sdfShapes[i].params;
         if (sdfLeftOut(i, params, p, accumulated)) continue;
+        float3 local = mul(sdfShapes[i].worldToLocal, float4(p, 1.0)).xyz;
+        float shape = sdfPrimitive(params.x, local, sdfShapes[i].size) * params.w;
+        // The transpose of worldToLocal's linear part turns a local gradient back; it carries
+        // 1 / scale, which the uniform scale undoes.
+        float3 shapeGradient = mul(sdfPrimitiveGradient(params.x, local, sdfShapes[i].size), (float3x3)sdfShapes[i].worldToLocal) * params.w;
         float weight;
-        accumulated = sdfCombine(params.y, accumulated, sdfEvaluate(i, p), params.z, weight);
+        float combined = sdfCombine(params.y, accumulated, shape, params.z, weight);
+        float toward = sdfGradientWeight(params.y, accumulated, shape, params.z, weight);
+        bool carves = params.y > 0.5 && params.y < 1.5;
+        gradient = lerp(gradient, carves ? -shapeGradient : shapeGradient, toward);
+        accumulated = combined;
         albedoRoughness = albedoRoughness * (1.0 - weight) + sdfShapes[i].albedoRoughness * weight;
         emissiveMetallic = emissiveMetallic * (1.0 - weight) + sdfShapes[i].emissiveMetallic * weight;
     }
+    normal = sdfDirection(gradient);
     SdfSurface surface;
     surface.albedo = albedoRoughness.rgb;
     surface.roughness = albedoRoughness.a;
     surface.emissive = emissiveMetallic.rgb;
     surface.metallic = emissiveMetallic.a;
     return surface;
-}
-
-// Four tetrahedral taps: the cheapest central-difference gradient.
-float3 sceneNormal(float3 p, float epsilon)
-{
-    const float3 a = float3(1.0, -1.0, -1.0);
-    const float3 b = float3(-1.0, -1.0, 1.0);
-    const float3 c = float3(-1.0, 1.0, -1.0);
-    const float3 d = float3(1.0, 1.0, 1.0);
-    float3 gradient = a * sceneDistance(p + a * epsilon) + b * sceneDistance(p + b * epsilon)
-        + c * sceneDistance(p + c * epsilon) + d * sceneDistance(p + d * epsilon);
-    float len = length(gradient);
-    return len > 0.0 ? gradient / len : float3(0.0, 1.0, 0.0);
 }
 
 float3 skyColor(float3 direction)
@@ -290,18 +365,20 @@ float softShadow(float3 origin, float3 direction, float maxDistance, float sharp
     return saturate(visibility);
 }
 
-// Compares the field along the normal with the free-space distance it would have there.
+// Compares the field along the normal with the free-space distance it would have there, at five
+// heights up to the frame's reach. It reads occluders as far again.
 float ambientOcclusion(float3 p, float3 normal)
 {
+    float stretch = sdfFrame.occlusion.x / SDF_AO_REACH;
     float occlusion = 0.0;
     float scale = 1.0;
     for (int i = 0; i < 5; i++)
     {
-        float height = 0.01 + 0.03 * (float)i;
+        float height = (0.01 + 0.03 * (float)i) * stretch;
         occlusion += (height - sceneDistance(p + normal * height)) * scale;
         scale *= 0.95;
     }
-    return saturate(1.0 - 3.0 * occlusion);
+    return saturate(1.0 - 3.0 * occlusion / stretch);
 }
 
 float distributionGgx(float nDotH, float roughness)
@@ -375,6 +452,23 @@ float3 sdfLighting(float3 p, float3 normal, float3 view, SdfSurface surface, flo
         color += lobe * light.colorShadow.rgb * (attenuation * nDotL * shadow);
     }
     return color;
+}
+
+// How much ambient light a surface reflects, before occlusion: the ambient term is
+// toIrradiance * irradiance + toSharp * sharp, its diffuse share and the specular share that
+// blurs from what the mirror direction shows (sharp) toward the irradiance as roughness grows.
+// Linear in both, which lets the ambient pass add a change of either to what the scene pass wrote.
+void sdfAmbientWeights(SdfSurface surface, float3 normal, float3 view, out float3 toIrradiance, out float3 toSharp)
+{
+    float3 diffuseColor = surface.albedo * (1.0 - surface.metallic);
+    float3 f0 = lerp(float3(0.04, 0.04, 0.04), surface.albedo, surface.metallic);
+    float roughness = surface.roughness;
+    float nDotV = max(dot(normal, view), 1e-4);
+    float away = 1.0 - nDotV;
+    float away2 = away * away;
+    float3 fresnel = f0 + (max(float3(1.0 - roughness, 1.0 - roughness, 1.0 - roughness), f0) - f0) * (away2 * away2 * away);
+    toIrradiance = diffuseColor + fresnel * roughness;
+    toSharp = fresnel * (1.0 - roughness);
 }
 
 #ifdef SDF_PROBES
@@ -518,8 +612,8 @@ float3 sdfSecondaryRadiance(float3 origin, float3 direction, float reach, int st
     gPlanesFrom = 0.0;
     float3 p = origin + direction * t;
     float threshold = 2.0 * sdfFrame.trace.x * (1.0 + t);
-    float3 normal = sceneNormal(p, max(threshold, 1e-4));
-    SdfSurface surface = sceneSurface(p);
+    float3 normal;
+    SdfSurface surface = sceneSurfaceNormal(p, normal);
     float bias = 2.0 * threshold + 1e-3;
     float3 color = surface.emissive + sdfLighting(p, normal, -direction, surface, bias, shadows, true);
     if (ambient)
@@ -539,13 +633,13 @@ float3 sdfTraceReflection(float3 origin, float3 direction)
         sdfFrame.reflections.w > 0.5, true, probeGain);
 }
 
-// Exponential fog between the eye and a point t along a ray that starts at origin. With a height
+// How much exponential fog covers a point t along a ray that starts at origin. With a height
 // falloff the density is density * exp(-falloff * (y - base)), integrated along the ray in closed
 // form. SdfMath.FogOpacity is the CPU twin.
-float3 sdfApplyFog(float3 color, float3 origin, float3 direction, float t)
+float sdfFogOpacity(float3 origin, float3 direction, float t)
 {
     float density = sdfFrame.fogColor.a;
-    if (density <= 0.0) return color;
+    if (density <= 0.0) return 0.0;
     // From the eye, or an orthographic camera's plane, to where the ray starts on the near plane.
     float lead = dot(origin - sdfFrame.cameraPosition.xyz, direction);
     float start = sdfFrame.fogShape.z;
@@ -562,8 +656,12 @@ float3 sdfApplyFog(float3 color, float3 origin, float3 direction, float t)
         float thickness = abs(rise) > 1e-4 ? (1.0 - exp(-clamp(rise, -60.0, 60.0))) / rate : travelled;
         depth = density * exp(clamp(-falloff * height, -60.0, 60.0)) * thickness;
     }
-    float opacity = min(1.0 - exp(-depth), sdfFrame.fogShape.w);
-    return lerp(color, sdfFrame.fogColor.rgb, opacity);
+    return min(1.0 - exp(-depth), sdfFrame.fogShape.w);
+}
+
+float3 sdfApplyFog(float3 color, float3 origin, float3 direction, float t)
+{
+    return lerp(color, sdfFrame.fogColor.rgb, sdfFogOpacity(origin, direction, t));
 }
 
 #endif // PARADISE_SDF_FIELD_SLANG
