@@ -150,11 +150,17 @@
          every entry point under its own name; entry points that need an optional device feature belong in a
          file of their own, since a module declares the capabilities of all its entry points. -->
     <Exec Command="&quot;$(SlangcPath)&quot; &quot;%(SlangShader.FullPath)&quot; @(_SlangIncludeArg-&gt;'-I &quot;%(SearchPath)&quot;', ' ') -target wgsl -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).wgsl&quot; -target spirv -fvk-use-entrypoint-name -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).spv&quot; -reflection-json &quot;$(_SlangOutputDir)/%(SlangShader.Filename).reflection.json&quot;"
-          Condition="'$(SlangEmitSpirv)' == 'true'"
+          Condition="'$(SlangEmitSpirv)' == 'true' And '%(SlangShader.SpirvOnly)' != 'true'"
           ConsoleToMSBuild="true" />
     <Exec Command="&quot;$(SlangcPath)&quot; &quot;%(SlangShader.FullPath)&quot; @(_SlangIncludeArg-&gt;'-I &quot;%(SearchPath)&quot;', ' ') -target wgsl -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).wgsl&quot; -reflection-json &quot;$(_SlangOutputDir)/%(SlangShader.Filename).reflection.json&quot;"
-          Condition="'$(SlangEmitSpirv)' != 'true'"
+          Condition="'$(SlangEmitSpirv)' != 'true' And '%(SlangShader.SpirvOnly)' != 'true'"
           ConsoleToMSBuild="true" />
+    <!-- SpirvOnly="true" marks a shader WGSL cannot express (ray queries, mesh shaders, wave operations, 64-bit
+         atomics, unbounded arrays): it compiles to SPIR-V alone and embeds empty WGSL. -->
+    <Exec Command="&quot;$(SlangcPath)&quot; &quot;%(SlangShader.FullPath)&quot; @(_SlangIncludeArg-&gt;'-I &quot;%(SearchPath)&quot;', ' ') -target spirv -fvk-use-entrypoint-name -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).spv&quot; -reflection-json &quot;$(_SlangOutputDir)/%(SlangShader.Filename).reflection.json&quot;"
+          Condition="'%(SlangShader.SpirvOnly)' == 'true'"
+          ConsoleToMSBuild="true" />
+    <WriteLinesToFile File="$(_SlangOutputDir)/%(SlangShader.Filename).wgsl" Lines="" Overwrite="true" Condition="'%(SlangShader.SpirvOnly)' == 'true'" />
     <!-- Keeps the incremental Outputs satisfied when SPIR-V is off. -->
     <Touch Files="@(SlangShader-&gt;'$(_SlangOutputDir)/%(Filename).spv')" AlwaysCreate="true" Condition="'$(SlangEmitSpirv)' != 'true'" />
 

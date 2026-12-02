@@ -74,6 +74,14 @@ public static class ShaderProgramLoader
     internal static ShaderProgramDesc BuildProgramDesc(string wgsl, SlangReflection reflection, ShaderBinary? spirv = null)
     {
         var entryPoints = reflection.EntryPoints ?? Array.Empty<SlangEntryPoint>();
+        // Slang's JSON names no stage for ray-tracing entry points; the SPIR-V's execution models do.
+        if (spirv is not null && Array.Exists(entryPoints, static ep => string.IsNullOrEmpty(ep.Stage)))
+        {
+            var stages = SpirvStages(spirv.Bytes.Span);
+            entryPoints = Array.ConvertAll(entryPoints, ep => string.IsNullOrEmpty(ep.Stage) && stages.TryGetValue(ep.Name, out var stage)
+                ? ep with { Stage = stage }
+                : ep);
+        }
 
         var modules = new ShaderModuleDesc[entryPoints.Length];
         for (var i = 0; i < entryPoints.Length; i++)
@@ -394,6 +402,39 @@ public static class ShaderProgramLoader
             visibility,
             BindingResourceType.UniformBuffer,
             MinBufferSize: sizeBytes);
+    }
+
+    /// <summary>The Slang stage name of every entry point a SPIR-V module declares, from its execution model.</summary>
+    private static Dictionary<string, string> SpirvStages(ReadOnlySpan<byte> spirv)
+    {
+        var stages = new Dictionary<string, string>(StringComparer.Ordinal);
+        var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(spirv);
+        for (var i = 5; i < words.Length;)
+        {
+            var count = (int)(words[i] >> 16);
+            if (count == 0) break;
+            if ((words[i] & 0xFFFF) == 15 && count > 3)
+            {
+                var name = System.Runtime.InteropServices.MemoryMarshal.AsBytes(words.Slice(i + 3, count - 3));
+                var end = name.IndexOf((byte)0);
+                var stage = words[i + 1] switch
+                {
+                    0 => "vertex",
+                    4 => "fragment",
+                    5 => "compute",
+                    5364 => "amplification",
+                    5365 => "mesh",
+                    5313 => "raygeneration",
+                    5315 => "anyhit",
+                    5316 => "closesthit",
+                    5317 => "miss",
+                    _ => null,
+                };
+                if (stage is not null) stages[System.Text.Encoding.UTF8.GetString(end < 0 ? name : name[..end])] = stage;
+            }
+            i += count;
+        }
+        return stages;
     }
 
     private static ShaderStage ParseStage(string stage) => stage switch
