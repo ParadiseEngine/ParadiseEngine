@@ -414,8 +414,15 @@ conventions.
 Preserve these contracts:
 
 - A renderer path that uses an optional feature checks its capability and keeps the WebGPU path beside
-  it: PBR's async light binning (`SupportsAsyncCompute`) and ray-query RTAO (`SupportsRayQuery`) are the
-  models. Dawn and the browser backend refuse the commands that need one.
+  it: PBR's async light binning (`SupportsAsyncCompute`), ray-query RTAO (`SupportsRayQuery`) and GPU-driven
+  count draws (`SupportsMultiDrawIndirectCount`) are the models. Dawn and the browser backend refuse the
+  commands that need one.
+- GPU-driven count draws compact each *segment* of groups (consecutive groups with the same buffers, material,
+  program and winding) in order. Every `IGpuGroupPipelines` must choose its pipeline from those alone, or a
+  pass's draw run would split a segment; a new per-group pipeline input belongs in `SameSegment` too.
+- The backend needs dynamic rendering, synchronization2 and timeline semaphores: Vulkan 1.3, or 1.2 with the two
+  extensions (Dozen under WSL2). Host passes call the `KHR` entry points when
+  `VulkanNativeHandles.ApiVersion` is below 1.3; `PARADISE_VULKAN_1_2=1` runs the 1.2 path on any device.
 - Shaders compile once to WGSL and SPIR-V with one reflection; an entry point that needs an optional
   feature goes in a file of its own, marked `SpirvOnly="true"` in the project, since a module declares the
   capabilities of all its entry points. Never rely on Slang's SPIR-V instance or vertex index semantics:

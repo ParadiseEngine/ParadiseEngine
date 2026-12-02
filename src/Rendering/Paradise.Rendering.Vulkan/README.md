@@ -21,7 +21,7 @@ using var headless = VulkanRenderer.CreateHeadless(new VulkanRendererOptions(), 
 | Capability | Vulkan feature | Used by |
 |---|---|---|
 | `SupportsIndirectFirstInstance`, `SupportsMultiDrawIndirect` | core `drawIndirectFirstInstance`, `multiDrawIndirect` | PBR GPU-driven path and instancing (as on Dawn) |
-| `SupportsMultiDrawIndirectCount` | 1.2 `drawIndirectCount` | `MultiDrawIndexedIndirectCount` command; backend tests |
+| `SupportsMultiDrawIndirectCount` | 1.2 `drawIndirectCount` | `MultiDrawIndexedIndirectCount`; PBR GPU-driven groups skip empty draws |
 | `SupportsBindless`, `BindlessCapacity` | descriptor indexing: runtime arrays, partially bound, update-after-bind, non-uniform indexing | unbounded `Texture2D t[]` bindings (`BindGroupLayoutEntryDesc.Count == 0`); backend tests |
 | `SupportsAsyncCompute` | a compute-only queue family | `PassBuilder.AsyncCompute()`; PBR light binning |
 | `SupportsRayQuery` | `VK_KHR_acceleration_structure`, `VK_KHR_ray_query` | acceleration structures; PBR ray-traced AO |
@@ -40,6 +40,7 @@ fallback paths and how the shared test backend matches Dawn's defaults.
 |---|---|
 | `PARADISE_VULKAN_VALIDATION=1` / `Validation` | Loads the Khronos validation layer; its messages go to the renderer's `ILogger`, and an error fails the next submission or readback with `VulkanValidationException`. Fails to start when the layer is missing. |
 | `PARADISE_VULKAN_DEVICE=<text>` / `DeviceName` | Picks the first device whose name contains the text (`llvmpipe`, `Microsoft` for Dozen); otherwise the most capable one. |
+| `PARADISE_VULKAN_1_2=1` / `LimitToVulkan12` | Runs the Vulkan 1.2 path (dynamic rendering and synchronization2 through their extensions) on any device. |
 | `PARADISE_GPU_TIMEOUT_SECONDS` | How long readbacks and frame pacing wait for the GPU (5 s by default). |
 | `PARADISE_RENDER_BACKEND=vulkan` | Makes the PBR and SDF GPU test suites run on this backend. |
 | `PresentMode`, `FramesInFlight`, `AllowCapture` | Swapchain present mode (falling back to FIFO), frames recorded ahead, and whether frames can be captured. |
