@@ -33,7 +33,7 @@ public sealed record VulkanRendererOptions
     /// <summary>How a window's frames reach the display.</summary>
     public VulkanPresentMode PresentMode { get; init; } = VulkanPresentMode.Fifo;
 
-    /// <summary>Frames the CPU may record ahead of the GPU, at least one.</summary>
+    /// <summary>Frames the CPU may record ahead of the GPU, from one to four; values outside that range are clamped.</summary>
     public int FramesInFlight { get; init; } = 2;
 
     private static bool EnvironmentFlag(string name) =>

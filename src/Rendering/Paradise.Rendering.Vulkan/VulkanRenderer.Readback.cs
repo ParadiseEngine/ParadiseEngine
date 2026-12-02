@@ -11,10 +11,12 @@ public sealed unsafe partial class VulkanRenderer
 {
     private const int MaxTimedPasses = 128;
 
-    private readonly VkQueryPool[] _timingPools = new VkQueryPool[2];
-    private readonly ulong[] _timingValues = new ulong[2];
-    private readonly int[] _timedPasses = new int[2];
-    private readonly List<int> _hostTimingSlots = [];
+    // One pool per frame that may be in flight: PaceFrame has finished the frame that last used a pool before a
+    // frame resets it.
+    private readonly VkQueryPool[] _timingPools = new VkQueryPool[MaxFramesInFlight];
+    private readonly ulong[] _timingValues = new ulong[MaxFramesInFlight];
+    private readonly int[] _timedPasses = new int[MaxFramesInFlight];
+    private readonly List<int>[] _hostTimingSlots = [[], [], [], []];
     private int _timingPool;
     private int _lastTimedPool = -1;
     private bool _timingThisFrame;
@@ -49,7 +51,7 @@ public sealed unsafe partial class VulkanRenderer
         var period = _device.TimestampPeriod;
         for (var i = 0; i < count; i++)
         {
-            if (_hostTimingSlots.Contains(i)) continue;
+            if (_hostTimingSlots[pool].Contains(i)) continue;
             var begin = raw[i * 2];
             var end = raw[i * 2 + 1];
             result[i] = end >= begin ? (end - begin) * period / 1_000_000.0 : 0.0;
@@ -82,7 +84,7 @@ public sealed unsafe partial class VulkanRenderer
         if (!_timingThisFrame) return false;
         _timingPool = (_timingPool + 1) % _timingPools.Length;
         _timedPasses[_timingPool] = 0;
-        _hostTimingSlots.Clear();
+        _hostTimingSlots[_timingPool].Clear();
         _device.Api.vkCmdResetQueryPool(cmd, _timingPools[_timingPool], 0, MaxTimedPasses * 2);
         return true;
     }
