@@ -1,0 +1,232 @@
+using System.Numerics;
+
+namespace Paradise.Rendering.Sdf.Benchmarks;
+
+/// <summary>A named scene the benchmark renders, still, at a given aspect ratio.</summary>
+/// <param name="MinimumWarmup">Frames to render before timing, at least: probes need about a
+/// hundred to converge before their image means anything.</param>
+internal sealed record BenchScene(string Name, Func<float, SdfScene> Build, int MinimumWarmup = 0);
+
+/// <summary>The scenes the README's Cost section names, and the ones issues compare images on.</summary>
+internal static class BenchScenes
+{
+    /// <summary>Animation time the garden is frozen at.</summary>
+    private const float GardenTime = 3f;
+
+    private static readonly Vector3 s_target = new(0f, 1.1f, 0f);
+    private static readonly Vector3 s_die = new(-3.2f, 0.9f, 0.4f);
+    private static readonly SdfMaterial s_ground = new(new Vector3(0.42f, 0.4f, 0.37f), 0.9f);
+    private static readonly SdfMaterial s_ivory = new(new Vector3(0.88f, 0.84f, 0.74f), 0.35f);
+    private static readonly SdfMaterial s_gold = new(new Vector3(1f, 0.77f, 0.34f), 0.28f, 1f);
+    private static readonly SdfMaterial s_moss = new(new Vector3(0.25f, 0.62f, 0.3f), 0.6f);
+    private static readonly SdfMaterial s_slate = new(new Vector3(0.36f, 0.4f, 0.48f), 0.45f);
+    private static readonly SdfMaterial s_brick = new(new Vector3(0.78f, 0.22f, 0.12f), 0.8f);
+    private static readonly SdfMaterial s_plaster = new(new Vector3(0.8f, 0.8f, 0.78f), 0.9f);
+    private static readonly SdfMaterial s_chrome = new(new Vector3(0.95f, 0.95f, 0.97f), 0.05f, 1f);
+
+    private static readonly Vector3[] s_blobColors =
+    [
+        new(0.92f, 0.22f, 0.2f), new(0.95f, 0.55f, 0.12f), new(0.2f, 0.5f, 0.95f),
+        new(0.6f, 0.25f, 0.85f), new(0.15f, 0.75f, 0.7f),
+    ];
+
+    public static readonly BenchScene[] All =
+    [
+        new("blended12", aspect => Garden(aspect, extras: false)),
+        new("blended12-unshadowed", aspect => Unshadowed(Garden(aspect, extras: false))),
+        new("ground16", Ground16),
+        new("ground16-unshadowed", aspect => Unshadowed(Ground16(aspect))),
+        new("shapes64", aspect => Field(aspect, 64)),
+        new("shapes128", aspect => Field(aspect, 128)),
+        new("shapes256", aspect => Field(aspect, 256)),
+        new("garden", aspect => Garden(aspect, extras: true)),
+        new("garden-unshadowed", aspect => Unshadowed(Garden(aspect, extras: true))),
+        new("garden-reflections", aspect => Garden(aspect, extras: true, reflections: true)),
+        new("garden-gi", aspect => Garden(aspect, extras: true, gi: true), 120),
+        new("garden-all", aspect => Garden(aspect, extras: true, reflections: true, gi: true, post: true), 120),
+        new("shadow-s4", aspect => Shadows(aspect, 4f)),
+        new("shadow-s16", aspect => Shadows(aspect, 16f)),
+        new("shadow-s64", aspect => Shadows(aspect, 64f)),
+        new("shadow-low-sun", LowSun),
+    ];
+
+    private static SdfScene Unshadowed(SdfScene scene)
+    {
+        scene.Tracing = scene.Tracing with { Shadows = false };
+        return scene;
+    }
+
+    private static SdfCamera Orbit(float aspect, Vector3 target, float yaw, float pitch, float distance)
+    {
+        var eye = target + distance * new Vector3(MathF.Cos(pitch) * MathF.Sin(yaw), MathF.Sin(pitch), MathF.Cos(pitch) * MathF.Cos(yaw));
+        return new SdfCamera
+        {
+            View = Matrix4x4.CreateLookAt(eye, target, Vector3.UnitY),
+            Projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 4f, aspect, 0.1f, 100f),
+        };
+    }
+
+    private static SdfLight Sun() => new()
+    {
+        Direction = new Vector3(0.45f, 0.85f, 0.3f),
+        Color = new Vector3(1f, 0.95f, 0.88f),
+        Intensity = 0.9f,
+    };
+
+    private static SdfLight Lamp(float t) => new()
+    {
+        Type = SdfLightType.Point,
+        Position = new Vector3(3.5f * MathF.Cos(0.5f * t), 2.6f, 3.5f * MathF.Sin(0.5f * t)),
+        Color = new Vector3(0.4f, 0.6f, 1f),
+        Intensity = 6f,
+        Range = 9f,
+    };
+
+    private static SdfScene NewScene(SdfCamera camera)
+    {
+        var scene = new SdfScene { Camera = camera };
+        scene.Sky = scene.Sky with { AmbientIntensity = 0.35f };
+        return scene;
+    }
+
+    /// <summary>The sample garden: its first version's 12 shapes and two lights, or today's 16
+    /// shapes and three lights, with the optional lighting asked for.</summary>
+    private static SdfScene Garden(float aspect, bool extras, bool reflections = false, bool gi = false, bool post = false)
+    {
+        const float t = GardenTime;
+        var scene = NewScene(Orbit(aspect, s_target, 0.55f, 0.4f, 8.5f));
+        scene.Lights.Add(Sun());
+        scene.Lights.Add(Lamp(t));
+        if (extras)
+        {
+            scene.Lights.Add(new SdfLight
+            {
+                Type = SdfLightType.Spot,
+                Position = s_die + new Vector3(0f, 3.6f, 0f),
+                Direction = Vector3.UnitY,
+                Color = new Vector3(1f, 0.8f, 0.55f),
+                Intensity = 14f,
+                Range = 8f,
+                InnerConeAngle = 0.3f,
+                OuterConeAngle = 0.5f,
+            });
+        }
+        if (gi) scene.Gi = new SdfGi { Enabled = true, BoundsMin = new Vector3(-7f, -0.5f, -6f), BoundsMax = new Vector3(7f, 4.5f, 6f) };
+        if (reflections) scene.Reflections = new SdfReflections { Enabled = true };
+        if (post)
+        {
+            scene.Fog = new SdfFog { Enabled = true, Density = 0.012f, HeightFalloff = 0.25f, StartDistance = 4f };
+            scene.Bloom = new SdfBloom { Enabled = true };
+            scene.Fxaa = new SdfFxaa { Enabled = true };
+        }
+
+        var shapes = scene.Shapes;
+        shapes.Add(SdfShape.Box(Matrix4x4.CreateRotationY(0.25f * t) * Matrix4x4.CreateTranslation(s_die), new Vector3(0.9f)) with { Material = s_ivory });
+        shapes.Add(SdfShape.Sphere(s_die, 1.2f) with { Operation = SdfOperation.Intersection, Smoothness = 0.05f, Material = s_ivory });
+        var cutter = s_die + new Vector3(0.95f * MathF.Cos(0.7f * t), 0.35f * MathF.Sin(1.1f * t), 0.95f * MathF.Sin(0.7f * t));
+        shapes.Add(SdfShape.Sphere(cutter, 0.5f) with { Operation = SdfOperation.Subtraction, Smoothness = 0.08f });
+        shapes.Add(SdfShape.Plane() with { Material = s_ground });
+        for (var i = 0; i < s_blobColors.Length; i++)
+        {
+            var phase = i * (MathF.Tau / s_blobColors.Length);
+            var center = new Vector3(
+                1.15f * MathF.Cos(0.6f * t + phase),
+                1.55f + 0.6f * MathF.Sin(0.9f * t + 1.7f * phase),
+                1.15f * MathF.Sin(0.78f * t + phase));
+            shapes.Add(SdfShape.Sphere(center, 0.48f + 0.12f * MathF.Sin(1.3f * t + phase)) with
+            {
+                Smoothness = 0.6f,
+                Material = new SdfMaterial(s_blobColors[i], 0.3f),
+            });
+        }
+        shapes.Add(SdfShape.Torus(
+            Matrix4x4.CreateRotationX(0.8f * t) * Matrix4x4.CreateRotationY(0.3f * t) * Matrix4x4.CreateTranslation(3.1f, 1.4f, 0.2f),
+            0.85f, 0.22f) with { Material = s_gold });
+        shapes.Add(SdfShape.Capsule(Matrix4x4.CreateRotationZ(0.5f) * Matrix4x4.CreateTranslation(1.6f, 0.7f, 2.6f), 0.3f, 0.55f) with
+        {
+            Smoothness = 0.25f,
+            Material = s_moss,
+        });
+        shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(-1.6f, 0.6f, 3f), 0.45f, 0.6f, 0.08f) with { Material = s_slate });
+        if (!extras) return scene;
+
+        shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(-0.6f, 1.3f, -4.2f), new Vector3(2.6f, 1.3f, 0.15f), 0.02f) with { Material = s_brick });
+        shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(4.3f, 2.3f, -3f), new Vector3(1.5f, 0.08f, 1.5f), 0.02f) with { Material = s_plaster });
+        shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(4.3f, 1.15f, -3f), 0.12f, 1.15f, 0.02f) with { Material = s_plaster });
+        shapes.Add(SdfShape.Sphere(new Vector3(-0.2f, 0.55f, 3.4f), 0.55f) with { Material = s_chrome });
+        return scene;
+    }
+
+    /// <summary>A ground plane and 15 hard-edged shapes in a grid, under the garden's two lights.</summary>
+    private static SdfScene Ground16(float aspect)
+    {
+        var scene = NewScene(Orbit(aspect, new Vector3(0f, 0.4f, 0f), 0.55f, 0.5f, 9f));
+        scene.Lights.Add(Sun());
+        scene.Lights.Add(Lamp(GardenTime));
+        scene.Shapes.Add(SdfShape.Plane() with { Material = s_ground });
+        for (var i = 0; i < 15; i++)
+        {
+            var position = new Vector3((i % 5 - 2) * 1.5f, 0f, (i / 5 - 1) * 1.6f);
+            scene.Shapes.Add(Primitive(i, position, 0.45f, 0.4f * i));
+        }
+        return scene;
+    }
+
+    /// <summary>A ground plane and count - 1 shapes of every kind scattered over a square that
+    /// grows with the count, a quarter of them blended into their neighbors.</summary>
+    private static SdfScene Field(float aspect, int count)
+    {
+        var random = new Random(394);
+        var side = MathF.Sqrt(count - 1) * 1.3f;
+        var scene = NewScene(Orbit(aspect, new Vector3(0f, 0.3f, 0f), 0.55f, 0.6f, side * 0.9f + 3f));
+        scene.Lights.Add(Sun());
+        scene.Lights.Add(Lamp(GardenTime));
+        scene.Shapes.Add(SdfShape.Plane() with { Material = s_ground });
+        for (var i = 1; i < count; i++)
+        {
+            var size = 0.25f + 0.25f * (float)random.NextDouble();
+            var position = new Vector3(((float)random.NextDouble() - 0.5f) * side, 0f, ((float)random.NextDouble() - 0.5f) * side);
+            var shape = Primitive(i, position, size, (float)random.NextDouble() * MathF.Tau);
+            scene.Shapes.Add(i % 4 == 0 ? shape with { Smoothness = 0.2f } : shape);
+        }
+        return scene;
+    }
+
+    /// <summary>One of the five bounded kinds, resting on the ground at a position, in a color of its own.</summary>
+    private static SdfShape Primitive(int index, Vector3 position, float size, float yaw)
+    {
+        var material = new SdfMaterial(s_blobColors[index % s_blobColors.Length] * 0.9f, 0.3f + 0.1f * (index % 5));
+        var turn = Matrix4x4.CreateRotationY(yaw);
+        return (index % 5) switch
+        {
+            0 => SdfShape.Sphere(position + new Vector3(0f, size, 0f), size),
+            1 => SdfShape.Box(turn * Matrix4x4.CreateTranslation(position + new Vector3(0f, size, 0f)), new Vector3(size, size, size * 0.7f), 0.05f),
+            2 => SdfShape.Capsule(Matrix4x4.CreateRotationZ(0.4f) * turn * Matrix4x4.CreateTranslation(position + new Vector3(0f, size * 1.6f, 0f)), size * 0.5f, size),
+            3 => SdfShape.Cylinder(turn * Matrix4x4.CreateTranslation(position + new Vector3(0f, size * 1.2f, 0f)), size * 0.8f, size * 1.2f, 0.04f),
+            _ => SdfShape.Torus(Matrix4x4.CreateRotationX(1.2f) * turn * Matrix4x4.CreateTranslation(position + new Vector3(0f, size * 1.3f, 0f)), size, size * 0.3f),
+        } with { Material = material };
+    }
+
+    /// <summary>A box and a thin capsule casting onto the ground under one sun, at a penumbra sharpness.</summary>
+    private static SdfScene Shadows(float aspect, float sharpness)
+    {
+        var scene = NewScene(Orbit(aspect, new Vector3(0f, 0.3f, 0f), 0.3f, 0.75f, 6f));
+        scene.Tracing = scene.Tracing with { ShadowSharpness = sharpness };
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(-0.6f, 0.55f, -0.35f), Intensity = 1.2f });
+        scene.Shapes.Add(SdfShape.Plane() with { Material = s_ground });
+        scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateRotationY(0.5f) * Matrix4x4.CreateTranslation(-0.9f, 0.5f, 0.6f), new Vector3(0.5f)) with { Material = s_ivory });
+        scene.Shapes.Add(SdfShape.Capsule(Matrix4x4.CreateRotationX(0.15f) * Matrix4x4.CreateTranslation(0.9f, 0.75f, 0.2f), 0.05f, 0.65f) with { Material = s_slate });
+        return scene;
+    }
+
+    /// <summary>A thin post under a sun a few degrees above the horizon, whose shadow runs far across the ground.</summary>
+    private static SdfScene LowSun(float aspect)
+    {
+        var scene = NewScene(Orbit(aspect, new Vector3(0f, 0f, -3f), 0.2f, 0.9f, 9f));
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(0f, 0.12f, 1f), Intensity = 1.5f });
+        scene.Shapes.Add(SdfShape.Plane() with { Material = s_ground });
+        scene.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 0.8f, 0.5f), 0.08f, 0.8f) with { Material = s_slate });
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(-1.2f, 0.4f, 0f), 0.4f) with { Material = s_ivory });
+        return scene;
+    }
+}

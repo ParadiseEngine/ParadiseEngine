@@ -103,6 +103,7 @@
   </Folder>
   <Folder Name="/Rendering/Benchmarks/">
     <Project Path="src/Rendering/Paradise.Rendering.Pbr.Benchmarks/Paradise.Rendering.Pbr.Benchmarks.csproj" />
+    <Project Path="src/Rendering/Paradise.Rendering.Sdf.Benchmarks/Paradise.Rendering.Sdf.Benchmarks.csproj" />
   </Folder>
   <Folder Name="/Platform/">
     <Project Path="src/Platform/Paradise.Audio/Paradise.Audio.csproj" />

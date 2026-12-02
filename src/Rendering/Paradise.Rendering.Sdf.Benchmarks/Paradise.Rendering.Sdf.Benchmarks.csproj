@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    GPU frame cost of SdfRenderer on fixed scenes, measured with pass timestamps, and the images
+    those frames draw so a change can be compared by what it shows. See README.md.
+  -->
+  <PropertyGroup>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Paradise.Rendering.Sdf\Paradise.Rendering.Sdf.csproj" />
+    <ProjectReference Include="..\Paradise.Rendering.WebGPU\Paradise.Rendering.WebGPU.csproj" />
+  </ItemGroup>
+</Project>
