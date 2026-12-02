@@ -50,16 +50,21 @@ lights.
 ## Cost
 
 A pixel costs a few dozen samples of the field whatever it shows: the march to the surface, a
-march toward each shadow-casting light, and the taps for the normal and ambient occlusion. What
+march toward each shadow-casting light, one fold for the normal and material, and the taps for
+ambient occlusion. What
 the scene controls is how much each sample costs:
 
-- Each eye ray and shadow ray tests every shape's bounding sphere once and then samples only the
-  shapes it can come near, at most 32; a ray near more than that samples the whole list. Shape
-  count therefore costs one bounds test per shape per ray, not one per sample.
+- Each eye ray and shadow ray tests every shape's bounding sphere once, and the box around a
+  shape whose sphere it passes, and then samples only the shapes it can come near, at most 32; a
+  ray near more than that samples the whole list. Shape count therefore costs one bounds test
+  per shape per ray, not one per sample, and long, thin shapes cost no more than compact ones.
 - `Smoothness` widens that test. A shape is kept by any ray within 2.5 times the largest blend
-  radius from that shape onward in the list, because a blend can carry its influence that far.
-  Large blend radii, and hard shapes listed before heavily blended ones, are selected by more rays.
+  radius that can reach it: its own, or that of a later blending shape near enough to blend with
+  it, through chains of such shapes. Large blend radii are selected by more rays, as are shapes
+  near them; a hard shape far from every blend is not.
 - An intersection is kept by every ray, since it removes whatever lies outside it.
+- `AmbientOcclusionReach` widens the eye ray's test by twice the reach. On the garden a reach of
+  0.5 m cost 15% more per frame than the default 0.13 m, and 1.3 m 47%.
 - A union plane joins a ray only where the ray reaches it or passes a shape that could blend
   with it, so open ground costs one step instead of a march down to it. Planes with another
   operation, and planes that blend with each other, are sampled throughout.
@@ -119,8 +124,9 @@ Shadows, ambient occlusion and ambient light all read the field itself:
 - `SdfTracing.Shadows` marches from the surface toward each light with `CastsShadows`, and
   `ShadowSharpness` sets how hard the penumbra is. The same formula darkens surfaces lit at a
   grazing angle of a few degrees.
-- `SdfTracing.AmbientOcclusion` compares the field a few centimetres along the normal with free
-  space. It reaches about 13 cm and assumes metre-scale scenes.
+- `SdfTracing.AmbientOcclusion` compares the field along the normal with free space, up to
+  `AmbientOcclusionReach` (13 cm by default, for metre-scale scenes) and noticing occluders about
+  twice as far. Scale the reach with a scene built at another scale; occlusion then looks the same.
 - `SdfSky` is a zenith/horizon/ground gradient used as background, ambient light and reflection.
   It is not cosine-convolved.
 
@@ -199,7 +205,8 @@ field.Set(CollectionsMarshal.AsSpan(scene.Shapes));
 
 var distance = field.Distance(point);              // signed, negative inside
 field.Sample(point, out var material);             // blended material at a point
-var normal = field.Normal(surfacePoint);
+var normal = field.Normal(surfacePoint);          // tetrahedral taps, as sdfFieldNormal
+var shaded = field.Gradient(surfacePoint);        // closed form, the normal the renderer shades with
 
 if (SdfMath.TryScreenPointToRay(mouse, viewport, view * projection, out var origin, out var direction, out var length)
     && field.TryRaycast(origin, direction, length, out var hit))

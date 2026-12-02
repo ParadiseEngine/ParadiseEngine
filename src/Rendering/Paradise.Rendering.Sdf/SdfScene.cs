@@ -187,6 +187,12 @@ public sealed record SdfTracing
 
     /// <summary>Strength of distance-field ambient occlusion in [0, 1].</summary>
     public float AmbientOcclusion { get; init; } = 1f;
+
+    /// <summary>How far from a surface ambient occlusion samples the field, in world units; it
+    /// notices occluders up to about twice as far.</summary>
+    /// <remarks>The default suits metre-scale scenes. Every eye ray selects the shapes within
+    /// twice this of it, so a longer reach makes every field sample along the ray dearer.</remarks>
+    public float AmbientOcclusionReach { get; init; } = 0.13f;
 }
 
 /// <summary>Mirror reflections of the scene, traced through the field.</summary>

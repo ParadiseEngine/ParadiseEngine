@@ -126,6 +126,43 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task long_thin_shapes_are_selected_by_their_extent_and_still_match_the_cpu_field()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // Rods, slats, discs and a ring, turned and scaled, crossing each other: most rays pass
+        // inside their bounding spheres and far from the shapes, so each ray selects by the
+        // shapes' own extent, and a ray it left out of a shape it needed would draw the wrong one.
+        var scene = TestFrame.LinearScene(TestFrame.Perspective(new Vector3(0.5f, 3f, 4.5f), new Vector3(0f, 0.4f, 0f), MathF.PI / 3f, 0.5f));
+        scene.Shapes.Add(SdfShape.Plane() with { Material = TestFrame.Emissive(0.2f, 0.2f, 0.2f) });
+        var random = new Random(469);
+        for (var i = 0; i < 18; i++)
+        {
+            var place = Matrix4x4.CreateScale(0.6f + 0.8f * random.NextSingle())
+                * Matrix4x4.CreateRotationX(random.NextSingle() * MathF.Tau)
+                * Matrix4x4.CreateRotationY(random.NextSingle() * MathF.Tau)
+                * Matrix4x4.CreateTranslation((random.NextSingle() - 0.5f) * 3.5f, 0.2f + random.NextSingle(), (random.NextSingle() - 0.5f) * 3.5f);
+            var material = TestFrame.Emissive(0.2f + 0.7f * (i % 2), 0.2f + 0.7f * (i / 2 % 2), 0.2f + 0.7f * (i / 4 % 2));
+            var shape = (i % 4) switch
+            {
+                0 => SdfShape.Capsule(place, 0.05f, 1.2f),
+                1 => SdfShape.Box(place, new Vector3(0.06f, 1.1f, 0.15f), 0.02f),
+                2 => SdfShape.Cylinder(place, 0.6f, 0.04f, 0.01f),
+                _ => SdfShape.Torus(place, 0.7f, 0.05f),
+            };
+            scene.Shapes.Add(shape with { Material = material, Smoothness = i % 3 == 0 ? 0.1f : 0f });
+        }
+
+        var agreement = CompareWithCpuField(TestFrame.Render(backend, renderer, scene), scene);
+
+        await Assert.That(agreement.Hits).IsGreaterThan(agreement.Total / 2);
+        await Assert.That(agreement.Interior).IsGreaterThan(agreement.Total / 2);
+        await Assert.That(agreement.InteriorMismatches).IsEqualTo(0);
+        await Assert.That(agreement.Mismatches).IsLessThan(agreement.Total / 50);
+    }
+
+    [Test]
     public async Task rays_that_start_within_the_hit_threshold_of_a_plane_hit_it_as_picking_does()
     {
         using var backend = TestFrame.Backend(Size);
@@ -319,6 +356,35 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task turned_and_scaled_faces_are_shaded_by_their_own_normal()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // The normal of a hit is each shape's local gradient turned back to world space. Seen and
+        // lit straight along a turned face's normal, the face shows Lambert at normal incidence
+        // (the albedo) and a rough specular lobe of about 0.01, whatever the turn.
+        var turn = Matrix4x4.CreateRotationX(0.7f) * Matrix4x4.CreateRotationZ(0.5f) * Matrix4x4.CreateRotationY(0.3f);
+        var face = Vector3.TransformNormal(Vector3.UnitY, turn);
+        var center = new Vector3(0f, 1f, 0f);
+        foreach (var kind in new[] { SdfShapeKind.Box, SdfShapeKind.Cylinder })
+        {
+            var place = Matrix4x4.CreateScale(1.3f) * turn * Matrix4x4.CreateTranslation(center);
+            var shape = kind == SdfShapeKind.Box
+                ? SdfShape.Box(place, new Vector3(1f, 0.4f, 1f))
+                : SdfShape.Cylinder(place, 1f, 0.4f);
+            var scene = TestFrame.LinearScene(TestFrame.Orthographic(center + face * 6f, center, 3f));
+            scene.Shapes.Add(shape with { Material = Matte(0.5f) });
+            scene.Lights.Add(new SdfLight { Direction = face });
+            var pixels = TestFrame.Render(backend, renderer, scene);
+
+            var expected = TestFrame.Encode(new Vector3(0.51f));
+            await Assert.That(TestFrame.Near(TestFrame.Pixel(pixels, Size, Center, Center), expected, 3)).IsTrue();
+            await Assert.That(TestFrame.Near(TestFrame.Pixel(pixels, Size, Center + 10, Center - 7), expected, 3)).IsTrue();
+        }
+    }
+
+    [Test]
     public async Task the_penumbra_reads_nothing_the_shadow_selection_leaves_out()
     {
         using var backend = TestFrame.Backend(Size);
@@ -406,6 +472,47 @@ public class SdfRendererGpuTests
             .IsGreaterThan(20);
         await Assert.That(TestFrame.Near(TestFrame.Pixel(plain, Size, open, Center), TestFrame.Pixel(occluded, Size, open, Center), 1))
             .IsTrue();
+    }
+
+    [Test]
+    [Arguments(0.1f)]
+    [Arguments(10f)]
+    public async Task ambient_occlusion_reaches_as_far_as_the_scene_is_built(float scale)
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // The crease test's scene and camera, scaled: with the reach scaled alike, the crease
+        // darkens as it does at a metre.
+        var white = Vector3.One;
+        var scene = TestFrame.LinearScene(new SdfCamera
+        {
+            View = Matrix4x4.CreateLookAt(new Vector3(0f, 6f, 6f) * scale, Vector3.Zero, Vector3.UnitY),
+            Projection = Matrix4x4.CreateOrthographic(6f * scale, 6f * scale, 0.1f * scale, 30f * scale),
+        });
+        scene.Sky = new SdfSky { Zenith = white, Horizon = white, Ground = white };
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
+        scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 0.5f * scale, 0f), new Vector3(0.5f * scale)) with { Material = Matte(0.5f) });
+        var crease = GroundPixel(0.53f);
+        var open = GroundPixel(2.5f);
+
+        scene.Tracing = scene.Tracing with { AmbientOcclusionReach = 0.13f * scale };
+        var occluded = TestFrame.Render(backend, renderer, scene);
+        scene.Tracing = scene.Tracing with { AmbientOcclusionReach = 0.13f };
+        var unscaled = TestFrame.Render(backend, renderer, scene);
+        scene.Tracing = scene.Tracing with { AmbientOcclusion = 0f };
+        var plain = TestFrame.Render(backend, renderer, scene);
+
+        var lit = TestFrame.Pixel(plain, Size, crease, Center).R;
+        await Assert.That(lit - TestFrame.Pixel(occluded, Size, crease, Center).R).IsGreaterThan(20);
+        await Assert.That(TestFrame.Near(TestFrame.Pixel(plain, Size, open, Center), TestFrame.Pixel(occluded, Size, open, Center), 1)).IsTrue();
+        // Ground 0.3 of the box's size from its wall is out of reach, as at a metre.
+        var aside = GroundPixel(0.8f);
+        await Assert.That(TestFrame.Near(TestFrame.Pixel(plain, Size, aside, Center), TestFrame.Pixel(occluded, Size, aside, Center), 2)).IsTrue();
+        // The default reach is wrong at either scale: ten times larger it no longer reaches the
+        // wall from the crease, ten times smaller it darkens ground well away from it.
+        if (scale > 1f) await Assert.That(lit - TestFrame.Pixel(unscaled, Size, crease, Center).R).IsLessThanOrEqualTo(5);
+        else await Assert.That(TestFrame.Pixel(plain, Size, aside, Center).R - TestFrame.Pixel(unscaled, Size, aside, Center).R).IsGreaterThan(5);
     }
 
     [Test]

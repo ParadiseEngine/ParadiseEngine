@@ -349,8 +349,12 @@ Preserve these contracts:
   equals the hard minimum outside its radius. Keep `SdfShapeGpu.Bounds` conservative.
 - Each ray selects its shapes once (`sdfSelectCandidates`) and its samples fold only those, in
   list order. A sample at ray parameter t reads surfaces within `pad + slope·t`; any new kind of
-  sample must be inside the reach its ray was selected with, as the normal taps and occlusion
-  samples are inside the eye ray's. Occlusion runs before the lights because each shadow ray
+  sample must be inside the reach its ray was selected with, as the occlusion samples are inside
+  the eye ray's. A hit's normal comes from the fold that blends its material
+  (`sceneSurfaceNormal`): each shape's closed-form gradient mixed by the factor that mixes its
+  distance (`sdfGradientWeight`), which the polynomial blends' correction term leaves alone.
+  `SdfField.Gradient` is its CPU twin; `SdfField.Normal` and `sdfFieldNormal` keep the tetrahedral
+  taps for game shaders. Occlusion runs before the lights because each shadow ray
   replaces the selection, and so do a probe lookup with visibility, a reflection ray and a
   probe ray: whatever reads the field after one of them selects again.
 - Field code costs frame time where a uniform switches it off: the reflection and probe code,
@@ -378,10 +382,19 @@ Preserve these contracts:
 - The composite writes the backbuffer unless a feature requires `FrameRequirements.DisplayColor`;
   then it writes `SdfTargets.DisplayColor` with the linear entry point, and that feature is the
   one that encodes and presents.
-- `SdfShapeGpu.Cull.X` is 2.5 times the largest blend radius from the shape onward. It is not a
-  proof: chains of blends can carry a far shape's pull to a surface.
+- `SdfShapeGpu.Cull.X` is 2.5 times the largest blend radius that can reach the shape: its own,
+  or that of a later blending shape whose margin reaches its bounds (`SdfField.Reach`), which
+  follows chains of blends; hard shapes pass nothing on, and a blending plane reaches every shape
+  before it. It is not a proof: chains of blends can carry a far shape's pull to a surface.
   `shapes_a_ray_stays_a_margin_from_do_not_move_what_it_hits` measures the shift, under a
-  thousandth of the radius at 2.5 and a hundredth at 1.25. Intersections are never left out.
+  thousandth of the radius at 2.5 and a hundredth at 1.25, and
+  `hard_shapes_out_of_reach_of_a_later_wide_blend_do_not_move_what_it_hits` does the same for
+  wide blends after hard shapes. Intersections are never left out.
+- A ray that passes a shape's bounding sphere is tested again against the shape's local box,
+  grown by the same reach (`sdfMissesExtent`), so long, thin shapes are not selected by rays
+  that pass inside their sphere and far from them. The test runs as a second pass over the
+  candidates: folded into the first loop it made the base scene program 15–25% slower on
+  Dozen, through code generation rather than the work it adds.
 - A union plane takes part in a ray only from where the ray reaches it (`gPlanesFrom`) or beside
   selected shapes with a margin (`gBandFrom`–`gBandUntil`), and `sdfAdvance` stops the march at
   each start. Samples that belong to no march set `gPlanesFrom` to zero first. A ray reaches a

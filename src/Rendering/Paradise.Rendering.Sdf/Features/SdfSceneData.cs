@@ -73,6 +73,7 @@ internal sealed class SdfSceneData : IDisposable
                 MathF.Max(FinitePositive(reflections.MaxDistance), 0.001f),
                 reflections.Shadows ? 1f : 0f),
             CameraPosition = new Vector4(Finite(ctx.CameraPosition), 1f),
+            Occlusion = OcclusionReach(tracing),
         };
         for (var i = 0; i < LightCount; i++) uniforms.Lights[i] = Pack(scene.Lights[i]);
         _renderer.UpdateBuffer<SdfFrameUniformsGpu>(FrameBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
@@ -96,6 +97,17 @@ internal sealed class SdfSceneData : IDisposable
                 FinitePositive(light.Color) * FinitePositive(light.Intensity), light.CastsShadows ? 1f : 0f),
             Spot = new Vector4(MathF.Cos(outer), MathF.Cos(inner), 0f, 0f),
         };
+    }
+
+    /// <summary>Ambient occlusion's reach, or 0 where occlusion has no strength.</summary>
+    /// <remarks>The eye ray's selection widens by the reach, so a long one would make every sample
+    /// dearer for nothing in a frame without occlusion. Occlusion never runs at zero strength, so
+    /// the shader never divides by the zero. A second component for the selection alone would be
+    /// clearer, but reading it cost the base scene program 20% on Dozen.</remarks>
+    private static Vector4 OcclusionReach(SdfTracing tracing)
+    {
+        var reach = float.IsFinite(tracing.AmbientOcclusionReach) ? Math.Clamp(tracing.AmbientOcclusionReach, 1e-4f, 1e4f) : 0.13f;
+        return new Vector4(tracing.AmbientOcclusion > 0f ? reach : 0f, 0f, 0f, 0f);
     }
 
     private static float FinitePositive(float value) => float.IsFinite(value) ? MathF.Max(value, 0f) : 0f;

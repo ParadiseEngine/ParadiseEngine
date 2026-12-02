@@ -98,12 +98,12 @@ SceneOutput fragmentMain(Varyings input)
     float epsilon = sdfFrame.trace.x;
 
     // The selection also serves the samples around the hit point, so it reaches as far as they
-    // read. A sample this far from the surface reads occluders as far again: the normal taps sit
-    // sqrt(3) thresholds out, the occlusion samples SDF_AO_REACH. The march itself reads planes
+    // read. A sample this far from the surface reads occluders as far again: the occlusion samples
+    // sit up to the occlusion reach out, the rays they start a few thresholds. The march itself reads planes
     // from where they come within the hit threshold, the rule SdfField.TryRaycast hits by: any
     // later and a ray that starts inside that band, or grazes into it, would miss the plane.
     sdfSelectCandidates(origin, direction, maxDistance,
-        2.0 * SDF_AO_REACH + 4.5 * max(epsilon, 1e-4), 4.5 * epsilon, epsilon, epsilon);
+        2.0 * sdfFrame.occlusion.x + 4.5 * max(epsilon, 1e-4), 4.5 * epsilon, epsilon, epsilon);
 
     // The hit threshold grows with distance like a pixel's footprint, so far surfaces converge
     // in as few steps as near ones.
@@ -137,8 +137,8 @@ SceneOutput fragmentMain(Varyings input)
     gPlanesFrom = 0.0;
     float3 p = origin + direction * t;
     float threshold = epsilon * (1.0 + t);
-    float3 normal = sceneNormal(p, max(threshold, 1e-4));
-    SdfSurface surface = sceneSurface(p);
+    float3 normal;
+    SdfSurface surface = sceneSurfaceNormal(p, normal);
     // Lifted past the hit threshold so shadow and occlusion rays do not start inside it.
     float3 color = shadeSurface(p, normal, -direction, surface, 2.0 * threshold + 1e-3);
 

@@ -54,6 +54,60 @@ public static class SdfMath
         _ => Plane(point),
     };
 
+    /// <summary>The unit gradient of a primitive's local distance: the direction away from its
+    /// nearest surface point, and inside a box or cylinder the nearest face's.</summary>
+    public static Vector3 PrimitiveGradient(SdfShapeKind kind, Vector3 point, Vector4 size)
+    {
+        switch (kind)
+        {
+            case SdfShapeKind.Sphere:
+                return Direction(point);
+            case SdfShapeKind.Box:
+            {
+                var q = Vector3.Abs(point) - (new Vector3(size.X, size.Y, size.Z) - new Vector3(size.W));
+                var side = new Vector3(point.X < 0f ? -1f : 1f, point.Y < 0f ? -1f : 1f, point.Z < 0f ? -1f : 1f);
+                if (MathF.Max(q.X, MathF.Max(q.Y, q.Z)) > 0f) return Direction(side * Vector3.Max(q, Vector3.Zero));
+                if (q.X >= q.Y && q.X >= q.Z) return new Vector3(side.X, 0f, 0f);
+                return q.Y >= q.Z ? new Vector3(0f, side.Y, 0f) : new Vector3(0f, 0f, side.Z);
+            }
+            case SdfShapeKind.Capsule:
+                return Direction(new Vector3(point.X, point.Y - Math.Clamp(point.Y, -size.Y, size.Y), point.Z));
+            case SdfShapeKind.Cylinder:
+            case SdfShapeKind.Torus:
+            {
+                var ring = MathF.Sqrt(point.X * point.X + point.Z * point.Z);
+                var outward = ring > 0f ? new Vector2(point.X, point.Z) / ring : Vector2.UnitX;
+                if (kind == SdfShapeKind.Torus)
+                {
+                    var across = ring - size.X;
+                    return Direction(new Vector3(outward.X * across, point.Y, outward.Y * across));
+                }
+                var radial = ring - (size.X - size.W);
+                var axial = MathF.Abs(point.Y) - (size.Y - size.W);
+                var up = point.Y < 0f ? -1f : 1f;
+                if (radial > 0f || axial > 0f)
+                {
+                    var w = new Vector2(MathF.Max(radial, 0f), MathF.Max(axial, 0f));
+                    return Direction(new Vector3(outward.X * w.X, up * w.Y, outward.Y * w.X));
+                }
+                return radial > axial ? new Vector3(outward.X, 0f, outward.Y) : new Vector3(0f, up, 0f);
+            }
+            default:
+                return Vector3.UnitY;
+        }
+    }
+
+    /// <summary>How far <see cref="Combine"/> moves the field toward a shape, in [0, 1]: the factor
+    /// that mixes the two gradients, which the blend's correction term leaves alone.</summary>
+    /// <remarks>For a union or an intersection it is the shape's material weight; a subtraction
+    /// mixes toward the carved shape, −shape, though it leaves the material alone.</remarks>
+    public static float GradientWeight(SdfOperation operation, float accumulated, float shape, float smoothness, float shapeWeight)
+    {
+        if (operation != SdfOperation.Subtraction || accumulated >= Far) return shapeWeight;
+        if (smoothness <= 0f) return -shape > accumulated ? 1f : 0f;
+        return Saturate(0.5f - 0.5f * (accumulated + shape) / smoothness);
+    }
+
     /// <summary>Folds one shape's distance into the accumulated field.</summary>
     /// <param name="shapeWeight">The share of the shape's material in the result.</param>
     /// <remarks>Polynomial smooth minimum and maximum: outside the blend radius they equal the
@@ -153,6 +207,12 @@ public static class SdfMath
         && float.IsFinite(m.M41) && float.IsFinite(m.M42) && float.IsFinite(m.M43) && float.IsFinite(m.M44);
 
     private static float Mix(float a, float b, float h) => a * (1f - h) + b * h;
+
+    private static Vector3 Direction(Vector3 value)
+    {
+        var length = value.Length();
+        return length > 0f ? value / length : Vector3.UnitY;
+    }
 
     private static float Saturate(float value) => Math.Clamp(value, 0f, 1f);
 }
