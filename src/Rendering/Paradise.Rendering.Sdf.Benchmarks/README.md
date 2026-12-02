@@ -38,6 +38,7 @@ more than 2, 8 and 32 levels.
 | `late-blend64` | `shapes64` with every shape hard but one widely blended sphere at the end of the list, in a corner |
 | `garden` | today's sample garden, 16 shapes and three shadowed lights, without the optional lighting |
 | `garden-reflections`, `-gi`, `-all` | the same with traced reflections, probe GI, or those with fog, bloom and FXAA |
+| `garden-gi-unweighed`, `garden-gi-unread` | probe GI without visibility weighing, and with probes traced and blended but read by no pixel (`Intensity` 0) |
 | `*-unshadowed` | the scene without marched shadows |
 | `shadow-s4`, `-s16`, `-s64` | a box and a thin capsule casting onto the ground at that `ShadowSharpness` |
 | `shadow-low-sun` | a post and a ball under a sun 7° above the horizon |

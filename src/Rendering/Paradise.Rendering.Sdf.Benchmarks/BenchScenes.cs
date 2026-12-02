@@ -45,12 +45,27 @@ internal static class BenchScenes
         new("garden-unshadowed", aspect => Unshadowed(Garden(aspect, extras: true))),
         new("garden-reflections", aspect => Garden(aspect, extras: true, reflections: true)),
         new("garden-gi", aspect => Garden(aspect, extras: true, gi: true), 120),
+        new("garden-gi-unweighed", aspect => Unweighed(Garden(aspect, extras: true, gi: true)), 120),
+        new("garden-gi-unread", aspect => Unread(Garden(aspect, extras: true, gi: true)), 120),
         new("garden-all", aspect => Garden(aspect, extras: true, reflections: true, gi: true, post: true), 120),
         new("shadow-s4", aspect => Shadows(aspect, 4f)),
         new("shadow-s16", aspect => Shadows(aspect, 16f)),
         new("shadow-s64", aspect => Shadows(aspect, 64f)),
         new("shadow-low-sun", LowSun),
     ];
+
+    /// <summary>Probes traced and blended but read by no pixel: the probe program and passes alone.</summary>
+    private static SdfScene Unread(SdfScene scene)
+    {
+        scene.Gi = scene.Gi with { Intensity = 0f };
+        return scene;
+    }
+
+    private static SdfScene Unweighed(SdfScene scene)
+    {
+        scene.Gi = scene.Gi with { Visibility = false };
+        return scene;
+    }
 
     private static SdfScene Unshadowed(SdfScene scene)
     {
