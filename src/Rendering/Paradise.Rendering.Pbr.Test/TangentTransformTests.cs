@@ -13,9 +13,9 @@ public class TangentTransformTests
     private static readonly uint[] s_frontFacing = [0, 1, 2, 0, 2, 3];
     private static readonly uint[] s_reversed = [0, 2, 1, 0, 3, 2];
 
-    private static WebGpuRenderer? Backend()
+    private static IReadbackRenderer? Backend()
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size); }
+        try { return TestBackend.CreateHeadless(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter available: {error.Message}");
@@ -52,7 +52,7 @@ public class TangentTransformTests
         return baked;
     }
 
-    private static byte[] Render(WebGpuRenderer backend, float[] vertices, uint[] indices, Matrix4x4 model)
+    private static byte[] Render(IReadbackRenderer backend, float[] vertices, uint[] indices, Matrix4x4 model)
     {
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
         // Tilted 41 degrees off the surface normal, toward both tangent and bitangent, so the shaded

@@ -78,6 +78,27 @@ public ref struct RenderCommandEncoder
     public void BeginComputePass() =>
         Write(RenderCommand.FromBeginComputePass());
 
+    /// <summary>Open a compute pass that may run on an asynchronous compute queue when the backend has one
+    /// (<see cref="IRenderer.SupportsAsyncCompute"/>), overlapping graphics work that does not touch its resources.</summary>
+    public void BeginComputePass(bool async) =>
+        Write(RenderCommand.FromBeginComputePass(async));
+
+    /// <summary>Indexed indirect draws whose count the GPU wrote; see <see cref="MultiDrawIndexedIndirectCountCommand"/>.</summary>
+    public void MultiDrawIndexedIndirectCount(in MultiDrawIndexedIndirectCountCommand cmd) =>
+        Write(RenderCommand.FromMultiDrawIndexedIndirectCount(cmd));
+
+    /// <summary>Launch mesh (or task) shader workgroups with the bound mesh pipeline.</summary>
+    public void DrawMeshTasks(in DrawMeshTasksCommand cmd) =>
+        Write(RenderCommand.FromDrawMeshTasks(cmd));
+
+    /// <summary>Bind a ray-tracing pipeline inside a compute pass.</summary>
+    public void SetRayTracingPipeline(RayTracingPipelineHandle pipeline) =>
+        Write(RenderCommand.FromSetRayTracingPipeline(pipeline));
+
+    /// <summary>Launch the bound ray-tracing pipeline's ray generation shader.</summary>
+    public void TraceRays(in TraceRaysCommand cmd) =>
+        Write(RenderCommand.FromTraceRays(cmd));
+
     public void EndComputePass() =>
         Write(RenderCommand.FromEndComputePass());
 

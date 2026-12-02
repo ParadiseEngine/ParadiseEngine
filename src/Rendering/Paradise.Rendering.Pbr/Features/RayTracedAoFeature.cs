@@ -8,7 +8,8 @@ namespace Paradise.Rendering.Pbr;
 
 /// <summary>Computes ambient occlusion from hemisphere rays against the scene BVH.</summary>
 /// <remarks>Requires opaque geometry and the depth/normal prepass, then publishes RayTracedAo;
-/// disabled frames declare no pass.</remarks>
+/// disabled frames declare no pass. Where the backend has ray queries the same rays are traced
+/// against hardware acceleration structures instead of the compute tracer's BVH.</remarks>
 public sealed class RayTracedAoFeature : IRenderFeature
 {
     [StructLayout(LayoutKind.Sequential, Size = 96)]
@@ -23,6 +24,10 @@ public sealed class RayTracedAoFeature : IRenderFeature
     private readonly ComputePipelineHandle _pipeline;
     private readonly BindGroupLayoutDesc _group0;
     private readonly BindGroupLayoutDesc _traceGroup;
+    private readonly ComputePipelineHandle _rayQueryPipeline;
+    private readonly BindGroupLayoutDesc? _rayQueryGroup0;
+    private readonly BindGroupLayoutDesc? _rayQueryTraceGroup;
+    private bool _usesRayQueries;
     private readonly BufferHandle _uniformBuffer;
     private uint _frame;
     private uint _targetWidth;
@@ -43,6 +48,19 @@ public sealed class RayTracedAoFeature : IRenderFeature
         _pipeline = ctx.Renderer.CreateComputePipeline(program);
         _group0 = ShaderPrograms.FindGroup(program, 0);
         _traceGroup = ShaderPrograms.FindGroup(program, 1);
+        if (ctx.Renderer.SupportsRayQuery)
+        {
+            var rayQuery = ShaderPrograms.Load("Shaders.rtaoRayQuery");
+            var mirrored = default(RtaoUniformsGpu);
+            ShaderMirror.Uniform(rayQuery, "rtao", ref mirrored)
+                .Field("params", ref mirrored.Params)
+                .Field("screen", ref mirrored.Screen)
+                .Field("invViewProj", ref mirrored.InvViewProj)
+                .End();
+            _rayQueryPipeline = ctx.Renderer.CreateComputePipeline(rayQuery);
+            _rayQueryGroup0 = ShaderPrograms.FindGroup(rayQuery, 0);
+            _rayQueryTraceGroup = ShaderPrograms.FindGroup(rayQuery, 1);
+        }
         _uniformBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
             "PbrRtaoUniforms", (ulong)Unsafe.SizeOf<RtaoUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         EnsureTarget(1f);
@@ -84,22 +102,24 @@ public sealed class RayTracedAoFeature : IRenderFeature
         _ctx.Renderer.UpdateBuffer<RtaoUniformsGpu>(_uniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
 
         var output = frame.Graph.Texture(PbrTargets.RayTracedAo);
+        _usesRayQueries = _rayQueryPipeline.IsValid && _ctx.Trace.HasHardwareScene;
         frame.Graph.AddComputePass("Rtao.Trace", RenderPassEvent.AfterPrepass)
-            .BindGroup(0, "PbrRtaoGroup", _group0,
+            .BindGroup(0, "PbrRtaoGroup", _usesRayQueries ? _rayQueryGroup0! : _group0,
             [
                 GraphBinding.Buffer(0, _uniformBuffer, 0, (ulong)Unsafe.SizeOf<RtaoUniformsGpu>()),
                 GraphBinding.Texture(1, normal),
                 GraphBinding.Texture(2, depth),
                 GraphBinding.StorageTexture(3, output),
             ])
-            .BindGroup(1, "PbrRtaoTraceGroup", _traceGroup, _ctx.Trace.Bindings())
+            .BindGroup(1, "PbrRtaoTraceGroup", _usesRayQueries ? _rayQueryTraceGroup! : _traceGroup,
+                _usesRayQueries ? _ctx.Trace.HardwareBindings() : _ctx.Trace.Bindings())
             .Record(this, Record);
         frame.Blackboard.Publish(PbrResults.RayTracedAo, output);
     }
 
     private static void Record(RayTracedAoFeature self, ref PassRecording pass, int _)
     {
-        pass.Encoder.SetComputePipeline(self._pipeline);
+        pass.Encoder.SetComputePipeline(self._usesRayQueries ? self._rayQueryPipeline : self._pipeline);
         pass.SetBindGroup(0);
         pass.SetBindGroup(1);
         pass.Encoder.Dispatch(new DispatchCommand((self._targetWidth + 7) / 8, (self._targetHeight + 7) / 8, 1));
@@ -108,6 +128,7 @@ public sealed class RayTracedAoFeature : IRenderFeature
     public void Dispose()
     {
         _ctx.Renderer.DestroyComputePipeline(_pipeline);
+        if (_rayQueryPipeline.IsValid) _ctx.Renderer.DestroyComputePipeline(_rayQueryPipeline);
         _ctx.Renderer.DestroyBuffer(_uniformBuffer);
     }
 }

@@ -9,7 +9,7 @@ namespace Paradise.Rendering.Pbr.Test;
 public class UniformLayoutTests
 {
     private static ShaderProgramDesc LoadProgram() =>
-        WebGpuRenderer.LoadShaderProgram(typeof(PbrRenderer).Assembly, "Shaders.pbr");
+        ShaderProgramLoader.Load(typeof(PbrRenderer).Assembly, "Shaders.pbr");
 
     [Test]
     public async Task mirrors_match_the_reflected_layout()

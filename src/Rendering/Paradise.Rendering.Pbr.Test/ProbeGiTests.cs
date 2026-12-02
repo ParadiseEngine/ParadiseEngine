@@ -102,11 +102,11 @@ public class ProbeGiTests
 
     private const uint Size = 96;
 
-    private static WebGpuRenderer? TryCreateHeadlessOrSkip()
+    private static IReadbackRenderer? TryCreateHeadlessOrSkip()
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(Size, Size);
+            return TestBackend.CreateHeadless(Size, Size);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
@@ -193,7 +193,7 @@ public class ProbeGiTests
         }
     }
 
-    private static HashSet<int> ReadInactive(WebGpuRenderer backend, ProbeGiFeature gi, int probes)
+    private static HashSet<int> ReadInactive(IReadbackRenderer backend, ProbeGiFeature gi, int probes)
     {
         var bytes = backend.ReadbackBuffer(gi.ShadingStateBuffer, 0, (ulong)probes * 16);
         var inactive = new HashSet<int>();
@@ -243,7 +243,7 @@ public class ProbeGiTests
         return (r / count, g / count, b / count);
     }
 
-    private static byte[] Render(WebGpuRenderer backend, PbrRenderer pbr, PbrScene scene, int frames)
+    private static byte[] Render(IReadbackRenderer backend, PbrRenderer pbr, PbrScene scene, int frames)
     {
         for (var i = 0; i < frames; i++) pbr.RenderFrame(scene);
         return (byte[])backend.ReadbackColor(out _, out _).Clone();

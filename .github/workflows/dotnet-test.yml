@@ -123,11 +123,12 @@ jobs:
           global-json-file: global.json
 
       # Dawn's Linux build links LLVM's C++ runtime (libc++, libc++abi, libunwind); without them the
-      # library fails to load and every GPU test used to skip. Mesa provides the Vulkan device.
-      - name: Install Dawn runtime dependencies and lavapipe
+      # library fails to load and every GPU test used to skip. Mesa provides the Vulkan device, which
+      # the native Vulkan backend's suite also runs on, under the Khronos validation layer.
+      - name: Install Dawn runtime dependencies, lavapipe and the Vulkan validation layer
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libc++1 libc++abi1 libvulkan1 mesa-vulkan-drivers vulkan-tools
+          sudo apt-get install -y --no-install-recommends libc++1 libc++abi1 libvulkan1 mesa-vulkan-drivers vulkan-tools vulkan-validationlayers
           llvm=$(ls -d /usr/lib/llvm-* | sed 's|.*/llvm-||' | sort -n | tail -1)
           sudo apt-get install -y --no-install-recommends "libunwind-$llvm"
           echo "LD_LIBRARY_PATH=/usr/lib/llvm-$llvm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
@@ -214,6 +215,10 @@ jobs:
         env:
           # A missing WebGPU device fails the GPU tests instead of skipping them.
           PARADISE_REQUIRE_GPU: "1"
+          # The Vulkan backend loads the Khronos validation layer and fails on its first error.
+          PARADISE_VULKAN_VALIDATION: "1"
+          # The SDF suite runs a second time on the native Vulkan backend (PBR is skipped here, see below).
+          GPU_EXTRA_BACKENDS: vulkan
           # lavapipe renders on the CPU: bound its threads and give one heavy frame time to land.
           LP_NUM_THREADS: "2"
           PARADISE_GPU_TIMEOUT_SECONDS: "60"
@@ -345,5 +350,7 @@ jobs:
           # Metal renders on the GPU, so this lane runs more tests at once than the software
           # adapters' default of 2: the PBR suite takes about 3m45s at 4 against 4m50s-5m15s at 2.
           GPU_TEST_PARALLELISM: "4"
+          # macOS has no Vulkan driver without MoltenVK; the Vulkan backend's suite runs on lavapipe.
+          GPU_SKIP_PROJECTS: Paradise.Rendering.Vulkan.Test
           NOESIS_LICENSE_NAME: ${{ secrets.NOESIS_LICENSE_NAME }}
           NOESIS_LICENSE_KEY: ${{ secrets.NOESIS_LICENSE_KEY }}

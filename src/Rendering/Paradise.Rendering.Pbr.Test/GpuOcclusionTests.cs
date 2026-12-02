@@ -8,9 +8,9 @@ public class GpuOcclusionTests
 {
     private const uint Size = 128;
 
-    private static WebGpuRenderer? Backend()
+    private static IReadbackRenderer? Backend()
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size); }
+        try { return TestBackend.CreateHeadless(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");
@@ -58,11 +58,11 @@ public class GpuOcclusionTests
         return new Fixture(scene, wall, [.. hidden], beside);
     }
 
-    private static uint[] Words(WebGpuRenderer backend, BufferHandle buffer, ulong count) =>
+    private static uint[] Words(IReadbackRenderer backend, BufferHandle buffer, ulong count) =>
         MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(buffer, 0, count * sizeof(uint))).ToArray();
 
     /// <summary>The slots listed in <paramref name="view"/>'s groups.</summary>
-    private static HashSet<uint> Listed(WebGpuRenderer backend, GpuDrivenFeature feature, int view)
+    private static HashSet<uint> Listed(IReadbackRenderer backend, GpuDrivenFeature feature, int view)
     {
         var store = feature.Scene;
         var arguments = Words(backend, feature.ArgumentBuffer, (ulong)(GpuDrivenFrameData.OcclusionViewCount * store.GroupCount * 5));

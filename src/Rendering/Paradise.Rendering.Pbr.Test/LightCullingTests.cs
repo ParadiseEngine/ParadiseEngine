@@ -22,11 +22,11 @@ public class LightCullingTests
 
     private const uint Size = 128;
 
-    private static WebGpuRenderer? TryCreateHeadlessOrSkip()
+    private static IReadbackRenderer? TryCreateHeadlessOrSkip()
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(Size, Size);
+            return TestBackend.CreateHeadless(Size, Size);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
@@ -507,7 +507,7 @@ public class LightCullingTests
 
     /// <summary>Mean channel value of the presented frame — enough to tell a lit picture from an
     /// unlit one without pinning pixels to an adapter.</summary>
-    private static double Brightness(WebGpuRenderer backend)
+    private static double Brightness(IReadbackRenderer backend)
     {
         var pixels = backend.ReadbackColor(out _, out _);
         long total = 0;

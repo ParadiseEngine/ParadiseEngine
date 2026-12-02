@@ -53,6 +53,7 @@ All packages are published to NuGet from a single version tag — the libraries 
 | --- | --- | --- |
 | [Paradise.Rendering](src/Rendering/Paradise.Rendering) | [![NuGet](https://img.shields.io/nuget/v/Paradise.Rendering.svg)](https://www.nuget.org/packages/Paradise.Rendering) | Backend-agnostic rendering data contract: handles, descriptors, reflection records |
 | [Paradise.Rendering.WebGPU](src/Rendering/Paradise.Rendering.WebGPU) | [![NuGet](https://img.shields.io/nuget/v/Paradise.Rendering.WebGPU.svg)](https://www.nuget.org/packages/Paradise.Rendering.WebGPU) | WebGPU (Dawn) backend via WebGPUSharp |
+| [Paradise.Rendering.Vulkan](src/Rendering/Paradise.Rendering.Vulkan) | [![NuGet](https://img.shields.io/nuget/v/Paradise.Rendering.Vulkan.svg)](https://www.nuget.org/packages/Paradise.Rendering.Vulkan) | Native Vulkan 1.3 backend with ray queries and pipelines, mesh shaders, bindless, async compute, indirect count, timestamps, subgroups and 64-bit atomics where the device has them |
 | [Paradise.Rendering.Browser](src/Rendering/Paradise.Rendering.Browser) | [![NuGet](https://img.shields.io/nuget/v/Paradise.Rendering.Browser.svg)](https://www.nuget.org/packages/Paradise.Rendering.Browser) | WebAssembly WebGPU backend with a bundled JavaScript bridge |
 | [Paradise.Geometry](src/Foundation/Paradise.Geometry) | [![NuGet](https://img.shields.io/nuget/v/Paradise.Geometry.svg)](https://www.nuget.org/packages/Paradise.Geometry) | Wide quantized BVHs with CPU construction and reference traversal |
 | [Paradise.Rendering.Pbr](src/Rendering/Paradise.Rendering.Pbr) | [![NuGet](https://img.shields.io/nuget/v/Paradise.Rendering.Pbr.svg)](https://www.nuget.org/packages/Paradise.Rendering.Pbr) | PBR metallic-roughness scene renderer with embedded Slang-compiled shaders, Forward+ lights, shadow maps, and runtime probe global illumination over a compute ray tracer |
@@ -129,7 +130,7 @@ Project and package names remain independent of the directory grouping.
 | `src/Foundation/` | BLOB, geometry, feature switches, diagnostics |
 | `src/Simulation/` | ECS, behavior trees, physics, animation |
 | `src/Assets/` | Asset readers and pipeline, authoring and schemas, export |
-| `src/Rendering/` | Rendering contracts, WebGPU, browser backend, PBR, the unreleased SDF renderer and its sample |
+| `src/Rendering/` | Rendering contracts, WebGPU, native Vulkan and browser backends, PBR, the unreleased SDF renderer and its sample |
 | `src/Platform/` | Hosting, windowing, audio |
 | `src/UI/` | UI contracts and integrations, editor |
 | `src/Runtime/` | Optional composition: asset loading, prefab instantiation, scene extraction; the reference host |
@@ -428,6 +429,7 @@ reasoning behind each pin.
 | --- | --- | --- |
 | [Microsoft.CodeAnalysis.CSharp](https://www.nuget.org/packages/Microsoft.CodeAnalysis.CSharp) (Roslyn) | MIT | Source generators (ECS, BT, Authoring) and their tests |
 | [WebGPUSharp](https://www.nuget.org/packages/WebGPUSharp) | MIT | Dawn/WebGPU bindings for `Paradise.Rendering.WebGPU` |
+| [Vortice.Vulkan](https://www.nuget.org/packages/Vortice.Vulkan) and [Vortice.VulkanMemoryAllocator](https://www.nuget.org/packages/Vortice.VulkanMemoryAllocator) | MIT | Vulkan and VMA bindings for `Paradise.Rendering.Vulkan` |
 | [Noesis.GUI](https://www.nuget.org/packages/Noesis.GUI) | Commercial (requires a NoesisGUI licence) | NoesisGUI (XAML) player-facing UI, `Paradise.Ui.Noesis` |
 | [Paradise.ImGui](https://www.nuget.org/packages/Paradise.ImGui) | MIT (Hexa.NET naming clause) | Dear ImGui binding for debug/dev tooling, `Paradise.Ui.ImGui`; our unofficial [fork](https://github.com/ParadiseEngine/Paradise.ImGui) of Hexa.NET.ImGui |
 | [Paradise.ImGui.Guizmo](https://www.nuget.org/packages/Paradise.ImGui.Guizmo) | MIT (Hexa.NET naming clause) | Transform gizmos for the editor's Scene panel |
@@ -446,7 +448,7 @@ Not on NuGet, vendored/downloaded by the build itself:
 
 | Tool | License | Used for |
 | --- | --- | --- |
-| Slang (`slangc`) | Apache-2.0 WITH LLVM-exception | Slang → WGSL shader compilation, via `src/Slang.targets` |
+| Slang (`slangc`) | Apache-2.0 WITH LLVM-exception | Slang → WGSL and SPIR-V shader compilation, via `src/Slang.targets` |
 | libktx (`ktx` CLI) | Apache-2.0 | KTX2 texture creation, via `src/Ktx.targets` |
 | libktx (static wasm archive) | Apache-2.0 | Browser KTX2 transcoding, linked into `dotnet.native.wasm` from `third_party/ktx/browser-wasm` |
 | Audiokinetic Wwise | Commercial (requires a Wwise licence) | Native audio engine behind `Paradise.Audio.Wwise` (requires a licensed local SDK) |

@@ -48,7 +48,7 @@ public class SdfLightingGpuTests
         return pixels;
     }
 
-    private sealed record WebGpuFrame(Paradise.Rendering.WebGPU.WebGpuRenderer Backend, SdfRenderer Renderer);
+    private sealed record WebGpuFrame(IReadbackRenderer Backend, SdfRenderer Renderer);
 
     /// <summary>A wall standing on the ground, its lit face toward the camera at z = -0.75.</summary>
     private static SdfShape Wall(SdfMaterial material) =>

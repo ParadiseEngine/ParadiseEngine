@@ -23,9 +23,9 @@ public class GpuDrivenTests
         }
     }
 
-    private static WebGpuRenderer? Backend(ILogger? logger = null)
+    private static IReadbackRenderer? Backend(ILogger? logger = null)
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size, logger); }
+        try { return TestBackend.CreateHeadless(Size, Size, logger); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");
@@ -105,12 +105,12 @@ public class GpuDrivenTests
 
     /// <summary>Renders a frame and fails on any validation error it raised: an invalid frame never
     /// reaches the target, so a comparison would pass against the previous image.</summary>
-    internal static void Render(WebGpuRenderer backend, PbrRenderer pbr, PbrScene scene)
+    internal static void Render(IReadbackRenderer backend, PbrRenderer pbr, PbrScene scene)
     {
-        backend.NativeDevice.PushErrorScope(WebGpuSharp.ErrorFilter.Validation);
+        TestBackend.PushValidationScope(backend);
         pbr.RenderFrame(scene);
-        var scope = backend.NativeDevice.PopErrorScopeSync(5_000_000_000UL);
-        if (!string.IsNullOrEmpty(scope.message)) throw new InvalidOperationException(scope.message);
+        var scope = TestBackend.PopValidationScope(backend);
+        if (!string.IsNullOrEmpty(scope)) throw new InvalidOperationException(scope);
     }
 
     /// <summary>Fails when more than <paramref name="allowed"/> of the pixels differ by more than <paramref name="tolerance"/> in a channel.</summary>
@@ -164,6 +164,50 @@ public class GpuDrivenTests
         await Assert.That(feature.Active).IsFalse();
         await Assert.That(feature.InstanceCount).IsEqualTo(0);
         AssertNearlySame(cpu, backend.ReadbackColor(out _, out _).ToArray(), tolerance: 0, allowed: 0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task counted_draws_skip_empty_groups_and_draw_what_one_call_per_group_draws(bool occlusion)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        if (!backend.SupportsMultiDrawIndirectCount)
+        {
+            Skip.Test("The backend has no indirect count draws.");
+            return;
+        }
+        IReadbackRenderer reference;
+        try { reference = TestBackend.CreateHeadlessBaseline(Size, Size); }
+        catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
+        {
+            GpuRequirement.Skip($"No baseline backend: {error.Message}");
+            return;
+        }
+        using var ownedReference = reference;
+
+        byte[] Draw(IReadbackRenderer target, out GpuDrivenFeature feature, out IReadOnlyList<string> passes)
+        {
+            using var pbr = new PbrRenderer(target, new FeatureSwitches(), Size, Size);
+            var scene = Scene(pbr).Scene;
+            scene.Visibility.GpuDriven = true;
+            scene.Visibility.OcclusionEnabled = occlusion;
+            for (var frame = 0; frame < 3; frame++) Render(target, pbr, scene);
+            feature = pbr.Pipeline.Find<GpuDrivenFeature>()!;
+            passes = [.. pbr.LastPassNames];
+            return target.ReadbackColor(out _, out _).ToArray();
+        }
+
+        var counted = Draw(backend, out var countedFeature, out var countedPasses);
+        var expected = Draw(reference, out var referenceFeature, out var referencePasses);
+        await Assert.That(countedFeature.CountedDraws).IsTrue();
+        await Assert.That(referenceFeature.CountedDraws).IsFalse();
+        await Assert.That(countedPasses).Contains("GpuDriven.Count");
+        await Assert.That(countedPasses.Contains("GpuDriven.CountOcclusion")).IsEqualTo(occlusion);
+        await Assert.That(referencePasses.Any(name => name.StartsWith("GpuDriven.Count", StringComparison.Ordinal))).IsFalse();
+        await Assert.That(expected.Count(value => value > 40)).IsGreaterThan(expected.Length / 4);
+        AssertNearlySame(expected, counted);
     }
 
     [Test]
@@ -229,7 +273,7 @@ public class GpuDrivenTests
     }
 
     /// <summary>Each slot's levels of detail as the GPU left them: the camera's in bits 0-7, the shadow casters' in 8-15.</summary>
-    internal static uint[] LodStates(WebGpuRenderer backend, GpuScene store) =>
+    internal static uint[] LodStates(IReadbackRenderer backend, GpuScene store) =>
         MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(store.LodStateBuffer, 0, (ulong)store.SlotCount * sizeof(uint))).ToArray();
 
     /// <summary>The levels the CPU path's selection picks for <paramref name="instances"/> in the scene's current frame.</summary>

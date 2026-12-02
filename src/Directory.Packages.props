@@ -13,6 +13,10 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
     <!-- Rendering -->
     <PackageVersion Include="WebGPUSharp" Version="0.5.8" />
+    <!-- The Vulkan backend: function-pointer bindings and VMA (LibraryImport, native vma per RID), both
+         NativeAOT-clean. Keep the two in lockstep; VMA's package pins the Vortice.Vulkan it was built against. -->
+    <PackageVersion Include="Vortice.Vulkan" Version="3.4.0" />
+    <PackageVersion Include="Vortice.VulkanMemoryAllocator" Version="1.9.0" />
     <PackageVersion Include="Noesis.GUI" Version="4.0.1.18263" />
     <!-- Paradise.ImGui is our unofficial fork of Hexa.NET.ImGui (github.com/ParadiseEngine/Paradise.ImGui),
          renamed because upstream's license forbids the Hexa.NET name on modified packages. It keeps

@@ -1,6 +1,6 @@
 # ParadiseEngine agent guide
 
-A .NET 11 / C# 15 game engine with ECS, WebGPU rendering, behavior trees and an asset pipeline.
+A .NET 11 / C# 15 game engine with ECS, WebGPU and native Vulkan rendering, behavior trees and an asset pipeline.
 This is the canonical agent guide; `CLAUDE.md` imports it.
 
 Complete the requested behavior and relevant validation, including resolving failures caused

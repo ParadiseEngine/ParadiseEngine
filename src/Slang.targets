@@ -1,10 +1,11 @@
 <Project>
 
   <!--
-    Shared Slang-to-WGSL toolchain for projects that supply SlangShader items.
+    Shared Slang toolchain for projects that supply SlangShader items.
     RestoreSlang builds the standalone helper, verifies the manifest-selected archive and
-    installs it under a cross-process cache lock. CompileSlangShaders emits WGSL and reflection
-    JSON; _AddSlangEmbeddedResources adds those outputs to the consuming assembly.
+    installs it under a cross-process cache lock. CompileSlangShaders emits WGSL, SPIR-V and
+    reflection JSON; _AddSlangEmbeddedResources adds those outputs to the consuming assembly.
+    SlangEmitSpirv=false skips the SPIR-V (only the Vulkan backend reads it).
 
     Cache: $(NuGetPackageRoot)_slang/$(SlangVersion)/$(_SlangResolvedRid), or <repo>/.slang-cache
     when NuGetPackageRoot is unset. The cache survives dotnet clean.
@@ -25,6 +26,7 @@
          key currently appears only at the top level; keep it unambiguous if the manifest grows. -->
     <_SlangManifestText>$([System.IO.File]::ReadAllText('$(SlangManifestPath)'))</_SlangManifestText>
     <SlangVersion>$([System.Text.RegularExpressions.Regex]::Match($(_SlangManifestText), '"version"\s*:\s*"([^"]+)"').Groups[1].Value)</SlangVersion>
+    <SlangEmitSpirv Condition="'$(SlangEmitSpirv)' == ''">true</SlangEmitSpirv>
   </PropertyGroup>
 
   <!-- All three restore-phase targets are gated on the consumer actually owning
@@ -118,12 +120,18 @@
                       Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
 
+  <!-- Not incremental, unlike the compile, so an up-to-date build still refuses the combination. -->
+  <Target Name="_CheckSlangSpirvOnly" BeforeTargets="CompileSlangShaders" Condition="'$(SlangEmitSpirv)' != 'true'">
+    <Error Condition="'%(SlangShader.SpirvOnly)' == 'true'"
+           Text="Slang shader '%(SlangShader.Identity)' is SpirvOnly, which needs SlangEmitSpirv=true: it has no WGSL, and with SPIR-V off nothing would embed a module for it." />
+  </Target>
+
   <Target Name="CompileSlangShaders"
           DependsOnTargets="RestoreSlang;_CollectSlangShaderInputs"
           BeforeTargets="BeforeBuild;PrepareResources;PrepareResourceNames"
           Condition="@(SlangShader-&gt;Count()) &gt; 0"
           Inputs="@(SlangShader);@(SlangShaderInclude);@(_SlangSearchPathInclude);$(_SlangInputManifest);$(SlangManifestPath);$(MSBuildAllProjects)"
-          Outputs="@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).wgsl');@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).reflection.json');@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).raw-reflection.json')">
+          Outputs="@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).wgsl');@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).reflection.json');@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).raw-reflection.json');@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).spv')">
 
     <PropertyGroup>
       <_SlangOutputDir>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)shaders'))</_SlangOutputDir>
@@ -143,8 +151,25 @@
       </_SlangIncludeArg>
     </ItemGroup>
 
-    <Exec Command="&quot;$(SlangcPath)&quot; &quot;%(SlangShader.FullPath)&quot; @(_SlangIncludeArg-&gt;'-I &quot;%(SearchPath)&quot;', ' ') -target wgsl -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).wgsl&quot; -reflection-json &quot;$(_SlangOutputDir)/%(SlangShader.Filename).reflection.json&quot;"
+    <!-- One slangc run emits both targets: the program is laid out once, so the reflection describes the
+         WGSL and the SPIR-V alike (descriptor sets are WGSL groups, bindings are bindings). The SPIR-V holds
+         every entry point under its own name; entry points that need an optional device feature belong in a
+         file of their own, since a module declares the capabilities of all its entry points. -->
+    <Exec Command="&quot;$(SlangcPath)&quot; &quot;%(SlangShader.FullPath)&quot; @(_SlangIncludeArg-&gt;'-I &quot;%(SearchPath)&quot;', ' ') -target wgsl -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).wgsl&quot; -target spirv -fvk-use-entrypoint-name -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).spv&quot; -reflection-json &quot;$(_SlangOutputDir)/%(SlangShader.Filename).reflection.json&quot;"
+          Condition="'$(SlangEmitSpirv)' == 'true' And '%(SlangShader.SpirvOnly)' != 'true'"
           ConsoleToMSBuild="true" />
+    <Exec Command="&quot;$(SlangcPath)&quot; &quot;%(SlangShader.FullPath)&quot; @(_SlangIncludeArg-&gt;'-I &quot;%(SearchPath)&quot;', ' ') -target wgsl -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).wgsl&quot; -reflection-json &quot;$(_SlangOutputDir)/%(SlangShader.Filename).reflection.json&quot;"
+          Condition="'$(SlangEmitSpirv)' != 'true' And '%(SlangShader.SpirvOnly)' != 'true'"
+          ConsoleToMSBuild="true" />
+    <!-- SpirvOnly="true" marks a shader WGSL cannot express (ray queries, mesh shaders, wave operations, 64-bit
+         atomics, unbounded arrays): it compiles to SPIR-V alone and embeds empty WGSL, so without SPIR-V nothing
+         could run it; _CheckSlangSpirvOnly refuses one when SPIR-V is off. -->
+    <Exec Command="&quot;$(SlangcPath)&quot; &quot;%(SlangShader.FullPath)&quot; @(_SlangIncludeArg-&gt;'-I &quot;%(SearchPath)&quot;', ' ') -target spirv -fvk-use-entrypoint-name -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).spv&quot; -reflection-json &quot;$(_SlangOutputDir)/%(SlangShader.Filename).reflection.json&quot;"
+          Condition="'%(SlangShader.SpirvOnly)' == 'true'"
+          ConsoleToMSBuild="true" />
+    <WriteLinesToFile File="$(_SlangOutputDir)/%(SlangShader.Filename).wgsl" Lines="" Overwrite="true" Condition="'%(SlangShader.SpirvOnly)' == 'true'" />
+    <!-- Keeps the incremental Outputs satisfied when SPIR-V is off. -->
+    <Touch Files="@(SlangShader-&gt;'$(_SlangOutputDir)/%(Filename).spv')" AlwaysCreate="true" Condition="'$(SlangEmitSpirv)' != 'true'" />
 
     <!-- Keep a separately named raw-reflection resource for compiler-contract golden tests.
          The runtime loader currently transforms the raw JSON, so these two resources are identical. -->
@@ -231,6 +256,9 @@
       </EmbeddedResource>
       <EmbeddedResource Include="@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).raw-reflection.json')">
         <LogicalName>Shaders.%(Filename).raw-reflection.json</LogicalName>
+      </EmbeddedResource>
+      <EmbeddedResource Include="@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).spv')" Condition="'$(SlangEmitSpirv)' == 'true'">
+        <LogicalName>Shaders.%(Filename).spv</LogicalName>
       </EmbeddedResource>
     </ItemGroup>
   </Target>

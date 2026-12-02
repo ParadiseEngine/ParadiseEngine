@@ -36,10 +36,10 @@ public class HostFeatureTests
     [Test]
     public async Task a_host_feature_appends_its_pass_at_its_event()
     {
-        WebGpuRenderer backend;
+        IReadbackRenderer backend;
         try
         {
-            backend = WebGpuRenderer.CreateHeadless(32, 32);
+            backend = TestBackend.CreateHeadless(32, 32);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {

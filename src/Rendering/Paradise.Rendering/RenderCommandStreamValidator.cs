@@ -102,12 +102,16 @@ public static class RenderCommandStreamValidator
                 case RenderCommandKind.DrawIndexed:
                 case RenderCommandKind.DrawIndexedIndirect:
                 case RenderCommandKind.MultiDrawIndexedIndirect:
+                case RenderCommandKind.MultiDrawIndexedIndirectCount:
+                case RenderCommandKind.DrawMeshTasks:
                 case RenderCommandKind.SetViewport:
                 case RenderCommandKind.SetScissorRect:
                     RequireRenderPass(open);
                     break;
                 case RenderCommandKind.SetComputePipeline:
                 case RenderCommandKind.Dispatch:
+                case RenderCommandKind.SetRayTracingPipeline:
+                case RenderCommandKind.TraceRays:
                     RequireComputePass(open);
                     break;
                 case RenderCommandKind.SetBindGroup:

@@ -62,9 +62,9 @@ public class DecalTests
         await Assert.That(Marshal.SizeOf<DecalGpu>()).IsEqualTo(192);
     }
 
-    private static WebGpuRenderer? Backend()
+    private static IReadbackRenderer? Backend()
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size); }
+        try { return TestBackend.CreateHeadless(Size, Size); }
         catch (Exception e) when (e is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {e.Message}");
@@ -99,7 +99,7 @@ public class DecalTests
         return scene;
     }
 
-    private static byte[] Render(PbrRenderer pbr, WebGpuRenderer backend, PbrScene scene)
+    private static byte[] Render(PbrRenderer pbr, IReadbackRenderer backend, PbrScene scene)
     {
         pbr.RenderFrame(scene);
         return backend.ReadbackColor(out _, out _).ToArray();
@@ -110,7 +110,7 @@ public class DecalTests
         if (!a.AsSpan().SequenceEqual(b)) throw new InvalidOperationException("Decal disable did not restore the reference image.");
     }
 
-    private static Vector3 Pixel(byte[] pixels, WebGpuRenderer backend, int x, int y)
+    private static Vector3 Pixel(byte[] pixels, IReadbackRenderer backend, int x, int y)
     {
         var i = (y * (int)Size + x) * 4;
         return backend.ColorFormat is TextureFormat.Bgra8Unorm or TextureFormat.Bgra8UnormSrgb

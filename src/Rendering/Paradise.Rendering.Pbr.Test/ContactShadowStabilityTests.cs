@@ -10,9 +10,9 @@ public class ContactShadowStabilityTests
 {
     private const uint Size = 192;
 
-    private static WebGpuRenderer? Backend()
+    private static IReadbackRenderer? Backend()
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size); }
+        try { return TestBackend.CreateHeadless(Size, Size); }
         catch (Exception ex) when (ex is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter available: {ex.Message}");
@@ -24,7 +24,7 @@ public class ContactShadowStabilityTests
         Enumerable.Range(0, clear.Length / 4).Count(i =>
             clear[i * 4] + clear[i * 4 + 1] + clear[i * 4 + 2] > shadow[i * 4] + shadow[i * 4 + 1] + shadow[i * 4 + 2] + 12);
 
-    private static byte[] Capture(PbrRenderer pbr, WebGpuRenderer backend, PbrScene scene)
+    private static byte[] Capture(PbrRenderer pbr, IReadbackRenderer backend, PbrScene scene)
     {
         pbr.RenderFrame(scene);
         return (byte[])backend.ReadbackColor(out _, out _).Clone();

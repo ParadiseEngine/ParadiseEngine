@@ -11,10 +11,10 @@ public class TraceSceneTests
     [Test]
     public async Task unchanged_hierarchy_is_reused_but_mutable_inputs_invalidate_it()
     {
-        WebGpuRenderer backend;
+        IReadbackRenderer backend;
         try
         {
-            backend = WebGpuRenderer.CreateHeadless(16, 16);
+            backend = TestBackend.CreateHeadless(16, 16);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {

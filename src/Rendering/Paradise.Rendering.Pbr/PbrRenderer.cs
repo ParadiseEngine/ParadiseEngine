@@ -467,6 +467,7 @@ public sealed partial class PbrRenderer : IDisposable
     internal int JointCapacityForTest => _ctx.JointCapacity;
     internal bool FramePackingEnabledForTest => _ctx.Frame.Packed;
     internal PbrFrameData FrameForTest => _ctx.Frame;
+    internal TraceScene TraceForTest => _ctx.Trace;
 
     public void Dispose()
     {

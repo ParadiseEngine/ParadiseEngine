@@ -10,11 +10,11 @@ namespace Paradise.Rendering.Pbr.Test;
 /// one.</summary>
 public class PbrRendererGpuTests
 {
-    private static WebGpuRenderer? TryCreateHeadlessOrSkip(uint width = 64, uint height = 64)
+    private static IReadbackRenderer? TryCreateHeadlessOrSkip(uint width = 64, uint height = 64)
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(width, height);
+            return TestBackend.CreateHeadless(width, height);
         }
         catch (AdapterUnavailableException ex)
         {

@@ -1,6 +1,6 @@
-using Paradise.Rendering.WebGPU.Internal;
+using Paradise.Rendering.Internal;
 
-namespace Paradise.Rendering.WebGPU.Test;
+namespace Paradise.Rendering.Test;
 
 public class SlotTableTests
 {

@@ -156,6 +156,8 @@ public enum SamplerFilterMode : byte
 }
 
 /// <summary>Shader stages a binding or shader module is visible to. Combine with bitwise OR.</summary>
+/// <remarks>Stages after <see cref="Compute"/> exist only on backends that report the matching
+/// capability, such as <see cref="IRenderer.SupportsMeshShaders"/>.</remarks>
 [Flags]
 public enum ShaderStage : uint
 {
@@ -163,6 +165,18 @@ public enum ShaderStage : uint
     Vertex = 1 << 0,
     Fragment = 1 << 1,
     Compute = 1 << 2,
+    /// <summary>A mesh shader, which replaces vertex input and the vertex stage.</summary>
+    Mesh = 1 << 3,
+    /// <summary>A task (amplification) shader, which launches mesh shader workgroups.</summary>
+    Task = 1 << 4,
+    /// <summary>A ray-tracing pipeline's ray generation shader.</summary>
+    RayGeneration = 1 << 5,
+    /// <summary>A ray-tracing pipeline's miss shader.</summary>
+    Miss = 1 << 6,
+    /// <summary>A ray-tracing pipeline's closest-hit shader.</summary>
+    ClosestHit = 1 << 7,
+    /// <summary>A ray-tracing pipeline's any-hit shader.</summary>
+    AnyHit = 1 << 8,
 }
 
 /// <summary>Primitive assembly mode for a render pipeline.</summary>
@@ -252,6 +266,9 @@ public enum BindingResourceType : byte
     SampledTexture3D,
     // A texture_storage_3d; format and access as for StorageTexture.
     StorageTexture3D,
+    // A ray-tracing acceleration structure (Slang RaytracingAccelerationStructure); only on a backend
+    // whose IRenderer.SupportsRayQuery or SupportsRayTracingPipeline is true.
+    AccelerationStructure,
 }
 
 /// <summary>Access mode of a <see cref="BindingResourceType.StorageTexture"/> binding.</summary>

@@ -164,6 +164,12 @@ public sealed partial class BrowserRenderer
                     WriteU32(op, 16, s.Height);
                     break;
                 }
+                // Each needs a capability this backend reports false, so a stream that checked it never holds one.
+                case RenderCommandKind.MultiDrawIndexedIndirectCount:
+                case RenderCommandKind.DrawMeshTasks:
+                case RenderCommandKind.SetRayTracingPipeline:
+                case RenderCommandKind.TraceRays:
+                    throw new NotSupportedException($"{cmd.Kind} needs a native backend; browsers offer no such feature.");
                 default:
                     throw new InvalidOperationException($"Unknown RenderCommandKind '{cmd.Kind}'.");
             }

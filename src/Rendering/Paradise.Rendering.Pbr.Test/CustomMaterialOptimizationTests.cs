@@ -22,9 +22,9 @@ public class CustomMaterialOptimizationTests
         }
     }
 
-    private static WebGpuRenderer? Backend(ILogger? logger = null)
+    private static IReadbackRenderer? Backend(ILogger? logger = null)
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size, logger); }
+        try { return TestBackend.CreateHeadless(Size, Size, logger); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");
@@ -61,7 +61,7 @@ public class CustomMaterialOptimizationTests
         var errors = new ErrorLog();
         using var backend = Backend(errors);
         if (backend is null) return;
-        backend.NativeDevice.PushErrorScope(WebGpuSharp.ErrorFilter.Validation);
+        TestBackend.PushValidationScope(backend);
         var recording = new RecordingRenderer(backend);
         using var pbr = new PbrRenderer(recording, new FeatureSwitches(), Size, Size);
         var program = pbr.RegisterMaterialProgram(ShaderProgramLoader.Load(
@@ -100,8 +100,8 @@ public class CustomMaterialOptimizationTests
             scene.Instancing = new PbrInstancing { PackAndRegroup = reorder };
             pbr.RenderFrame(scene);
             var batched = backend.ReadbackColor(out _, out _).ToArray();
-            var scope = backend.NativeDevice.PopErrorScopeSync(5_000_000_000UL);
-            await Assert.That(scope.message).IsEqualTo(string.Empty);
+            var scope = TestBackend.PopValidationScope(backend);
+            await Assert.That(scope).IsEqualTo(string.Empty);
             await Assert.That(string.Join("\n", errors.Errors)).IsEqualTo(string.Empty);
             var instancing = pbr.Pipeline.Find<InstancingFeature>()!;
             await Assert.That(instancing.DrawCalls).IsEqualTo(3);

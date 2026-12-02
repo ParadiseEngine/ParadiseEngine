@@ -8,11 +8,11 @@ namespace Paradise.Rendering.Pbr.Test;
 /// the wall" from "the pass darkens everything", which a single darker frame cannot.</summary>
 public class RayTracedAoTests
 {
-    private static WebGpuRenderer? TryCreateHeadlessOrSkip(uint size)
+    private static IReadbackRenderer? TryCreateHeadlessOrSkip(uint size)
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(size, size);
+            return TestBackend.CreateHeadless(size, size);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
@@ -71,7 +71,7 @@ public class RayTracedAoTests
         return sum / (double)count;
     }
 
-    private static byte[] Render(WebGpuRenderer backend, PbrRenderer pbr, PbrScene scene)
+    private static byte[] Render(IReadbackRenderer backend, PbrRenderer pbr, PbrScene scene)
     {
         for (var i = 0; i < 3; i++) pbr.RenderFrame(scene);
         return (byte[])backend.ReadbackColor(out _, out _).Clone();
@@ -103,6 +103,39 @@ public class RayTracedAoTests
         // An open floor sees nothing above it: the rays all escape and the picture is unchanged
         // beyond the ray budget's noise.
         await Assert.That(Math.Abs(openOff - openOn)).IsLessThan(0.5);
+    }
+
+    [Test]
+    public async Task ray_queries_occlude_what_the_compute_tracer_occludes()
+    {
+        var backend = TryCreateHeadlessOrSkip(128);
+        if (backend is null) return;
+        using var _ = backend;
+        if (!backend.SupportsRayQuery)
+        {
+            Skip.Test("The backend has no ray queries; RTAO always uses the compute tracer here.");
+            return;
+        }
+
+        byte[] hardware, compute;
+        using (var pbr = new PbrRenderer(backend, new FeatureSwitches(), 128, 128))
+        {
+            hardware = Render(backend, pbr, BuildScene(pbr, wall: true, rtao: true));
+            await Assert.That(pbr.TraceForTest.HasHardwareScene).IsTrue();
+        }
+        using (var pbr = new PbrRenderer(backend, new FeatureSwitches(), 128, 128))
+        {
+            pbr.TraceForTest.HardwareEnabled = false;
+            compute = Render(backend, pbr, BuildScene(pbr, wall: true, rtao: true));
+            await Assert.That(pbr.TraceForTest.HasHardwareScene).IsFalse();
+        }
+
+        // The same rays from the same seeds: only rays grazing an edge may resolve differently.
+        var differing = 0;
+        for (var i = 0; i < hardware.Length; i++)
+            if (Math.Abs(hardware[i] - compute[i]) > 2) differing++;
+        await Assert.That(differing).IsLessThan(hardware.Length / 100);
+        await Assert.That(Math.Abs(Mean(hardware) - Mean(compute))).IsLessThan(0.5);
     }
 
     [Test]

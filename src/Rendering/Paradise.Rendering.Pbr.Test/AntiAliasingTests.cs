@@ -12,13 +12,13 @@ public class AntiAliasingTests
     private sealed class SignalFeature : IRenderFeature
     {
         private const string Target = "Test.AaSignal";
-        private readonly WebGpuRenderer _renderer;
+        private readonly IReadbackRenderer _renderer;
         private readonly ShaderProgramDesc _program;
         private readonly PipelineHandle _pipeline;
         private readonly BufferHandle _uniform;
         public Vector4 Signal = new(0.3f, 0.2f, 2f, 0f);
 
-        public SignalFeature(WebGpuRenderer renderer)
+        public SignalFeature(IReadbackRenderer renderer)
         {
             _renderer = renderer;
             _program = ShaderProgramLoader.Load(typeof(AntiAliasingTests).Assembly, "Shaders.antialiasingFixture");
@@ -48,9 +48,9 @@ public class AntiAliasingTests
         }
     }
 
-    private static WebGpuRenderer? Backend()
+    private static IReadbackRenderer? Backend()
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size); }
+        try { return TestBackend.CreateHeadless(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter available: {error.Message}");
@@ -89,7 +89,7 @@ public class AntiAliasingTests
         return scene;
     }
 
-    private static byte[] Capture(WebGpuRenderer backend, string? artifact = null)
+    private static byte[] Capture(IReadbackRenderer backend, string? artifact = null)
     {
         var pixels = (byte[])backend.ReadbackColor(out var width, out var height).Clone();
         if (artifact is not null && Environment.GetEnvironmentVariable("PARADISE_AA_ARTIFACTS") is { Length: > 0 } directory)
@@ -109,7 +109,7 @@ public class AntiAliasingTests
     }
     private static int FractionalPixels(byte[] pixels, int maximum = 255) =>
         pixels.Where((value, index) => index % 4 == 0 && value > 3 && value < maximum - 3).Count();
-    private static SignalFeature AddSignal(PbrRenderer pbr, WebGpuRenderer backend)
+    private static SignalFeature AddSignal(PbrRenderer pbr, IReadbackRenderer backend)
     {
         var feature = new SignalFeature(backend);
         pbr.Pipeline.Add(feature, PbrFeatureOrder.TemporalAntiAliasing - 1);

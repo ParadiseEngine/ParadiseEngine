@@ -1,0 +1,390 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+using Paradise.Rendering.Internal;
+using Vortice.Vulkan;
+
+namespace Paradise.Rendering.Vulkan.Internal;
+
+/// <summary>A pipeline layout and the set layouts it holds, in group order with empty layouts in the gaps.</summary>
+internal sealed class LayoutEntry : IDisposable
+{
+    public VkPipelineLayout Layout;
+    public VkDescriptorSetLayout[] SetLayouts = [];
+    public List<IDisposable> Leases = [];
+    public VulkanDevice Device = null!;
+
+    public void Dispose()
+    {
+        Device.Api.vkDestroyPipelineLayout(Layout);
+        foreach (var lease in Leases) lease.Dispose();
+    }
+}
+
+/// <summary>What a graphics or mesh pipeline renders with, beyond its shaders and layout.</summary>
+internal readonly record struct RasterState(
+    TextureFormat ColorFormat,
+    TextureFormat? DepthFormat,
+    bool WritesColor,
+    bool DepthWrite,
+    CompareFunction DepthCompare,
+    BlendMode Blend,
+    CullMode Cull,
+    FrontFace FrontFace,
+    PrimitiveTopology Topology);
+
+/// <summary>A native pipeline shared by every handle built from the same content, with the leases it holds.</summary>
+internal sealed class NativePipeline : IDisposable
+{
+    public VkPipeline Pipeline;
+    public LayoutEntry Layout = null!;
+    public List<IDisposable> Leases = [];
+    public Retirement Retirement = null!;
+    public Timeline Timeline = null!;
+
+    public void Dispose()
+    {
+        Retirement.Add(new Retirement.Entry(Timeline.Submitted, Retirement.Kind.Pipeline, Pipeline.Handle));
+        foreach (var lease in Leases) lease.Dispose();
+    }
+}
+
+/// <summary>Builds pipelines through content-keyed caches and one <see cref="VkPipelineCache"/>.</summary>
+internal sealed unsafe class Pipelines : IDisposable
+{
+    private readonly VulkanDevice _device;
+    private readonly Descriptors _descriptors;
+    private readonly ShaderModules _modules;
+    private readonly Retirement _retirement;
+    private readonly Timeline _timeline;
+    private readonly RefCountedCache<string, LayoutEntry> _layouts;
+    private readonly RefCountedCache<string, NativePipeline> _pipelines;
+    private readonly VkPipelineCache _cache;
+
+    public Pipelines(VulkanDevice device, Descriptors descriptors, ShaderModules modules, Retirement retirement, Timeline timeline)
+    {
+        _device = device;
+        _descriptors = descriptors;
+        _modules = modules;
+        _retirement = retirement;
+        _timeline = timeline;
+        _layouts = new RefCountedCache<string, LayoutEntry>(static layout => layout.Dispose());
+        _pipelines = new RefCountedCache<string, NativePipeline>(static pipeline => pipeline.Dispose());
+        var info = new VkPipelineCacheCreateInfo();
+        VkPipelineCache cache;
+        device.Api.vkCreatePipelineCache(&info, &cache).CheckResult();
+        _cache = cache;
+    }
+
+    public int Count => _pipelines.Count;
+
+    public int LayoutCount => _layouts.Count;
+
+    public VkPipelineCache Cache => _cache;
+
+    /// <summary>The pipeline layout for <paramref name="layout"/>; WebGPU groups are Vulkan descriptor sets one to one.</summary>
+    public RefCountedCache<string, LayoutEntry>.Lease AcquireLayout(PipelineLayoutDesc? layout)
+    {
+        var groups = layout?.Groups ?? [];
+        var maxGroup = -1;
+        foreach (var g in groups) maxGroup = Math.Max(maxGroup, (int)g.GroupIndex);
+        var leases = new RefCountedCache<string, SetLayout>.Lease[maxGroup + 1];
+        var key = new StringBuilder();
+        try
+        {
+            for (var i = 0; i <= maxGroup; i++)
+            {
+                BindGroupLayoutDesc? match = null;
+                foreach (var g in groups)
+                {
+                    if (g.GroupIndex == i)
+                    {
+                        match = g;
+                        break;
+                    }
+                }
+                leases[i] = match is null ? _descriptors.Empty.Retain() : _descriptors.Acquire(match);
+                key.Append(leases[i].Value.Layout.Handle).Append(';');
+            }
+
+            return _layouts.Acquire(key.ToString(), () =>
+            {
+                var sets = new VkDescriptorSetLayout[leases.Length];
+                for (var i = 0; i < sets.Length; i++) sets[i] = leases[i].Value.Layout;
+                fixed (VkDescriptorSetLayout* pSets = sets)
+                {
+                    var info = new VkPipelineLayoutCreateInfo { setLayoutCount = (uint)sets.Length, pSetLayouts = pSets };
+                    VkPipelineLayout native;
+                    _device.Api.vkCreatePipelineLayout(&info, &native).CheckResult();
+                    var entry = new LayoutEntry { Layout = native, SetLayouts = sets, Device = _device };
+                    foreach (var lease in leases) entry.Leases.Add(lease.Retain());
+                    return entry;
+                }
+            });
+        }
+        finally
+        {
+            foreach (var lease in leases) lease?.Dispose();
+        }
+    }
+
+    public RefCountedCache<string, NativePipeline>.Lease AcquireGraphics(
+        PipelineLayoutDesc? layout, ShaderModuleDesc vertex, ShaderModuleDesc? fragment,
+        ReadOnlySpan<VertexBufferLayoutDesc> vertexLayouts, in RasterState state)
+    {
+        var vertexKey = _modules.KeyOf(vertex);
+        var fragmentKey = fragment is null ? null : _modules.KeyOf(fragment);
+        var key = new StringBuilder("G|");
+        AppendModule(key, vertexKey, vertex.EntryPoint);
+        if (fragmentKey is not null) AppendModule(key, fragmentKey, fragment!.EntryPoint);
+        key.Append('|');
+        foreach (var vl in vertexLayouts)
+        {
+            key.Append(vl.Stride).Append(',').Append((int)vl.StepMode).Append('[');
+            foreach (var a in vl.Attributes) key.Append(a.ShaderLocation).Append(':').Append((int)a.Format).Append(':').Append(a.Offset).Append(';');
+            key.Append(']');
+        }
+        AppendState(key, state);
+        var layoutLease = AcquireLayout(layout);
+        key.Append('|').Append(layoutLease.Value.Layout.Handle);
+        var descriptors = vertexLayouts.ToArray();
+        var raster = state;
+        try
+        {
+            return _pipelines.Acquire(key.ToString(), () =>
+                BuildGraphics(layoutLease, vertexKey, vertex.EntryPoint, fragmentKey, fragment?.EntryPoint, descriptors, raster, null, null, mesh: false));
+        }
+        finally
+        {
+            layoutLease.Dispose();
+        }
+    }
+
+    public RefCountedCache<string, NativePipeline>.Lease AcquireMesh(
+        PipelineLayoutDesc? layout, ShaderModuleDesc? task, ShaderModuleDesc mesh, ShaderModuleDesc fragment, in RasterState state)
+    {
+        var meshKey = _modules.KeyOf(mesh);
+        var fragmentKey = _modules.KeyOf(fragment);
+        var taskKey = task is null ? null : _modules.KeyOf(task);
+        var key = new StringBuilder("M|");
+        if (taskKey is not null) AppendModule(key, taskKey, task!.EntryPoint);
+        AppendModule(key, meshKey, mesh.EntryPoint);
+        AppendModule(key, fragmentKey, fragment.EntryPoint);
+        AppendState(key, state);
+        var layoutLease = AcquireLayout(layout);
+        key.Append('|').Append(layoutLease.Value.Layout.Handle);
+        var raster = state;
+        try
+        {
+            return _pipelines.Acquire(key.ToString(), () =>
+                BuildGraphics(layoutLease, meshKey, mesh.EntryPoint, fragmentKey, fragment.EntryPoint, [], raster, taskKey, task?.EntryPoint, mesh: true));
+        }
+        finally
+        {
+            layoutLease.Dispose();
+        }
+    }
+
+    public RefCountedCache<string, NativePipeline>.Lease AcquireCompute(PipelineLayoutDesc? layout, ShaderModuleDesc compute)
+    {
+        var computeKey = _modules.KeyOf(compute);
+        var key = new StringBuilder("C|");
+        AppendModule(key, computeKey, compute.EntryPoint);
+        var layoutLease = AcquireLayout(layout);
+        key.Append('|').Append(layoutLease.Value.Layout.Handle);
+        try
+        {
+            return _pipelines.Acquire(key.ToString(), () => BuildCompute(layoutLease, computeKey, compute.EntryPoint));
+        }
+        finally
+        {
+            layoutLease.Dispose();
+        }
+    }
+
+    private static void AppendModule(StringBuilder key, SpirvKey module, string entryPoint) =>
+        key.Append(module.Hash).Append(':').Append(module.Bytes.Length).Append(':').Append(entryPoint).Append(';');
+
+    private static void AppendState(StringBuilder key, in RasterState s) =>
+        key.Append('|').Append((int)s.ColorFormat).Append(',').Append(s.DepthFormat is { } d ? (int)d : -1).Append(',')
+           .Append(s.WritesColor ? 1 : 0).Append(',').Append(s.DepthWrite ? 1 : 0).Append(',').Append((int)s.DepthCompare).Append(',')
+           .Append((int)s.Blend).Append(',').Append((int)s.Cull).Append(',').Append((int)s.FrontFace).Append(',').Append((int)s.Topology);
+
+    private NativePipeline BuildGraphics(
+        RefCountedCache<string, LayoutEntry>.Lease layout, SpirvKey firstKey, string firstEntry, SpirvKey? fragmentKey, string? fragmentEntry,
+        VertexBufferLayoutDesc[] vertexLayouts, RasterState state, SpirvKey? taskKey, string? taskEntry, bool mesh)
+    {
+        var result = new NativePipeline { Layout = layout.Value, Retirement = _retirement, Timeline = _timeline };
+        result.Leases.Add(layout.Retain());
+        var names = new List<nint>();
+        try
+        {
+            var stages = stackalloc VkPipelineShaderStageCreateInfo[3];
+            var stageCount = 0u;
+            if (taskKey is not null) stages[stageCount++] = Stage(result, names, taskKey, taskEntry!, VkShaderStageFlags.TaskEXT);
+            stages[stageCount++] = Stage(result, names, firstKey, firstEntry, mesh ? VkShaderStageFlags.MeshEXT : VkShaderStageFlags.Vertex);
+            if (fragmentKey is not null) stages[stageCount++] = Stage(result, names, fragmentKey, fragmentEntry!, VkShaderStageFlags.Fragment);
+
+            var attributeCount = 0;
+            foreach (var vl in vertexLayouts) attributeCount += vl.Attributes.Length;
+            var bindings = stackalloc VkVertexInputBindingDescription[Math.Max(1, vertexLayouts.Length)];
+            var attributes = stackalloc VkVertexInputAttributeDescription[Math.Max(1, attributeCount)];
+            var attributeCursor = 0u;
+            for (var i = 0; i < vertexLayouts.Length; i++)
+            {
+                var vl = vertexLayouts[i];
+                bindings[i] = new VkVertexInputBindingDescription
+                {
+                    binding = (uint)i,
+                    stride = (uint)vl.Stride,
+                    inputRate = vl.StepMode == VertexStepMode.Instance ? VkVertexInputRate.Instance : VkVertexInputRate.Vertex,
+                };
+                foreach (var a in vl.Attributes)
+                {
+                    attributes[attributeCursor++] = new VkVertexInputAttributeDescription
+                    {
+                        location = a.ShaderLocation,
+                        binding = (uint)i,
+                        format = VulkanFormats.ToVk(a.Format),
+                        offset = (uint)a.Offset,
+                    };
+                }
+            }
+            var vertexInput = new VkPipelineVertexInputStateCreateInfo
+            {
+                vertexBindingDescriptionCount = (uint)vertexLayouts.Length,
+                pVertexBindingDescriptions = bindings,
+                vertexAttributeDescriptionCount = attributeCursor,
+                pVertexAttributeDescriptions = attributes,
+            };
+            var strip = state.Topology is PrimitiveTopology.LineStrip or PrimitiveTopology.TriangleStrip;
+            var inputAssembly = new VkPipelineInputAssemblyStateCreateInfo
+            {
+                topology = VulkanFormats.ToVk(state.Topology),
+                primitiveRestartEnable = strip,
+            };
+            var viewport = new VkPipelineViewportStateCreateInfo { viewportCount = 1, scissorCount = 1 };
+            var rasterization = new VkPipelineRasterizationStateCreateInfo
+            {
+                polygonMode = VkPolygonMode.Fill,
+                cullMode = VulkanFormats.ToVk(state.Cull),
+                frontFace = VulkanFormats.ToVk(state.FrontFace),
+                lineWidth = 1f,
+            };
+            var multisample = new VkPipelineMultisampleStateCreateInfo { rasterizationSamples = VkSampleCountFlags.Count1 };
+            var depth = new VkPipelineDepthStencilStateCreateInfo
+            {
+                depthTestEnable = state.DepthFormat is not null,
+                depthWriteEnable = state.DepthFormat is not null && state.DepthWrite,
+                depthCompareOp = VulkanFormats.ToVk(state.DepthCompare),
+            };
+            var attachment = new VkPipelineColorBlendAttachmentState { colorWriteMask = VkColorComponentFlags.All };
+            switch (state.Blend)
+            {
+                case BlendMode.AlphaBlend:
+                    attachment.blendEnable = true;
+                    attachment.srcColorBlendFactor = VkBlendFactor.SrcAlpha;
+                    attachment.dstColorBlendFactor = VkBlendFactor.OneMinusSrcAlpha;
+                    attachment.colorBlendOp = VkBlendOp.Add;
+                    attachment.srcAlphaBlendFactor = VkBlendFactor.One;
+                    attachment.dstAlphaBlendFactor = VkBlendFactor.OneMinusSrcAlpha;
+                    attachment.alphaBlendOp = VkBlendOp.Add;
+                    break;
+                case BlendMode.Additive:
+                    attachment.blendEnable = true;
+                    attachment.srcColorBlendFactor = VkBlendFactor.One;
+                    attachment.dstColorBlendFactor = VkBlendFactor.One;
+                    attachment.colorBlendOp = VkBlendOp.Add;
+                    attachment.srcAlphaBlendFactor = VkBlendFactor.One;
+                    attachment.dstAlphaBlendFactor = VkBlendFactor.One;
+                    attachment.alphaBlendOp = VkBlendOp.Add;
+                    break;
+            }
+            var hasColor = state.WritesColor;
+            var blend = new VkPipelineColorBlendStateCreateInfo { attachmentCount = hasColor ? 1u : 0u, pAttachments = &attachment };
+            var dynamicStates = stackalloc VkDynamicState[] { VkDynamicState.Viewport, VkDynamicState.Scissor };
+            var dynamic = new VkPipelineDynamicStateCreateInfo { dynamicStateCount = 2, pDynamicStates = dynamicStates };
+            var colorFormat = hasColor ? VulkanFormats.ToVk(state.ColorFormat, _device.DepthStencilFormat) : VkFormat.Undefined;
+            var rendering = new VkPipelineRenderingCreateInfo
+            {
+                colorAttachmentCount = hasColor ? 1u : 0u,
+                pColorAttachmentFormats = &colorFormat,
+                depthAttachmentFormat = state.DepthFormat is { } df ? VulkanFormats.ToVk(df, _device.DepthStencilFormat) : VkFormat.Undefined,
+            };
+            var info = new VkGraphicsPipelineCreateInfo
+            {
+                pNext = &rendering,
+                stageCount = stageCount,
+                pStages = stages,
+                pVertexInputState = mesh ? null : &vertexInput,
+                pInputAssemblyState = mesh ? null : &inputAssembly,
+                pViewportState = &viewport,
+                pRasterizationState = &rasterization,
+                pMultisampleState = &multisample,
+                pDepthStencilState = &depth,
+                pColorBlendState = &blend,
+                pDynamicState = &dynamic,
+                layout = layout.Value.Layout,
+            };
+            VkPipeline pipeline;
+            var created = _device.Api.vkCreateGraphicsPipelines(_cache, 1, &info, &pipeline);
+            if (created != VkResult.Success)
+                throw new InvalidOperationException($"vkCreateGraphicsPipelines failed for '{firstEntry}'/'{fragmentEntry}': {created}.");
+            result.Pipeline = pipeline;
+            return result;
+        }
+        catch
+        {
+            foreach (var lease in result.Leases) lease.Dispose();
+            throw;
+        }
+        finally
+        {
+            foreach (var name in names) NativeMemory.Free((void*)name);
+        }
+    }
+
+    private NativePipeline BuildCompute(RefCountedCache<string, LayoutEntry>.Lease layout, SpirvKey key, string entryPoint)
+    {
+        var result = new NativePipeline { Layout = layout.Value, Retirement = _retirement, Timeline = _timeline };
+        result.Leases.Add(layout.Retain());
+        var names = new List<nint>();
+        try
+        {
+            var stage = Stage(result, names, key, entryPoint, VkShaderStageFlags.Compute);
+            var info = new VkComputePipelineCreateInfo { stage = stage, layout = layout.Value.Layout };
+            VkPipeline pipeline;
+            var created = _device.Api.vkCreateComputePipelines(_cache, 1, &info, &pipeline);
+            if (created != VkResult.Success) throw new InvalidOperationException($"vkCreateComputePipelines failed for '{entryPoint}': {created}.");
+            result.Pipeline = pipeline;
+            return result;
+        }
+        catch
+        {
+            foreach (var lease in result.Leases) lease.Dispose();
+            throw;
+        }
+        finally
+        {
+            foreach (var name in names) NativeMemory.Free((void*)name);
+        }
+    }
+
+    /// <summary>A stage of <paramref name="owner"/>; the module lease and entry-point name live as long as needed.</summary>
+    public VkPipelineShaderStageCreateInfo Stage(NativePipeline owner, List<nint> names, SpirvKey key, string entryPoint, VkShaderStageFlags stage)
+    {
+        var module = _modules.Acquire(key);
+        owner.Leases.Add(module);
+        var name = NativeStrings.Allocate(entryPoint);
+        names.Add((nint)name);
+        return new VkPipelineShaderStageCreateInfo { stage = stage, module = module.Value, pName = name };
+    }
+
+    public void Dispose()
+    {
+        _pipelines.Dispose();
+        _layouts.Dispose();
+        _device.Api.vkDestroyPipelineCache(_cache);
+    }
+}

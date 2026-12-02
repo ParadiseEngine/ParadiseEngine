@@ -27,11 +27,12 @@ public class PassMatrixBaselineTests
     /// regression moves whole regions: a shifted cascade or a lost light reaches thousands.</summary>
     private const int OutlierBasisPoints = 25;
 
-    private static WebGpuRenderer? TryCreateHeadlessOrSkip()
+    private static IReadbackRenderer? TryCreateHeadlessOrSkip()
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(Size, Size);
+            // Dawn's default capabilities on either backend, so the stream matches the committed signatures.
+            return TestBackend.CreateHeadlessBaseline(Size, Size);
         }
         catch (AdapterUnavailableException ex)
         {
@@ -124,6 +125,88 @@ public class PassMatrixBaselineTests
         await Assert.That(report.ToString()).IsEmpty();
     }
 
+    /// <summary>The native Vulkan backend renders every case within the tolerances the RID baselines allow, against
+    /// Dawn on the same machine (on its Vulkan backend where it has one, so both share the driver).</summary>
+    /// <remarks>Pixel baselines exist only for the RIDs a maintainer committed, so this is how the Vulkan backend is
+    /// held to them everywhere: it must agree with the backend those baselines were taken from.</remarks>
+    [Test]
+    public async Task vulkan_renders_the_pass_matrix_as_dawn_does()
+    {
+        IReadbackRenderer vulkan;
+        try
+        {
+            vulkan = Paradise.Rendering.Vulkan.VulkanRenderer.CreateHeadless(
+                new Paradise.Rendering.Vulkan.VulkanRendererOptions { DisabledFeatures = TestBackend.WebGpuEquivalent }, Size, Size);
+        }
+        catch (Exception error) when (error is Paradise.Rendering.Vulkan.VulkanUnavailableException or DllNotFoundException)
+        {
+            Skip.Test($"No Vulkan 1.3 device: {error.Message}");
+            return;
+        }
+
+        using (vulkan)
+        {
+            var dawn = TryCreateDawn(WebGpuBackend.Vulkan) ?? TryCreateDawn(WebGpuBackend.Default);
+            if (dawn is null)
+            {
+                GpuRequirement.Skip("No WebGPU adapter to compare against.");
+                return;
+            }
+
+            var drift = new StringBuilder();
+            using (dawn)
+            {
+                foreach (var testCase in Matrix())
+                {
+                    var expected = RenderCase(dawn, testCase);
+                    var actual = RenderCase(vulkan, testCase);
+                    Compare(testCase.Name, expected, actual, drift);
+                }
+            }
+            await Assert.That(drift.ToString()).IsEmpty();
+        }
+    }
+
+    private static WebGpuRenderer? TryCreateDawn(WebGpuBackend backend)
+    {
+        try
+        {
+            return WebGpuRenderer.CreateHeadlessWithBackend(backend, Size, Size);
+        }
+        catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    private static byte[] RenderCase(IReadbackRenderer backend, Case testCase)
+    {
+        var switches = new FeatureSwitches();
+        using var pbr = new PbrRenderer(backend, switches, Size, Size);
+        switches.Set(PbrFeatures.SceneColorCapture.Id, testCase.Capture);
+        var scene = BuildScene(pbr, testCase);
+        for (var i = 0; i < 4; i++) pbr.RenderFrame(scene);
+        return backend.ReadbackColor(out _, out _).ToArray();
+    }
+
+    private static void Compare(string name, byte[] expected, byte[] actual, StringBuilder drift)
+    {
+        var differing = 0;
+        var worst = 0;
+        for (var i = 0; i < expected.Length; i++)
+        {
+            var delta = Math.Abs(expected[i] - actual[i]);
+            if (delta <= ChannelTolerance) continue;
+            differing++;
+            worst = Math.Max(worst, delta);
+        }
+        if ((long)differing * 10_000 <= (long)expected.Length * OutlierBasisPoints) return;
+        GoldenStore.WriteFailureArtifact(name + "-vulkan", "bgra", actual);
+        GoldenStore.WriteFailureArtifact(name + "-dawn", "bgra", expected);
+        drift.Append("  ").Append(name).Append(CultureInfo.InvariantCulture,
+            $": {differing} of {expected.Length} channel samples differ by more than {ChannelTolerance} (max delta {worst}).\n");
+    }
+
     /// <summary>Checks graph culling for scene-disabled bloom and SSAO while their engine features remain enabled.</summary>
     /// <remarks>At 128×128 the bloom chain has seven passes and the prepass has one.</remarks>
     private static void CheckCulling(Case testCase, PbrRenderer pbr, StringBuilder drift)
@@ -161,7 +244,7 @@ public class PassMatrixBaselineTests
              .Append(FirstDifference(expected, actual));
     }
 
-    private static void CheckPixels(Case testCase, WebGpuRenderer backend, StringBuilder drift)
+    private static void CheckPixels(Case testCase, IReadbackRenderer backend, StringBuilder drift)
     {
         var pixels = backend.ReadbackColor(out var width, out var height);
         var capture = new ColorReadback(pixels, width, height);

@@ -19,7 +19,10 @@ namespace Paradise.Rendering.Pbr;
 /// depth priming draws the instances visible last frame, a hierarchical depth pyramid is built from
 /// that depth, and the instances it does not hide that were not drawn yet are drawn after it. This
 /// replaces <see cref="OcclusionCullingFeature"/> for the frame, so the instances left on the CPU path
-/// are not occlusion-culled in it (#466).</remarks>
+/// are not occlusion-culled in it (#466).
+/// <para>Where the backend draws with an indirect count (<see cref="IRenderer.SupportsMultiDrawIndirectCount"/>), a
+/// compute pass after each cull moves every segment's drawing records to its front and counts them, and the camera's
+/// views draw each segment with one count draw that skips the groups the cull left empty.</para></remarks>
 public sealed class GpuDrivenFeature : IRenderFeature
 {
     [StructLayout(LayoutKind.Sequential, Size = 144)]
@@ -42,8 +45,26 @@ public sealed class GpuDrivenFeature : IRenderFeature
         public uint TilesY;
     }
 
+    [StructLayout(LayoutKind.Sequential, Size = 16)]
+    private struct CompactUniformsGpu
+    {
+        public uint Groups;
+        public uint Views;
+        public uint Segments;
+    }
+
     private readonly PbrContext _ctx;
     private readonly GpuScene _scene;
+    private BindGroupLayoutDesc? _compactGroup;
+    private ComputePipelineHandle _compact;
+    private BufferHandle _compactUniforms;
+    private CompactUniformsGpu _compactCounts;
+    private GrowableBuffer _countedArguments;
+    private GrowableBuffer _drawCounts;
+    private GrowableBuffer _segmentTable;
+    private int[] _groupSegments = [];
+    private int[] _segmentStarts = [];
+    private uint[] _segmentRanges = [];
     private BindGroupLayoutDesc? _cullGroup;
     private ComputePipelineHandle _reset;
     private ComputePipelineHandle _cullCamera;
@@ -77,6 +98,9 @@ public sealed class GpuDrivenFeature : IRenderFeature
     /// <summary>Instance slots uploaded this frame; zero for a frame in which nothing changed.</summary>
     public int UploadedInstances => _scene.UploadedSlots;
 
+    /// <summary>Whether this frame's camera views draw with indirect counts, skipping empty groups.</summary>
+    public bool CountedDraws { get; private set; }
+
     internal GpuScene Scene => _scene;
     internal BufferHandle ArgumentBuffer => _arguments.Buffer;
     internal BufferHandle VisibleBuffer => _visible.Buffer;
@@ -94,6 +118,7 @@ public sealed class GpuDrivenFeature : IRenderFeature
     public void Setup(in FrameContext frame)
     {
         Active = false;
+        CountedDraws = false;
         if (!_ctx.Frame.GpuDriven)
         {
             if (_wasActive) _scene.Clear();
@@ -160,6 +185,17 @@ public sealed class GpuDrivenFeature : IRenderFeature
                 GraphBinding.Buffer(7, pyramid.Buffer, 0, pyramid.Bytes),
             ])
             .Record(this, RecordCull);
+        var counted = _ctx.Renderer.SupportsMultiDrawIndirectCount && _ctx.Renderer.SupportsMultiDrawIndirect;
+        var drawArguments = arguments;
+        GraphBuffer drawCounts = default;
+        if (counted)
+        {
+            PrepareCounting(views, groups);
+            drawArguments = graph.ImportBuffer(_countedArguments.Buffer, GraphResourceScope.GraphOnly);
+            drawCounts = graph.ImportBuffer(_drawCounts.Buffer, GraphResourceScope.GraphOnly);
+            DeclareCompaction(graph, "GpuDriven.Count", RenderPassEvent.BeforeShadows, 1, arguments, argumentBytes, drawArguments, drawCounts);
+            CountedDraws = true;
+        }
         if (occlusion)
         {
             var depthPyramid = graph.ImportBuffer(pyramid.Buffer, GraphResourceScope.GraphOnly);
@@ -177,13 +213,89 @@ public sealed class GpuDrivenFeature : IRenderFeature
                     GraphBinding.TrackedBuffer(7, depthPyramid, 0, pyramid.Bytes),
                 ])
                 .Record(this, RecordOcclusion);
+            if (counted)
+                DeclareCompaction(graph, "GpuDriven.CountOcclusion", RenderPassEvent.Opaque, PyramidOffset + 2, arguments, argumentBytes,
+                    drawArguments, drawCounts);
         }
         _scene.TryGetWorldBounds(out var worldMin, out var worldMax);
         frame.Blackboard.Publish(GpuDrivenFrameData.Key, new GpuDrivenFrameData(
-            arguments, _arguments.Buffer, draws, _scene.DrawBuffer, _scene.DrawBytes, visible, _visible.Buffer, visibleBytes,
+            drawArguments, _arguments.Buffer, draws, _scene.DrawBuffer, _scene.DrawBytes, visible, _visible.Buffer, visibleBytes,
             _scene.InstanceBuffer, _scene.InstanceBytes, _scene.PreviousModelBuffer, _scene.PreviousModelBytes,
             lodStates, _scene.LodStateBytes, _scene.Tables, _scene.DrawOrder, groups, _scene.SlotCount, visibleCapacity, _scene.Frame,
-            worldMin, worldMax, occlusion, _ctx.Renderer.SupportsMultiDrawIndirect));
+            worldMin, worldMax, occlusion, _ctx.Renderer.SupportsMultiDrawIndirect)
+        {
+            Counted = counted
+                ? new GpuDrawCounts(_countedArguments.Buffer, _drawCounts.Buffer, _groupSegments, _segmentStarts, _compactCounts.Segments)
+                : default,
+        });
+    }
+
+    /// <summary>Splits the groups into segments and uploads them, and sizes the counted records and counts.</summary>
+    /// <remarks>A segment is a run of consecutive groups with the same buffers, material, program and winding: all a
+    /// pass chooses a pipeline or binds by, so every pass's draw runs are whole segments.</remarks>
+    private void PrepareCounting(int views, int groups)
+    {
+        if (!_compact.IsValid)
+        {
+            var program = ShaderPrograms.Load("Shaders.gpuCompact");
+            var uniforms = default(CompactUniformsGpu);
+            ShaderMirror.Uniform(program, "compact", ref uniforms).Field("counts", ref uniforms.Groups, trailingPadding: 12).End();
+            _compactGroup = ShaderPrograms.FindGroup(program, 0);
+            _compact = _ctx.Renderer.CreateComputePipeline(program, "compactArguments");
+            _compactUniforms = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuCountUniforms",
+                (ulong)Unsafe.SizeOf<CompactUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+        }
+        var order = _scene.DrawOrder.Span;
+        if (_groupSegments.Length < groups) _groupSegments = new int[DrawBufferCapacity.Grow(_groupSegments.Length, groups)];
+        if (_segmentStarts.Length < groups + 1) _segmentStarts = new int[DrawBufferCapacity.Grow(_segmentStarts.Length, groups + 1)];
+        if (_segmentRanges.Length < groups * 2) _segmentRanges = new uint[DrawBufferCapacity.Grow(_segmentRanges.Length, groups * 2)];
+        var segments = 0;
+        for (var g = 0; g < groups; g++)
+        {
+            if (g == 0 || !SameSegment(order[g - 1], order[g]))
+            {
+                if (segments > 0) _segmentRanges[segments * 2 - 1] = (uint)(g - _segmentStarts[segments - 1]);
+                _segmentStarts[segments] = g;
+                _segmentRanges[segments * 2] = (uint)g;
+                segments++;
+            }
+            _groupSegments[g] = segments - 1;
+        }
+        _segmentStarts[segments] = groups;
+        _segmentRanges[segments * 2 - 1] = (uint)(groups - _segmentStarts[segments - 1]);
+
+        _compactCounts = new CompactUniformsGpu { Groups = (uint)groups, Views = (uint)views, Segments = (uint)segments };
+        _ctx.Renderer.UpdateBuffer<CompactUniformsGpu>(_compactUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref _compactCounts, 1));
+        _segmentTable.Write<uint>(_ctx.Renderer, "PbrGpuSegments", _segmentRanges.AsSpan(0, segments * 2));
+        _countedArguments.Ensure(_ctx.Renderer, "PbrGpuCountedArguments", (ulong)(views * groups) * OcclusionCullingFeature.IndirectStride,
+            BufferUsage.Indirect);
+        _drawCounts.Ensure(_ctx.Renderer, "PbrGpuDrawCounts", (ulong)(views * segments) * sizeof(uint), BufferUsage.Indirect);
+    }
+
+    private static bool SameSegment(in GpuDrawGroup a, in GpuDrawGroup b) =>
+        a.VertexBuffer == b.VertexBuffer && a.IndexBuffer == b.IndexBuffer && a.Primitive.MaterialId == b.Primitive.MaterialId
+        && a.ProgramId == b.ProgramId && a.Facing == b.Facing;
+
+    private void DeclareCompaction(FrameGraph graph, string name, RenderPassEvent when, int offset, GraphBuffer arguments, ulong argumentBytes,
+        GraphBuffer countedArguments, GraphBuffer drawCounts)
+    {
+        graph.AddComputePass(name, when, offset)
+            .BindGroup(0, "PbrGpuCount", _compactGroup!,
+            [
+                GraphBinding.Buffer(0, _compactUniforms, 0, (ulong)Unsafe.SizeOf<CompactUniformsGpu>()),
+                GraphBinding.TrackedBuffer(1, arguments, 0, argumentBytes),
+                GraphBinding.Buffer(2, _segmentTable.Buffer, 0, (ulong)_compactCounts.Segments * 8),
+                GraphBinding.TrackedBuffer(3, countedArguments, 0, argumentBytes, write: true),
+                GraphBinding.TrackedBuffer(4, drawCounts, 0, (ulong)(_compactCounts.Views * _compactCounts.Segments) * sizeof(uint), write: true),
+            ])
+            .Record(this, RecordCompaction);
+    }
+
+    private static void RecordCompaction(GpuDrivenFeature self, ref PassRecording pass, int _)
+    {
+        pass.Encoder.SetComputePipeline(self._compact);
+        pass.SetBindGroup(0);
+        pass.Encoder.Dispatch(new DispatchCommand((self._compactCounts.Views * self._compactCounts.Segments + 63) / 64, 1, 1));
     }
 
     /// <summary>Where, after the first phase's depth priming at <see cref="RenderPassEvent.Opaque"/> plus
@@ -266,6 +378,11 @@ public sealed class GpuDrivenFeature : IRenderFeature
         _scene.Dispose();
         _arguments.Dispose(_ctx.Renderer);
         _visible.Dispose(_ctx.Renderer);
+        _countedArguments.Dispose(_ctx.Renderer);
+        _drawCounts.Dispose(_ctx.Renderer);
+        _segmentTable.Dispose(_ctx.Renderer);
+        if (_compact.IsValid) _ctx.Renderer.DestroyComputePipeline(_compact);
+        if (_compactUniforms.IsValid) _ctx.Renderer.DestroyBuffer(_compactUniforms);
         if (_reset.IsValid) _ctx.Renderer.DestroyComputePipeline(_reset);
         if (_cullCamera.IsValid) _ctx.Renderer.DestroyComputePipeline(_cullCamera);
         if (_cullOcclusion.IsValid) _ctx.Renderer.DestroyComputePipeline(_cullOcclusion);

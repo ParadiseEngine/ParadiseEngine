@@ -4,12 +4,14 @@ using System.Numerics;
 using Paradise.Features;
 using Paradise.Rendering;
 using Paradise.Rendering.Pbr;
+using Paradise.Rendering.Vulkan;
 using Paradise.Rendering.WebGPU;
 
 // A field of instances of many meshes, each with three levels of detail, rendered headless through
 // the CPU path and the GPU-driven path (#457). Each frame starts with the GPU idle. Engine is the
 // renderer's own CPU work (extraction, setup, graph compile, uploads), Submit is encoding and handing
 // the frame to the driver, Frame is until the GPU is done, and GPU passes sums the passes' timestamps.
+// --backend runs the same frames on Dawn and on the native Vulkan backend (#479).
 var options = Options.Parse(args);
 var configurations = new[]
 {
@@ -24,25 +26,57 @@ var configurations = new[]
 Console.WriteLine($"{options.Meshes} meshes x 3 levels, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
 Console.WriteLine(options.Moving > 0 ? $"{options.Moving} instances move every frame." : "Static scene.");
 Console.WriteLine();
-Console.WriteLine("| Instances | Path | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls |");
-Console.WriteLine("|---:|---|---:|---:|---:|---:|---:|---:|");
+foreach (var backend in options.Backends)
+{
+    if (DescribeBackend(backend, options) is { } description) Console.WriteLine($"{Backends.Label(backend)}: {description}");
+}
+Console.WriteLine();
+Console.WriteLine("| Instances | Backend | Path | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls |");
+Console.WriteLine("|---:|---|---|---:|---:|---:|---:|---:|---:|");
 foreach (var instances in options.InstanceCounts)
 {
     foreach (var configuration in configurations)
     {
         if (options.Only is { } only && !configuration.Name.Contains(only, StringComparison.OrdinalIgnoreCase)) continue;
-        var result = Measure(options, configuration, instances);
-        if (result is null) continue;
-        var r = result.Value;
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"| {instances} | {configuration.Name} | {r.Engine:0.00} | {r.Submit:0.00} | {r.Frame:0.00} | {(r.GpuPasses is { } gpu ? gpu.ToString("0.00", CultureInfo.InvariantCulture) : "n/a")} | {r.SceneDraws} | {r.ShadowDraws} |"));
+        foreach (var backend in options.Backends)
+        {
+            var result = Measure(options, backend, configuration, instances);
+            if (result is null) continue;
+            var r = result.Value;
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"| {instances} | {Backends.Label(backend)} | {configuration.Name} | {r.Engine:0.00} | {r.Submit:0.00} | {r.Frame:0.00} | {(r.GpuPasses is { } gpu ? gpu.ToString("0.00", CultureInfo.InvariantCulture) : "n/a")} | {r.SceneDraws} | {r.ShadowDraws} |"));
+        }
     }
 }
 
-static Result? Measure(Options options, Configuration configuration, int instanceCount)
+static string? DescribeBackend(string backend, Options options)
 {
-    using var backend = WebGpuRenderer.CreateHeadless(new WebGpuRendererOptions { AllowUnsafeApis = configuration.MultiDraw },
-        options.Width, options.Height);
+    if (backend != Backends.Vulkan) return null;
+    try
+    {
+        using var vulkan = VulkanRenderer.CreateHeadless(new VulkanRendererOptions(), options.Width, options.Height);
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{vulkan.DeviceName}; async compute {vulkan.SupportsAsyncCompute}, ray queries {vulkan.SupportsRayQuery}, multi-draw count {vulkan.SupportsMultiDrawIndirectCount}");
+    }
+    catch (VulkanUnavailableException error)
+    {
+        return $"unavailable ({error.Message})";
+    }
+}
+
+static Result? Measure(Options options, string backendName, Configuration configuration, int instanceCount)
+{
+    IReadbackRenderer backend;
+    try
+    {
+        backend = Backends.Create(backendName, configuration.MultiDraw, options.Width, options.Height);
+    }
+    catch (Exception error) when (error is AdapterUnavailableException or VulkanUnavailableException or DllNotFoundException)
+    {
+        Console.WriteLine($"| {instanceCount} | {Backends.Label(backendName)} | {configuration.Name} | unavailable: {error.Message} | | | | | |");
+        return null;
+    }
+    using var _ = backend;
     var missing = configuration switch
     {
         { GpuDriven: true } when !backend.SupportsIndirectFirstInstance => "indirect first instance",
@@ -51,7 +85,7 @@ static Result? Measure(Options options, Configuration configuration, int instanc
     };
     if (missing is not null)
     {
-        Console.WriteLine($"| {instanceCount} | {configuration.Name} | {missing} not offered by this adapter | | | | | |");
+        Console.WriteLine($"| {instanceCount} | {Backends.Label(backendName)} | {configuration.Name} | {missing} not offered by this adapter | | | | | |");
         return null;
     }
     using var pbr = new PbrRenderer(backend, new FeatureSwitches(), options.Width, options.Height);
@@ -104,10 +138,50 @@ static double Median(List<double> values)
 
 internal readonly record struct Configuration(string Name, bool GpuDriven, bool Occlusion, bool MultiDraw);
 
+/// <summary>The backends <c>--backend</c> names: Dawn on its default or a chosen graphics API, and the native Vulkan backend.</summary>
+internal static class Backends
+{
+    public const string Dawn = "dawn";
+    public const string Vulkan = "vulkan";
+    public static readonly string[] All = [Dawn, "dawn-vulkan", "dawn-d3d12", "dawn-metal", Vulkan];
+
+    public static string Label(string backend) => backend switch
+    {
+        Dawn => "Dawn",
+        "dawn-vulkan" => "Dawn (Vulkan)",
+        "dawn-d3d12" => "Dawn (D3D12)",
+        "dawn-metal" => "Dawn (Metal)",
+        _ => "Vulkan",
+    };
+
+    /// <summary>A headless renderer; multi-draw is on only for the configurations that measure it, as Dawn offers it
+    /// only behind its unsafe APIs.</summary>
+    public static IReadbackRenderer Create(string backend, bool multiDraw, uint width, uint height)
+    {
+        if (backend == Vulkan)
+        {
+            return VulkanRenderer.CreateHeadless(new VulkanRendererOptions
+            {
+                DisabledFeatures = multiDraw ? VulkanFeatures.None : VulkanFeatures.MultiDrawIndirect | VulkanFeatures.MultiDrawIndirectCount,
+            }, width, height);
+        }
+        var api = backend switch
+        {
+            "dawn-vulkan" => WebGpuBackend.Vulkan,
+            "dawn-d3d12" => WebGpuBackend.Direct3D12,
+            "dawn-metal" => WebGpuBackend.Metal,
+            _ => WebGpuBackend.Default,
+        };
+        return WebGpuRenderer.CreateHeadless(new WebGpuRendererOptions { Backend = api, AllowUnsafeApis = multiDraw }, width, height);
+    }
+}
+
 internal readonly record struct Result(double Engine, double Submit, double Frame, double? GpuPasses, int SceneDraws, int ShadowDraws);
 
 internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uint Height, int Frames, int Warmup, int Moving, string? Only = null)
 {
+    public string[] Backends { get; init; } = [global::Backends.Dawn];
+
     public static Options Parse(string[] args)
     {
         if (args.Length % 2 != 0)
@@ -124,6 +198,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--warmup" => options with { Warmup = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--moving" => options with { Moving = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--only" => options with { Only = value },
+                "--backend" => options with { Backends = ParseBackends(value) },
                 "--size" => options with
                 {
                     Width = uint.Parse(value.Split('x')[0], CultureInfo.InvariantCulture),
@@ -133,6 +208,17 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
             };
         }
         return options;
+    }
+
+    private static string[] ParseBackends(string value)
+    {
+        var backends = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var backend in backends)
+        {
+            if (Array.IndexOf(global::Backends.All, backend) < 0)
+                throw new ArgumentException($"Unknown backend '{backend}'; use {string.Join(", ", global::Backends.All)}.");
+        }
+        return backends;
     }
 }
 

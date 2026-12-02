@@ -8,7 +8,8 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>Passes that draw the groups bind <see cref="Draws"/> and <see cref="Visible"/> as their
 /// group 0 storage and declare a read of <see cref="Arguments"/>. Each view owns a slice of
 /// <see cref="Visible"/>, and a group's record already points its first instance into its view's
-/// slice.</remarks>
+/// slice. With <see cref="Counted"/>, <see cref="Arguments"/> is the counted copy of the records the camera's views
+/// draw from.</remarks>
 internal readonly record struct GpuDrivenFrameData(
     GraphBuffer Arguments,
     BufferHandle ArgumentBuffer,
@@ -58,15 +59,19 @@ internal readonly record struct GpuDrivenFrameData(
 
     public bool Active => ArgumentBuffer.IsValid;
 
+    /// <summary>Where the backend draws with indirect counts: the records and counts the camera's views draw from.</summary>
+    public GpuDrawCounts Counted { get; init; }
+
     /// <summary>The indirect draw of group <paramref name="group"/> in <paramref name="view"/>.</summary>
     public DrawIndexedIndirectCommand Command(int view, int group) =>
         new(ArgumentBuffer, ((ulong)view * (ulong)GroupCount + (ulong)group) * OcclusionCullingFeature.IndirectStride);
 
-    /// <summary>Draws every group of <paramref name="view"/> from <see cref="ArgumentBuffer"/>; see
+    /// <summary>Draws every group of <paramref name="view"/> from <see cref="ArgumentBuffer"/>, or with
+    /// <see cref="Counted"/> one count draw per segment that skips its empty groups; see
     /// <see cref="DrawGroups{TPipelines}(ref RenderCommandEncoder, BufferHandle, int, TPipelines, MaterialResourceCache?)"/>.</summary>
     public int DrawGroups<TPipelines>(ref RenderCommandEncoder encoder, int view, TPipelines pipelines, MaterialResourceCache? materials = null)
         where TPipelines : struct, IGpuGroupPipelines =>
-        DrawGroups(ref encoder, ArgumentBuffer, view, pipelines, materials);
+        DrawGroups(ref encoder, ArgumentBuffer, view, pipelines, materials, Counted);
 
     /// <summary>Draws every group of <paramref name="view"/> from the indirect records in <paramref name="arguments"/>,
     /// laid out like <see cref="ArgumentBuffer"/>, with the pipeline <paramref name="pipelines"/> chooses for each.</summary>
@@ -77,6 +82,11 @@ internal readonly record struct GpuDrivenFrameData(
     /// <returns>The calls issued.</returns>
     public int DrawGroups<TPipelines>(ref RenderCommandEncoder encoder, BufferHandle arguments, int view, TPipelines pipelines,
         MaterialResourceCache? materials = null)
+        where TPipelines : struct, IGpuGroupPipelines =>
+        DrawGroups(ref encoder, arguments, view, pipelines, materials, default);
+
+    private int DrawGroups<TPipelines>(ref RenderCommandEncoder encoder, BufferHandle arguments, int view, TPipelines pipelines,
+        MaterialResourceCache? materials, in GpuDrawCounts counts)
         where TPipelines : struct, IGpuGroupPipelines
     {
         var groups = Groups.Span;
@@ -108,7 +118,25 @@ internal readonly record struct GpuDrivenFrameData(
                 boundMaterial = material;
             }
             encoder.SetGeometry(group);
-            calls += DrawRun(ref encoder, arguments, view, start, count);
+            calls += counts.Active ? DrawCountedRun(ref encoder, counts, view, start, count) : DrawRun(ref encoder, arguments, view, start, count);
+        }
+        return calls;
+    }
+
+    /// <summary>One count draw per segment of the run, each as many of the segment's records as drew instances.</summary>
+    /// <remarks>A run never splits a segment: every pass chooses its pipeline, material and buffers by what a segment's
+    /// groups share.</remarks>
+    private int DrawCountedRun(ref RenderCommandEncoder encoder, in GpuDrawCounts counts, int view, int first, int count)
+    {
+        var calls = 0;
+        for (var group = first; group < first + count; calls++)
+        {
+            var segment = counts.GroupSegments[group];
+            var end = counts.SegmentStarts[segment + 1];
+            encoder.MultiDrawIndexedIndirectCount(new MultiDrawIndexedIndirectCountCommand(counts.Arguments,
+                ((ulong)view * (ulong)GroupCount + (ulong)group) * OcclusionCullingFeature.IndirectStride,
+                counts.Counts, (uint)((view * counts.SegmentCount + segment) * sizeof(uint)), (uint)(end - group)));
+            group = end;
         }
         return calls;
     }
@@ -125,6 +153,18 @@ internal readonly record struct GpuDrivenFrameData(
             encoder.DrawIndexedIndirect(new DrawIndexedIndirectCommand(arguments, offset + (ulong)i * OcclusionCullingFeature.IndirectStride));
         return count;
     }
+}
+
+/// <summary>The counted records the camera's views draw from where the backend has indirect count draws, and the
+/// segments they are counted by: runs of consecutive groups that share buffers, material, program and winding.</summary>
+/// <param name="Arguments">The cull's records with each segment's drawing records moved to its front.</param>
+/// <param name="Counts">One <c>uint</c> per view and segment: <c>view * SegmentCount + segment</c>.</param>
+/// <param name="GroupSegments">The segment of each group.</param>
+/// <param name="SegmentStarts">Each segment's first group, then the group count.</param>
+internal readonly record struct GpuDrawCounts(BufferHandle Arguments, BufferHandle Counts, int[] GroupSegments, int[] SegmentStarts,
+    uint SegmentCount)
+{
+    public bool Active => Arguments.IsValid;
 }
 
 /// <summary>Chooses the pipeline each GPU-driven group draws with in one pass, for

@@ -6,11 +6,39 @@ namespace Paradise.Rendering;
 public sealed record ShaderModuleDesc(
     string Wgsl,
     string EntryPoint,
-    ShaderStage Stage);
+    ShaderStage Stage)
+{
+    /// <summary>The program's SPIR-V module, which holds every entry point under its own name; null when
+    /// the program was compiled for WGSL only.</summary>
+    public ShaderBinary? Spirv { get; init; }
+}
+
+/// <summary>A compiled shader binary, read on first use and shared by every module of a program.</summary>
+public sealed class ShaderBinary
+{
+    private readonly Lazy<byte[]> _bytes;
+
+    public ShaderBinary(byte[] bytes)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+        _bytes = new Lazy<byte[]>(bytes);
+    }
+
+    /// <summary>A binary produced by <paramref name="load"/> when it is first asked for.</summary>
+    public ShaderBinary(Func<byte[]> load)
+    {
+        ArgumentNullException.ThrowIfNull(load);
+        _bytes = new Lazy<byte[]>(load);
+    }
+
+    public ReadOnlyMemory<byte> Bytes => _bytes.Value;
+}
 
 /// <summary>Describes a binding slot's resource type, visibility and layout requirements.</summary>
 /// <remarks>Dynamic offsets are layout properties and require layout rebuilding when enabled.
-/// Storage textures require a defined format and access mode.</remarks>
+/// Storage textures require a defined format and access mode. <paramref name="Count"/> above one is an
+/// array of resources; zero is an unbounded, partially bound array (a bindless table), which only a
+/// backend whose <see cref="IRenderer.SupportsBindless"/> is true accepts.</remarks>
 public sealed record BindGroupLayoutEntryDesc(
     uint Binding,
     ShaderStage Visibility,
@@ -18,7 +46,8 @@ public sealed record BindGroupLayoutEntryDesc(
     ulong MinBufferSize = 0,
     bool HasDynamicOffset = false,
     TextureFormat StorageFormat = TextureFormat.Undefined,
-    StorageTextureAccess Access = StorageTextureAccess.WriteOnly);
+    StorageTextureAccess Access = StorageTextureAccess.WriteOnly,
+    uint Count = 1);
 
 /// <summary>One bind group layout (group index + ordered binding entries).</summary>
 public sealed record BindGroupLayoutDesc(

@@ -12,11 +12,11 @@ public class FeatureSwitchTests
 {
     private const uint Size = 96;
 
-    private static WebGpuRenderer? TryCreateHeadlessOrSkip()
+    private static IReadbackRenderer? TryCreateHeadlessOrSkip()
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(Size, Size);
+            return TestBackend.CreateHeadless(Size, Size);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
@@ -383,7 +383,7 @@ public class FeatureSwitchTests
 
     /// <summary>Mean channel value of the presented frame — enough to tell a shadowed picture from
     /// an unshadowed one without pinning pixels to an adapter.</summary>
-    private static double Brightness(WebGpuRenderer backend)
+    private static double Brightness(IReadbackRenderer backend)
     {
         var pixels = backend.ReadbackColor(out _, out _);
         var total = 0L;

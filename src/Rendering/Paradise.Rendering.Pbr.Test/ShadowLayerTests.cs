@@ -9,11 +9,11 @@ public class ShadowLayerTests
 {
     private const uint Size = 96;
 
-    private static WebGpuRenderer? TryCreateHeadlessOrSkip()
+    private static IReadbackRenderer? TryCreateHeadlessOrSkip()
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(Size, Size);
+            return TestBackend.CreateHeadless(Size, Size);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
@@ -113,7 +113,7 @@ public class ShadowLayerTests
         await Assert.That(withoutShadow).IsGreaterThan(withShadow + 1.0);
     }
 
-    private static double Brightness(WebGpuRenderer backend) => Brightness(backend.ReadbackColor(out _, out _));
+    private static double Brightness(IReadbackRenderer backend) => Brightness(backend.ReadbackColor(out _, out _));
 
     private static double Brightness(byte[] pixels)
     {

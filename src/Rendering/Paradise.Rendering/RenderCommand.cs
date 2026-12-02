@@ -28,7 +28,19 @@ public enum RenderCommandKind : byte
     HostPass,
     SetScissorRect,
     MultiDrawIndexedIndirect,
+    MultiDrawIndexedIndirectCount,
+    DrawMeshTasks,
+    SetRayTracingPipeline,
+    TraceRays,
 }
+
+/// <summary>Payload for <see cref="RenderCommandKind.BeginComputePass"/>.</summary>
+/// <param name="Async">The pass may run on an asynchronous compute queue, overlapping the graphics work
+/// around it. Only a hint: a backend without <see cref="IRenderer.SupportsAsyncCompute"/> runs it in order.</param>
+public readonly record struct BeginComputePassPayload(bool Async);
+
+/// <summary>Payload for <see cref="RenderCommandKind.SetRayTracingPipeline"/>.</summary>
+public readonly record struct SetRayTracingPipelinePayload(RayTracingPipelineHandle Pipeline);
 
 /// <summary>Payload for <see cref="RenderCommandKind.SetViewport"/>: the pixel-space viewport
 /// rectangle (and depth range) the rasterizer maps NDC into — used to render each shadow-casting
@@ -89,6 +101,11 @@ public readonly struct RenderCommand
     [FieldOffset(8)] public readonly DispatchCommand Dispatch;
     [FieldOffset(8)] public readonly DrawIndexedIndirectCommand DrawIndexedIndirect;
     [FieldOffset(8)] public readonly MultiDrawIndexedIndirectCommand MultiDrawIndexedIndirect;
+    [FieldOffset(8)] public readonly MultiDrawIndexedIndirectCountCommand MultiDrawIndexedIndirectCount;
+    [FieldOffset(8)] public readonly DrawMeshTasksCommand DrawMeshTasks;
+    [FieldOffset(8)] public readonly BeginComputePassPayload BeginComputePass;
+    [FieldOffset(8)] public readonly SetRayTracingPipelinePayload SetRayTracingPipeline;
+    [FieldOffset(8)] public readonly TraceRaysCommand TraceRays;
 
     private RenderCommand(RenderCommandKind kind, BeginPassPayload p) : this()
     {
@@ -174,6 +191,36 @@ public readonly struct RenderCommand
         MultiDrawIndexedIndirect = p;
     }
 
+    private RenderCommand(RenderCommandKind kind, MultiDrawIndexedIndirectCountCommand p) : this()
+    {
+        Kind = kind;
+        MultiDrawIndexedIndirectCount = p;
+    }
+
+    private RenderCommand(RenderCommandKind kind, DrawMeshTasksCommand p) : this()
+    {
+        Kind = kind;
+        DrawMeshTasks = p;
+    }
+
+    private RenderCommand(RenderCommandKind kind, BeginComputePassPayload p) : this()
+    {
+        Kind = kind;
+        BeginComputePass = p;
+    }
+
+    private RenderCommand(RenderCommandKind kind, SetRayTracingPipelinePayload p) : this()
+    {
+        Kind = kind;
+        SetRayTracingPipeline = p;
+    }
+
+    private RenderCommand(RenderCommandKind kind, TraceRaysCommand p) : this()
+    {
+        Kind = kind;
+        TraceRays = p;
+    }
+
     private RenderCommand(RenderCommandKind kind) : this()
     {
         Kind = kind;
@@ -224,6 +271,22 @@ public readonly struct RenderCommand
     public static RenderCommand FromBeginComputePass() =>
         new(RenderCommandKind.BeginComputePass);
 
+    /// <summary>Open a compute pass that may run on an asynchronous compute queue.</summary>
+    public static RenderCommand FromBeginComputePass(bool async) =>
+        new(RenderCommandKind.BeginComputePass, new BeginComputePassPayload(async));
+
+    public static RenderCommand FromMultiDrawIndexedIndirectCount(in MultiDrawIndexedIndirectCountCommand cmd) =>
+        new(RenderCommandKind.MultiDrawIndexedIndirectCount, cmd);
+
+    public static RenderCommand FromDrawMeshTasks(in DrawMeshTasksCommand cmd) =>
+        new(RenderCommandKind.DrawMeshTasks, cmd);
+
+    public static RenderCommand FromSetRayTracingPipeline(RayTracingPipelineHandle pipeline) =>
+        new(RenderCommandKind.SetRayTracingPipeline, new SetRayTracingPipelinePayload(pipeline));
+
+    public static RenderCommand FromTraceRays(in TraceRaysCommand cmd) =>
+        new(RenderCommandKind.TraceRays, cmd);
+
     public static RenderCommand FromEndComputePass() =>
         new(RenderCommandKind.EndComputePass);
 
@@ -247,6 +310,12 @@ public readonly struct RenderCommandStream
     /// Pass descriptors hold inline color attachment storage and live separately so the command
     /// stream itself stays a flat list of small fixed-size commands.</summary>
     public ReadOnlyMemory<RenderPassDesc> Passes { get; init; }
+
+    /// <summary>A name for each pass in the order they begin (render, compute and host alike), which a backend
+    /// may attach to its native passes as debug labels; null when the stream carries none.</summary>
+    /// <remarks>The frame graph supplies <see cref="Graph.FrameGraph.LivePassNames"/>. A list shorter than the
+    /// stream's passes leaves the rest unnamed.</remarks>
+    public IReadOnlyList<string>? PassNames { get; init; }
 
     public RenderCommandStream(ReadOnlyMemory<RenderCommand> commands, ReadOnlyMemory<RenderPassDesc> passes)
     {

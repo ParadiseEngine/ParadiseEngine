@@ -101,9 +101,10 @@ public class LodTests
         await Assert.That(At(scene, 0.9f)).IsEqualTo(new LodLevels(2, 2));
     }
 
-    private static WebGpuRenderer? Backend()
+    private static IReadbackRenderer? Backend()
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size); }
+        // Baseline capabilities: the levels are told apart by their buffers, which multi-draw pools into one page.
+        try { return TestBackend.CreateHeadlessBaseline(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");
