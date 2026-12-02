@@ -1,0 +1,75 @@
+# Paradise.Rendering.Sdf.Benchmarks
+
+Frame cost of `SdfRenderer` on fixed scenes, rendered headless through the engine's own WebGPU
+backend, and the images those frames draw, so a change to the renderer can be judged by what it
+shows as well as by what it costs.
+
+```bash
+dotnet build -c Release -f net11.0 -p:ParadiseProfiling=true src/Rendering/Paradise.Rendering.Sdf.Benchmarks
+dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Paradise.Rendering.Sdf.Benchmarks.dll --out before
+# change the renderer, build again, then
+dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Paradise.Rendering.Sdf.Benchmarks.dll --out after
+dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Paradise.Rendering.Sdf.Benchmarks.dll --diff before after
+```
+
+| Option | Default | |
+| --- | --- | --- |
+| `--size WxH` | 1920x1080 | |
+| `--frames N` | 60 | frames timed, after the warm-up |
+| `--warmup N` | 20 | at least 120 for scenes with probes, which take that long to converge |
+| `--only a,b*` | every scene | names, or prefixes ending in `*` |
+| `--out DIR` | | saves each scene's last frame as `.png` and `.raw` |
+| `--timestamps false` | true | times frames by wall clock only |
+| `--diff A B` | | compares the frames two `--out` runs saved, and writes the difference beside B |
+
+Each frame starts and ends with the GPU idle. **Frame ms** is the wall time between, the median
+over the timed frames; **GPU ms** sums the passes' timestamps and **Scene ms** is `Sdf.Scene`
+alone, both zero without timestamps. `--diff` counts the pixels whose largest channel moved by
+more than 2, 8 and 32 levels.
+
+## Scenes
+
+| Scene | |
+| --- | --- |
+| `blended12` | the sample garden as first published: 12 shapes, mostly blended, a sun and a lamp, both shadowed |
+| `ground16` | a ground plane and 15 hard shapes in a grid, the same lights |
+| `shapes64`, `128`, `256` | a ground plane and shapes of every kind scattered over a square that grows with the count, a quarter of them blended |
+| `garden` | today's sample garden, 16 shapes and three shadowed lights, without the optional lighting |
+| `garden-reflections`, `-gi`, `-all` | the same with traced reflections, probe GI, or those with fog, bloom and FXAA |
+| `*-unshadowed` | the scene without marched shadows |
+| `shadow-s4`, `-s16`, `-s64` | a box and a thin capsule casting onto the ground at that `ShadowSharpness` |
+| `shadow-low-sun` | a post and a ball under a sun 7° above the horizon |
+
+The garden is frozen at 3 s of its animation. The scenes of the package README's Cost section
+were not published; `blended12` and `garden` are the same scenes, the others are of the same kind.
+
+## Results
+
+A Radeon RX 6900 XT under WSL2, Dawn's Vulkan backend over Mesa's Dozen (Vulkan on D3D12),
+1920x1080, at the commit that added this benchmark:
+
+| Scene | Frame ms |
+| --- | ---: |
+| blended12 | 6.4 |
+| blended12, unshadowed | 3.6 |
+| ground16 | 2.4 |
+| shapes64 | 6.9 |
+| shapes128 | 9.3 |
+| shapes256 | 13.5 |
+| garden | 7.6 |
+| garden, unshadowed | 4.1 |
+| garden with reflections | 10.0 |
+| garden with probe GI | 9.3 |
+| garden with everything | 12.2 |
+
+- Runs repeat within 1%, while nothing else uses the GPU.
+- The package README's Cost figures replayed the compiled shaders through wgpu-native's OpenGL
+  backend on the same GPU. The scenes both measured take about 1.55 times as long here, and the
+  ratios between them hold: reflections add 2.4 ms here and 2.5 ms there, 256 shapes cost about
+  twice 64.
+- Shadows are 45% of `blended12` and 47% of `garden`.
+- On this host Dozen loses the device when the SDF passes write timestamps, so these were taken
+  with `--timestamps false`.
+- Shader code generation moves these figures by more than many changes do. A change that leaves
+  a frame's work alone can still make the whole scene program faster or slower, through how the
+  driver compiles it. Compare an A/B of builds, alternating runs, and say which program changed.

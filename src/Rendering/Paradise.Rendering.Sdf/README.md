@@ -66,6 +66,8 @@ the scene controls is how much each sample costs:
 
 Measured at 1920×1080 on a Radeon RX 6900 XT, by replaying the compiled shaders through
 wgpu-native's OpenGL backend (Mesa over D3D12) rather than through the engine's Dawn backend.
+`Paradise.Rendering.Sdf.Benchmarks` measures scenes of the same kinds through the engine's own
+backend and compares the images two builds draw; its README has its figures for the same GPU.
 Direct light and sky ambient only, none of the optional lighting below:
 
 | Scene | ms/frame |

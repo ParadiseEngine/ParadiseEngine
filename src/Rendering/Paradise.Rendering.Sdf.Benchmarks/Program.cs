@@ -1,0 +1,123 @@
+using System.Diagnostics;
+using System.Globalization;
+using Paradise.Features;
+using Paradise.Rendering;
+using Paradise.Rendering.Sdf;
+using Paradise.Rendering.Sdf.Benchmarks;
+using Paradise.Rendering.WebGPU;
+
+// Fixed SDF scenes rendered headless through the engine's own backend. Each frame starts with the
+// GPU idle; GPU ms sums the passes' timestamps, Scene ms is the Sdf.Scene pass alone, and Frame ms
+// is wall time until the GPU is done. With --out every scene's last frame is saved, and --diff
+// compares two such directories pixel by pixel.
+if (args.Length == 3 && args[0] == "--diff")
+{
+    return ImageDiff.Run(args[1], args[2]);
+}
+
+var options = Options.Parse(args);
+using (var probe = WebGpuRenderer.CreateHeadless(16, 16))
+{
+    if (!probe.SupportsPassTiming)
+        throw new InvalidOperationException("No pass timestamps: build with -p:ParadiseProfiling=true on an adapter with timestamp queries.");
+}
+
+Console.WriteLine($"{options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
+Console.WriteLine();
+Console.WriteLine("| Scene | Shapes | GPU ms | Scene ms | Frame ms |");
+Console.WriteLine("|---|---:|---:|---:|---:|");
+foreach (var bench in BenchScenes.All)
+{
+    if (options.Only is { } only && !only.Any(o => bench.Name.Equals(o, StringComparison.OrdinalIgnoreCase)
+        || (o.EndsWith('*') && bench.Name.StartsWith(o[..^1], StringComparison.OrdinalIgnoreCase)))) continue;
+    var result = Measure(options, bench);
+    Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+        $"| {bench.Name} | {result.Shapes} | {result.Gpu:0.00} | {result.Scene:0.00} | {result.Frame:0.00} |"));
+}
+return 0;
+
+static Result Measure(Options options, BenchScene bench)
+{
+    using var backend = WebGpuRenderer.CreateHeadless(options.Width, options.Height);
+    using var sdf = new SdfRenderer(backend, new FeatureSwitches(), options.Width, options.Height);
+    var scene = bench.Build(sdf.AspectRatio);
+    var fence = backend.CreateBuffer(new BufferDesc("SdfBenchFence", 4, BufferUsage.CopySrc | BufferUsage.Storage));
+    void Idle() => backend.ReadbackBuffer(fence, 0, 4);
+
+    var warmup = Math.Max(options.Warmup, bench.MinimumWarmup);
+    var gpu = new List<double>();
+    var scenePass = new List<double>();
+    var frame = new List<double>();
+    var clock = new Stopwatch();
+    for (var i = 0; i < warmup + options.Frames; i++)
+    {
+        var timed = i >= warmup;
+        backend.PassTimingEnabled = timed && options.Timestamps;
+        Idle();
+        clock.Restart();
+        sdf.RenderFrame(scene);
+        Idle();
+        var finished = clock.Elapsed.TotalMilliseconds;
+        if (!timed) continue;
+        var timings = options.Timestamps ? backend.ReadPassTimings() : [];
+        gpu.Add(timings.Sum());
+        var names = sdf.LastPassNames;
+        var sceneMs = 0.0;
+        for (var p = 0; p < names.Count && p < timings.Length; p++)
+        {
+            if (names[p] == "Sdf.Scene") sceneMs += timings[p];
+        }
+        scenePass.Add(sceneMs);
+        frame.Add(finished);
+    }
+    backend.PassTimingEnabled = false;
+
+    if (options.OutDirectory is { } directory)
+    {
+        sdf.RenderFrame(scene);
+        var pixels = backend.ReadbackColor(out var width, out var height);
+        Directory.CreateDirectory(directory);
+        ImageDiff.WriteRaw(Path.Combine(directory, bench.Name + ".raw"), pixels, width, height);
+        using var png = File.Create(Path.Combine(directory, bench.Name + ".png"));
+        PngWriter.Write(png, new ColorReadback(pixels, width, height), backend.ColorFormat);
+    }
+    backend.DestroyBuffer(fence);
+    return new Result(scene.Shapes.Count, Median(gpu), Median(scenePass), Median(frame));
+}
+
+static double Median(List<double> values)
+{
+    values.Sort();
+    return values[values.Count / 2];
+}
+
+internal readonly record struct Result(int Shapes, double Gpu, double Scene, double Frame);
+
+internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true)
+{
+    public static Options Parse(string[] args)
+    {
+        if (args.Length % 2 != 0)
+            throw new ArgumentException($"Option '{args[^1]}' has no value.");
+        var options = new Options(1920, 1080, 60, 20, null, null);
+        for (var i = 0; i < args.Length; i += 2)
+        {
+            var value = args[i + 1];
+            options = args[i] switch
+            {
+                "--frames" => options with { Frames = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--warmup" => options with { Warmup = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--only" => options with { Only = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) },
+                "--out" => options with { OutDirectory = value },
+                "--timestamps" => options with { Timestamps = bool.Parse(value) },
+                "--size" => options with
+                {
+                    Width = uint.Parse(value.Split('x')[0], CultureInfo.InvariantCulture),
+                    Height = uint.Parse(value.Split('x')[1], CultureInfo.InvariantCulture),
+                },
+                _ => throw new ArgumentException($"Unknown option '{args[i]}'."),
+            };
+        }
+        return options;
+    }
+}
