@@ -45,6 +45,8 @@ internal sealed class PipelineCache
                 VertexShader = default,
                 FragmentShader = default,
                 VertexLayouts = vertexLayouts,
+                // The key's equality and hash read the formats, and the caller owns their array.
+                AdditionalColorFormats = description.AdditionalColorFormats.ToArray(),
                 Layout = pipelineLayout,
             };
             _vertex = vertex;

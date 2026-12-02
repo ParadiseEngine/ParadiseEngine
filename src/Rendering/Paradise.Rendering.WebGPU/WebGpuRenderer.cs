@@ -690,7 +690,7 @@ public sealed class WebGpuRenderer : IRenderer, IDisposable
                 Topology = topology,
                 StripIndexFormat = stripIndexFormat,
                 ColorFormat = colorFormat,
-                AdditionalColorFormats = additionalColorFormats.ToArray(),
+                AdditionalColorFormats = additionalColorFormats,
                 DepthStencilFormat = depthStencilFormat,
                 DepthWriteEnabled = depthWriteEnabled,
                 DepthCompare = depthCompare,
