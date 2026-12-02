@@ -5,7 +5,8 @@
 // Included by one entry file per program: sdfScene.slang lit by the sky, sdfSceneReflections.slang
 // with SDF_REFLECTIONS, which traces mirror reflections, and sdfSceneProbesReflections.slang with
 // SDF_PROBES as well, which lights from the irradiance probes. A frame with probes and no
-// reflections runs sdfScene and lets the ambient pass (sdfAmbient.slang) add the probes' light.
+// reflections runs sdfSceneGBuffer.slang, with SDF_GBUFFER: lit by the sky, it also writes what
+// the ambient pass (sdfAmbient.slang) needs of each surface to add the probes' light.
 // Code that marches the field costs frame time even where it does not run, so a frame runs the
 // program with only what it uses. sdfField.slang holds the field and what every pass shares.
 
@@ -19,9 +20,22 @@ struct Varyings
 
 struct SceneOutput
 {
-    float4 color : SV_Target;
+    float4 color : SV_Target0;
+#ifdef SDF_GBUFFER
+    // What the ambient pass needs of the surface: how much of the ambient irradiance and of what
+    // the mirror direction shows it reflects, through occlusion and fog (the change the probes
+    // make is linear in both), and its normal across the two alphas.
+    float4 toIrradiance : SV_Target1;
+    float4 toSharp : SV_Target2;
+#endif
     float depth : SV_Depth;
 };
+
+#ifdef SDF_GBUFFER
+// shadeSurface's ambient weights, through occlusion, for the targets.
+static float3 gToIrradiance = float3(0.0, 0.0, 0.0);
+static float3 gToSharp = float3(0.0, 0.0, 0.0);
+#endif
 
 [shader("vertex")]
 Varyings vertexMain(uint vertexId : SV_VertexID)
@@ -40,6 +54,10 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
     float ambientIntensity = sdfFrame.trace.w;
 #ifdef SDF_PROBES
     float probeGain = sdfGi.params.x;
+#elif defined(SDF_GBUFFER)
+    // A frame that runs this program lights from the probes, whose light the ambient pass adds:
+    // the ambient term is lit, and occluded, even where the sky's is dark.
+    float probeGain = 1.0;
 #else
     float probeGain = 0.0;
 #endif
@@ -79,6 +97,11 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
     float3 toIrradiance;
     float3 toSharp;
     sdfAmbientWeights(surface, normal, view, toIrradiance, toSharp);
+#ifdef SDF_GBUFFER
+    // The sky's light here; the ambient pass adds the difference the probes make.
+    gToIrradiance = toIrradiance * occlusion;
+    gToSharp = toSharp * occlusion;
+#endif
     return color + (toIrradiance * irradiance + toSharp * sharp) * occlusion;
 }
 
@@ -126,6 +149,10 @@ SceneOutput fragmentMain(Varyings input)
         // The sky sits just past the farthest point the ray traced, so it is fogged like a
         // surface clipped there and no seam opens between them when the far plane is close.
         output.color = float4(sdfApplyFog(skyColor(direction), origin, direction, maxDistance), 1.0);
+#ifdef SDF_GBUFFER
+        output.toIrradiance = float4(0.0, 0.0, 0.0, 0.0);
+        output.toSharp = float4(0.0, 0.0, 0.0, 0.0);
+#endif
         output.depth = 1.0;
         return output;
     }
@@ -140,7 +167,15 @@ SceneOutput fragmentMain(Varyings input)
     float3 color = shadeSurface(p, normal, -direction, surface, 2.0 * threshold + 1e-3);
 
     float4 clip = mul(sdfFrame.viewProj, float4(p, 1.0));
+#ifdef SDF_GBUFFER
+    float fog = sdfFogOpacity(origin, direction, t);
+    output.color = float4(lerp(color, sdfFrame.fogColor.rgb, fog), 1.0);
+    float2 packedNormal = sdfOctEncode(normal);
+    output.toIrradiance = float4(gToIrradiance * (1.0 - fog), packedNormal.x);
+    output.toSharp = float4(gToSharp * (1.0 - fog), packedNormal.y);
+#else
     output.color = float4(sdfApplyFog(color, origin, direction, t), 1.0);
+#endif
     // Below 1, which means sky to the passes that read depth back, even at the far plane.
     output.depth = clamp(clip.z / clip.w, 0.0, 0.99999994);
     return output;
