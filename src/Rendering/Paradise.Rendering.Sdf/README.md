@@ -53,12 +53,14 @@ A pixel costs a few dozen samples of the field whatever it shows: the march to t
 march toward each shadow-casting light, and the taps for the normal and ambient occlusion. What
 the scene controls is how much each sample costs:
 
-- Each eye ray and shadow ray tests every shape's bounding sphere once and then samples only the
-  shapes it can come near, at most 32; a ray near more than that samples the whole list. Shape
-  count therefore costs one bounds test per shape per ray, not one per sample.
+- Each eye ray and shadow ray tests every shape's bounding sphere once, and the box around a
+  shape whose sphere it passes, and then samples only the shapes it can come near, at most 32; a
+  ray near more than that samples the whole list. Shape count therefore costs one bounds test
+  per shape per ray, not one per sample, and long, thin shapes cost no more than compact ones.
 - `Smoothness` widens that test. A shape is kept by any ray within 2.5 times the largest blend
-  radius from that shape onward in the list, because a blend can carry its influence that far.
-  Large blend radii, and hard shapes listed before heavily blended ones, are selected by more rays.
+  radius that can reach it: its own, or that of a later blending shape near enough to blend with
+  it, through chains of such shapes. Large blend radii are selected by more rays, as are shapes
+  near them; a hard shape far from every blend is not.
 - An intersection is kept by every ray, since it removes whatever lies outside it.
 - A union plane joins a ray only where the ray reaches it or passes a shape that could blend
   with it, so open ground costs one step instead of a march down to it. Planes with another

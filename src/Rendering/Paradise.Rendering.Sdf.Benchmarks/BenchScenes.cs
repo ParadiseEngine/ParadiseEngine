@@ -39,6 +39,8 @@ internal static class BenchScenes
         new("shapes64", aspect => Field(aspect, 64)),
         new("shapes128", aspect => Field(aspect, 128)),
         new("shapes256", aspect => Field(aspect, 256)),
+        new("thin64", Thin64),
+        new("late-blend64", LateBlend64),
         new("garden", aspect => Garden(aspect, extras: true)),
         new("garden-unshadowed", aspect => Unshadowed(Garden(aspect, extras: true))),
         new("garden-reflections", aspect => Garden(aspect, extras: true, reflections: true)),
@@ -189,6 +191,44 @@ internal static class BenchScenes
             var shape = Primitive(i, position, size, (float)random.NextDouble() * MathF.Tau);
             scene.Shapes.Add(i % 4 == 0 ? shape with { Smoothness = 0.2f } : shape);
         }
+        return scene;
+    }
+
+    /// <summary>A ground plane and 63 long, thin capsules and boxes lying across each other: bounding
+    /// spheres many times wider than the shapes.</summary>
+    private static SdfScene Thin64(float aspect)
+    {
+        var random = new Random(469);
+        const float side = 12f;
+        var scene = NewScene(Orbit(aspect, new Vector3(0f, 0.3f, 0f), 0.55f, 0.6f, side * 0.9f + 3f));
+        scene.Lights.Add(Sun());
+        scene.Lights.Add(Lamp(GardenTime));
+        scene.Shapes.Add(SdfShape.Plane() with { Material = s_ground });
+        for (var i = 1; i < 64; i++)
+        {
+            var position = new Vector3(((float)random.NextDouble() - 0.5f) * side, 0.1f + 0.6f * (float)random.NextDouble(), ((float)random.NextDouble() - 0.5f) * side);
+            var lie = Matrix4x4.CreateRotationZ(MathF.PI / 2f) * Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau) * Matrix4x4.CreateTranslation(position);
+            var material = new SdfMaterial(s_blobColors[i % s_blobColors.Length] * 0.9f, 0.4f);
+            scene.Shapes.Add(i % 2 == 0
+                ? SdfShape.Capsule(lie, 0.06f, 1.8f) with { Material = material }
+                : SdfShape.Box(lie, new Vector3(0.07f, 1.8f, 0.07f), 0.02f) with { Material = material });
+        }
+        return scene;
+    }
+
+    /// <summary>The 64-shape field with every shape hard but the last, a widely blended sphere in a
+    /// corner: a margin taken over the rest of the list widens every shape's selection.</summary>
+    private static SdfScene LateBlend64(float aspect)
+    {
+        var scene = Field(aspect, 64);
+        var shapes = scene.Shapes;
+        for (var i = 0; i < shapes.Count; i++) shapes[i] = shapes[i] with { Smoothness = 0f };
+        var side = MathF.Sqrt(63) * 1.3f;
+        shapes[^1] = SdfShape.Sphere(new Vector3(side * 0.5f, 0.6f, -side * 0.5f), 0.6f) with
+        {
+            Smoothness = 0.8f,
+            Material = new SdfMaterial(s_blobColors[2], 0.3f),
+        };
         return scene;
     }
 

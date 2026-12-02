@@ -13,6 +13,7 @@ public sealed class SdfField
     private const float SimilarityTolerance = 1e-3f;
 
     private SdfShapeGpu[] _shapes = [];
+    private float[] _reach = [];
 
     public int Count { get; private set; }
 
@@ -32,16 +33,40 @@ public sealed class SdfField
 
         // A shape's blend, or a later shape's, can carry its influence past its bounds; the margin
         // is how far a ray must stay away before the renderer may leave the shape out of it.
-        var blend = 0f;
+        if (_reach.Length < shapes.Length) _reach = new float[_shapes.Length];
         for (var i = shapes.Length - 1; i >= 0; i--)
         {
             ref var shape = ref _shapes[i];
-            blend = MathF.Max(blend, shape.Params.Z);
+            var reach = Reach(i, shapes.Length);
+            _reach[i] = reach;
             // An intersection removes everything outside it, so no ray is beyond its reach.
             var always = (SdfOperation)shape.Params.Y == SdfOperation.Intersection;
-            shape.Cull = new Vector4(RayMarginPerBlend * blend, always ? 1f : 0f, 0f, 0f);
+            shape.Cull = new Vector4(RayMarginPerBlend * reach, always ? 1f : 0f, 0f, 0f);
         }
         Count = shapes.Length;
+    }
+
+    /// <summary>The largest blend radius that can carry shape <paramref name="index"/>'s influence:
+    /// its own, or that of a later blending shape whose margin reaches its bounds.</summary>
+    /// <remarks>A blend acts only where its two distances are within its radius, so a later shape
+    /// blends with this one only near both. A blending shape passes on the reach of the blends
+    /// that reach it, which covers chains of blends; a hard one passes on nothing, since a hard
+    /// union carries no shape's pull past where that shape is itself the nearest. A blending
+    /// plane is unbounded and reaches every shape before it.</remarks>
+    private float Reach(int index, int count)
+    {
+        ref readonly var shape = ref _shapes[index];
+        var center = new Vector3(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z);
+        var reach = shape.Params.Z;
+        for (var later = index + 1; later < count; later++)
+        {
+            ref readonly var other = ref _shapes[later];
+            var carried = other.Params.Z > 0f ? _reach[later] : 0f;
+            if (carried <= reach) continue;
+            var gap = (new Vector3(other.Bounds.X, other.Bounds.Y, other.Bounds.Z) - center).Length() - shape.Bounds.W - other.Bounds.W;
+            if (gap <= RayMarginPerBlend * carried) reach = carried;
+        }
+        return reach;
     }
 
     /// <summary>The signed distance from <paramref name="point"/> to the field's surface.</summary>

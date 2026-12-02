@@ -70,14 +70,48 @@ static float gBandFrom = 0.0;
 static float gBandUntil = 0.0;
 static float gRayT = 0.0;
 
+// Whether a ray from origin along direction, up to reach, stays farther than margin from shape
+// index's local box: the shape within it, grown by margin, which holds everything within margin of
+// the shape. A bounding sphere many times wider than a long, thin shape lets rays select it that
+// pass far from it; this tests them against the shape's own extent. Spheres and planes, whose
+// bounds are already their extent, always pass.
+bool sdfMissesExtent(int index, float3 origin, float3 direction, float reach, float margin)
+{
+    float4 params = sdfShapes[index].params;
+    float4 size = sdfShapes[index].size;
+    float3 extent;
+    if (params.x < 0.5 || params.x > 4.5) return false;
+    else if (params.x < 1.5) extent = size.xyz;
+    else if (params.x < 2.5) extent = float3(size.x, size.x + size.y, size.x);
+    else if (params.x < 3.5) extent = float3(size.x, size.y, size.x);
+    else extent = float3(size.x + size.y, size.y, size.x + size.y);
+    extent += margin / params.w;
+    // In local space a unit of t is still a unit along the ray, scaled by 1 / scale.
+    float3 from = mul(sdfShapes[index].worldToLocal, float4(origin, 1.0)).xyz;
+    float3 along = mul(sdfShapes[index].worldToLocal, float4(direction, 0.0)).xyz;
+    // Never exactly zero, so no slab bound is 0 x infinity.
+    float3 inverse = 1.0 / float3(
+        along.x < 0.0 ? min(along.x, -1e-12) : max(along.x, 1e-12),
+        along.y < 0.0 ? min(along.y, -1e-12) : max(along.y, 1e-12),
+        along.z < 0.0 ? min(along.z, -1e-12) : max(along.z, 1e-12));
+    float3 near = (-extent - from) * inverse;
+    float3 far = (extent - from) * inverse;
+    float3 enter = min(near, far);
+    float3 leave = max(near, far);
+    float first = max(max(enter.x, enter.y), max(enter.z, 0.0));
+    float last = min(min(leave.x, leave.y), min(leave.z, reach));
+    return first > last;
+}
+
 // Selects the shapes a ray can read, and where its union planes begin to matter.
 //
 // A sample at ray parameter t reads surfaces within pad + slope * t of it: the hit threshold of a
 // primary ray, the penumbra cone of a shadow ray. A shape is left out when the ray stays farther
-// than that, plus the shape's own margin, from its bounding sphere. The margin (cull.x, 2.5 times
-// the largest blend radius from the shape onward) is the distance at which a blend with a later
-// shape can no longer carry the shape's influence to a surface. Leaving a shape out only ever
-// lengthens steps through space the ray never touches the shape in, so the hit is unchanged.
+// than that, plus the shape's own margin, from its bounding sphere or, once inside the sphere,
+// from its local box. The margin (cull.x, 2.5 times the largest blend radius that can reach the
+// shape, SdfField.Reach) is the distance at which a blend with a later shape can no longer carry
+// the shape's influence to a surface. Leaving a shape out only ever lengthens steps through space
+// the ray never touches the shape in, so the hit is unchanged.
 //
 // planePad + planeSlope * t is the same reach for the march alone. A union plane is infinite, so
 // it is always selected, but a ray above it reads it in only two places: where the ray descends
@@ -109,6 +143,22 @@ void sdfSelectCandidates(float3 origin, float3 direction, float reach, float pad
         gCandidates[selected] = i;
         selected++;
     }
+
+    // The sphere test keeps rays that pass far from a long, thin shape inside a wide sphere.
+    int kept = 0;
+    for (int n = 0; n < selected; n++)
+    {
+        int i = gCandidates[n];
+        float4 bounds = sdfShapes[i].bounds;
+        float4 cull = sdfShapes[i].cull;
+        float along = clamp(dot(bounds.xyz - origin, direction), 0.0, reach);
+        // The farthest a ray can be along when it comes within reach of anything in the bounds.
+        float last = slope < 1.0 ? (along + bounds.w + cull.x + pad) / (1.0 - slope) : reach;
+        if (cull.y < 0.5 && sdfMissesExtent(i, origin, direction, reach, cull.x + pad + slope * min(reach, last))) continue;
+        gCandidates[kept] = i;
+        kept++;
+    }
+    selected = kept;
     gCandidateCount = selected;
 
     float planesFrom = SDF_FAR;
@@ -135,7 +185,7 @@ void sdfSelectCandidates(float3 origin, float3 direction, float reach, float pad
             else if (closing > 1e-6) planesFrom = min(planesFrom, gap / closing);
             continue;
         }
-        // No margin: neither this shape nor any after it blends, so the ground beside it is flat.
+        // No margin: no blend reaches this shape, so the ground beside it is flat.
         if (cull.x <= 0.0) continue;
         float4 bounds = sdfShapes[i].bounds;
         float3 toCenter = bounds.xyz - origin;

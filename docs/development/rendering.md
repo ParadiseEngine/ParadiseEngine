@@ -378,10 +378,19 @@ Preserve these contracts:
 - The composite writes the backbuffer unless a feature requires `FrameRequirements.DisplayColor`;
   then it writes `SdfTargets.DisplayColor` with the linear entry point, and that feature is the
   one that encodes and presents.
-- `SdfShapeGpu.Cull.X` is 2.5 times the largest blend radius from the shape onward. It is not a
-  proof: chains of blends can carry a far shape's pull to a surface.
+- `SdfShapeGpu.Cull.X` is 2.5 times the largest blend radius that can reach the shape: its own,
+  or that of a later blending shape whose margin reaches its bounds (`SdfField.Reach`), which
+  follows chains of blends; hard shapes pass nothing on, and a blending plane reaches every shape
+  before it. It is not a proof: chains of blends can carry a far shape's pull to a surface.
   `shapes_a_ray_stays_a_margin_from_do_not_move_what_it_hits` measures the shift, under a
-  thousandth of the radius at 2.5 and a hundredth at 1.25. Intersections are never left out.
+  thousandth of the radius at 2.5 and a hundredth at 1.25, and
+  `hard_shapes_out_of_reach_of_a_later_wide_blend_do_not_move_what_it_hits` does the same for
+  wide blends after hard shapes. Intersections are never left out.
+- A ray that passes a shape's bounding sphere is tested again against the shape's local box,
+  grown by the same reach (`sdfMissesExtent`), so long, thin shapes are not selected by rays
+  that pass inside their sphere and far from them. The test runs as a second pass over the
+  candidates: folded into the first loop it made the base scene program 15–25% slower on
+  Dozen, through code generation rather than the work it adds.
 - A union plane takes part in a ray only from where the ray reaches it (`gPlanesFrom`) or beside
   selected shapes with a margin (`gBandFrom`–`gBandUntil`), and `sdfAdvance` stops the march at
   each start. Samples that belong to no march set `gPlanesFrom` to zero first. A ray reaches a

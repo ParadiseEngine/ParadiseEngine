@@ -126,6 +126,43 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task long_thin_shapes_are_selected_by_their_extent_and_still_match_the_cpu_field()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // Rods, slats, discs and a ring, turned and scaled, crossing each other: most rays pass
+        // inside their bounding spheres and far from the shapes, so each ray selects by the
+        // shapes' own extent, and a ray it left out of a shape it needed would draw the wrong one.
+        var scene = TestFrame.LinearScene(TestFrame.Perspective(new Vector3(0.5f, 3f, 4.5f), new Vector3(0f, 0.4f, 0f), MathF.PI / 3f, 0.5f));
+        scene.Shapes.Add(SdfShape.Plane() with { Material = TestFrame.Emissive(0.2f, 0.2f, 0.2f) });
+        var random = new Random(469);
+        for (var i = 0; i < 18; i++)
+        {
+            var place = Matrix4x4.CreateScale(0.6f + 0.8f * random.NextSingle())
+                * Matrix4x4.CreateRotationX(random.NextSingle() * MathF.Tau)
+                * Matrix4x4.CreateRotationY(random.NextSingle() * MathF.Tau)
+                * Matrix4x4.CreateTranslation((random.NextSingle() - 0.5f) * 3.5f, 0.2f + random.NextSingle(), (random.NextSingle() - 0.5f) * 3.5f);
+            var material = TestFrame.Emissive(0.2f + 0.7f * (i % 2), 0.2f + 0.7f * (i / 2 % 2), 0.2f + 0.7f * (i / 4 % 2));
+            var shape = (i % 4) switch
+            {
+                0 => SdfShape.Capsule(place, 0.05f, 1.2f),
+                1 => SdfShape.Box(place, new Vector3(0.06f, 1.1f, 0.15f), 0.02f),
+                2 => SdfShape.Cylinder(place, 0.6f, 0.04f, 0.01f),
+                _ => SdfShape.Torus(place, 0.7f, 0.05f),
+            };
+            scene.Shapes.Add(shape with { Material = material, Smoothness = i % 3 == 0 ? 0.1f : 0f });
+        }
+
+        var agreement = CompareWithCpuField(TestFrame.Render(backend, renderer, scene), scene);
+
+        await Assert.That(agreement.Hits).IsGreaterThan(agreement.Total / 2);
+        await Assert.That(agreement.Interior).IsGreaterThan(agreement.Total / 2);
+        await Assert.That(agreement.InteriorMismatches).IsEqualTo(0);
+        await Assert.That(agreement.Mismatches).IsLessThan(agreement.Total / 50);
+    }
+
+    [Test]
     public async Task rays_that_start_within_the_hit_threshold_of_a_plane_hit_it_as_picking_does()
     {
         using var backend = TestFrame.Backend(Size);
