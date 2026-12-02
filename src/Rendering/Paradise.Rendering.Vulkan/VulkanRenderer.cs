@@ -90,7 +90,8 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
         }
         catch
         {
-            _device.Dispose();
+            _device.Api.vkDeviceWaitIdle();
+            DestroyCore();
             throw;
         }
     }
@@ -260,19 +261,27 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
             foreach (var structure in _accelerationStructures.Values()) ReleaseAccelerationStructure(structure, 0);
             foreach (var buffer in _buffers.Values()) ReleaseBuffer(buffer, 0);
             foreach (var sampler in _samplers.Values()) _retirement.Add(new Retirement.Entry(0, Retirement.Kind.Sampler, sampler.Sampler.Handle));
-            _target.Dispose();
-            _pipelines.Dispose();
-            _retirement.CollectAll();
-            _modules.Dispose();
-            _descriptors.Dispose();
-            _staging.Dispose();
-            _graphicsCommands.Dispose();
-            _computeCommands?.Dispose();
-            _graphics.Dispose();
-            _compute?.Dispose();
-            _device.Dispose();
-            if (_sharedFamilies is not null) NativeMemory.Free(_sharedFamilies);
+            DestroyCore();
         }
+    }
+
+    /// <summary>Destroys what the constructor creates, in reverse; each part may be missing when the constructor
+    /// failed partway.</summary>
+    private void DestroyCore()
+    {
+        DisposeTimestamps();
+        _target?.Dispose();
+        _pipelines?.Dispose();
+        _retirement?.CollectAll();
+        _modules?.Dispose();
+        _descriptors?.Dispose();
+        _staging?.Dispose();
+        _computeCommands?.Dispose();
+        _graphicsCommands?.Dispose();
+        _compute?.Dispose();
+        _graphics?.Dispose();
+        _device.Dispose();
+        if (_sharedFamilies is not null) NativeMemory.Free(_sharedFamilies);
     }
 
     /// <summary>Capture requests: the one part of the renderer other threads may touch.</summary>
