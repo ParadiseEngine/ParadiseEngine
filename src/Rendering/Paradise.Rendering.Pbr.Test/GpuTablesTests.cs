@@ -17,11 +17,11 @@ public class GpuTablesTests
         public uint Groups;
     }
 
-    private static BufferHandle Output<T>(WebGpuRenderer backend, int count) where T : unmanaged =>
+    private static BufferHandle Output<T>(IReadbackRenderer backend, int count) where T : unmanaged =>
         backend.CreateBuffer(new BufferDesc("TablesFixture", (ulong)Math.Max(1, count) * (ulong)Unsafe.SizeOf<T>(),
             BufferUsage.Storage | BufferUsage.CopySrc));
 
-    private static T[] Read<T>(WebGpuRenderer backend, BufferHandle buffer, int count) where T : unmanaged =>
+    private static T[] Read<T>(IReadbackRenderer backend, BufferHandle buffer, int count) where T : unmanaged =>
         MemoryMarshal.Cast<byte, T>(backend.ReadbackBuffer(buffer, 0, (ulong)Math.Max(1, count) * (ulong)Unsafe.SizeOf<T>()))
             [..count].ToArray();
 
@@ -29,8 +29,8 @@ public class GpuTablesTests
     public async Task packed_tables_decode_on_the_gpu_to_the_records_the_cpu_wrote()
     {
         const uint Size = 64;
-        WebGpuRenderer backend;
-        try { backend = WebGpuRenderer.CreateHeadless(Size, Size); }
+        IReadbackRenderer backend;
+        try { backend = TestBackend.CreateHeadless(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");

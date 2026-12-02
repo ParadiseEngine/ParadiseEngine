@@ -10,11 +10,11 @@ public class GiGeometryTests
 {
     private const uint Size = 96;
 
-    private static WebGpuRenderer? CreateRenderer()
+    private static IReadbackRenderer? CreateRenderer()
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(Size, Size);
+            return TestBackend.CreateHeadless(Size, Size);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
@@ -329,7 +329,7 @@ public class GiGeometryTests
             AlphaMode = alpha,
         });
 
-    private static byte[] Render(WebGpuRenderer backend, PbrRenderer pbr, PbrScene scene, int frames)
+    private static byte[] Render(IReadbackRenderer backend, PbrRenderer pbr, PbrScene scene, int frames)
     {
         for (var i = 0; i < frames; i++) pbr.RenderFrame(scene);
         return (byte[])backend.ReadbackColor(out _, out _).Clone();

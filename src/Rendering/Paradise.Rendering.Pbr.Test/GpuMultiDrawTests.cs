@@ -43,7 +43,7 @@ public class GpuMultiDrawTests
         return (scene, primitives);
     }
 
-    private static byte[] Render(IRenderer backend, WebGpuRenderer target, out RecordingRenderer recording)
+    private static byte[] Render(IRenderer backend, IReadbackRenderer target, out RecordingRenderer recording)
     {
         recording = new RecordingRenderer(backend);
         using var pbr = new PbrRenderer(recording, new FeatureSwitches(), Size, Size);
@@ -58,8 +58,8 @@ public class GpuMultiDrawTests
     [Test]
     public async Task multi_draw_frames_match_the_plain_indirect_path_pixel_for_pixel()
     {
-        WebGpuRenderer multi;
-        try { multi = WebGpuRenderer.CreateHeadless(new WebGpuRendererOptions { AllowUnsafeApis = true }, Size, Size); }
+        IReadbackRenderer multi;
+        try { multi = TestBackend.CreateHeadlessMultiDraw(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");
@@ -74,8 +74,8 @@ public class GpuMultiDrawTests
                 Skip.Test("This adapter does not offer multi-draw indirect.");
                 return;
             }
-            WebGpuRenderer plain;
-            try { plain = WebGpuRenderer.CreateHeadless(Size, Size); }
+            IReadbackRenderer plain;
+            try { plain = TestBackend.CreateHeadlessBaseline(Size, Size); }
             catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
             {
                 GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");
@@ -99,8 +99,8 @@ public class GpuMultiDrawTests
     [Test]
     public async Task pooled_primitives_share_pages_and_free_their_ranges()
     {
-        WebGpuRenderer multi;
-        try { multi = WebGpuRenderer.CreateHeadless(new WebGpuRendererOptions { AllowUnsafeApis = true }, Size, Size); }
+        IReadbackRenderer multi;
+        try { multi = TestBackend.CreateHeadlessMultiDraw(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");

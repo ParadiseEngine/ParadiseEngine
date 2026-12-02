@@ -7,11 +7,11 @@ internal static class TestFrame
 {
     public static readonly Vector3 SkyBlue = new(0f, 0f, 1f);
 
-    public static WebGpuRenderer? Backend(uint size)
+    public static IReadbackRenderer? Backend(uint size)
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(size, size);
+            return TestBackend.CreateHeadless(size, size);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
@@ -93,7 +93,7 @@ internal static class TestFrame
         return clip.Z / clip.W;
     }
 
-    public static byte[] Render(WebGpuRenderer backend, SdfRenderer renderer, SdfScene scene)
+    public static byte[] Render(IReadbackRenderer backend, SdfRenderer renderer, SdfScene scene)
     {
         renderer.RenderFrame(scene);
         return backend.ReadbackColor(out _, out _);

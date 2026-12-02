@@ -32,9 +32,9 @@ public class FrameLightingDependencyTests
         public void Dispose() { }
     }
 
-    private static WebGpuRenderer? Backend()
+    private static IReadbackRenderer? Backend()
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size); }
+        try { return TestBackend.CreateHeadless(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");
@@ -157,5 +157,5 @@ public class FrameLightingDependencyTests
         await Assert.That(pbr.LastPassNames.Contains("Fog.Froxels.Apply")).IsTrue();
     }
 
-    private static byte[] Pixels(WebGpuRenderer backend) => backend.ReadbackColor(out _, out _).ToArray();
+    private static byte[] Pixels(IReadbackRenderer backend) => backend.ReadbackColor(out _, out _).ToArray();
 }

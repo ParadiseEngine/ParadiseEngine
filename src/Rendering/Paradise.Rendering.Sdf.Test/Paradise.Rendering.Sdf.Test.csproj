@@ -24,13 +24,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Paradise.Rendering.Sdf\Paradise.Rendering.Sdf.csproj" />
-    <!-- GPU tests explicitly select the WebGPU backend. -->
+    <!-- GPU tests run on Dawn, or on the Vulkan backend with PARADISE_RENDER_BACKEND=vulkan (TestBackend). -->
     <ProjectReference Include="..\Paradise.Rendering.WebGPU\Paradise.Rendering.WebGPU.csproj" />
+    <ProjectReference Include="..\Paradise.Rendering.Vulkan\Paradise.Rendering.Vulkan.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <!-- Fails GPU tests instead of skipping them when PARADISE_REQUIRE_GPU=1 (the CI GPU lanes). -->
     <Compile Include="$(MSBuildThisFileDirectory)../../Shared/GpuRequirement.cs" Link="Shared/GpuRequirement.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../Shared/TestBackend.cs" Link="Shared/TestBackend.cs" />
     <Using Include="Paradise.Testing" />
   </ItemGroup>
 </Project>

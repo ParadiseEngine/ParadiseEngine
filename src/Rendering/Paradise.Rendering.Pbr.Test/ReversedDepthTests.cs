@@ -17,8 +17,8 @@ public class ReversedDepthTests
     [Arguments(true)]
     public async Task nearly_coplanar_distant_planes_do_not_fight(bool prepass)
     {
-        WebGpuRenderer backend;
-        try { backend = WebGpuRenderer.CreateHeadless(Size, Size); }
+        IReadbackRenderer backend;
+        try { backend = TestBackend.CreateHeadless(Size, Size); }
         catch (Exception e) when (e is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {e.Message}");

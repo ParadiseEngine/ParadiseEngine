@@ -23,9 +23,9 @@ public class GpuDrivenTests
         }
     }
 
-    private static WebGpuRenderer? Backend(ILogger? logger = null)
+    private static IReadbackRenderer? Backend(ILogger? logger = null)
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size, logger); }
+        try { return TestBackend.CreateHeadless(Size, Size, logger); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");
@@ -105,12 +105,12 @@ public class GpuDrivenTests
 
     /// <summary>Renders a frame and fails on any validation error it raised: an invalid frame never
     /// reaches the target, so a comparison would pass against the previous image.</summary>
-    internal static void Render(WebGpuRenderer backend, PbrRenderer pbr, PbrScene scene)
+    internal static void Render(IReadbackRenderer backend, PbrRenderer pbr, PbrScene scene)
     {
-        backend.NativeDevice.PushErrorScope(WebGpuSharp.ErrorFilter.Validation);
+        TestBackend.PushValidationScope(backend);
         pbr.RenderFrame(scene);
-        var scope = backend.NativeDevice.PopErrorScopeSync(5_000_000_000UL);
-        if (!string.IsNullOrEmpty(scope.message)) throw new InvalidOperationException(scope.message);
+        var scope = TestBackend.PopValidationScope(backend);
+        if (!string.IsNullOrEmpty(scope)) throw new InvalidOperationException(scope);
     }
 
     /// <summary>Fails when more than <paramref name="allowed"/> of the pixels differ by more than <paramref name="tolerance"/> in a channel.</summary>
@@ -229,7 +229,7 @@ public class GpuDrivenTests
     }
 
     /// <summary>Each slot's levels of detail as the GPU left them: the camera's in bits 0-7, the shadow casters' in 8-15.</summary>
-    internal static uint[] LodStates(WebGpuRenderer backend, GpuScene store) =>
+    internal static uint[] LodStates(IReadbackRenderer backend, GpuScene store) =>
         MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(store.LodStateBuffer, 0, (ulong)store.SlotCount * sizeof(uint))).ToArray();
 
     /// <summary>The levels the CPU path's selection picks for <paramref name="instances"/> in the scene's current frame.</summary>

@@ -11,11 +11,11 @@ public class ScreenSpaceReflectionTests
 {
     private const uint Size = 128;
 
-    private static WebGpuRenderer? TryCreateHeadlessOrSkip()
+    private static IReadbackRenderer? TryCreateHeadlessOrSkip()
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(Size, Size);
+            return TestBackend.CreateHeadless(Size, Size);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
@@ -87,7 +87,7 @@ public class ScreenSpaceReflectionTests
         return sum / (double)count;
     }
 
-    private static byte[] Render(WebGpuRenderer backend, PbrRenderer pbr, PbrScene scene, int frames = 4)
+    private static byte[] Render(IReadbackRenderer backend, PbrRenderer pbr, PbrScene scene, int frames = 4)
     {
         for (var i = 0; i < frames; i++) pbr.RenderFrame(scene);
         var pixels = (byte[])backend.ReadbackColor(out var width, out var height).Clone();

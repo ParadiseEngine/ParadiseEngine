@@ -10,9 +10,9 @@ public class FroxelFogTests
     private const uint Size = 96;
     private static readonly string[] s_froxelPasses = ["Fog.Froxels.Scatter", "Fog.Froxels.Accumulate", "Fog.Froxels.Apply"];
 
-    private static WebGpuRenderer? Backend()
+    private static IReadbackRenderer? Backend()
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size); }
+        try { return TestBackend.CreateHeadless(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");
@@ -373,7 +373,7 @@ public class FroxelFogTests
         return x <= 0.04045f ? x / 12.92f : MathF.Pow((x + 0.055f) / 1.055f, 2.4f);
     }
 
-    private static byte[] Pixels(WebGpuRenderer backend, string? artifact = null)
+    private static byte[] Pixels(IReadbackRenderer backend, string? artifact = null)
     {
         var pixels = backend.ReadbackColor(out var width, out var height).ToArray();
         if (artifact is not null && Environment.GetEnvironmentVariable("PARADISE_FOG_ARTIFACTS") is { Length: > 0 } directory)

@@ -15,10 +15,10 @@ public class ProbeGiAtlasTests
     [Test]
     public async Task sparse_updates_preserve_unselected_atlas_tiles_across_ping_pong_and_budget_changes()
     {
-        WebGpuRenderer backend;
+        IReadbackRenderer backend;
         try
         {
-            backend = WebGpuRenderer.CreateHeadless(Size, Size);
+            backend = TestBackend.CreateHeadless(Size, Size);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
@@ -84,10 +84,10 @@ public class ProbeGiAtlasTests
     [Test]
     public async Task sparse_history_survives_scroll_disable_invalidation_and_reallocation()
     {
-        WebGpuRenderer backend;
+        IReadbackRenderer backend;
         try
         {
-            backend = WebGpuRenderer.CreateHeadless(Size, Size);
+            backend = TestBackend.CreateHeadless(Size, Size);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
@@ -199,13 +199,13 @@ public class ProbeGiAtlasTests
     private sealed class AtlasCapture : IRenderFeature
     {
         internal const int Bytes = ProbeCount * (100 + 256) * 16;
-        private readonly WebGpuRenderer _backend;
+        private readonly IReadbackRenderer _backend;
         private readonly ShaderProgramDesc _program;
         private readonly ComputePipelineHandle _pipeline;
         private readonly BufferHandle _buffer;
         private readonly int _bytes;
 
-        internal AtlasCapture(WebGpuRenderer backend, int capacity = ProbeCount)
+        internal AtlasCapture(IReadbackRenderer backend, int capacity = ProbeCount)
         {
             _backend = backend;
             _bytes = capacity * (100 + 256) * 16;

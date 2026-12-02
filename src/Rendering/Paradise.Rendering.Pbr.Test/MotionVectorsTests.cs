@@ -10,11 +10,11 @@ public class MotionVectorsTests
 
     private sealed class ProbeFeature : IRenderFeature
     {
-        private readonly WebGpuRenderer _renderer;
+        private readonly IReadbackRenderer _renderer;
         private readonly ShaderProgramDesc _program;
         private readonly PipelineHandle _pipeline;
 
-        public ProbeFeature(WebGpuRenderer renderer)
+        public ProbeFeature(IReadbackRenderer renderer)
         {
             _renderer = renderer;
             _program = ShaderProgramLoader.Load(typeof(MotionVectorsTests).Assembly, "Shaders.motionProbeFixture");
@@ -43,9 +43,9 @@ public class MotionVectorsTests
         public void Dispose() => _renderer.DestroyPipeline(_pipeline);
     }
 
-    private static WebGpuRenderer? Backend()
+    private static IReadbackRenderer? Backend()
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size); }
+        try { return TestBackend.CreateHeadless(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter available: {error.Message}");
@@ -78,7 +78,7 @@ public class MotionVectorsTests
         return scene;
     }
 
-    private static Vector4 Pixel(WebGpuRenderer backend, uint x, uint y)
+    private static Vector4 Pixel(IReadbackRenderer backend, uint x, uint y)
     {
         var pixels = backend.ReadbackColor(out var width, out _);
         var offset = (int)((y * width + x) * 4);
@@ -86,7 +86,7 @@ public class MotionVectorsTests
         return new Vector4(pixels[offset + red], pixels[offset + 1], pixels[offset + 2 - red], pixels[offset + 3]);
     }
 
-    private static Vector4 Center(WebGpuRenderer backend) => Pixel(backend, Size / 2, Size / 2);
+    private static Vector4 Center(IReadbackRenderer backend) => Pixel(backend, Size / 2, Size / 2);
 
     [Test]
     [Arguments(false)]

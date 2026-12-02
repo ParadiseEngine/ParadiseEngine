@@ -141,8 +141,8 @@ public class GiLightHierarchyTests
     [Test]
     public async Task culling_preserves_the_rendered_gi_picture_exactly()
     {
-        WebGpuRenderer backend;
-        try { backend = WebGpuRenderer.CreateHeadless(96, 96); }
+        IReadbackRenderer backend;
+        try { backend = TestBackend.CreateHeadless(96, 96); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter available: {error.Message}");
@@ -157,7 +157,7 @@ public class GiLightHierarchyTests
         await Assert.That(culled.Where((_, index) => index % 4 != 3).Any(channel => channel > 20)).IsTrue();
     }
 
-    private static byte[] RenderRoom(WebGpuRenderer backend, bool culling, float intensity)
+    private static byte[] RenderRoom(IReadbackRenderer backend, bool culling, float intensity)
     {
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 96, 96);
         var scene = LitRoom(pbr);
@@ -215,8 +215,8 @@ public class GiLightHierarchyTests
     [Test]
     public async Task gpu_queries_match_the_cpu_tree_at_offscreen_world_positions()
     {
-        WebGpuRenderer backend;
-        try { backend = WebGpuRenderer.CreateHeadless(16, 16); }
+        IReadbackRenderer backend;
+        try { backend = TestBackend.CreateHeadless(16, 16); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter available: {error.Message}");
@@ -251,14 +251,14 @@ public class GiLightHierarchyTests
 
     private sealed class QueryFeature : IRenderFeature
     {
-        private readonly WebGpuRenderer _renderer;
+        private readonly IReadbackRenderer _renderer;
         private readonly ShaderProgramDesc _program;
         private readonly ComputePipelineHandle _pipeline;
         private readonly BufferHandle _tree;
         private readonly BufferHandle _positions;
         public BufferHandle Output { get; }
 
-        public QueryFeature(WebGpuRenderer renderer, GiLightHierarchy hierarchy, Vector4[] positions)
+        public QueryFeature(IReadbackRenderer renderer, GiLightHierarchy hierarchy, Vector4[] positions)
         {
             _renderer = renderer;
             _program = ShaderProgramLoader.Load(typeof(GiLightHierarchyTests).Assembly, "Shaders.giLightFixture");

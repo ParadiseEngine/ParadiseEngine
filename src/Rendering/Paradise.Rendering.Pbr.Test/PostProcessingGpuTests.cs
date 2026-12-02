@@ -8,9 +8,9 @@ public class PostProcessingGpuTests
 {
     private const uint Size = 64;
 
-    private static WebGpuRenderer? Backend(uint size = Size)
+    private static IReadbackRenderer? Backend(uint size = Size)
     {
-        try { return WebGpuRenderer.CreateHeadless(size, size); }
+        try { return TestBackend.CreateHeadless(size, size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter available: {error.Message}");
@@ -25,7 +25,7 @@ public class PostProcessingGpuTests
         Tonemap = new PbrTonemap { Mode = PbrTonemapMode.Linear },
     };
 
-    private static byte[] Render(WebGpuRenderer backend, PbrRenderer pbr, PbrScene scene)
+    private static byte[] Render(IReadbackRenderer backend, PbrRenderer pbr, PbrScene scene)
     {
         pbr.RenderFrame(scene);
         return backend.ReadbackColor(out _, out _);
@@ -36,9 +36,9 @@ public class PostProcessingGpuTests
 
     private sealed class PatternFeature : IRenderFeature
     {
-        private readonly WebGpuRenderer _backend;
+        private readonly IReadbackRenderer _backend;
         private readonly PipelineHandle _pipeline;
-        public PatternFeature(WebGpuRenderer backend)
+        public PatternFeature(IReadbackRenderer backend)
         {
             _backend = backend;
             _pipeline = backend.CreatePipeline(ShaderProgramLoader.Load(typeof(PostProcessingGpuTests).Assembly,
@@ -66,7 +66,7 @@ public class PostProcessingGpuTests
         public void Dispose() => _backend.DestroyPipeline(_pipeline);
     }
 
-    private static PbrScene Pattern(PbrRenderer pbr, WebGpuRenderer backend)
+    private static PbrScene Pattern(PbrRenderer pbr, IReadbackRenderer backend)
     {
         pbr.Pipeline.Add(new PatternFeature(backend), PbrFeatureOrder.Fog - 1);
         var scene = Flat(0.1f);
@@ -249,10 +249,10 @@ public class PostProcessingGpuTests
 
     private sealed class FiniteGradingFeature : IRenderFeature
     {
-        private readonly WebGpuRenderer _backend;
+        private readonly IReadbackRenderer _backend;
         private readonly PipelineHandle _pipeline;
         private readonly BindGroupLayoutDesc _layout;
-        public FiniteGradingFeature(WebGpuRenderer backend)
+        public FiniteGradingFeature(IReadbackRenderer backend)
         {
             _backend = backend;
             var program = ShaderProgramLoader.Load(typeof(PostProcessingGpuTests).Assembly, "Shaders.postFiniteFixture");

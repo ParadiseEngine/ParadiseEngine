@@ -8,11 +8,11 @@ namespace Paradise.Rendering.Pbr.Test;
 /// the wall" from "the pass darkens everything", which a single darker frame cannot.</summary>
 public class RayTracedAoTests
 {
-    private static WebGpuRenderer? TryCreateHeadlessOrSkip(uint size)
+    private static IReadbackRenderer? TryCreateHeadlessOrSkip(uint size)
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(size, size);
+            return TestBackend.CreateHeadless(size, size);
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
@@ -71,7 +71,7 @@ public class RayTracedAoTests
         return sum / (double)count;
     }
 
-    private static byte[] Render(WebGpuRenderer backend, PbrRenderer pbr, PbrScene scene)
+    private static byte[] Render(IReadbackRenderer backend, PbrRenderer pbr, PbrScene scene)
     {
         for (var i = 0; i < 3; i++) pbr.RenderFrame(scene);
         return (byte[])backend.ReadbackColor(out _, out _).Clone();

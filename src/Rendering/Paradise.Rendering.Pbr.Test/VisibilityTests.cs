@@ -87,9 +87,9 @@ public class VisibilityTests
         await Assert.That(Visibility.IsOccluded(new Vector4(0, 0, 7, 7), 0.7f, tiles, 3)).IsFalse();
     }
 
-    private static WebGpuRenderer? Backend()
+    private static IReadbackRenderer? Backend()
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size); }
+        try { return TestBackend.CreateHeadless(Size, Size); }
         catch (Exception e) when (e is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {e.Message}");
@@ -127,7 +127,7 @@ public class VisibilityTests
         return scene;
     }
 
-    private static uint[] Arguments(WebGpuRenderer backend, OcclusionCullingFeature culling) =>
+    private static uint[] Arguments(IReadbackRenderer backend, OcclusionCullingFeature culling) =>
         MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(culling.IndirectBuffer, 0, (ulong)culling.DrawCount * OcclusionCullingFeature.IndirectStride)).ToArray();
 
     private static void SamePixels(byte[] expected, byte[] actual)

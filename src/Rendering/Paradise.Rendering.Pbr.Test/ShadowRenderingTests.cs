@@ -7,9 +7,9 @@ public class ShadowRenderingTests
 {
     private const uint Size = 192;
 
-    private static WebGpuRenderer? Backend()
+    private static IReadbackRenderer? Backend()
     {
-        try { return WebGpuRenderer.CreateHeadless(Size, Size); }
+        try { return TestBackend.CreateHeadless(Size, Size); }
         catch (Exception ex) when (ex is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter available: {ex.Message}");
@@ -255,7 +255,7 @@ public class ShadowRenderingTests
         await Assert.That(floorWithContact.SequenceEqual(Capture(pbr, backend, scene, "shadows-only-contact"))).IsTrue();
     }
 
-    private static byte[] Capture(PbrRenderer pbr, WebGpuRenderer backend, PbrScene scene, string name)
+    private static byte[] Capture(PbrRenderer pbr, IReadbackRenderer backend, PbrScene scene, string name)
     {
         pbr.RenderFrame(scene);
         var pixels = (byte[])backend.ReadbackColor(out var width, out var height).Clone();
