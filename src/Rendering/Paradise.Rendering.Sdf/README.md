@@ -63,6 +63,8 @@ the scene controls is how much each sample costs:
   it, through chains of such shapes. Large blend radii are selected by more rays, as are shapes
   near them; a hard shape far from every blend is not.
 - An intersection is kept by every ray, since it removes whatever lies outside it.
+- `AmbientOcclusionReach` widens the eye ray's test by twice the reach. On the garden a reach of
+  0.5 m cost 15% more per frame than the default 0.13 m, and 1.3 m 47%.
 - A union plane joins a ray only where the ray reaches it or passes a shape that could blend
   with it, so open ground costs one step instead of a march down to it. Planes with another
   operation, and planes that blend with each other, are sampled throughout.
@@ -122,8 +124,9 @@ Shadows, ambient occlusion and ambient light all read the field itself:
 - `SdfTracing.Shadows` marches from the surface toward each light with `CastsShadows`, and
   `ShadowSharpness` sets how hard the penumbra is. The same formula darkens surfaces lit at a
   grazing angle of a few degrees.
-- `SdfTracing.AmbientOcclusion` compares the field a few centimetres along the normal with free
-  space. It reaches about 13 cm and assumes metre-scale scenes.
+- `SdfTracing.AmbientOcclusion` compares the field along the normal with free space, up to
+  `AmbientOcclusionReach` (13 cm by default, for metre-scale scenes) and noticing occluders about
+  twice as far. Scale the reach with a scene built at another scale; occlusion then looks the same.
 - `SdfSky` is a zenith/horizon/ground gradient used as background, ambient light and reflection.
   It is not cosine-convolved.
 

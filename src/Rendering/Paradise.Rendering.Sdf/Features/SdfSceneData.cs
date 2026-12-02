@@ -73,6 +73,7 @@ internal sealed class SdfSceneData : IDisposable
                 MathF.Max(FinitePositive(reflections.MaxDistance), 0.001f),
                 reflections.Shadows ? 1f : 0f),
             CameraPosition = new Vector4(Finite(ctx.CameraPosition), 1f),
+            Occlusion = new Vector4(float.IsFinite(tracing.AmbientOcclusionReach) ? Math.Clamp(tracing.AmbientOcclusionReach, 1e-4f, 1e4f) : 0.13f, 0f, 0f, 0f),
         };
         for (var i = 0; i < LightCount; i++) uniforms.Lights[i] = Pack(scene.Lights[i]);
         _renderer.UpdateBuffer<SdfFrameUniformsGpu>(FrameBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));

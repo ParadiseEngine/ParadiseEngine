@@ -48,7 +48,7 @@ public class SdfUniformLayoutTests
     {
         await Assert.That(Unsafe.SizeOf<SdfShapeGpu>()).IsEqualTo(160);
         await Assert.That(Unsafe.SizeOf<SdfLightGpu>()).IsEqualTo(64);
-        await Assert.That(Unsafe.SizeOf<SdfFrameUniformsGpu>()).IsEqualTo(272 + SdfRenderer.MaxLights * 64);
+        await Assert.That(Unsafe.SizeOf<SdfFrameUniformsGpu>()).IsEqualTo(288 + SdfRenderer.MaxLights * 64);
         await Assert.That(Unsafe.SizeOf<SdfGiUniformsGpu>()).IsEqualTo(128);
         await Assert.That(Unsafe.SizeOf<SdfBloomUniformsGpu>()).IsEqualTo(16);
         await Assert.That(Unsafe.SizeOf<SdfCompositeUniformsGpu>()).IsEqualTo(16);

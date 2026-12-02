@@ -24,7 +24,8 @@ static const float SDF_PI = 3.14159265358979;
 // A ray near more shapes than this folds the whole list, as if nothing were selected.
 static const int SDF_MAX_CANDIDATES = 32;
 
-// Ambient occlusion samples up to this far along the normal and reads occluders as far again.
+// The reach ambient occlusion was tuned at: its samples' heights and weight scale with the
+// frame's reach relative to this, so a scene built at another scale occludes alike.
 static const float SDF_AO_REACH = 0.13;
 
 struct SdfLight
@@ -48,6 +49,7 @@ struct SdfFrameUniforms
     float4 fogShape;      // x height falloff (0 = uniform), y base height, z start distance, w max opacity
     float4 reflections;   // x roughest surface that traces its reflection (negative = none), y steps, z longest ray, w 1 = shadowed
     float4 cameraPosition; // xyz the eye, or a point on an orthographic camera's plane
+    float4 occlusion;      // x how far ambient occlusion reaches from a surface
     SdfLight lights[SDF_MAX_LIGHTS];
 };
 
@@ -366,18 +368,20 @@ float softShadow(float3 origin, float3 direction, float maxDistance, float sharp
     return saturate(visibility);
 }
 
-// Compares the field along the normal with the free-space distance it would have there.
+// Compares the field along the normal with the free-space distance it would have there, at five
+// heights up to the frame's reach. It reads occluders as far again.
 float ambientOcclusion(float3 p, float3 normal)
 {
+    float stretch = sdfFrame.occlusion.x / SDF_AO_REACH;
     float occlusion = 0.0;
     float scale = 1.0;
     for (int i = 0; i < 5; i++)
     {
-        float height = 0.01 + 0.03 * (float)i;
+        float height = (0.01 + 0.03 * (float)i) * stretch;
         occlusion += (height - sceneDistance(p + normal * height)) * scale;
         scale *= 0.95;
     }
-    return saturate(1.0 - 3.0 * occlusion);
+    return saturate(1.0 - 3.0 * occlusion / stretch);
 }
 
 float distributionGgx(float nDotH, float roughness)

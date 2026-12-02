@@ -99,11 +99,11 @@ SceneOutput fragmentMain(Varyings input)
 
     // The selection also serves the samples around the hit point, so it reaches as far as they
     // read. A sample this far from the surface reads occluders as far again: the occlusion samples
-    // sit up to SDF_AO_REACH out, the rays they start a few thresholds. The march itself reads planes
+    // sit up to the occlusion reach out, the rays they start a few thresholds. The march itself reads planes
     // from where they come within the hit threshold, the rule SdfField.TryRaycast hits by: any
     // later and a ray that starts inside that band, or grazes into it, would miss the plane.
     sdfSelectCandidates(origin, direction, maxDistance,
-        2.0 * SDF_AO_REACH + 4.5 * max(epsilon, 1e-4), 4.5 * epsilon, epsilon, epsilon);
+        2.0 * sdfFrame.occlusion.x + 4.5 * max(epsilon, 1e-4), 4.5 * epsilon, epsilon, epsilon);
 
     // The hit threshold grows with distance like a pixel's footprint, so far surfaces converge
     // in as few steps as near ones.

@@ -475,6 +475,47 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    [Arguments(0.1f)]
+    [Arguments(10f)]
+    public async Task ambient_occlusion_reaches_as_far_as_the_scene_is_built(float scale)
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // The crease test's scene and camera, scaled: with the reach scaled alike, the crease
+        // darkens as it does at a metre.
+        var white = Vector3.One;
+        var scene = TestFrame.LinearScene(new SdfCamera
+        {
+            View = Matrix4x4.CreateLookAt(new Vector3(0f, 6f, 6f) * scale, Vector3.Zero, Vector3.UnitY),
+            Projection = Matrix4x4.CreateOrthographic(6f * scale, 6f * scale, 0.1f * scale, 30f * scale),
+        });
+        scene.Sky = new SdfSky { Zenith = white, Horizon = white, Ground = white };
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
+        scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 0.5f * scale, 0f), new Vector3(0.5f * scale)) with { Material = Matte(0.5f) });
+        var crease = GroundPixel(0.53f);
+        var open = GroundPixel(2.5f);
+
+        scene.Tracing = scene.Tracing with { AmbientOcclusionReach = 0.13f * scale };
+        var occluded = TestFrame.Render(backend, renderer, scene);
+        scene.Tracing = scene.Tracing with { AmbientOcclusionReach = 0.13f };
+        var unscaled = TestFrame.Render(backend, renderer, scene);
+        scene.Tracing = scene.Tracing with { AmbientOcclusion = 0f };
+        var plain = TestFrame.Render(backend, renderer, scene);
+
+        var lit = TestFrame.Pixel(plain, Size, crease, Center).R;
+        await Assert.That(lit - TestFrame.Pixel(occluded, Size, crease, Center).R).IsGreaterThan(20);
+        await Assert.That(TestFrame.Near(TestFrame.Pixel(plain, Size, open, Center), TestFrame.Pixel(occluded, Size, open, Center), 1)).IsTrue();
+        // Ground 0.3 of the box's size from its wall is out of reach, as at a metre.
+        var aside = GroundPixel(0.8f);
+        await Assert.That(TestFrame.Near(TestFrame.Pixel(plain, Size, aside, Center), TestFrame.Pixel(occluded, Size, aside, Center), 2)).IsTrue();
+        // The default reach is wrong at either scale: ten times larger it no longer reaches the
+        // wall from the crease, ten times smaller it darkens ground well away from it.
+        if (scale > 1f) await Assert.That(lit - TestFrame.Pixel(unscaled, Size, crease, Center).R).IsLessThanOrEqualTo(5);
+        else await Assert.That(TestFrame.Pixel(plain, Size, aside, Center).R - TestFrame.Pixel(unscaled, Size, aside, Center).R).IsGreaterThan(5);
+    }
+
+    [Test]
     public async Task the_scene_switch_presents_black_and_retracts_its_pass()
     {
         using var backend = TestFrame.Backend(Size);
