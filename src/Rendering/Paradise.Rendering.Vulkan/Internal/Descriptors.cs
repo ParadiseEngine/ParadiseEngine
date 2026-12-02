@@ -23,8 +23,11 @@ internal sealed class SetLayout
     public VkDescriptorType[] Types = [];
     public BindGroupLayoutEntryDesc[] Entries = [];
     public bool UpdateAfterBind;
-    /// <summary>The descriptors an unbounded binding reserves; zero when the layout has none.</summary>
+    /// <summary>The descriptors the highest binding sizes per set when it is unbounded; zero otherwise.</summary>
     public uint VariableCapacity;
+
+    /// <summary>The descriptors the layout's unbounded bindings reserve, which sizes the pools it allocates from.</summary>
+    public uint BindlessReserve;
 }
 
 /// <summary>Content-keyed set layouts and the pools sets are allocated from.</summary>
@@ -78,6 +81,7 @@ internal sealed unsafe class Descriptors : IDisposable
         var types = new VkDescriptorType[entries.Length];
         var updateAfterBind = false;
         var variable = 0u;
+        var reserve = 0u;
         for (var i = 0; i < entries.Length; i++)
         {
             var e = entries[i];
@@ -87,13 +91,16 @@ internal sealed unsafe class Descriptors : IDisposable
             {
                 if (!_device.Features.Bindless)
                     throw new NotSupportedException($"Binding {e.Binding} is an unbounded array, which needs SupportsBindless.");
-                if (i != entries.Length - 1)
-                    throw new NotSupportedException($"Unbounded binding {e.Binding} must be the group's highest binding.");
                 count = BindlessCapacity;
-                variable = count;
+                reserve += count;
                 updateAfterBind = true;
-                flags[i] = VkDescriptorBindingFlags.PartiallyBound | VkDescriptorBindingFlags.UpdateAfterBind
-                    | VkDescriptorBindingFlags.VariableDescriptorCount;
+                flags[i] = VkDescriptorBindingFlags.PartiallyBound | VkDescriptorBindingFlags.UpdateAfterBind;
+                // Only the highest binding may size itself per set; an earlier one keeps the full capacity.
+                if (i == entries.Length - 1)
+                {
+                    variable = count;
+                    flags[i] |= VkDescriptorBindingFlags.VariableDescriptorCount;
+                }
             }
             bindings[i] = new VkDescriptorSetLayoutBinding
             {
@@ -117,7 +124,15 @@ internal sealed unsafe class Descriptors : IDisposable
             };
             VkDescriptorSetLayout layout;
             _device.Api.vkCreateDescriptorSetLayout(&info, &layout).CheckResult();
-            return new SetLayout { Layout = layout, Types = types, Entries = entries, UpdateAfterBind = updateAfterBind, VariableCapacity = variable };
+            return new SetLayout
+            {
+                Layout = layout,
+                Types = types,
+                Entries = entries,
+                UpdateAfterBind = updateAfterBind,
+                VariableCapacity = variable,
+                BindlessReserve = reserve,
+            };
         }
     }
 
@@ -127,7 +142,7 @@ internal sealed unsafe class Descriptors : IDisposable
         ref var current = ref layout.UpdateAfterBind ? ref _currentUpdateAfterBind : ref _current;
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            current ??= CreatePool(layout.UpdateAfterBind, layout.VariableCapacity);
+            current ??= CreatePool(layout.UpdateAfterBind, layout.BindlessReserve);
             var setLayout = layout.Layout;
             var variable = new VkDescriptorSetVariableDescriptorCountAllocateInfo { descriptorSetCount = 1, pDescriptorCounts = &variableCount };
             var info = new VkDescriptorSetAllocateInfo
@@ -150,9 +165,9 @@ internal sealed unsafe class Descriptors : IDisposable
         throw new InvalidOperationException("A fresh descriptor pool could not hold the set.");
     }
 
-    private DescriptorPoolEntry CreatePool(bool updateAfterBind, uint variableCapacity)
+    private DescriptorPoolEntry CreatePool(bool updateAfterBind, uint bindlessReserve)
     {
-        var perType = Math.Max(DescriptorsPerType, variableCapacity * 4);
+        var perType = Math.Max(DescriptorsPerType, bindlessReserve * 4);
         var features = _device.Features;
         var sizes = stackalloc VkDescriptorPoolSize[9];
         var count = 0u;

@@ -33,7 +33,9 @@ internal sealed class BufferResource
     public ulong UploadStart;
     public ulong UploadEnd;
     public ulong LastBatch;
-    public uint OwnerFamily;
+
+    /// <summary>Shared concurrently by the graphics and compute families, so an async pass may bind it.</summary>
+    public bool Shared;
     public bool Released;
 }
 
@@ -56,7 +58,9 @@ internal sealed class TextureResource
     public TextureUsage Usage;
     public HazardState[] States = [];
     public ulong LastBatch;
-    public uint OwnerFamily;
+
+    /// <summary>Shared concurrently by the graphics and compute families, so an async pass may bind it.</summary>
+    public bool Shared;
     public bool Released;
     public ViewResource? Default;
 

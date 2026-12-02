@@ -49,26 +49,27 @@ public sealed unsafe partial class VulkanRenderer
         if (!_target.TryAcquire(out var backbuffer, out var acquired)) return false;
 
         PaceFrame();
+        _pendingAcquire = acquired;
         var commands = _graphicsCommands.Begin(_graphics);
         List<PendingCapture>? captures = null;
         try
         {
             var timed = BeginTimings(commands);
-            Execute(in stream, commands, backbuffer, timed);
+            Execute(in stream, ref commands, backbuffer, timed);
             captures = RecordCaptures(commands, backbuffer);
             if (_target.PresentSignal.IsNotNull) TransitionForPresent(commands, backbuffer);
             _device.Api.vkEndCommandBuffer(commands).CheckResult();
         }
         catch
         {
-            _graphicsCommands.Discard(commands);
+            AbandonFrame(commands);
             FailCaptures(captures, null);
             throw;
         }
 
         try
         {
-            SubmitFrame(commands, acquired, _target.PresentSignal, presenting: true);
+            SubmitFrame(commands, _target.PresentSignal, presenting: true);
             FinishTimings(_lastPresentValue);
             _target.Present();
         }
@@ -89,19 +90,31 @@ public sealed unsafe partial class VulkanRenderer
         ThrowIfValidationFailed();
         RenderCommandStreamValidator.Validate(in stream, allowBackbuffer: false, _pipelineHasDepth);
         Collect();
+        _pendingAcquire = default;
         var commands = _graphicsCommands.Begin(_graphics);
         try
         {
-            Execute(in stream, commands, null, timed: false);
+            Execute(in stream, ref commands, null, timed: false);
             _device.Api.vkEndCommandBuffer(commands).CheckResult();
         }
         catch
         {
-            _graphicsCommands.Discard(commands);
+            AbandonFrame(commands);
             throw;
         }
-        SubmitFrame(commands, default, default, presenting: false);
+        SubmitFrame(commands, default, presenting: false);
         ThrowIfValidationFailed();
+    }
+
+    /// <summary>Drops the command buffer a failed recording left open. Async work already submitted is still waited
+    /// on by the next graphics submission, so retirement stays behind it.</summary>
+    private void AbandonFrame(VkCommandBuffer commands)
+    {
+        if (_inAsync) _computeCommands!.Discard(commands);
+        else _graphicsCommands.Discard(commands);
+        _inAsync = false;
+        _pendingAcquire = default;
+        JoinAsyncWork();
     }
 
     /// <summary>Keeps an unpaced target one frame ahead of the GPU and a swapchain at most its frames in flight ahead.</summary>
@@ -112,8 +125,23 @@ public sealed unsafe partial class VulkanRenderer
         if (oldest != 0) _graphics.Wait(oldest, ReadbackTimeout);
     }
 
-    /// <summary>Submits the open uploads, if any, followed by <paramref name="commands"/>.</summary>
-    private void SubmitFrame(VkCommandBuffer commands, VkSemaphore wait, VkSemaphore signal, bool presenting)
+    /// <summary>Submits a frame's last graphics segment, which waits for all of its async work, so the frame's
+    /// timeline value retires everything it used on either queue.</summary>
+    private void SubmitFrame(VkCommandBuffer commands, VkSemaphore signal, bool presenting)
+    {
+        JoinAsyncWork();
+        var value = SubmitSegment(commands, signal);
+        if (!presenting) return;
+        _presentValues[_presentCursor] = value;
+        _presentCursor = (_presentCursor + 1) % _presentValues.Length;
+        _lastPresentValue = value;
+    }
+
+    private ulong _lastPresentValue;
+
+    /// <summary>Submits the open uploads, if any, followed by <paramref name="commands"/>; the first segment of a
+    /// frame also waits for its swapchain image.</summary>
+    private ulong SubmitSegment(VkCommandBuffer commands, VkSemaphore signal)
     {
         var buffers = stackalloc VkCommandBuffer[2];
         var count = 0;
@@ -124,14 +152,10 @@ public sealed unsafe partial class VulkanRenderer
             _uploadsOpen = false;
         }
         buffers[count++] = commands;
-        var value = SubmitGraphics(new ReadOnlySpan<VkCommandBuffer>(buffers, count), wait, signal);
-        if (!presenting) return;
-        _presentValues[_presentCursor] = value;
-        _presentCursor = (_presentCursor + 1) % _presentValues.Length;
-        _lastPresentValue = value;
+        var wait = _pendingAcquire;
+        _pendingAcquire = default;
+        return SubmitGraphics(new ReadOnlySpan<VkCommandBuffer>(buffers, count), wait, signal);
     }
-
-    private ulong _lastPresentValue;
 
     /// <summary>Submits command buffers to the graphics queue, signalling the next timeline value.</summary>
     private ulong SubmitGraphics(ReadOnlySpan<VkCommandBuffer> commands, VkSemaphore wait, VkSemaphore signal)
@@ -173,9 +197,165 @@ public sealed unsafe partial class VulkanRenderer
         return value;
     }
 
-    private ulong _asyncWaitValue;
+    // -------- Async compute --------
 
-    private void Execute(in RenderCommandStream stream, VkCommandBuffer cmd, ViewResource? backbuffer, bool timed)
+    private VkSemaphore _pendingAcquire;
+    private bool _inAsync;
+    private ulong _asyncAfter;
+    private ulong _asyncWaitValue;
+    private ulong _asyncUnjoined;
+    private readonly HashSet<object> _asyncResources = new(ReferenceEqualityComparer.Instance);
+    private readonly List<object> _asyncPassResources = [];
+
+    /// <summary>How many passes ran on the compute queue; for tests.</summary>
+    internal int AsyncSubmissions { get; private set; }
+
+    /// <summary>Whether the async compute pass whose commands start at <paramref name="start"/> can run on the compute
+    /// queue: the device has one, and every resource the pass binds is shared with it.</summary>
+    private bool CanRunAsync(ReadOnlySpan<RenderCommand> commands, int start)
+    {
+        if (_compute is null) return false;
+        _asyncPassResources.Clear();
+        for (var i = start; i < commands.Length && commands[i].Kind != RenderCommandKind.EndComputePass; i++)
+        {
+            ref readonly var command = ref commands[i];
+            if (command.Kind == RenderCommandKind.SetBindGroup)
+            {
+                foreach (var use in ResolveBindGroup(command.SetBindGroup.Group).Uses)
+                {
+                    if (use.Buffer is { } buffer)
+                    {
+                        if (!buffer.Shared) return false;
+                        _asyncPassResources.Add(buffer);
+                    }
+                    else if (use.View is { } view)
+                    {
+                        if (!view.Texture.Shared) return false;
+                        _asyncPassResources.Add(view);
+                    }
+                    else if (use.Structure is { } structure)
+                    {
+                        if (!structure.Storage.Shared) return false;
+                        _asyncPassResources.Add(structure);
+                    }
+                }
+            }
+            else if (command.Kind == RenderCommandKind.SetRayTracingPipeline
+                && ResolveRayTracingPipeline(command.SetRayTracingPipeline.Pipeline).BindingTable is { } table)
+            {
+                if (!table.Buffer.Shared) return false;
+                _asyncPassResources.Add(table.Buffer);
+            }
+        }
+        return true;
+    }
+
+    /// <summary>Submits the graphics work recorded so far and opens a compute command buffer that waits for it.</summary>
+    private void BeginAsync(ref VkCommandBuffer cmd)
+    {
+        _device.Api.vkEndCommandBuffer(cmd).CheckResult();
+        _asyncAfter = SubmitSegment(cmd, default);
+        cmd = _computeCommands!.Begin(_compute!);
+        _inAsync = true;
+        // The semaphore wait already makes every earlier graphics access visible. Barriers on the compute queue only
+        // order after that wait (an image's layout transition must), or after an earlier async pass on the same queue,
+        // whose state is kept: either way they name no graphics stage, which a compute queue may not.
+        foreach (var resource in _asyncPassResources)
+        {
+            switch (resource)
+            {
+                case BufferResource buffer when !_asyncResources.Contains(buffer):
+                    buffer.State = default;
+                    break;
+                case AccelerationStructureResource structure when !_asyncResources.Contains(structure):
+                    structure.State = default;
+                    break;
+                case ViewResource view when !_asyncResources.Contains(view.Texture):
+                    for (var layer = view.BaseLayer; layer < view.BaseLayer + view.LayerCount; layer++)
+                    {
+                        for (var mip = view.BaseMip; mip < view.BaseMip + view.MipCount; mip++)
+                        {
+                            ref var state = ref view.Texture.StateOf(mip, layer);
+                            state = new HazardState { Layout = state.Layout, WriteStages = VkPipelineStageFlags2.AllCommands };
+                        }
+                    }
+                    break;
+            }
+        }
+    }
+
+    /// <summary>Submits the async pass to the compute queue and opens the next graphics segment, which overlaps it until
+    /// a pass touches what it used.</summary>
+    private void EndAsync(ref VkCommandBuffer cmd)
+    {
+        _device.Api.vkEndCommandBuffer(cmd).CheckResult();
+        _asyncUnjoined = SubmitCompute(cmd, _asyncAfter);
+        _inAsync = false;
+        foreach (var resource in _asyncPassResources) _asyncResources.Add(resource is ViewResource view ? view.Texture : resource);
+        _pipeline = null;
+        ResetBindings();
+        cmd = _graphicsCommands.Begin(_graphics);
+    }
+
+    private ulong SubmitCompute(VkCommandBuffer commands, ulong graphicsValue)
+    {
+        var compute = _compute!;
+        var value = compute.Advance();
+        var info = new VkCommandBufferSubmitInfo { commandBuffer = commands };
+        var wait = new VkSemaphoreSubmitInfo { semaphore = _graphics.Semaphore, value = graphicsValue, stageMask = VkPipelineStageFlags2.AllCommands };
+        var signal = new VkSemaphoreSubmitInfo { semaphore = compute.Semaphore, value = value, stageMask = VkPipelineStageFlags2.AllCommands };
+        var submit = new VkSubmitInfo2
+        {
+            waitSemaphoreInfoCount = 1,
+            pWaitSemaphoreInfos = &wait,
+            commandBufferInfoCount = 1,
+            pCommandBufferInfos = &info,
+            signalSemaphoreInfoCount = 1,
+            pSignalSemaphoreInfos = &signal,
+        };
+        var result = _device.Api.vkQueueSubmit2(compute.Queue, 1, &submit, default);
+        if (result != VkResult.Success)
+        {
+            ThrowIfValidationFailed();
+            result.CheckResult();
+        }
+        _computeCommands!.Submitted(value);
+        AsyncSubmissions++;
+        return value;
+    }
+
+    /// <summary>Whether the pass whose uses were just gathered touches anything an unjoined async pass used.</summary>
+    private bool TouchesAsyncWork()
+    {
+        if (_asyncResources.Count == 0 || _inAsync) return false;
+        foreach (var buffer in _passBuffers)
+            if (_asyncResources.Contains(buffer)) return true;
+        foreach (var view in _passViews)
+            if (_asyncResources.Contains(view.Texture)) return true;
+        foreach (var structure in _passStructures)
+            if (_asyncResources.Contains(structure)) return true;
+        return false;
+    }
+
+    /// <summary>Submits the graphics segment recorded so far and opens one that waits for the async work.</summary>
+    private void JoinAsync(ref VkCommandBuffer cmd)
+    {
+        _device.Api.vkEndCommandBuffer(cmd).CheckResult();
+        SubmitSegment(cmd, default);
+        JoinAsyncWork();
+        cmd = _graphicsCommands.Begin(_graphics);
+    }
+
+    /// <summary>Makes the next graphics submission wait for every async pass submitted so far.</summary>
+    private void JoinAsyncWork()
+    {
+        if (_asyncUnjoined == 0) return;
+        _asyncWaitValue = Math.Max(_asyncWaitValue, _asyncUnjoined);
+        _asyncUnjoined = 0;
+        _asyncResources.Clear();
+    }
+
+    private void Execute(in RenderCommandStream stream, ref VkCommandBuffer cmd, ViewResource? backbuffer, bool timed)
     {
         var commands = stream.Commands.Span;
         var passes = stream.Passes.Span;
@@ -192,9 +372,8 @@ public sealed unsafe partial class VulkanRenderer
                 {
                     case RenderCommandKind.BeginPass:
                     {
-                        labelled = BeginLabel(cmd, names, passOrdinal);
-                        WriteTimestamp(cmd, timed, passOrdinal, begin: true);
-                        BeginRenderPass(cmd, passes[command.BeginPass.PassIndex], backbuffer, commands, i + 1);
+                        BeginRenderPass(ref cmd, passes[command.BeginPass.PassIndex], backbuffer, commands, i + 1, names, passOrdinal,
+                            timed, out labelled);
                         break;
                     }
                     case RenderCommandKind.EndPass:
@@ -204,6 +383,7 @@ public sealed unsafe partial class VulkanRenderer
                         EndLabel(cmd, ref labelled);
                         break;
                     case RenderCommandKind.BeginComputePass:
+                        if (command.BeginComputePass.Async && CanRunAsync(commands, i + 1)) BeginAsync(ref cmd);
                         labelled = BeginLabel(cmd, names, passOrdinal);
                         WriteTimestamp(cmd, timed, passOrdinal, begin: true);
                         ResetBindings();
@@ -212,16 +392,24 @@ public sealed unsafe partial class VulkanRenderer
                         WriteTimestamp(cmd, timed, passOrdinal, begin: false);
                         passOrdinal++;
                         EndLabel(cmd, ref labelled);
+                        if (_inAsync) EndAsync(ref cmd);
                         break;
                     case RenderCommandKind.HostPass:
+                    {
+                        var host = stream.HostPasses.Span[command.HostPass.CallbackIndex];
+                        var target = host.Target.IsValid ? ResolveView(host.Target)
+                            : backbuffer ?? throw new InvalidOperationException("SubmitOffscreen host callbacks require an explicit target.");
+                        // A host callback may record against anything, so it waits for all async work.
+                        if (_asyncUnjoined != 0) JoinAsync(ref cmd);
                         labelled = BeginLabel(cmd, names, passOrdinal);
                         if (timed) _hostTimingSlots.Add(passOrdinal);
                         WriteTimestamp(cmd, timed, passOrdinal, begin: true);
-                        RunHostPass(cmd, stream.HostPasses.Span[command.HostPass.CallbackIndex], backbuffer);
+                        RunHostPass(cmd, host, target);
                         WriteTimestamp(cmd, timed, passOrdinal, begin: false);
                         passOrdinal++;
                         EndLabel(cmd, ref labelled);
                         break;
+                    }
                     case RenderCommandKind.SetPipeline:
                         BindPipeline(cmd, ResolveRenderPipeline(command.SetPipeline.Pipeline));
                         break;
@@ -319,14 +507,14 @@ public sealed unsafe partial class VulkanRenderer
                     }
                     case RenderCommandKind.Dispatch:
                     {
-                        PrepareDispatch(cmd, ShaderStage.Compute);
+                        PrepareDispatch(ref cmd, ShaderStage.Compute);
                         var d = command.Dispatch;
                         api.vkCmdDispatch(cmd, d.WorkgroupCountX, d.WorkgroupCountY, d.WorkgroupCountZ);
                         break;
                     }
                     case RenderCommandKind.TraceRays:
                     {
-                        PrepareDispatch(cmd, RayTracingStages);
+                        PrepareDispatch(ref cmd, RayTracingStages);
                         TraceRays(cmd, command.TraceRays);
                         break;
                     }
@@ -382,7 +570,7 @@ public sealed unsafe partial class VulkanRenderer
         }
     }
 
-    private void PrepareDispatch(VkCommandBuffer cmd, ShaderStage stages)
+    private void PrepareDispatch(ref VkCommandBuffer cmd, ShaderStage stages)
     {
         BeginUsage();
         if (_pipeline is { } pipeline)
@@ -391,6 +579,17 @@ public sealed unsafe partial class VulkanRenderer
             {
                 if (_bound[i].Group is { } group && group.Layout.Handle == pipeline.SetLayouts[i].Handle) UseGroup(group, stages);
             }
+            // Without VK_KHR_ray_tracing_maintenance1 a binding table read is a shader read in the ray-tracing stage.
+            if (pipeline.BindingTable is { } table)
+                UseBuffer(table.Buffer, VkPipelineStageFlags2.RayTracingShaderKHR, VkAccessFlags2.ShaderRead, false);
+        }
+        if (TouchesAsyncWork())
+        {
+            // A new command buffer has nothing bound, so the pipeline and every group are bound again after the join.
+            JoinAsync(ref cmd);
+            if (_pipeline is { } rebind) _device.Api.vkCmdBindPipeline(cmd, rebind.BindPoint, rebind.Pipeline);
+            for (var i = 0; i < _bound.Length; i++)
+                if (_bound[i].Group is not null) _dirtySets |= 1u << i;
         }
         EmitBarriers(cmd);
         FlushBindings(cmd);
@@ -398,7 +597,8 @@ public sealed unsafe partial class VulkanRenderer
 
     // -------- Render passes --------
 
-    private void BeginRenderPass(VkCommandBuffer cmd, in RenderPassDesc pass, ViewResource? backbuffer, ReadOnlySpan<RenderCommand> commands, int start)
+    private void BeginRenderPass(ref VkCommandBuffer cmd, in RenderPassDesc pass, ViewResource? backbuffer, ReadOnlySpan<RenderCommand> commands,
+        int start, IReadOnlyList<string>? names, int ordinal, bool timed, out bool labelled)
     {
         ResetBindings();
         BeginUsage();
@@ -447,6 +647,9 @@ public sealed unsafe partial class VulkanRenderer
                     break;
             }
         }
+        if (TouchesAsyncWork()) JoinAsync(ref cmd);
+        labelled = BeginLabel(cmd, names, ordinal);
+        WriteTimestamp(cmd, timed, ordinal, begin: true);
         EmitBarriers(cmd);
 
         var reference = color ?? depth ?? throw new InvalidOperationException("A render pass needs a color or depth attachment.");
@@ -492,12 +695,10 @@ public sealed unsafe partial class VulkanRenderer
         _device.Api.vkCmdSetScissor(cmd, 0, 1, &scissor);
     }
 
-    private void RunHostPass(VkCommandBuffer cmd, HostPassInvocation host, ViewResource? backbuffer)
+    private void RunHostPass(VkCommandBuffer cmd, HostPassInvocation host, ViewResource target)
     {
         if (host.Callback is not VulkanHostPass callback)
             throw new NotSupportedException("Host callback does not support Vulkan.");
-        var target = host.Target.IsValid ? ResolveView(host.Target)
-            : backbuffer ?? throw new InvalidOperationException("SubmitOffscreen host callbacks require an explicit target.");
         FullBarrier(cmd);
         BeginUsage();
         UseView(target, VkPipelineStageFlags2.ColorAttachmentOutput,

@@ -20,6 +20,7 @@ public sealed unsafe partial class VulkanRenderer
             usage = VulkanFormats.ToVk(desc.Usage, features.BufferDeviceAddress, features.AccelerationStructures),
             sharingMode = VkSharingMode.Exclusive,
         };
+        var shared = ShareWithCompute(ref info.sharingMode, ref info.queueFamilyIndexCount, ref info.pQueueFamilyIndices);
         var allocation = new VmaAllocationCreateInfo { usage = VmaMemoryUsage.AutoPreferDevice };
         Vma.vmaCreateBuffer(_device.Allocator, in info, in allocation, out var buffer, out var memory).CheckResult();
         var resource = new BufferResource
@@ -28,7 +29,7 @@ public sealed unsafe partial class VulkanRenderer
             Allocation = memory,
             Size = size,
             Usage = desc.Usage,
-            OwnerFamily = _device.GraphicsFamily,
+            Shared = shared,
         };
         if ((info.usage & VkBufferUsageFlags.ShaderDeviceAddress) != 0)
         {
@@ -198,6 +199,10 @@ public sealed unsafe partial class VulkanRenderer
             initialLayout = VkImageLayout.Undefined,
             flags = layers >= 6 && desc.Width == desc.Height ? VkImageCreateFlags.CubeCompatible : VkImageCreateFlags.None,
         };
+        // Attachments stay exclusive: concurrent sharing can cost them their compression, and a pass that binds one
+        // runs in order instead.
+        var shared = (desc.Usage & TextureUsage.RenderAttachment) == 0
+            && ShareWithCompute(ref info.sharingMode, ref info.queueFamilyIndexCount, ref info.pQueueFamilyIndices);
         var allocation = new VmaAllocationCreateInfo { usage = VmaMemoryUsage.AutoPreferDevice };
         Vma.vmaCreateImage(_device.Allocator, in info, in allocation, out var image, out var memory).CheckResult();
         var texture = new TextureResource
@@ -214,7 +219,7 @@ public sealed unsafe partial class VulkanRenderer
             MipLevels = mips,
             ArrayLayers = layers,
             Usage = desc.Usage,
-            OwnerFamily = _device.GraphicsFamily,
+            Shared = shared,
         };
         texture.ResetStates(VkImageLayout.Undefined);
         var viewType = desc.Dimension switch

@@ -23,6 +23,9 @@
 
   <ItemGroup>
     <SlangShader Include="Shaders/**/*.slang" />
+    <!-- Features WGSL cannot express compile to SPIR-V alone. -->
+    <SlangShader Update="Shaders/subgroups.slang;Shaders/atomics64.slang;Shaders/rayQuery.slang;Shaders/rayPipeline.slang;Shaders/meshTriangle.slang;Shaders/bindless.slang"
+                 SpirvOnly="true" />
     <!-- The WebGPU suite's fixtures, so both backends run the same programs. -->
     <SlangShader Include="../Paradise.Rendering.WebGPU.Test/Shaders/*.slang" />
   </ItemGroup>

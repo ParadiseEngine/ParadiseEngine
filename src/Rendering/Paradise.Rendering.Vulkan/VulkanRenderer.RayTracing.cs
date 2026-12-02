@@ -121,6 +121,13 @@ public sealed unsafe partial class VulkanRenderer
             target[i] = native;
         }
         Vma.vmaFlushAllocation(_device.Allocator, chunk.Allocation, offset, size);
+        // A rebuild before the uploads are submitted overwrites the structure and its scratch the last build used.
+        ref var own = ref structure.State;
+        if (own.WriteStages != VkPipelineStageFlags2.None || own.ReadStages != VkPipelineStageFlags2.None)
+        {
+            AddMemoryBarrier(own.WriteStages | own.ReadStages, own.WriteAccess, VkPipelineStageFlags2.AccelerationStructureBuildKHR,
+                VkAccessFlags2.AccelerationStructureReadKHR | VkAccessFlags2.AccelerationStructureWriteKHR);
+        }
         EmitBarriers(commands);
 
         var geometry = new VkAccelerationStructureGeometryKHR { geometryType = VkGeometryTypeKHR.Instances };
@@ -202,9 +209,10 @@ public sealed unsafe partial class VulkanRenderer
     private BufferResource CreateDeviceBuffer(ulong size, VkBufferUsageFlags usage, ulong alignment)
     {
         var info = new VkBufferCreateInfo { size = Math.Max(4, size), usage = usage | VkBufferUsageFlags.TransferDst, sharingMode = VkSharingMode.Exclusive };
+        var shared = ShareWithCompute(ref info.sharingMode, ref info.queueFamilyIndexCount, ref info.pQueueFamilyIndices);
         var allocation = new VmaAllocationCreateInfo { usage = VmaMemoryUsage.AutoPreferDevice };
         Vma.vmaCreateBufferWithAlignment(_device.Allocator, in info, in allocation, alignment, out var buffer, out var memory).CheckResult();
-        var resource = new BufferResource { Buffer = buffer, Allocation = memory, Size = info.size, OwnerFamily = _device.GraphicsFamily };
+        var resource = new BufferResource { Buffer = buffer, Allocation = memory, Size = info.size, Shared = shared };
         if ((usage & VkBufferUsageFlags.ShaderDeviceAddress) != 0)
         {
             var address = new VkBufferDeviceAddressInfo { buffer = buffer };
@@ -396,12 +404,6 @@ public sealed unsafe partial class VulkanRenderer
     {
         if (_pipeline is not { BindingTable: { } table })
             throw new InvalidOperationException("TraceRays needs a ray-tracing pipeline bound with SetRayTracingPipeline.");
-        if (table.Buffer.State.WriteStages != VkPipelineStageFlags2.None)
-        {
-            BeginUsage();
-            UseBuffer(table.Buffer, VkPipelineStageFlags2.RayTracingShaderKHR, VkAccessFlags2.ShaderBindingTableReadKHR, false);
-            EmitBarriers(cmd);
-        }
         var raygen = table.RayGeneration;
         var miss = table.Miss;
         var hit = table.Hit;

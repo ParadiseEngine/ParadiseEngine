@@ -111,7 +111,6 @@ internal sealed unsafe class OffscreenTarget : IVulkanTarget
             MipLevels = 1,
             ArrayLayers = 1,
             Usage = TextureUsage.RenderAttachment | TextureUsage.CopySrc | TextureUsage.CopyDst | TextureUsage.TextureBinding,
-            OwnerFamily = _device.GraphicsFamily,
         };
         texture.ResetStates(VkImageLayout.Undefined);
         texture.DefaultView = CreateView(_device, image, VkFormat.B8G8R8A8Unorm);
@@ -342,7 +341,6 @@ internal sealed unsafe class SwapchainTarget : IVulkanTarget
                 MipLevels = 1,
                 ArrayLayers = 1,
                 Usage = TextureUsage.RenderAttachment | (SupportsCapture ? TextureUsage.CopySrc : TextureUsage.None),
-                OwnerFamily = _device.GraphicsFamily,
             };
             texture.ResetStates(VkImageLayout.Undefined);
             texture.DefaultView = OffscreenTarget.CreateView(_device, images[i], chosen.format);

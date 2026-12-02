@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -46,6 +47,10 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
     private readonly SlotTable<AccelerationStructureResource> _accelerationStructures = new();
     private readonly Dictionary<PipelineHandle, bool> _pipelineHasDepth = [];
 
+    /// <summary>The graphics and compute families, which resources an async pass may bind are shared between; null
+    /// without a separate compute family.</summary>
+    private readonly uint* _sharedFamilies;
+
     private VkCommandBuffer _uploads;
     private bool _uploadsOpen;
     private ulong _uploadBatch;
@@ -68,6 +73,9 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
             {
                 _compute = new Timeline(_device.Api, _device.ComputeQueue, _device.ComputeFamily);
                 _computeCommands = new CommandRing(_device.Api, _device.ComputeFamily);
+                _sharedFamilies = (uint*)NativeMemory.Alloc(2, sizeof(uint));
+                _sharedFamilies[0] = _device.GraphicsFamily;
+                _sharedFamilies[1] = _device.ComputeFamily;
             }
             _staging = new StagingBelt(_device);
             _retirement = new Retirement(_device);
@@ -208,6 +216,17 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
         if (errors.Count > 0) throw new VulkanValidationException(errors);
     }
 
+    /// <summary>Makes a resource about to be created concurrent between the graphics and compute families when the
+    /// device has both, so an async pass may bind it without a queue family ownership transfer.</summary>
+    private bool ShareWithCompute(ref VkSharingMode mode, ref uint familyCount, ref uint* families)
+    {
+        if (_sharedFamilies is null) return false;
+        mode = VkSharingMode.Concurrent;
+        familyCount = 2;
+        families = _sharedFamilies;
+        return true;
+    }
+
     /// <summary>Destroys native storage whose submissions completed.</summary>
     private void Collect()
     {
@@ -250,6 +269,7 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
             _graphics.Dispose();
             _compute?.Dispose();
             _device.Dispose();
+            if (_sharedFamilies is not null) NativeMemory.Free(_sharedFamilies);
         }
     }
 
