@@ -12,5 +12,6 @@
   <ItemGroup>
     <ProjectReference Include="..\Paradise.Rendering.Pbr\Paradise.Rendering.Pbr.csproj" />
     <ProjectReference Include="..\Paradise.Rendering.WebGPU\Paradise.Rendering.WebGPU.csproj" />
+    <ProjectReference Include="..\Paradise.Rendering.Vulkan\Paradise.Rendering.Vulkan.csproj" />
   </ItemGroup>
 </Project>

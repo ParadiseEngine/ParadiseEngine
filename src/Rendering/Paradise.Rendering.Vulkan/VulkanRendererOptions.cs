@@ -40,7 +40,8 @@ public sealed record VulkanRendererOptions
 public enum VulkanFeatures
 {
     None = 0,
-    /// <summary><see cref="IRenderer.SupportsMultiDrawIndirect"/> and <see cref="IRenderer.SupportsIndirectFirstInstance"/>.</summary>
+    /// <summary><see cref="IRenderer.SupportsMultiDrawIndirect"/>; indirect first instance stays, as on Dawn without its
+    /// unsafe APIs.</summary>
     MultiDrawIndirect = 1 << 0,
     /// <summary><see cref="IRenderer.SupportsMultiDrawIndirectCount"/>.</summary>
     MultiDrawIndirectCount = 1 << 1,
