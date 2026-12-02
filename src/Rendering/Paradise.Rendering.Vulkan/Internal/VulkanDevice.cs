@@ -1,0 +1,622 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
+using Vortice.Vulkan;
+using static Vortice.Vulkan.Vulkan;
+
+namespace Paradise.Rendering.Vulkan.Internal;
+
+/// <summary>What the device was created with: each optional feature is on only when the device offers it and the
+/// options did not disable it.</summary>
+internal sealed class DeviceFeatures
+{
+    public bool MultiDrawIndirect;
+    public bool IndirectFirstInstance;
+    public bool DrawIndirectCount;
+    public bool Bindless;
+    public bool AsyncCompute;
+    public bool AccelerationStructures;
+    public bool RayQuery;
+    public bool RayTracingPipeline;
+    public bool MeshShaders;
+    public bool TaskShaders;
+    public bool Subgroups;
+    public uint SubgroupSize;
+    public bool Int64Atomics;
+    public bool Timestamps;
+    public bool DebugLabels;
+    public bool BufferDeviceAddress;
+    public bool SamplerAnisotropy;
+    public TextureCompressionFormats Compression;
+    public uint ShaderGroupHandleSize;
+    public uint ShaderGroupHandleAlignment;
+    public uint ShaderGroupBaseAlignment;
+    public uint MaxRayRecursionDepth;
+    public uint MinAccelerationStructureScratchOffsetAlignment;
+}
+
+/// <summary>Owns the instance, physical and logical device, queues and memory allocator.</summary>
+/// <remarks>Requires Vulkan 1.3 with dynamic rendering, synchronization2 and timeline semaphores; every other
+/// feature is negotiated and reported through <see cref="Features"/>.</remarks>
+internal sealed unsafe class VulkanDevice : IDisposable
+{
+    private static readonly object s_loaderGate = new();
+    private static VkResult s_loaderResult = VkResult.NotReady;
+
+    private readonly VkDebugUtilsMessengerEXT _messenger;
+    private GCHandle _validationHandle;
+    private bool _disposed;
+
+    public VkInstance Instance { get; }
+    public VkInstanceApi InstanceApi { get; }
+    public VkPhysicalDevice PhysicalDevice { get; }
+    public VkDevice Device { get; }
+    public VkDeviceApi Api { get; }
+    public VmaAllocator Allocator { get; }
+    public VkQueue GraphicsQueue { get; }
+    public uint GraphicsFamily { get; }
+    public VkQueue ComputeQueue { get; }
+    public uint ComputeFamily { get; }
+    public DeviceFeatures Features { get; }
+    public VkPhysicalDeviceLimits Limits { get; }
+    public string Name { get; }
+    public VkPhysicalDeviceType DeviceType { get; }
+    public float TimestampPeriod { get; }
+    public ValidationLog Validation { get; }
+    public bool ValidationEnabled { get; }
+    public VkFormat DepthStencilFormat { get; }
+    public VkSurfaceKHR Surface { get; }
+
+    private VulkanDevice(VkInstance instance, VkInstanceApi instanceApi, VkDebugUtilsMessengerEXT messenger, GCHandle validationHandle,
+        ValidationLog validation, bool validationEnabled, VkSurfaceKHR surface, VkPhysicalDevice physicalDevice, VkDevice device,
+        VkDeviceApi api, VmaAllocator allocator, uint graphicsFamily, uint computeFamily, DeviceFeatures features,
+        VkPhysicalDeviceLimits limits, string name, VkPhysicalDeviceType type, float timestampPeriod, VkFormat depthStencilFormat)
+    {
+        Instance = instance;
+        InstanceApi = instanceApi;
+        _messenger = messenger;
+        _validationHandle = validationHandle;
+        Validation = validation;
+        ValidationEnabled = validationEnabled;
+        Surface = surface;
+        PhysicalDevice = physicalDevice;
+        Device = device;
+        Api = api;
+        Allocator = allocator;
+        GraphicsFamily = graphicsFamily;
+        ComputeFamily = computeFamily;
+        Features = features;
+        Limits = limits;
+        Name = name;
+        DeviceType = type;
+        TimestampPeriod = timestampPeriod;
+        DepthStencilFormat = depthStencilFormat;
+        api.vkGetDeviceQueue(graphicsFamily, 0, out var graphics);
+        GraphicsQueue = graphics;
+        if (computeFamily == graphicsFamily)
+        {
+            ComputeQueue = graphics;
+        }
+        else
+        {
+            api.vkGetDeviceQueue(computeFamily, 0, out var compute);
+            ComputeQueue = compute;
+        }
+    }
+
+    public bool HasAsyncCompute => ComputeFamily != GraphicsFamily;
+
+    /// <summary>Loads the Vulkan loader once per process.</summary>
+    /// <exception cref="VulkanUnavailableException">No loader library is installed.</exception>
+    public static void EnsureLoader()
+    {
+        lock (s_loaderGate)
+        {
+            if (s_loaderResult == VkResult.NotReady)
+            {
+                try
+                {
+                    s_loaderResult = vkInitialize();
+                }
+                catch (DllNotFoundException)
+                {
+                    s_loaderResult = VkResult.ErrorInitializationFailed;
+                }
+            }
+            if (s_loaderResult != VkResult.Success)
+                throw new VulkanUnavailableException("The Vulkan loader (vulkan-1.dll, libvulkan.so.1 or libMoltenVK.dylib) could not be loaded.");
+        }
+    }
+
+    /// <param name="createSurface">Creates the window surface once the instance exists, or null for a headless device.</param>
+    public static VulkanDevice Create(VulkanRendererOptions options, Func<VkInstanceApi, VkSurfaceKHR>? createSurface, ILogger logger)
+    {
+        EnsureLoader();
+        if (vkEnumerateInstanceVersion() < VkVersion.Version_1_3)
+            throw new VulkanUnavailableException($"The Vulkan loader supports only {vkEnumerateInstanceVersion()}; 1.3 is required.");
+
+        var availableExtensions = InstanceExtensions();
+        var extensions = new List<string>();
+        foreach (var name in (ReadOnlySpan<string>)["VK_KHR_surface", "VK_KHR_win32_surface", "VK_KHR_xlib_surface", "VK_KHR_xcb_surface",
+                     "VK_KHR_wayland_surface", "VK_EXT_metal_surface", "VK_EXT_debug_utils", "VK_KHR_portability_enumeration"])
+        {
+            if (availableExtensions.Contains(name)) extensions.Add(name);
+        }
+
+        var layers = new List<string>();
+        if (options.Validation)
+        {
+            if (!InstanceLayers().Contains("VK_LAYER_KHRONOS_validation"))
+                throw new InvalidOperationException(
+                    "Vulkan validation was requested but VK_LAYER_KHRONOS_validation is not installed. Install the Vulkan SDK or the " +
+                    "Khronos validation layer (VK_ADD_LAYER_PATH), or turn PARADISE_VULKAN_VALIDATION off.");
+            layers.Add("VK_LAYER_KHRONOS_validation");
+        }
+
+        var debugUtils = extensions.Contains("VK_EXT_debug_utils");
+        var validation = new ValidationLog(logger);
+        var validationHandle = GCHandle.Alloc(validation);
+        VkInstance instance = default;
+        VkInstanceApi? instanceApi = null;
+        VkDebugUtilsMessengerEXT messenger = default;
+        VkSurfaceKHR surface = default;
+        try
+        {
+            var appName = NativeStrings.Allocate("Paradise");
+            using var layerNames = new NativeStrings(layers);
+            using var extensionNames = new NativeStrings(extensions);
+            try
+            {
+                var app = new VkApplicationInfo
+                {
+                    pApplicationName = appName,
+                    applicationVersion = new VkVersion(1, 0, 0),
+                    pEngineName = appName,
+                    engineVersion = new VkVersion(1, 0, 0),
+                    apiVersion = VkVersion.Version_1_3,
+                };
+                var messengerInfo = new VkDebugUtilsMessengerCreateInfoEXT
+                {
+                    messageSeverity = VkDebugUtilsMessageSeverityFlagsEXT.Error | VkDebugUtilsMessageSeverityFlagsEXT.Warning,
+                    messageType = VkDebugUtilsMessageTypeFlagsEXT.General | VkDebugUtilsMessageTypeFlagsEXT.Validation | VkDebugUtilsMessageTypeFlagsEXT.Performance,
+                    pfnUserCallback = &ValidationLog.Callback,
+                    pUserData = (void*)GCHandle.ToIntPtr(validationHandle),
+                };
+                var info = new VkInstanceCreateInfo
+                {
+                    pApplicationInfo = &app,
+                    enabledLayerCount = layerNames.Count,
+                    ppEnabledLayerNames = layerNames.Pointers,
+                    enabledExtensionCount = extensionNames.Count,
+                    ppEnabledExtensionNames = extensionNames.Pointers,
+                    flags = extensions.Contains("VK_KHR_portability_enumeration") ? VkInstanceCreateFlags.EnumeratePortabilityKHR : VkInstanceCreateFlags.None,
+                    pNext = debugUtils ? &messengerInfo : null,
+                };
+                var result = vkCreateInstance(&info, null, out instance);
+                if (result != VkResult.Success)
+                    throw new VulkanUnavailableException($"vkCreateInstance failed: {result}.");
+                instanceApi = GetApi(instance);
+                if (debugUtils) instanceApi.vkCreateDebugUtilsMessengerEXT(&messengerInfo, out messenger).CheckResult();
+            }
+            finally
+            {
+                NativeMemory.Free(appName);
+            }
+
+            if (createSurface is not null) surface = createSurface(instanceApi);
+            return CreateDevice(options, instance, instanceApi, messenger, validationHandle, validation, surface, debugUtils);
+        }
+        catch
+        {
+            if (instanceApi is not null)
+            {
+                if (surface.IsNotNull) instanceApi.vkDestroySurfaceKHR(surface);
+                if (messenger.IsNotNull) instanceApi.vkDestroyDebugUtilsMessengerEXT(messenger);
+                instanceApi.vkDestroyInstance();
+            }
+            validationHandle.Free();
+            throw;
+        }
+    }
+
+    private static VulkanDevice CreateDevice(VulkanRendererOptions options, VkInstance instance, VkInstanceApi api,
+        VkDebugUtilsMessengerEXT messenger, GCHandle validationHandle, ValidationLog validation, VkSurfaceKHR surface, bool debugUtils)
+    {
+        uint count = 0;
+        api.vkEnumeratePhysicalDevices(&count, null).CheckResult();
+        if (count == 0) throw new VulkanUnavailableException("No Vulkan physical device is available.");
+        var devices = new VkPhysicalDevice[count];
+        fixed (VkPhysicalDevice* pDevices = devices) api.vkEnumeratePhysicalDevices(&count, pDevices).CheckResult();
+
+        VkPhysicalDevice chosen = default;
+        var chosenScore = -1;
+        var chosenFamily = 0u;
+        var rejected = new List<string>();
+        foreach (var candidate in devices)
+        {
+            api.vkGetPhysicalDeviceProperties(candidate, out var properties);
+            var name = NativeStrings.Read(properties.deviceName);
+            if (!string.IsNullOrEmpty(options.DeviceName) && !name.Contains(options.DeviceName, StringComparison.OrdinalIgnoreCase))
+            {
+                rejected.Add($"{name}: not '{options.DeviceName}'");
+                continue;
+            }
+            if (properties.apiVersion < VkVersion.Version_1_3)
+            {
+                rejected.Add($"{name}: Vulkan {properties.apiVersion}");
+                continue;
+            }
+            var v12 = new VkPhysicalDeviceVulkan12Features();
+            var v13 = new VkPhysicalDeviceVulkan13Features { pNext = &v12 };
+            var features2 = new VkPhysicalDeviceFeatures2 { pNext = &v13 };
+            api.vkGetPhysicalDeviceFeatures2(candidate, &features2);
+            if (!v13.dynamicRendering || !v13.synchronization2 || !v12.timelineSemaphore)
+            {
+                rejected.Add($"{name}: no dynamic rendering, synchronization2 or timeline semaphores");
+                continue;
+            }
+            if (GraphicsFamilyOf(api, candidate, surface) is not { } family)
+            {
+                rejected.Add($"{name}: no graphics queue that can present");
+                continue;
+            }
+            var score = properties.deviceType switch
+            {
+                VkPhysicalDeviceType.DiscreteGpu => 4,
+                VkPhysicalDeviceType.IntegratedGpu => 3,
+                VkPhysicalDeviceType.VirtualGpu => 2,
+                VkPhysicalDeviceType.Cpu => 1,
+                _ => 0,
+            };
+            if (score > chosenScore)
+            {
+                chosen = candidate;
+                chosenScore = score;
+                chosenFamily = family;
+            }
+        }
+        if (chosen.IsNull)
+            throw new VulkanUnavailableException("No Vulkan 1.3 device qualifies: " + string.Join("; ", rejected));
+
+        return CreateLogicalDevice(options, instance, api, messenger, validationHandle, validation, surface, chosen, chosenFamily, debugUtils);
+    }
+
+    private static uint? GraphicsFamilyOf(VkInstanceApi api, VkPhysicalDevice device, VkSurfaceKHR surface)
+    {
+        uint count = 0;
+        api.vkGetPhysicalDeviceQueueFamilyProperties(device, &count, null);
+        var families = stackalloc VkQueueFamilyProperties[(int)count];
+        api.vkGetPhysicalDeviceQueueFamilyProperties(device, &count, families);
+        for (var i = 0u; i < count; i++)
+        {
+            const VkQueueFlags required = VkQueueFlags.Graphics | VkQueueFlags.Compute;
+            if ((families[i].queueFlags & required) != required) continue;
+            if (surface.IsNotNull)
+            {
+                api.vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, out var present);
+                if (!present) continue;
+            }
+            return i;
+        }
+        return null;
+    }
+
+    private static VulkanDevice CreateLogicalDevice(VulkanRendererOptions options, VkInstance instance, VkInstanceApi api,
+        VkDebugUtilsMessengerEXT messenger, GCHandle validationHandle, ValidationLog validation, VkSurfaceKHR surface,
+        VkPhysicalDevice physical, uint graphicsFamily, bool debugUtils)
+    {
+        var disabled = options.DisabledFeatures;
+        api.vkGetPhysicalDeviceProperties(physical, out var properties);
+        var deviceExtensions = DeviceExtensions(api, physical);
+        bool Has(string extension) => deviceExtensions.Contains(extension);
+
+        var rayTracingProperties = new VkPhysicalDeviceRayTracingPipelinePropertiesKHR();
+        var accelerationProperties = new VkPhysicalDeviceAccelerationStructurePropertiesKHR();
+        var v11Properties = new VkPhysicalDeviceVulkan11Properties();
+        var properties2 = new VkPhysicalDeviceProperties2 { pNext = &v11Properties };
+        if (Has("VK_KHR_ray_tracing_pipeline"))
+        {
+            rayTracingProperties.pNext = properties2.pNext;
+            properties2.pNext = &rayTracingProperties;
+        }
+        if (Has("VK_KHR_acceleration_structure"))
+        {
+            accelerationProperties.pNext = properties2.pNext;
+            properties2.pNext = &accelerationProperties;
+        }
+        api.vkGetPhysicalDeviceProperties2(physical, &properties2);
+
+        var query11 = new VkPhysicalDeviceVulkan11Features();
+        var query12 = new VkPhysicalDeviceVulkan12Features { pNext = &query11 };
+        var query13 = new VkPhysicalDeviceVulkan13Features { pNext = &query12 };
+        var queryAs = new VkPhysicalDeviceAccelerationStructureFeaturesKHR();
+        var queryRq = new VkPhysicalDeviceRayQueryFeaturesKHR();
+        var queryRt = new VkPhysicalDeviceRayTracingPipelineFeaturesKHR();
+        var queryMesh = new VkPhysicalDeviceMeshShaderFeaturesEXT();
+        var query = new VkPhysicalDeviceFeatures2 { pNext = &query13 };
+        if (Has("VK_KHR_acceleration_structure")) { queryAs.pNext = query.pNext; query.pNext = &queryAs; }
+        if (Has("VK_KHR_ray_query")) { queryRq.pNext = query.pNext; query.pNext = &queryRq; }
+        if (Has("VK_KHR_ray_tracing_pipeline")) { queryRt.pNext = query.pNext; query.pNext = &queryRt; }
+        if (Has("VK_EXT_mesh_shader")) { queryMesh.pNext = query.pNext; query.pNext = &queryMesh; }
+        api.vkGetPhysicalDeviceFeatures2(physical, &query);
+        var core = query.features;
+
+        var features = new DeviceFeatures
+        {
+            MultiDrawIndirect = core.multiDrawIndirect && !disabled.HasFlag(VulkanFeatures.MultiDrawIndirect),
+            IndirectFirstInstance = core.drawIndirectFirstInstance,
+            DrawIndirectCount = query12.drawIndirectCount && !disabled.HasFlag(VulkanFeatures.MultiDrawIndirectCount),
+            SamplerAnisotropy = core.samplerAnisotropy,
+            Int64Atomics = core.shaderInt64 && query12.shaderBufferInt64Atomics && !disabled.HasFlag(VulkanFeatures.Int64Atomics),
+            BufferDeviceAddress = query12.bufferDeviceAddress,
+            DebugLabels = debugUtils && !disabled.HasFlag(VulkanFeatures.DebugLabels),
+        };
+        features.Bindless = query12.descriptorIndexing && query12.runtimeDescriptorArray && query12.descriptorBindingPartiallyBound
+            && query12.descriptorBindingVariableDescriptorCount && query12.shaderSampledImageArrayNonUniformIndexing
+            && query12.descriptorBindingSampledImageUpdateAfterBind && !disabled.HasFlag(VulkanFeatures.Bindless);
+        if (core.textureCompressionBC) features.Compression |= TextureCompressionFormats.Bc;
+        if (core.textureCompressionETC2) features.Compression |= TextureCompressionFormats.Etc2;
+        if (core.textureCompressionASTC_LDR) features.Compression |= TextureCompressionFormats.Astc;
+        const VkSubgroupFeatureFlags subgroupOps = VkSubgroupFeatureFlags.Basic | VkSubgroupFeatureFlags.Vote | VkSubgroupFeatureFlags.Arithmetic
+            | VkSubgroupFeatureFlags.Ballot | VkSubgroupFeatureFlags.Shuffle;
+        features.Subgroups = (v11Properties.subgroupSupportedOperations & subgroupOps) == subgroupOps
+            && (v11Properties.subgroupSupportedStages & VkShaderStageFlags.Compute) != 0 && !disabled.HasFlag(VulkanFeatures.Subgroups);
+        features.SubgroupSize = features.Subgroups ? v11Properties.subgroupSize : 0;
+
+        var accelerationStructures = Has("VK_KHR_acceleration_structure") && Has("VK_KHR_deferred_host_operations")
+            && queryAs.accelerationStructure && features.BufferDeviceAddress;
+        features.RayQuery = accelerationStructures && Has("VK_KHR_ray_query") && queryRq.rayQuery && !disabled.HasFlag(VulkanFeatures.RayQuery);
+        features.RayTracingPipeline = accelerationStructures && Has("VK_KHR_ray_tracing_pipeline") && queryRt.rayTracingPipeline
+            && !disabled.HasFlag(VulkanFeatures.RayTracingPipeline);
+        features.AccelerationStructures = features.RayQuery || features.RayTracingPipeline;
+        features.MeshShaders = Has("VK_EXT_mesh_shader") && queryMesh.meshShader && !disabled.HasFlag(VulkanFeatures.MeshShaders);
+        features.TaskShaders = features.MeshShaders && queryMesh.taskShader;
+        features.ShaderGroupHandleSize = rayTracingProperties.shaderGroupHandleSize;
+        features.ShaderGroupHandleAlignment = rayTracingProperties.shaderGroupHandleAlignment;
+        features.ShaderGroupBaseAlignment = rayTracingProperties.shaderGroupBaseAlignment;
+        features.MaxRayRecursionDepth = rayTracingProperties.maxRayRecursionDepth;
+        features.MinAccelerationStructureScratchOffsetAlignment = Math.Max(1u, accelerationProperties.minAccelerationStructureScratchOffsetAlignment);
+
+        uint familyCount = 0;
+        api.vkGetPhysicalDeviceQueueFamilyProperties(physical, &familyCount, null);
+        var families = new VkQueueFamilyProperties[familyCount];
+        fixed (VkQueueFamilyProperties* pFamilies = families) api.vkGetPhysicalDeviceQueueFamilyProperties(physical, &familyCount, pFamilies);
+        var computeFamily = graphicsFamily;
+        if (!disabled.HasFlag(VulkanFeatures.AsyncCompute))
+        {
+            for (var i = 0u; i < familyCount; i++)
+            {
+                if ((families[i].queueFlags & VkQueueFlags.Compute) != 0 && (families[i].queueFlags & VkQueueFlags.Graphics) == 0
+                    && families[i].timestampValidBits > 0)
+                {
+                    computeFamily = i;
+                    break;
+                }
+            }
+        }
+        features.AsyncCompute = computeFamily != graphicsFamily;
+        features.Timestamps = families[graphicsFamily].timestampValidBits > 0 && properties.limits.timestampPeriod > 0
+            && !disabled.HasFlag(VulkanFeatures.Timestamps);
+
+        var enable11 = new VkPhysicalDeviceVulkan11Features { shaderDrawParameters = query11.shaderDrawParameters };
+        var enable12 = new VkPhysicalDeviceVulkan12Features
+        {
+            pNext = &enable11,
+            timelineSemaphore = true,
+            drawIndirectCount = features.DrawIndirectCount,
+            bufferDeviceAddress = features.BufferDeviceAddress,
+            shaderBufferInt64Atomics = features.Int64Atomics,
+            shaderSharedInt64Atomics = features.Int64Atomics && query12.shaderSharedInt64Atomics,
+            descriptorIndexing = features.Bindless,
+            runtimeDescriptorArray = features.Bindless,
+            descriptorBindingPartiallyBound = features.Bindless,
+            descriptorBindingVariableDescriptorCount = features.Bindless,
+            shaderSampledImageArrayNonUniformIndexing = features.Bindless,
+            shaderStorageBufferArrayNonUniformIndexing = features.Bindless && query12.shaderStorageBufferArrayNonUniformIndexing,
+            descriptorBindingSampledImageUpdateAfterBind = features.Bindless,
+            descriptorBindingStorageBufferUpdateAfterBind = features.Bindless && query12.descriptorBindingStorageBufferUpdateAfterBind,
+            descriptorBindingUpdateUnusedWhilePending = features.Bindless && query12.descriptorBindingUpdateUnusedWhilePending,
+            hostQueryReset = query12.hostQueryReset,
+            scalarBlockLayout = query12.scalarBlockLayout,
+            shaderOutputLayer = query12.shaderOutputLayer,
+            shaderOutputViewportIndex = query12.shaderOutputViewportIndex,
+            vulkanMemoryModel = query12.vulkanMemoryModel,
+            vulkanMemoryModelDeviceScope = query12.vulkanMemoryModelDeviceScope,
+        };
+        var enable13 = new VkPhysicalDeviceVulkan13Features
+        {
+            pNext = &enable12,
+            dynamicRendering = true,
+            synchronization2 = true,
+            maintenance4 = query13.maintenance4,
+            shaderDemoteToHelperInvocation = query13.shaderDemoteToHelperInvocation,
+            shaderTerminateInvocation = query13.shaderTerminateInvocation,
+            subgroupSizeControl = query13.subgroupSizeControl,
+            computeFullSubgroups = query13.computeFullSubgroups,
+            shaderZeroInitializeWorkgroupMemory = query13.shaderZeroInitializeWorkgroupMemory,
+        };
+        var enableAs = new VkPhysicalDeviceAccelerationStructureFeaturesKHR { accelerationStructure = true };
+        var enableRq = new VkPhysicalDeviceRayQueryFeaturesKHR { rayQuery = true };
+        var enableRt = new VkPhysicalDeviceRayTracingPipelineFeaturesKHR { rayTracingPipeline = true };
+        var enableMesh = new VkPhysicalDeviceMeshShaderFeaturesEXT { meshShader = true, taskShader = features.TaskShaders };
+        var enable = new VkPhysicalDeviceFeatures2
+        {
+            pNext = &enable13,
+            features = new VkPhysicalDeviceFeatures
+            {
+                multiDrawIndirect = core.multiDrawIndirect,
+                drawIndirectFirstInstance = core.drawIndirectFirstInstance,
+                samplerAnisotropy = core.samplerAnisotropy,
+                textureCompressionBC = core.textureCompressionBC,
+                textureCompressionETC2 = core.textureCompressionETC2,
+                textureCompressionASTC_LDR = core.textureCompressionASTC_LDR,
+                shaderInt64 = core.shaderInt64,
+                shaderInt16 = core.shaderInt16,
+                fragmentStoresAndAtomics = core.fragmentStoresAndAtomics,
+                vertexPipelineStoresAndAtomics = core.vertexPipelineStoresAndAtomics,
+                independentBlend = core.independentBlend,
+                imageCubeArray = core.imageCubeArray,
+                shaderStorageImageExtendedFormats = core.shaderStorageImageExtendedFormats,
+                shaderStorageImageReadWithoutFormat = core.shaderStorageImageReadWithoutFormat,
+                shaderStorageImageWriteWithoutFormat = core.shaderStorageImageWriteWithoutFormat,
+                shaderImageGatherExtended = core.shaderImageGatherExtended,
+                shaderSampledImageArrayDynamicIndexing = core.shaderSampledImageArrayDynamicIndexing,
+                shaderStorageBufferArrayDynamicIndexing = core.shaderStorageBufferArrayDynamicIndexing,
+                depthClamp = core.depthClamp,
+                fillModeNonSolid = core.fillModeNonSolid,
+                pipelineStatisticsQuery = core.pipelineStatisticsQuery,
+                fullDrawIndexUint32 = core.fullDrawIndexUint32,
+            },
+        };
+
+        var enabledExtensions = new List<string>();
+        if (surface.IsNotNull || Has("VK_KHR_swapchain")) enabledExtensions.Add("VK_KHR_swapchain");
+        if (Has("VK_KHR_portability_subset")) enabledExtensions.Add("VK_KHR_portability_subset");
+        if (features.AccelerationStructures)
+        {
+            enabledExtensions.Add("VK_KHR_acceleration_structure");
+            enabledExtensions.Add("VK_KHR_deferred_host_operations");
+            enableAs.pNext = enable.pNext;
+            enable.pNext = &enableAs;
+        }
+        if (features.RayQuery)
+        {
+            enabledExtensions.Add("VK_KHR_ray_query");
+            enableRq.pNext = enable.pNext;
+            enable.pNext = &enableRq;
+        }
+        if (features.RayTracingPipeline)
+        {
+            enabledExtensions.Add("VK_KHR_ray_tracing_pipeline");
+            enableRt.pNext = enable.pNext;
+            enable.pNext = &enableRt;
+        }
+        if (features.MeshShaders)
+        {
+            enabledExtensions.Add("VK_EXT_mesh_shader");
+            enableMesh.pNext = enable.pNext;
+            enable.pNext = &enableMesh;
+        }
+
+        var priority = 1f;
+        var queues = stackalloc VkDeviceQueueCreateInfo[2];
+        queues[0] = new VkDeviceQueueCreateInfo { queueFamilyIndex = graphicsFamily, queueCount = 1, pQueuePriorities = &priority };
+        queues[1] = new VkDeviceQueueCreateInfo { queueFamilyIndex = computeFamily, queueCount = 1, pQueuePriorities = &priority };
+        using var extensionNames = new NativeStrings(enabledExtensions);
+        var info = new VkDeviceCreateInfo
+        {
+            pNext = &enable,
+            queueCreateInfoCount = features.AsyncCompute ? 2u : 1u,
+            pQueueCreateInfos = queues,
+            enabledExtensionCount = extensionNames.Count,
+            ppEnabledExtensionNames = extensionNames.Pointers,
+        };
+        var result = api.vkCreateDevice(physical, &info, null, out VkDevice device);
+        if (result != VkResult.Success) throw new InvalidOperationException($"vkCreateDevice failed: {result}.");
+        var deviceApi = GetApi(instance, device);
+
+        var allocatorInfo = new VmaAllocatorCreateInfo
+        {
+            flags = features.BufferDeviceAddress ? VmaAllocatorCreateFlags.BufferDeviceAddress : VmaAllocatorCreateFlags.None,
+            physicalDevice = physical,
+            device = device,
+            instance = instance,
+            vulkanApiVersion = VkVersion.Version_1_3,
+        };
+        if (Vma.vmaCreateAllocator(in allocatorInfo, out var allocator) != VkResult.Success)
+        {
+            deviceApi.vkDestroyDevice();
+            throw new InvalidOperationException("vmaCreateAllocator failed.");
+        }
+
+        var depthStencil = SupportsDepthAttachment(api, physical, VkFormat.D24UnormS8Uint) ? VkFormat.D24UnormS8Uint : VkFormat.D32SfloatS8Uint;
+        return new VulkanDevice(instance, api, messenger, validationHandle, validation, options.Validation, surface,
+            physical, device, deviceApi, allocator, graphicsFamily, computeFamily, features, properties.limits,
+            NativeStrings.Read(properties.deviceName), properties.deviceType, properties.limits.timestampPeriod, depthStencil);
+    }
+
+    private static bool SupportsDepthAttachment(VkInstanceApi api, VkPhysicalDevice device, VkFormat format)
+    {
+        api.vkGetPhysicalDeviceFormatProperties(device, format, out var properties);
+        return (properties.optimalTilingFeatures & VkFormatFeatureFlags.DepthStencilAttachment) != 0;
+    }
+
+    /// <summary>Whether a format supports every feature in <paramref name="required"/> with optimal tiling.</summary>
+    public bool Supports(VkFormat format, VkFormatFeatureFlags required)
+    {
+        InstanceApi.vkGetPhysicalDeviceFormatProperties(PhysicalDevice, format, out var properties);
+        return (properties.optimalTilingFeatures & required) == required;
+    }
+
+    private static HashSet<string> InstanceExtensions()
+    {
+        uint count = 0;
+        vkEnumerateInstanceExtensionProperties(&count, null).CheckResult();
+        var properties = new VkExtensionProperties[count];
+        fixed (VkExtensionProperties* p = properties) vkEnumerateInstanceExtensionProperties(&count, p).CheckResult();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < count; i++)
+        {
+            fixed (byte* name = properties[i].extensionName) names.Add(NativeStrings.Read(name));
+        }
+        return names;
+    }
+
+    private static HashSet<string> InstanceLayers()
+    {
+        uint count = 0;
+        vkEnumerateInstanceLayerProperties(&count, null).CheckResult();
+        var properties = new VkLayerProperties[count];
+        fixed (VkLayerProperties* p = properties) vkEnumerateInstanceLayerProperties(&count, p).CheckResult();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < count; i++)
+        {
+            fixed (byte* name = properties[i].layerName) names.Add(NativeStrings.Read(name));
+        }
+        return names;
+    }
+
+    private static HashSet<string> DeviceExtensions(VkInstanceApi api, VkPhysicalDevice device)
+    {
+        uint count = 0;
+        api.vkEnumerateDeviceExtensionProperties(device, null, &count, null).CheckResult();
+        var properties = new VkExtensionProperties[count];
+        fixed (VkExtensionProperties* p = properties) api.vkEnumerateDeviceExtensionProperties(device, null, &count, p).CheckResult();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < count; i++)
+        {
+            fixed (byte* name = properties[i].extensionName) names.Add(NativeStrings.Read(name));
+        }
+        return names;
+    }
+
+    /// <summary>Names a Vulkan object for debuggers and the validation layer's messages; nothing without debug utils.</summary>
+    public void SetName(VkObjectType type, ulong handle, string? name)
+    {
+        if (!Features.DebugLabels || string.IsNullOrEmpty(name) || handle == 0) return;
+        var text = NativeStrings.Allocate(name);
+        try
+        {
+            var info = new VkDebugUtilsObjectNameInfoEXT { objectType = type, objectHandle = handle, pObjectName = text };
+            InstanceApi.vkSetDebugUtilsObjectNameEXT(Device, &info);
+        }
+        finally
+        {
+            NativeMemory.Free(text);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Api.vkDeviceWaitIdle();
+        Vma.vmaDestroyAllocator(Allocator);
+        Api.vkDestroyDevice();
+        if (Surface.IsNotNull) InstanceApi.vkDestroySurfaceKHR(Surface);
+        if (_messenger.IsNotNull) InstanceApi.vkDestroyDebugUtilsMessengerEXT(_messenger);
+        InstanceApi.vkDestroyInstance();
+        if (_validationHandle.IsAllocated) _validationHandle.Free();
+    }
+}

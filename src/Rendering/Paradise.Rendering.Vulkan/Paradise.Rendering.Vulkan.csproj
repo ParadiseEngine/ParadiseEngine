@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
+    <AssemblyName>Paradise.Rendering.Vulkan</AssemblyName>
+    <RootNamespace>Paradise.Rendering.Vulkan</RootNamespace>
+    <PackageId>Paradise.Rendering.Vulkan</PackageId>
+    <Title>Paradise.Rendering.Vulkan</Title>
+    <Description>Native Vulkan 1.3 backend for Paradise.Rendering: dynamic rendering, synchronization2, timeline semaphores and the device's advanced features (ray queries and pipelines, mesh shaders, bindless, async compute, indirect count) behind IRenderer capabilities.</Description>
+    <PackageTags>rendering;vulkan;graphics;nativeaot;game-dev</PackageTags>
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Paradise.Rendering/Paradise.Rendering.csproj" />
+    <ProjectReference Include="../../Platform/Paradise.Windowing/Paradise.Windowing.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Vortice.Vulkan" />
+    <PackageReference Include="Vortice.VulkanMemoryAllocator" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Paradise.Rendering.Vulkan.Test" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Paradise.Rendering.Vulkan.Test</AssemblyName>
+    <RootNamespace>Paradise.Rendering.Vulkan.Test</RootNamespace>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Paradise.Rendering\Paradise.Rendering.csproj" />
+    <ProjectReference Include="..\..\Platform\Paradise.Windowing\Paradise.Windowing.csproj" />
+    <ProjectReference Include="..\Paradise.Rendering.Vulkan\Paradise.Rendering.Vulkan.csproj" />
+  </ItemGroup>
+
+  <Import Project="../../Slang.targets" />
+
+  <ItemGroup>
+    <SlangShader Include="Shaders/**/*.slang" />
+    <!-- The WebGPU suite's fixtures, so both backends run the same programs. -->
+    <SlangShader Include="../Paradise.Rendering.WebGPU.Test/Shaders/*.slang" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Fails GPU tests instead of skipping them when PARADISE_REQUIRE_GPU=1 (the CI GPU lane). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../../Shared/GpuRequirement.cs" Link="Shared/GpuRequirement.cs" />
+    <Using Include="Paradise.Testing" />
+  </ItemGroup>
+
+</Project>

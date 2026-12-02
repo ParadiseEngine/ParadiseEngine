@@ -1,0 +1,299 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Paradise.Rendering.Vulkan.Internal;
+using Vortice.Vulkan;
+
+namespace Paradise.Rendering.Vulkan;
+
+public sealed unsafe partial class VulkanRenderer
+{
+    private const int MaxTimedPasses = 128;
+
+    private readonly VkQueryPool[] _timingPools = new VkQueryPool[2];
+    private readonly ulong[] _timingValues = new ulong[2];
+    private readonly int[] _timedPasses = new int[2];
+    private readonly List<int> _hostTimingSlots = [];
+    private int _timingPool;
+    private int _lastTimedPool = -1;
+    private bool _timingThisFrame;
+
+    private readonly record struct PendingCapture(TaskCompletionSource<ColorReadback> Request, VkBuffer Buffer, VmaAllocation Allocation, uint Width, uint Height);
+
+    /// <summary>True when the device can time passes: every Vulkan device with timestamps on its graphics queue.</summary>
+    /// <remarks>Unlike Dawn's, Vulkan's timestamps need no optional device feature, so timing works in every build,
+    /// not only with <c>PARADISE_PROFILING</c>.</remarks>
+    public bool SupportsPassTiming => _device.Features.Timestamps;
+
+    /// <summary>Times up to the first 128 passes of each presenting submission.</summary>
+    public bool PassTimingEnabled { get; set; }
+
+    /// <summary>GPU milliseconds of each pass of the last timed presenting submission, in the order they began; host
+    /// passes report zero. Blocks until that submission finishes. Empty when nothing was timed.</summary>
+    public double[] ReadPassTimings()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_lastTimedPool < 0) return [];
+        var pool = _lastTimedPool;
+        var count = _timedPasses[pool];
+        if (count == 0) return [];
+        _graphics.Wait(_timingValues[pool], ReadbackTimeout);
+        var raw = new ulong[count * 2];
+        fixed (ulong* data = raw)
+        {
+            _device.Api.vkGetQueryPoolResults(_timingPools[pool], 0, (uint)raw.Length, (nuint)(raw.Length * sizeof(ulong)), data, sizeof(ulong),
+                VkQueryResultFlags.Bit64 | VkQueryResultFlags.Wait).CheckResult();
+        }
+        var result = new double[count];
+        var period = _device.TimestampPeriod;
+        for (var i = 0; i < count; i++)
+        {
+            if (_hostTimingSlots.Contains(i)) continue;
+            var begin = raw[i * 2];
+            var end = raw[i * 2 + 1];
+            result[i] = end >= begin ? (end - begin) * period / 1_000_000.0 : 0.0;
+        }
+        return result;
+    }
+
+    private void InitializeTimestamps()
+    {
+        if (!_device.Features.Timestamps) return;
+        for (var i = 0; i < _timingPools.Length; i++)
+        {
+            var info = new VkQueryPoolCreateInfo { queryType = VkQueryType.Timestamp, queryCount = MaxTimedPasses * 2 };
+            VkQueryPool pool;
+            _device.Api.vkCreateQueryPool(&info, &pool).CheckResult();
+            _timingPools[i] = pool;
+        }
+    }
+
+    private void DisposeTimestamps()
+    {
+        foreach (var pool in _timingPools)
+            if (pool.IsNotNull) _device.Api.vkDestroyQueryPool(pool);
+    }
+
+    /// <summary>Resets the next query pool when this presenting submission is timed.</summary>
+    private bool BeginTimings(VkCommandBuffer cmd)
+    {
+        _timingThisFrame = PassTimingEnabled && SupportsPassTiming;
+        if (!_timingThisFrame) return false;
+        _timingPool = (_timingPool + 1) % _timingPools.Length;
+        _timedPasses[_timingPool] = 0;
+        _hostTimingSlots.Clear();
+        _device.Api.vkCmdResetQueryPool(cmd, _timingPools[_timingPool], 0, MaxTimedPasses * 2);
+        return true;
+    }
+
+    private void WriteTimestamp(VkCommandBuffer cmd, bool timed, int ordinal, bool begin)
+    {
+        if (!timed || ordinal >= MaxTimedPasses) return;
+        var stage = begin ? VkPipelineStageFlags2.TopOfPipe : VkPipelineStageFlags2.BottomOfPipe;
+        _device.Api.vkCmdWriteTimestamp2(cmd, stage, _timingPools[_timingPool], (uint)(ordinal * 2 + (begin ? 0 : 1)));
+        if (!begin) _timedPasses[_timingPool] = ordinal + 1;
+    }
+
+    /// <summary>Records which pass ordinals were host passes and so carry no timestamps; called after submission.</summary>
+    private void FinishTimings(ulong value)
+    {
+        if (!_timingThisFrame) return;
+        _timingValues[_timingPool] = value;
+        _lastTimedPool = _timingPool;
+    }
+
+    // -------- Readback --------
+
+    /// <summary>Synchronously reads the headless target as top-down, tightly packed B8G8R8A8.</summary>
+    /// <remarks>Blocks on GPU completion. A swapchain image expires at presentation; use <see cref="CaptureFrameAsync"/>.</remarks>
+    public byte[] ReadbackColor(out uint width, out uint height)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfValidationFailed();
+        var texture = _target.Readable ?? throw new InvalidOperationException(
+            "ReadbackColor needs a target that can be copied out of. A swapchain image is not; build the renderer from a headless SurfaceDescriptor.");
+        width = texture.Width;
+        height = texture.Height;
+        var size = (ulong)width * height * 4;
+        var (buffer, allocation, mapped) = CreateHostBuffer(size);
+        try
+        {
+            var cmd = BeginReadback();
+            CopyImageToBuffer(cmd, texture, buffer);
+            EndReadback(cmd);
+            Vma.vmaInvalidateAllocation(_device.Allocator, allocation, 0, size);
+            var pixels = new byte[size];
+            new ReadOnlySpan<byte>((void*)mapped, (int)size).CopyTo(pixels);
+            ThrowIfValidationFailed();
+            return pixels;
+        }
+        finally
+        {
+            Vma.vmaDestroyBuffer(_device.Allocator, buffer, allocation);
+        }
+    }
+
+    /// <summary>Reads <paramref name="size"/> bytes of a buffer back to the CPU after all submitted work. Blocks.</summary>
+    public byte[] ReadbackBuffer(BufferHandle handle, ulong offset, ulong size)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfValidationFailed();
+        if (size == 0 || size % 4 != 0 || offset % 4 != 0)
+            throw new ArgumentException("Buffer readback offset and size must be non-zero multiples of four.", nameof(size));
+        var source = ResolveBuffer(handle);
+        if (offset + size > source.Size) throw new ArgumentOutOfRangeException(nameof(size), "The range overruns the buffer.");
+        var (buffer, allocation, mapped) = CreateHostBuffer(size);
+        try
+        {
+            var cmd = BeginReadback();
+            BeginUsage();
+            UseBuffer(source, VkPipelineStageFlags2.Copy, VkAccessFlags2.TransferRead, false);
+            EmitBarriers(cmd);
+            var copy = new VkBufferCopy { srcOffset = offset, dstOffset = 0, size = size };
+            _device.Api.vkCmdCopyBuffer(cmd, source.Buffer, buffer, 1, &copy);
+            EndReadback(cmd);
+            Vma.vmaInvalidateAllocation(_device.Allocator, allocation, 0, size);
+            var bytes = new byte[size];
+            new ReadOnlySpan<byte>((void*)mapped, (int)size).CopyTo(bytes);
+            ThrowIfValidationFailed();
+            return bytes;
+        }
+        finally
+        {
+            Vma.vmaDestroyBuffer(_device.Allocator, buffer, allocation);
+        }
+    }
+
+    private VkCommandBuffer BeginReadback()
+    {
+        if (_uploadsOpen) FlushUploads();
+        Collect();
+        return _graphicsCommands.Begin(_graphics);
+    }
+
+    private void EndReadback(VkCommandBuffer cmd)
+    {
+        _device.Api.vkEndCommandBuffer(cmd).CheckResult();
+        var value = SubmitGraphics(new ReadOnlySpan<VkCommandBuffer>(&cmd, 1), default, default);
+        _graphics.Wait(value, ReadbackTimeout);
+        Collect();
+    }
+
+    private (VkBuffer Buffer, VmaAllocation Allocation, nint Mapped) CreateHostBuffer(ulong size)
+    {
+        var info = new VkBufferCreateInfo { size = size, usage = VkBufferUsageFlags.TransferDst, sharingMode = VkSharingMode.Exclusive };
+        var allocation = new VmaAllocationCreateInfo
+        {
+            usage = VmaMemoryUsage.Auto,
+            flags = VmaAllocationCreateFlags.HostAccessRandom | VmaAllocationCreateFlags.Mapped,
+        };
+        VmaAllocationInfo allocated;
+        Vma.vmaCreateBuffer(_device.Allocator, in info, in allocation, out var buffer, out var memory, &allocated).CheckResult();
+        return (buffer, memory, (nint)allocated.pMappedData);
+    }
+
+    private void CopyImageToBuffer(VkCommandBuffer cmd, TextureResource texture, VkBuffer buffer)
+    {
+        BeginUsage();
+        UseView(texture.Default!, VkPipelineStageFlags2.Copy, VkAccessFlags2.TransferRead, false, VkImageLayout.TransferSrcOptimal);
+        EmitBarriers(cmd);
+        var region = new VkBufferImageCopy
+        {
+            imageSubresource = new VkImageSubresourceLayers { aspectMask = VkImageAspectFlags.Color, layerCount = 1 },
+            imageExtent = new VkExtent3D { width = texture.Width, height = texture.Height, depth = 1 },
+        };
+        _device.Api.vkCmdCopyImageToBuffer(cmd, texture.Image, VkImageLayout.TransferSrcOptimal, buffer, 1, &region);
+    }
+
+    // -------- Capture --------
+
+    /// <summary>Queues capture of the next presented frame.</summary>
+    /// <remarks>Callable from any thread. The render thread records the copy into the frame and completes the task
+    /// after the GPU finishes it.</remarks>
+    /// <exception cref="NotSupportedException">The window was not created with <see cref="VulkanRendererOptions.AllowCapture"/>,
+    /// or its surface does not allow copying.</exception>
+    public Task<ColorReadback> CaptureFrameAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_target.SupportsCapture)
+            throw new NotSupportedException("This target cannot be captured. Create the window renderer with AllowCapture.");
+        var request = new TaskCompletionSource<ColorReadback>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (cancellationToken.CanBeCanceled)
+        {
+            var registration = cancellationToken.Register(static state => ((TaskCompletionSource<ColorReadback>)state!).TrySetCanceled(), request);
+            request.Task.ContinueWith(static (_, state) => ((CancellationTokenRegistration)state!).Dispose(), registration,
+                CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+        // Acceptance is atomic with closing the queue, so the queue's answer is the disposed check.
+#pragma warning disable CA1513
+        if (!_captures.TryEnqueue(request)) throw new ObjectDisposedException(nameof(VulkanRenderer));
+#pragma warning restore CA1513
+        return request.Task;
+    }
+
+    /// <summary>Whether this renderer's frames can be captured.</summary>
+    public bool CanCaptureFrame => _target.SupportsCapture;
+
+    private List<PendingCapture>? RecordCaptures(VkCommandBuffer cmd, ViewResource backbuffer)
+    {
+        if (_captures.IsEmpty) return null;
+        List<PendingCapture>? pending = null;
+        var texture = backbuffer.Texture;
+        while (_captures.TryDequeue(out var request))
+        {
+            if (request.Task.IsCompleted) continue;
+            var size = (ulong)texture.Width * texture.Height * 4;
+            var (buffer, allocation, _) = CreateHostBuffer(size);
+            CopyImageToBuffer(cmd, texture, buffer);
+            (pending ??= []).Add(new PendingCapture(request, buffer, allocation, texture.Width, texture.Height));
+        }
+        return pending;
+    }
+
+    private void CompleteCaptures(List<PendingCapture>? pending)
+    {
+        if (pending is null) return;
+        try
+        {
+            _graphics.Wait(_graphics.Submitted, ReadbackTimeout);
+        }
+        catch (Exception error)
+        {
+            FailCaptures(pending, error);
+            throw;
+        }
+        foreach (var capture in pending)
+        {
+            try
+            {
+                var size = (ulong)capture.Width * capture.Height * 4;
+                VmaAllocationInfo info;
+                Vma.vmaGetAllocationInfo(_device.Allocator, capture.Allocation, &info);
+                Vma.vmaInvalidateAllocation(_device.Allocator, capture.Allocation, 0, size);
+                var pixels = new byte[size];
+                new ReadOnlySpan<byte>(info.pMappedData, (int)size).CopyTo(pixels);
+                capture.Request.TrySetResult(new ColorReadback(pixels, capture.Width, capture.Height));
+            }
+            catch (Exception error)
+            {
+                capture.Request.TrySetException(error);
+            }
+            finally
+            {
+                Vma.vmaDestroyBuffer(_device.Allocator, capture.Buffer, capture.Allocation);
+            }
+        }
+    }
+
+    private void FailCaptures(List<PendingCapture>? pending, Exception? error)
+    {
+        if (pending is null) return;
+        var reason = error ?? new InvalidOperationException("The frame failed before it was submitted.");
+        foreach (var capture in pending)
+        {
+            capture.Request.TrySetException(reason);
+            _retirement.Add(new Retirement.Entry(_graphics.Next, Retirement.Kind.Buffer, capture.Buffer.Handle, capture.Allocation));
+        }
+    }
+}

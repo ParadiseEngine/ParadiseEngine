@@ -1,0 +1,790 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using Paradise.Rendering.Vulkan.Internal;
+using Vortice.Vulkan;
+using static Vortice.Vulkan.Vulkan;
+
+namespace Paradise.Rendering.Vulkan;
+
+public sealed unsafe partial class VulkanRenderer
+{
+    private const ShaderStage RasterStages = ShaderStage.Vertex | ShaderStage.Fragment | ShaderStage.Mesh | ShaderStage.Task;
+    private const ShaderStage RayTracingStages = ShaderStage.RayGeneration | ShaderStage.Miss | ShaderStage.ClosestHit | ShaderStage.AnyHit;
+
+    private uint _passStamp;
+    private readonly List<BufferResource> _passBuffers = [];
+    private readonly List<ViewResource> _passViews = [];
+    private readonly List<AccelerationStructureResource> _passStructures = [];
+    private VkImageMemoryBarrier2[] _imageBarriers = new VkImageMemoryBarrier2[32];
+    private int _imageBarrierCount;
+    private VkMemoryBarrier2 _memoryBarrier;
+    private readonly BoundSet[] _bound = new BoundSet[8];
+    private uint _dirtySets;
+    private PipelineResource? _pipeline;
+    private VkPipelineLayout _boundLayout;
+    private readonly ulong[] _presentValues = new ulong[4];
+    private int _presentCursor;
+    private readonly Dictionary<string, byte[]> _labels = new(StringComparer.Ordinal);
+
+    private struct BoundSet
+    {
+        public BindGroupResource? Group;
+        public uint DynamicOffset;
+        public bool HasOffset;
+    }
+
+    public void Submit(in RenderCommandStream stream) => TrySubmit(in stream);
+
+    /// <inheritdoc/>
+    /// <remarks>False when the swapchain was out of date: it is rebuilt for the next frame, and this one is dropped
+    /// without running.</remarks>
+    public bool TrySubmit(in RenderCommandStream stream)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfValidationFailed();
+        RenderCommandStreamValidator.Validate(in stream, allowBackbuffer: true, _pipelineHasDepth);
+        Collect();
+        if (!_target.TryAcquire(out var backbuffer, out var acquired)) return false;
+
+        PaceFrame();
+        var commands = _graphicsCommands.Begin(_graphics);
+        List<PendingCapture>? captures = null;
+        try
+        {
+            var timed = BeginTimings(commands);
+            Execute(in stream, commands, backbuffer, timed);
+            captures = RecordCaptures(commands, backbuffer);
+            if (_target.PresentSignal.IsNotNull) TransitionForPresent(commands, backbuffer);
+            _device.Api.vkEndCommandBuffer(commands).CheckResult();
+        }
+        catch
+        {
+            _graphicsCommands.Discard(commands);
+            FailCaptures(captures, null);
+            throw;
+        }
+
+        try
+        {
+            SubmitFrame(commands, acquired, _target.PresentSignal, presenting: true);
+            FinishTimings(_lastPresentValue);
+            _target.Present();
+        }
+        catch (Exception error)
+        {
+            FailCaptures(captures, error);
+            throw;
+        }
+
+        CompleteCaptures(captures);
+        ThrowIfValidationFailed();
+        return true;
+    }
+
+    public void SubmitOffscreen(in RenderCommandStream stream)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfValidationFailed();
+        RenderCommandStreamValidator.Validate(in stream, allowBackbuffer: false, _pipelineHasDepth);
+        Collect();
+        var commands = _graphicsCommands.Begin(_graphics);
+        try
+        {
+            Execute(in stream, commands, null, timed: false);
+            _device.Api.vkEndCommandBuffer(commands).CheckResult();
+        }
+        catch
+        {
+            _graphicsCommands.Discard(commands);
+            throw;
+        }
+        SubmitFrame(commands, default, default, presenting: false);
+        ThrowIfValidationFailed();
+    }
+
+    /// <summary>Keeps an unpaced target one frame ahead of the GPU and a swapchain at most its frames in flight ahead.</summary>
+    private void PaceFrame()
+    {
+        var depth = _target.PacesFrames ? Math.Clamp(_options.FramesInFlight, 1, _presentValues.Length) : 1;
+        var oldest = _presentValues[(_presentCursor + _presentValues.Length - depth) % _presentValues.Length];
+        if (oldest != 0) _graphics.Wait(oldest, ReadbackTimeout);
+    }
+
+    /// <summary>Submits the open uploads, if any, followed by <paramref name="commands"/>.</summary>
+    private void SubmitFrame(VkCommandBuffer commands, VkSemaphore wait, VkSemaphore signal, bool presenting)
+    {
+        var buffers = stackalloc VkCommandBuffer[2];
+        var count = 0;
+        if (_uploadsOpen)
+        {
+            _device.Api.vkEndCommandBuffer(_uploads).CheckResult();
+            buffers[count++] = _uploads;
+            _uploadsOpen = false;
+        }
+        buffers[count++] = commands;
+        var value = SubmitGraphics(new ReadOnlySpan<VkCommandBuffer>(buffers, count), wait, signal);
+        if (!presenting) return;
+        _presentValues[_presentCursor] = value;
+        _presentCursor = (_presentCursor + 1) % _presentValues.Length;
+        _lastPresentValue = value;
+    }
+
+    private ulong _lastPresentValue;
+
+    /// <summary>Submits command buffers to the graphics queue, signalling the next timeline value.</summary>
+    private ulong SubmitGraphics(ReadOnlySpan<VkCommandBuffer> commands, VkSemaphore wait, VkSemaphore signal)
+    {
+        var value = _graphics.Advance();
+        var infos = stackalloc VkCommandBufferSubmitInfo[commands.Length];
+        for (var i = 0; i < commands.Length; i++) infos[i] = new VkCommandBufferSubmitInfo { commandBuffer = commands[i] };
+        var waits = stackalloc VkSemaphoreSubmitInfo[2];
+        var waitCount = 0u;
+        if (wait.IsNotNull)
+            waits[waitCount++] = new VkSemaphoreSubmitInfo { semaphore = wait, stageMask = VkPipelineStageFlags2.AllCommands };
+        if (_asyncWaitValue != 0 && _compute is not null)
+        {
+            waits[waitCount++] = new VkSemaphoreSubmitInfo { semaphore = _compute.Semaphore, value = _asyncWaitValue, stageMask = VkPipelineStageFlags2.AllCommands };
+            _asyncWaitValue = 0;
+        }
+        var signals = stackalloc VkSemaphoreSubmitInfo[2];
+        var signalCount = 0u;
+        signals[signalCount++] = new VkSemaphoreSubmitInfo { semaphore = _graphics.Semaphore, value = value, stageMask = VkPipelineStageFlags2.AllCommands };
+        if (signal.IsNotNull)
+            signals[signalCount++] = new VkSemaphoreSubmitInfo { semaphore = signal, stageMask = VkPipelineStageFlags2.AllCommands };
+        var submit = new VkSubmitInfo2
+        {
+            waitSemaphoreInfoCount = waitCount,
+            pWaitSemaphoreInfos = waits,
+            commandBufferInfoCount = (uint)commands.Length,
+            pCommandBufferInfos = infos,
+            signalSemaphoreInfoCount = signalCount,
+            pSignalSemaphoreInfos = signals,
+        };
+        var result = _device.Api.vkQueueSubmit2(_graphics.Queue, 1, &submit, default);
+        if (result != VkResult.Success)
+        {
+            ThrowIfValidationFailed();
+            result.CheckResult();
+        }
+        _graphicsCommands.Submitted(value);
+        _staging.Submitted(value);
+        return value;
+    }
+
+    private ulong _asyncWaitValue;
+
+    private void Execute(in RenderCommandStream stream, VkCommandBuffer cmd, ViewResource? backbuffer, bool timed)
+    {
+        var commands = stream.Commands.Span;
+        var passes = stream.Passes.Span;
+        var names = stream.PassNames;
+        var api = _device.Api;
+        var passOrdinal = 0;
+        var labelled = false;
+        try
+        {
+            for (var i = 0; i < commands.Length; i++)
+            {
+                ref readonly var command = ref commands[i];
+                switch (command.Kind)
+                {
+                    case RenderCommandKind.BeginPass:
+                    {
+                        labelled = BeginLabel(cmd, names, passOrdinal);
+                        WriteTimestamp(cmd, timed, passOrdinal, begin: true);
+                        BeginRenderPass(cmd, passes[command.BeginPass.PassIndex], backbuffer, commands, i + 1);
+                        break;
+                    }
+                    case RenderCommandKind.EndPass:
+                        api.vkCmdEndRendering(cmd);
+                        WriteTimestamp(cmd, timed, passOrdinal, begin: false);
+                        passOrdinal++;
+                        EndLabel(cmd, ref labelled);
+                        break;
+                    case RenderCommandKind.BeginComputePass:
+                        labelled = BeginLabel(cmd, names, passOrdinal);
+                        WriteTimestamp(cmd, timed, passOrdinal, begin: true);
+                        ResetBindings();
+                        break;
+                    case RenderCommandKind.EndComputePass:
+                        WriteTimestamp(cmd, timed, passOrdinal, begin: false);
+                        passOrdinal++;
+                        EndLabel(cmd, ref labelled);
+                        break;
+                    case RenderCommandKind.HostPass:
+                        labelled = BeginLabel(cmd, names, passOrdinal);
+                        if (timed) _hostTimingSlots.Add(passOrdinal);
+                        WriteTimestamp(cmd, timed, passOrdinal, begin: true);
+                        RunHostPass(cmd, stream.HostPasses.Span[command.HostPass.CallbackIndex], backbuffer);
+                        WriteTimestamp(cmd, timed, passOrdinal, begin: false);
+                        passOrdinal++;
+                        EndLabel(cmd, ref labelled);
+                        break;
+                    case RenderCommandKind.SetPipeline:
+                        BindPipeline(cmd, ResolveRenderPipeline(command.SetPipeline.Pipeline));
+                        break;
+                    case RenderCommandKind.SetComputePipeline:
+                        BindPipeline(cmd, ResolveComputePipeline(command.SetComputePipeline.Pipeline));
+                        break;
+                    case RenderCommandKind.SetRayTracingPipeline:
+                        BindPipeline(cmd, ResolveRayTracingPipeline(command.SetRayTracingPipeline.Pipeline));
+                        break;
+                    case RenderCommandKind.SetBindGroup:
+                    {
+                        var p = command.SetBindGroup;
+                        ref var slot = ref _bound[p.GroupIndex];
+                        slot.Group = ResolveBindGroup(p.Group);
+                        slot.DynamicOffset = p.DynamicOffset;
+                        slot.HasOffset = p.HasDynamicOffset;
+                        _dirtySets |= 1u << (int)p.GroupIndex;
+                        break;
+                    }
+                    case RenderCommandKind.SetVertexBuffer:
+                    {
+                        var p = command.SetVertexBuffer;
+                        var buffer = ResolveBuffer(p.Buffer).Buffer;
+                        var offset = p.Offset;
+                        api.vkCmdBindVertexBuffers(cmd, p.Slot, 1, &buffer, &offset);
+                        break;
+                    }
+                    case RenderCommandKind.SetIndexBuffer:
+                    {
+                        var p = command.SetIndexBuffer;
+                        api.vkCmdBindIndexBuffer(cmd, ResolveBuffer(p.Buffer).Buffer, p.Offset, VulkanFormats.ToVk(p.Format));
+                        break;
+                    }
+                    case RenderCommandKind.Draw:
+                    {
+                        FlushBindings(cmd);
+                        var d = command.Draw;
+                        api.vkCmdDraw(cmd, d.VertexCount, d.InstanceCount, d.FirstVertex, d.FirstInstance);
+                        break;
+                    }
+                    case RenderCommandKind.DrawIndexed:
+                    {
+                        FlushBindings(cmd);
+                        var d = command.DrawIndexed;
+                        api.vkCmdDrawIndexed(cmd, d.IndexCount, d.InstanceCount, d.FirstIndex, d.BaseVertex, d.FirstInstance);
+                        break;
+                    }
+                    case RenderCommandKind.DrawIndexedIndirect:
+                    {
+                        FlushBindings(cmd);
+                        var d = command.DrawIndexedIndirect;
+                        api.vkCmdDrawIndexedIndirect(cmd, ResolveBuffer(d.Buffer).Buffer, d.Offset, 1, 20);
+                        break;
+                    }
+                    case RenderCommandKind.MultiDrawIndexedIndirect:
+                    {
+                        if (!SupportsMultiDrawIndirect)
+                            throw new NotSupportedException("Multi-draw indirect is disabled on this renderer; check SupportsMultiDrawIndirect.");
+                        FlushBindings(cmd);
+                        var d = command.MultiDrawIndexedIndirect;
+                        api.vkCmdDrawIndexedIndirect(cmd, ResolveBuffer(d.Buffer).Buffer, d.Offset, d.DrawCount, 20);
+                        break;
+                    }
+                    case RenderCommandKind.MultiDrawIndexedIndirectCount:
+                    {
+                        if (!SupportsMultiDrawIndirectCount)
+                            throw new NotSupportedException("Indirect count draws are disabled on this renderer; check SupportsMultiDrawIndirectCount.");
+                        FlushBindings(cmd);
+                        var d = command.MultiDrawIndexedIndirectCount;
+                        api.vkCmdDrawIndexedIndirectCount(cmd, ResolveBuffer(d.Buffer).Buffer, d.Offset, ResolveBuffer(d.CountBuffer).Buffer,
+                            d.CountOffset, d.MaxDrawCount, 20);
+                        break;
+                    }
+                    case RenderCommandKind.DrawMeshTasks:
+                    {
+                        if (!SupportsMeshShaders) throw new NotSupportedException("This device has no mesh shaders; check SupportsMeshShaders.");
+                        FlushBindings(cmd);
+                        var d = command.DrawMeshTasks;
+                        api.vkCmdDrawMeshTasksEXT(cmd, d.GroupCountX, d.GroupCountY, d.GroupCountZ);
+                        break;
+                    }
+                    case RenderCommandKind.SetViewport:
+                    {
+                        var v = command.SetViewport;
+                        var viewport = new VkViewport { x = v.X, y = v.Y + v.Height, width = v.Width, height = -v.Height, minDepth = v.MinDepth, maxDepth = v.MaxDepth };
+                        api.vkCmdSetViewport(cmd, 0, 1, &viewport);
+                        break;
+                    }
+                    case RenderCommandKind.SetScissorRect:
+                    {
+                        var s = command.SetScissorRect;
+                        var rect = new VkRect2D { offset = new VkOffset2D { x = (int)s.X, y = (int)s.Y }, extent = new VkExtent2D { width = s.Width, height = s.Height } };
+                        api.vkCmdSetScissor(cmd, 0, 1, &rect);
+                        break;
+                    }
+                    case RenderCommandKind.Dispatch:
+                    {
+                        PrepareDispatch(cmd, ShaderStage.Compute);
+                        var d = command.Dispatch;
+                        api.vkCmdDispatch(cmd, d.WorkgroupCountX, d.WorkgroupCountY, d.WorkgroupCountZ);
+                        break;
+                    }
+                    case RenderCommandKind.TraceRays:
+                    {
+                        PrepareDispatch(cmd, RayTracingStages);
+                        TraceRays(cmd, command.TraceRays);
+                        break;
+                    }
+                    default:
+                        throw new InvalidOperationException($"Unknown RenderCommandKind '{command.Kind}'.");
+                }
+            }
+        }
+        finally
+        {
+            ResetBindings();
+            _pipeline = null;
+        }
+    }
+
+    // -------- Bindings --------
+
+    private void ResetBindings()
+    {
+        for (var i = 0; i < _bound.Length; i++) _bound[i] = default;
+        _dirtySets = 0;
+        _boundLayout = default;
+    }
+
+    private void BindPipeline(VkCommandBuffer cmd, PipelineResource pipeline)
+    {
+        _device.Api.vkCmdBindPipeline(cmd, pipeline.BindPoint, pipeline.Pipeline);
+        _pipeline = pipeline;
+        if (pipeline.Layout.Handle != _boundLayout.Handle)
+        {
+            _boundLayout = pipeline.Layout;
+            for (var i = 0; i < _bound.Length; i++)
+                if (_bound[i].Group is not null) _dirtySets |= 1u << i;
+        }
+    }
+
+    /// <summary>Binds the groups set since the last draw that the current pipeline's layout has room for.</summary>
+    /// <remarks>A group whose layout differs from the pipeline's at that index is one the pipeline never reads (an
+    /// empty gap, as WebGPU allows), so it is left unbound rather than bound against an incompatible layout.</remarks>
+    private void FlushBindings(VkCommandBuffer cmd)
+    {
+        if (_dirtySets == 0 || _pipeline is not { } pipeline) return;
+        var sets = pipeline.SetLayouts;
+        for (var i = 0; i < sets.Length; i++)
+        {
+            if ((_dirtySets & (1u << i)) == 0) continue;
+            ref var slot = ref _bound[i];
+            if (slot.Group is not { } group || group.Layout.Handle != sets[i].Handle) continue;
+            var set = group.Set;
+            var offset = slot.DynamicOffset;
+            _device.Api.vkCmdBindDescriptorSets(cmd, pipeline.BindPoint, pipeline.Layout, (uint)i, 1, &set, slot.HasOffset ? 1u : 0u, &offset);
+            _dirtySets &= ~(1u << i);
+        }
+    }
+
+    private void PrepareDispatch(VkCommandBuffer cmd, ShaderStage stages)
+    {
+        BeginUsage();
+        if (_pipeline is { } pipeline)
+        {
+            for (var i = 0; i < pipeline.SetLayouts.Length && i < _bound.Length; i++)
+            {
+                if (_bound[i].Group is { } group && group.Layout.Handle == pipeline.SetLayouts[i].Handle) UseGroup(group, stages);
+            }
+        }
+        EmitBarriers(cmd);
+        FlushBindings(cmd);
+    }
+
+    // -------- Render passes --------
+
+    private void BeginRenderPass(VkCommandBuffer cmd, in RenderPassDesc pass, ViewResource? backbuffer, ReadOnlySpan<RenderCommand> commands, int start)
+    {
+        ResetBindings();
+        BeginUsage();
+        ViewResource? color = null;
+        if (pass.ColorAttachmentCount == 1)
+        {
+            var src = pass.Colors.Slot0;
+            color = src.ColorView.IsValid
+                ? ResolveView(src.ColorView)
+                : backbuffer ?? throw new InvalidOperationException("SubmitOffscreen streams must render only into explicit ColorView targets.");
+            UseView(color, VkPipelineStageFlags2.ColorAttachmentOutput,
+                VkAccessFlags2.ColorAttachmentRead | VkAccessFlags2.ColorAttachmentWrite, true, VkImageLayout.AttachmentOptimal);
+        }
+
+        ViewResource? depth = null;
+        if (pass.Depth is { } d)
+        {
+            depth = d.DepthView.IsValid ? ResolveView(d.DepthView) : ResolveTexture(d.DepthTexture).Default!;
+            UseView(depth, VkPipelineStageFlags2.EarlyFragmentTests | VkPipelineStageFlags2.LateFragmentTests,
+                VkAccessFlags2.DepthStencilAttachmentRead | VkAccessFlags2.DepthStencilAttachmentWrite, true, VkImageLayout.AttachmentOptimal);
+        }
+
+        for (var i = start; i < commands.Length && commands[i].Kind != RenderCommandKind.EndPass; i++)
+        {
+            ref readonly var command = ref commands[i];
+            switch (command.Kind)
+            {
+                case RenderCommandKind.SetBindGroup:
+                    UseGroup(ResolveBindGroup(command.SetBindGroup.Group), RasterStages);
+                    break;
+                case RenderCommandKind.SetVertexBuffer:
+                    UseBuffer(ResolveBuffer(command.SetVertexBuffer.Buffer), VkPipelineStageFlags2.VertexAttributeInput, VkAccessFlags2.VertexAttributeRead, false);
+                    break;
+                case RenderCommandKind.SetIndexBuffer:
+                    UseBuffer(ResolveBuffer(command.SetIndexBuffer.Buffer), VkPipelineStageFlags2.IndexInput, VkAccessFlags2.IndexRead, false);
+                    break;
+                case RenderCommandKind.DrawIndexedIndirect:
+                    UseBuffer(ResolveBuffer(command.DrawIndexedIndirect.Buffer), VkPipelineStageFlags2.DrawIndirect, VkAccessFlags2.IndirectCommandRead, false);
+                    break;
+                case RenderCommandKind.MultiDrawIndexedIndirect:
+                    UseBuffer(ResolveBuffer(command.MultiDrawIndexedIndirect.Buffer), VkPipelineStageFlags2.DrawIndirect, VkAccessFlags2.IndirectCommandRead, false);
+                    break;
+                case RenderCommandKind.MultiDrawIndexedIndirectCount:
+                    UseBuffer(ResolveBuffer(command.MultiDrawIndexedIndirectCount.Buffer), VkPipelineStageFlags2.DrawIndirect, VkAccessFlags2.IndirectCommandRead, false);
+                    UseBuffer(ResolveBuffer(command.MultiDrawIndexedIndirectCount.CountBuffer), VkPipelineStageFlags2.DrawIndirect, VkAccessFlags2.IndirectCommandRead, false);
+                    break;
+            }
+        }
+        EmitBarriers(cmd);
+
+        var reference = color ?? depth ?? throw new InvalidOperationException("A render pass needs a color or depth attachment.");
+        var width = Math.Max(1, reference.Texture.Width >> (int)reference.BaseMip);
+        var height = Math.Max(1, reference.Texture.Height >> (int)reference.BaseMip);
+        var colorInfo = default(VkRenderingAttachmentInfo);
+        if (color is not null)
+        {
+            var src = pass.Colors.Slot0;
+            colorInfo = new VkRenderingAttachmentInfo
+            {
+                imageView = color.View,
+                imageLayout = VkImageLayout.AttachmentOptimal,
+                loadOp = src.Load == LoadOp.Clear ? VkAttachmentLoadOp.Clear : VkAttachmentLoadOp.Load,
+                storeOp = src.Store == StoreOp.Store ? VkAttachmentStoreOp.Store : VkAttachmentStoreOp.DontCare,
+                clearValue = new VkClearValue(src.ClearValue.R, src.ClearValue.G, src.ClearValue.B, src.ClearValue.A),
+            };
+        }
+        var depthInfo = default(VkRenderingAttachmentInfo);
+        if (depth is not null && pass.Depth is { } dd)
+        {
+            depthInfo = new VkRenderingAttachmentInfo
+            {
+                imageView = depth.View,
+                imageLayout = VkImageLayout.AttachmentOptimal,
+                loadOp = dd.DepthLoad == LoadOp.Clear ? VkAttachmentLoadOp.Clear : VkAttachmentLoadOp.Load,
+                storeOp = dd.DepthStore == StoreOp.Store ? VkAttachmentStoreOp.Store : VkAttachmentStoreOp.DontCare,
+                clearValue = new VkClearValue(dd.ClearDepth, 0),
+            };
+        }
+        var rendering = new VkRenderingInfo
+        {
+            renderArea = new VkRect2D { extent = new VkExtent2D { width = width, height = height } },
+            layerCount = 1,
+            colorAttachmentCount = color is null ? 0u : 1u,
+            pColorAttachments = color is null ? null : &colorInfo,
+            pDepthAttachment = depth is null ? null : &depthInfo,
+        };
+        _device.Api.vkCmdBeginRendering(cmd, &rendering);
+        var viewport = new VkViewport { x = 0, y = height, width = width, height = -(float)height, minDepth = 0, maxDepth = 1 };
+        _device.Api.vkCmdSetViewport(cmd, 0, 1, &viewport);
+        var scissor = new VkRect2D { extent = new VkExtent2D { width = width, height = height } };
+        _device.Api.vkCmdSetScissor(cmd, 0, 1, &scissor);
+    }
+
+    private void RunHostPass(VkCommandBuffer cmd, HostPassInvocation host, ViewResource? backbuffer)
+    {
+        if (host.Callback is not VulkanHostPass callback)
+            throw new NotSupportedException("Host callback does not support Vulkan.");
+        var target = host.Target.IsValid ? ResolveView(host.Target)
+            : backbuffer ?? throw new InvalidOperationException("SubmitOffscreen host callbacks require an explicit target.");
+        FullBarrier(cmd);
+        BeginUsage();
+        UseView(target, VkPipelineStageFlags2.ColorAttachmentOutput,
+            VkAccessFlags2.ColorAttachmentRead | VkAccessFlags2.ColorAttachmentWrite, true, VkImageLayout.ColorAttachmentOptimal);
+        EmitBarriers(cmd);
+        var texture = target.Texture;
+        callback.Record(new VulkanHostPassContext(NativeHandles, cmd, texture.Image, target.View, texture.Format,
+            Math.Max(1, texture.Width >> (int)target.BaseMip), Math.Max(1, texture.Height >> (int)target.BaseMip)));
+        FullBarrier(cmd);
+        ResetBindings();
+        _pipeline = null;
+    }
+
+    private void FullBarrier(VkCommandBuffer cmd)
+    {
+        var barrier = new VkMemoryBarrier2
+        {
+            srcStageMask = VkPipelineStageFlags2.AllCommands,
+            srcAccessMask = VkAccessFlags2.MemoryWrite,
+            dstStageMask = VkPipelineStageFlags2.AllCommands,
+            dstAccessMask = VkAccessFlags2.MemoryRead | VkAccessFlags2.MemoryWrite,
+        };
+        var dependency = new VkDependencyInfo { memoryBarrierCount = 1, pMemoryBarriers = &barrier };
+        _device.Api.vkCmdPipelineBarrier2(cmd, &dependency);
+    }
+
+    private void TransitionForPresent(VkCommandBuffer cmd, ViewResource backbuffer)
+    {
+        ref var state = ref backbuffer.Texture.States[0];
+        var barrier = new VkImageMemoryBarrier2
+        {
+            srcStageMask = state.WriteStages | state.ReadStages | VkPipelineStageFlags2.ColorAttachmentOutput,
+            srcAccessMask = state.WriteAccess,
+            dstStageMask = VkPipelineStageFlags2.None,
+            dstAccessMask = VkAccessFlags2.None,
+            oldLayout = state.Layout,
+            newLayout = VkImageLayout.PresentSrcKHR,
+            srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            image = backbuffer.Texture.Image,
+            subresourceRange = new VkImageSubresourceRange { aspectMask = VkImageAspectFlags.Color, levelCount = 1, layerCount = 1 },
+        };
+        var dependency = new VkDependencyInfo { imageMemoryBarrierCount = 1, pImageMemoryBarriers = &barrier };
+        _device.Api.vkCmdPipelineBarrier2(cmd, &dependency);
+        state = default;
+        state.Layout = VkImageLayout.PresentSrcKHR;
+    }
+
+    // -------- Barriers --------
+
+    private void BeginUsage()
+    {
+        _passStamp++;
+        _passBuffers.Clear();
+        _passViews.Clear();
+        _passStructures.Clear();
+    }
+
+    private void UseGroup(BindGroupResource group, ShaderStage passStages)
+    {
+        if (group.PassStamp == _passStamp) return;
+        group.PassStamp = _passStamp;
+        foreach (var use in group.Uses)
+        {
+            var stages = VulkanFormats.PipelineStages(use.Visibility & passStages);
+            if (stages == VkPipelineStageFlags2.None) continue;
+            if (use.Buffer is { } buffer) UseBuffer(buffer, stages, use.Access, use.Writes);
+            else if (use.View is { } view) UseView(view, stages, use.Access, use.Writes, use.Layout);
+            else if (use.Structure is { } structure) UseStructure(structure, stages);
+        }
+    }
+
+    private void UseBuffer(BufferResource buffer, VkPipelineStageFlags2 stages, VkAccessFlags2 access, bool writes)
+    {
+        if (buffer.Released) throw new StaleHandleException("A submitted stream uses a buffer that was already destroyed.");
+        if (buffer.PassStamp != _passStamp)
+        {
+            buffer.PassStamp = _passStamp;
+            buffer.PassStages = stages;
+            buffer.PassAccess = access;
+            buffer.PassWrites = writes;
+            _passBuffers.Add(buffer);
+            return;
+        }
+        buffer.PassStages |= stages;
+        buffer.PassAccess |= access;
+        buffer.PassWrites |= writes;
+    }
+
+    private void UseView(ViewResource view, VkPipelineStageFlags2 stages, VkAccessFlags2 access, bool writes, VkImageLayout layout)
+    {
+        if (view.Texture.Released) throw new StaleHandleException("A submitted stream uses a texture that was already destroyed.");
+        if (view.PassStamp != _passStamp)
+        {
+            view.PassStamp = _passStamp;
+            view.PassStages = stages;
+            view.PassAccess = access;
+            view.PassWrites = writes;
+            view.PassLayout = layout;
+            _passViews.Add(view);
+            return;
+        }
+        view.PassStages |= stages;
+        view.PassAccess |= access;
+        view.PassWrites |= writes;
+        if (layout == VkImageLayout.General) view.PassLayout = layout;
+    }
+
+    private void UseStructure(AccelerationStructureResource structure, VkPipelineStageFlags2 stages)
+    {
+        if (structure.PassStamp == _passStamp) return;
+        structure.PassStamp = _passStamp;
+        _passStructures.Add(structure);
+        ref var state = ref structure.State;
+        if (state.WriteStages != VkPipelineStageFlags2.None && (stages & ~state.VisibleStages) != 0)
+        {
+            AddMemoryBarrier(state.WriteStages, state.WriteAccess, stages, VkAccessFlags2.AccelerationStructureReadKHR);
+            state.VisibleStages |= stages;
+        }
+        state.ReadStages |= stages;
+    }
+
+    private void EmitBarriers(VkCommandBuffer cmd)
+    {
+        foreach (var buffer in _passBuffers) BufferBarrier(ref buffer.State, buffer.PassStages, buffer.PassAccess, buffer.PassWrites);
+        foreach (var view in _passViews) ViewBarriers(view);
+        if (_memoryBarrier.srcStageMask == VkPipelineStageFlags2.None && _memoryBarrier.dstStageMask == VkPipelineStageFlags2.None
+            && _imageBarrierCount == 0) return;
+
+        var memory = _memoryBarrier;
+        fixed (VkImageMemoryBarrier2* images = _imageBarriers)
+        {
+            var hasMemory = memory.dstStageMask != VkPipelineStageFlags2.None;
+            var dependency = new VkDependencyInfo
+            {
+                memoryBarrierCount = hasMemory ? 1u : 0u,
+                pMemoryBarriers = &memory,
+                imageMemoryBarrierCount = (uint)_imageBarrierCount,
+                pImageMemoryBarriers = images,
+            };
+            _device.Api.vkCmdPipelineBarrier2(cmd, &dependency);
+        }
+        _memoryBarrier = new VkMemoryBarrier2();
+        _imageBarrierCount = 0;
+    }
+
+    private void AddMemoryBarrier(VkPipelineStageFlags2 srcStages, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStages, VkAccessFlags2 dstAccess)
+    {
+        if (_memoryBarrier.sType == 0) _memoryBarrier = new VkMemoryBarrier2();
+        _memoryBarrier.srcStageMask |= srcStages;
+        _memoryBarrier.srcAccessMask |= srcAccess;
+        _memoryBarrier.dstStageMask |= dstStages;
+        _memoryBarrier.dstAccessMask |= dstAccess;
+    }
+
+    private void BufferBarrier(ref HazardState state, VkPipelineStageFlags2 stages, VkAccessFlags2 access, bool writes)
+    {
+        if (writes)
+        {
+            if (state.WriteStages != VkPipelineStageFlags2.None || state.ReadStages != VkPipelineStageFlags2.None)
+                AddMemoryBarrier(state.WriteStages | state.ReadStages, state.WriteAccess, stages, access);
+            state.WriteStages = stages;
+            state.WriteAccess = WriteAccessOf(access);
+            state.ReadStages = VkPipelineStageFlags2.None;
+            state.VisibleStages = VkPipelineStageFlags2.None;
+            return;
+        }
+        if (state.WriteStages != VkPipelineStageFlags2.None && (stages & ~state.VisibleStages) != 0)
+        {
+            AddMemoryBarrier(state.WriteStages, state.WriteAccess, stages, access);
+            state.VisibleStages |= stages;
+        }
+        state.ReadStages |= stages;
+    }
+
+    private static VkAccessFlags2 WriteAccessOf(VkAccessFlags2 access) => access & (VkAccessFlags2.ShaderStorageWrite
+        | VkAccessFlags2.ColorAttachmentWrite | VkAccessFlags2.DepthStencilAttachmentWrite | VkAccessFlags2.TransferWrite
+        | VkAccessFlags2.AccelerationStructureWriteKHR | VkAccessFlags2.ShaderWrite | VkAccessFlags2.MemoryWrite);
+
+    private void ViewBarriers(ViewResource view)
+    {
+        var texture = view.Texture;
+        var aspect = texture.Aspect;
+        for (var layer = view.BaseLayer; layer < view.BaseLayer + view.LayerCount; layer++)
+        {
+            var runStart = view.BaseMip;
+            var end = view.BaseMip + view.MipCount;
+            while (runStart < end)
+            {
+                ref var first = ref texture.StateOf(runStart, layer);
+                var runEnd = runStart + 1;
+                while (runEnd < end && Same(in texture.StateOf(runEnd, layer), in first)) runEnd++;
+                ImageBarrier(texture, aspect, runStart, runEnd - runStart, layer, view.PassStages, view.PassAccess, view.PassWrites, view.PassLayout);
+                for (var mip = runStart; mip < runEnd; mip++) texture.StateOf(mip, layer) = texture.StateOf(runStart, layer);
+                runStart = runEnd;
+            }
+        }
+    }
+
+    private static bool Same(in HazardState a, in HazardState b) =>
+        a.Layout == b.Layout && a.WriteStages == b.WriteStages && a.WriteAccess == b.WriteAccess && a.ReadStages == b.ReadStages
+        && a.VisibleStages == b.VisibleStages;
+
+    /// <summary>Applies one usage to the run of mips that start at <paramref name="mip"/>, which share one state.</summary>
+    private void ImageBarrier(TextureResource texture, VkImageAspectFlags aspect, uint mip, uint mips, uint layer,
+        VkPipelineStageFlags2 stages, VkAccessFlags2 access, bool writes, VkImageLayout layout)
+    {
+        ref var state = ref texture.StateOf(mip, layer);
+        if (state.Layout != layout)
+        {
+            AddImageBarrier(texture.Image, aspect, mip, mips, layer, state.WriteStages | state.ReadStages, state.WriteAccess, stages, access, state.Layout, layout);
+            state.Layout = layout;
+            state.WriteStages = stages;
+            state.WriteAccess = writes ? WriteAccessOf(access) : VkAccessFlags2.None;
+            state.ReadStages = writes ? VkPipelineStageFlags2.None : stages;
+            state.VisibleStages = stages;
+            return;
+        }
+        if (writes)
+        {
+            if (state.WriteStages != VkPipelineStageFlags2.None || state.ReadStages != VkPipelineStageFlags2.None)
+                AddImageBarrier(texture.Image, aspect, mip, mips, layer, state.WriteStages | state.ReadStages, state.WriteAccess, stages, access, layout, layout);
+            state.WriteStages = stages;
+            state.WriteAccess = WriteAccessOf(access);
+            state.ReadStages = VkPipelineStageFlags2.None;
+            state.VisibleStages = VkPipelineStageFlags2.None;
+            return;
+        }
+        if (state.WriteStages != VkPipelineStageFlags2.None && (stages & ~state.VisibleStages) != 0)
+        {
+            AddImageBarrier(texture.Image, aspect, mip, mips, layer, state.WriteStages, state.WriteAccess, stages, access, layout, layout);
+            state.VisibleStages |= stages;
+        }
+        state.ReadStages |= stages;
+    }
+
+    private void AddImageBarrier(VkImage image, VkImageAspectFlags aspect, uint mip, uint mips, uint layer,
+        VkPipelineStageFlags2 srcStages, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStages, VkAccessFlags2 dstAccess,
+        VkImageLayout oldLayout, VkImageLayout newLayout)
+    {
+        if (_imageBarrierCount == _imageBarriers.Length) Array.Resize(ref _imageBarriers, _imageBarriers.Length * 2);
+        _imageBarriers[_imageBarrierCount++] = new VkImageMemoryBarrier2
+        {
+            srcStageMask = srcStages,
+            srcAccessMask = srcAccess,
+            dstStageMask = dstStages,
+            dstAccessMask = dstAccess,
+            oldLayout = oldLayout,
+            newLayout = newLayout,
+            srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            image = image,
+            subresourceRange = new VkImageSubresourceRange
+            {
+                aspectMask = aspect,
+                baseMipLevel = mip,
+                levelCount = mips,
+                baseArrayLayer = layer,
+                layerCount = 1,
+            },
+        };
+    }
+
+    // -------- Labels --------
+
+    private bool BeginLabel(VkCommandBuffer cmd, IReadOnlyList<string>? names, int ordinal)
+    {
+        if (!_device.Features.DebugLabels || names is null || ordinal >= names.Count) return false;
+        var name = names[ordinal];
+        if (!_labels.TryGetValue(name, out var bytes))
+        {
+            bytes = new byte[System.Text.Encoding.UTF8.GetByteCount(name) + 1];
+            System.Text.Encoding.UTF8.GetBytes(name, bytes);
+            _labels.Add(name, bytes);
+        }
+        fixed (byte* text = bytes)
+        {
+            var label = new VkDebugUtilsLabelEXT { pLabelName = text };
+            _device.InstanceApi.vkCmdBeginDebugUtilsLabelEXT(cmd, &label);
+        }
+        return true;
+    }
+
+    private void EndLabel(VkCommandBuffer cmd, ref bool labelled)
+    {
+        if (!labelled) return;
+        _device.InstanceApi.vkCmdEndDebugUtilsLabelEXT(cmd);
+        labelled = false;
+    }
+}
