@@ -283,6 +283,7 @@ internal sealed partial class TraceScene : IDisposable
     public bool RemoveMesh(int meshId)
     {
         if (!_meshes.Remove(meshId)) return false;
+        ReleaseBottomLevel(meshId);
         _meshNodes.Clear();
         _triangles.Clear();
         _vertices.Clear();
@@ -387,6 +388,7 @@ internal sealed partial class TraceScene : IDisposable
         }
 
         Upload(_materialIds.Count, visibleChanged, giChanged);
+        if (rayTracedAo) BuildHardware(visibleChanged);
     }
 
     private static bool SourcesChanged(Hierarchy hierarchy) => !CollectionsMarshal.AsSpan(hierarchy.Sources)
@@ -544,5 +546,6 @@ internal sealed partial class TraceScene : IDisposable
         if (_materialBuffer.IsValid) _renderer.DestroyBuffer(_materialBuffer);
         _renderer.DestroyBuffer(_visible.UniformBuffer);
         _renderer.DestroyBuffer(_gi.UniformBuffer);
+        DisposeHardware();
     }
 }

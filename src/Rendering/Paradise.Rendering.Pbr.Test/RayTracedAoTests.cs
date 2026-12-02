@@ -106,6 +106,39 @@ public class RayTracedAoTests
     }
 
     [Test]
+    public async Task ray_queries_occlude_what_the_compute_tracer_occludes()
+    {
+        var backend = TryCreateHeadlessOrSkip(128);
+        if (backend is null) return;
+        using var _ = backend;
+        if (!backend.SupportsRayQuery)
+        {
+            Skip.Test("The backend has no ray queries; RTAO always uses the compute tracer here.");
+            return;
+        }
+
+        byte[] hardware, compute;
+        using (var pbr = new PbrRenderer(backend, new FeatureSwitches(), 128, 128))
+        {
+            hardware = Render(backend, pbr, BuildScene(pbr, wall: true, rtao: true));
+            await Assert.That(pbr.TraceForTest.HasHardwareScene).IsTrue();
+        }
+        using (var pbr = new PbrRenderer(backend, new FeatureSwitches(), 128, 128))
+        {
+            pbr.TraceForTest.HardwareEnabled = false;
+            compute = Render(backend, pbr, BuildScene(pbr, wall: true, rtao: true));
+            await Assert.That(pbr.TraceForTest.HasHardwareScene).IsFalse();
+        }
+
+        // The same rays from the same seeds: only rays grazing an edge may resolve differently.
+        var differing = 0;
+        for (var i = 0; i < hardware.Length; i++)
+            if (Math.Abs(hardware[i] - compute[i]) > 2) differing++;
+        await Assert.That(differing).IsLessThan(hardware.Length / 100);
+        await Assert.That(Math.Abs(Mean(hardware) - Mean(compute))).IsLessThan(0.5);
+    }
+
+    [Test]
     public async Task the_trace_pass_is_declared_only_while_enabled()
     {
         var backend = TryCreateHeadlessOrSkip(32);

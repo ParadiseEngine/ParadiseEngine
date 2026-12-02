@@ -149,8 +149,12 @@ public sealed class LightCullingFeature : IRenderFeature
         var masks = frame.Graph.ImportBuffer(_clusterBuffer, GraphResourceScope.GraphOnly);
         frame.Blackboard.Publish(LightGridFrameData.Key, new LightGridFrameData(
             masks, ClusterBufferBytes, _tilesX, _tilesY, ClusterBinning.ZSlices, _near, _far));
-        frame.Graph.AddComputePass("LightCull.Bin", RenderPassEvent.BeforeOpaque)
-            .BindGroup(0, "PbrLightCullGroup", _group0,
+        // Binning reads only uploaded data, so where the backend has an async compute queue it starts before the
+        // shadow maps and overlaps them and the prepass; the opaque pass that reads the masks waits for it.
+        var asyncBinning = _ctx.Renderer.SupportsAsyncCompute;
+        var bin = frame.Graph.AddComputePass("LightCull.Bin", asyncBinning ? RenderPassEvent.BeforeShadows : RenderPassEvent.BeforeOpaque);
+        if (asyncBinning) bin = bin.AsyncCompute();
+        bin.BindGroup(0, "PbrLightCullGroup", _group0,
             [
                 GraphBinding.Buffer(0, _uniformBuffer, 0, (ulong)Unsafe.SizeOf<CullUniformsGpu>()),
                 GraphBinding.Buffer(1, _lightBuffer, 0, (ulong)(_lights.Length * Unsafe.SizeOf<CullLightGpu>())),

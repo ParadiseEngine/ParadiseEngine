@@ -36,6 +36,11 @@ public readonly record struct GraphBinding(uint Binding, GraphBindingKind Kind, 
 
     public static GraphBinding Buffer(uint binding, BufferHandle buffer, ulong offset, ulong size) =>
         new(binding, GraphBindingKind.Raw, GraphTexture.Invalid, BindGroupEntryDesc.ForBuffer(binding, buffer, offset, size));
+
+    /// <summary>A top-level acceleration structure for ray queries (<see cref="IRenderer.SupportsRayQuery"/>). Its
+    /// builds run ahead of the submission, so it adds no dependency.</summary>
+    public static GraphBinding AccelerationStructure(uint binding, AccelerationStructureHandle structure) =>
+        new(binding, GraphBindingKind.Raw, GraphTexture.Invalid, BindGroupEntryDesc.ForAccelerationStructure(binding, structure));
 }
 
 public enum GraphBindingKind : byte
