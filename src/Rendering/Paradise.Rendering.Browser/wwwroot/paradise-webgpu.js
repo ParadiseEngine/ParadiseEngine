@@ -564,6 +564,12 @@ export function submitFrame(frame, passCount, opCount) {
                 for (let d = 0; d < count; d++) pass.drawIndexedIndirect(buffer, offset + d * 20);
                 break;
             }
+            // Native backends' optional features: BrowserRenderer refuses them, so no frame carries one.
+            case 17: // MultiDrawIndexedIndirectCount
+            case 18: // DrawMeshTasks
+            case 19: // SetRayTracingPipeline
+            case 20: // TraceRays
+                throw new Error(`Render command opcode ${dv.getUint8(o)} needs a native backend.`);
             default:
                 throw new Error(`Unknown render command opcode ${dv.getUint8(o)}.`);
         }
