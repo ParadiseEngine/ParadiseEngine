@@ -107,6 +107,35 @@ public class HeadlessSmokeTests
     }
 
     [Test]
+    public async Task a_frame_that_fails_while_recording_leaves_the_renderer_usable()
+    {
+        using var renderer = VulkanTest.CreateOrSkip(16, 16);
+        if (renderer is null) return;
+        renderer.PassTimingEnabled = renderer.SupportsPassTiming;
+        var failing = new ClearFrame(new ColorRgba(1, 0, 0, 1));
+        failing.Graph.AddHostPass("fails", RenderPassEvent.Overlay,
+            new VulkanHostPass(_ => throw new FormatException("The host pass failed.")), FrameGraph.Backbuffer);
+        var failures = 0;
+        for (var frame = 0; frame < 6; frame++)
+        {
+            try
+            {
+                renderer.Submit(failing.Record());
+            }
+            catch (FormatException)
+            {
+                failures++;
+            }
+        }
+
+        renderer.RenderClearFrame(new ColorRgba(0, 1, 0, 1));
+        var pixels = renderer.ReadbackColor(out _, out _);
+        await Assert.That(failures).IsEqualTo(6);
+        await Assert.That(pixels[1]).IsEqualTo((byte)255);
+        await Assert.That(pixels[2]).IsEqualTo((byte)0);
+    }
+
+    [Test]
     public async Task host_pass_records_native_commands_at_its_graph_position()
     {
         using var renderer = VulkanTest.CreateOrSkip(16, 16);

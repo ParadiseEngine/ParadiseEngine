@@ -109,6 +109,29 @@ public class AsyncComputeGpuTests
     }
 
     [Test]
+    public async Task a_frame_that_fails_after_its_async_pass_keeps_the_work_that_ran()
+    {
+        using var renderer = CreateWithAsyncOrSkip();
+        if (renderer is null) return;
+        var steps = CreateSteps(renderer);
+        var writer = new ArrayBufferWriter<RenderCommand>(16);
+        var encoder = new RenderCommandEncoder(writer);
+        Step(encoder, steps.Add, steps.Group, async: true);
+        Step(encoder, steps.Double, steps.Group, async: false);
+        encoder.HostPass(0);
+        var failing = new RenderCommandStream(writer.WrittenMemory, ReadOnlyMemory<RenderPassDesc>.Empty)
+        {
+            HostPasses = new[] { new HostPassInvocation(new VulkanHostPass(_ => throw new FormatException("The host pass failed.")), default) },
+        };
+        await Assert.That(() => renderer.Submit(failing)).Throws<FormatException>();
+
+        // The async add ran on the compute queue before the failure; the doubling, recorded after the join, never ran.
+        SubmitOffscreen(renderer, e => Step(e, steps.Double, steps.Group, async: false));
+        await Assert.That(Read(renderer, steps.Doubled)).IsEquivalentTo(Multiples(2));
+        await Assert.That(renderer.AsyncSubmissions).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task an_async_pass_that_binds_an_attachment_runs_in_order()
     {
         using var renderer = VulkanTest.CreateOrSkip();

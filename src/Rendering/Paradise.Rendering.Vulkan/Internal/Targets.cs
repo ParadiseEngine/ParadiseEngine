@@ -33,6 +33,9 @@ internal interface IVulkanTarget : IDisposable
 
     /// <summary>Hands the acquired image to the display after the submission that rendered it.</summary>
     void Present();
+
+    /// <summary>Gives up on an acquired image that could not be handed back: the next acquisition starts afresh.</summary>
+    void Abandon();
 }
 
 /// <summary>A persistent B8G8R8A8 image: the target of a headless renderer, readable after every frame.</summary>
@@ -77,6 +80,10 @@ internal sealed unsafe class OffscreenTarget : IVulkanTarget
     }
 
     public void Present()
+    {
+    }
+
+    public void Abandon()
     {
     }
 
@@ -164,6 +171,7 @@ internal sealed unsafe class SwapchainTarget : IVulkanTarget
     private uint _imageIndex;
     private bool _acquiredImage;
     private bool _outdated;
+    private bool _abandoned;
     private VkFormat _format;
 
     public SwapchainTarget(VulkanDevice device, uint width, uint height, bool allowCapture, VulkanPresentMode presentMode, int framesInFlight)
@@ -200,6 +208,7 @@ internal sealed unsafe class SwapchainTarget : IVulkanTarget
     public bool TryAcquire(out ViewResource view, out VkSemaphore wait)
     {
         if (_outdated) Build();
+        if (_abandoned) RecreateAcquireSemaphores();
         var semaphore = _acquired[_acquireSlot];
         uint index;
         var result = _device.Api.vkAcquireNextImageKHR(_swapchain, ulong.MaxValue, semaphore, default, &index);
@@ -239,8 +248,30 @@ internal sealed unsafe class SwapchainTarget : IVulkanTarget
             pImageIndices = &index,
         };
         var result = _device.Api.vkQueuePresentKHR(_device.GraphicsQueue, &info);
-        if (result is VkResult.ErrorOutOfDateKHR or VkResult.SuboptimalKHR) _outdated = true;
-        else result.CheckResult();
+        if (result != VkResult.Success) _outdated = true;
+        if (result is not (VkResult.ErrorOutOfDateKHR or VkResult.SuboptimalKHR)) result.CheckResult();
+    }
+
+    /// <summary>The image stays acquired and its acquire semaphore may stay signaled, so the swapchain is rebuilt, which
+    /// releases its images, and the acquire semaphores are replaced before the next acquisition.</summary>
+    public void Abandon()
+    {
+        _acquiredImage = false;
+        _outdated = true;
+        _abandoned = true;
+    }
+
+    /// <summary>Replaces every acquire semaphore; runs after <see cref="Build"/> has waited for the device and destroyed
+    /// the swapchain whose acquisitions could still signal them.</summary>
+    private void RecreateAcquireSemaphores()
+    {
+        for (var i = 0; i < _acquired.Length; i++)
+        {
+            _device.Api.vkDestroySemaphore(_acquired[i]);
+            _acquired[i] = CreateSemaphore();
+        }
+        _acquireSlot = 0;
+        _abandoned = false;
     }
 
     private void Build()

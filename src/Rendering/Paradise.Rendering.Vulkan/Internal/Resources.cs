@@ -26,6 +26,7 @@ internal sealed class BufferResource
     public ulong DeviceAddress;
     public HazardState State;
     public uint PassStamp;
+    public uint JournalStamp;
     public VkPipelineStageFlags2 PassStages;
     public VkAccessFlags2 PassAccess;
     public bool PassWrites;
@@ -57,6 +58,7 @@ internal sealed class TextureResource
     public uint ArrayLayers;
     public TextureUsage Usage;
     public HazardState[] States = [];
+    public uint JournalStamp;
     public ulong LastBatch;
 
     /// <summary>Shared concurrently by the graphics and compute families, so an async pass may bind it.</summary>
@@ -151,4 +153,5 @@ internal sealed class AccelerationStructureResource
     public BufferResource? Scratch;
     public HazardState State;
     public uint PassStamp;
+    public uint JournalStamp;
 }

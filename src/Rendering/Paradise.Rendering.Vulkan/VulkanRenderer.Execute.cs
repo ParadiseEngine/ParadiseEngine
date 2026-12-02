@@ -24,7 +24,8 @@ public sealed unsafe partial class VulkanRenderer
     private uint _dirtySets;
     private PipelineResource? _pipeline;
     private VkPipelineLayout _boundLayout;
-    private readonly ulong[] _presentValues = new ulong[4];
+    private const int MaxFramesInFlight = 4;
+    private readonly ulong[] _presentValues = new ulong[MaxFramesInFlight];
     private int _presentCursor;
     private readonly Dictionary<string, byte[]> _labels = new(StringComparer.Ordinal);
 
@@ -46,12 +47,13 @@ public sealed unsafe partial class VulkanRenderer
         ThrowIfValidationFailed();
         RenderCommandStreamValidator.Validate(in stream, allowBackbuffer: true, _pipelineHasDepth);
         Collect();
+        PaceFrame();
         if (!_target.TryAcquire(out var backbuffer, out var acquired)) return false;
 
-        PaceFrame();
         _pendingAcquire = acquired;
         var commands = _graphicsCommands.Begin(_graphics);
         List<PendingCapture>? captures = null;
+        BeginJournal();
         try
         {
             var timed = BeginTimings(commands);
@@ -64,18 +66,27 @@ public sealed unsafe partial class VulkanRenderer
         {
             AbandonFrame(commands);
             FailCaptures(captures, null);
+            ReleaseAcquiredImage(backbuffer);
             throw;
         }
 
+        var submitted = false;
         try
         {
             SubmitFrame(commands, _target.PresentSignal, presenting: true);
+            submitted = true;
+            EndJournal();
             FinishTimings(_lastPresentValue);
             _target.Present();
         }
         catch (Exception error)
         {
             FailCaptures(captures, error);
+            if (!submitted)
+            {
+                AbandonFrame(commands);
+                ReleaseAcquiredImage(backbuffer);
+            }
             throw;
         }
 
@@ -92,17 +103,19 @@ public sealed unsafe partial class VulkanRenderer
         Collect();
         _pendingAcquire = default;
         var commands = _graphicsCommands.Begin(_graphics);
+        BeginJournal();
         try
         {
             Execute(in stream, ref commands, null, timed: false);
             _device.Api.vkEndCommandBuffer(commands).CheckResult();
+            SubmitFrame(commands, default, presenting: false);
+            EndJournal();
         }
         catch
         {
             AbandonFrame(commands);
             throw;
         }
-        SubmitFrame(commands, default, presenting: false);
         ThrowIfValidationFailed();
     }
 
@@ -113,8 +126,52 @@ public sealed unsafe partial class VulkanRenderer
         if (_inAsync) _computeCommands!.Discard(commands);
         else _graphicsCommands.Discard(commands);
         _inAsync = false;
-        _pendingAcquire = default;
+        if (_journaling) RollBackJournal();
         JoinAsyncWork();
+    }
+
+    /// <summary>Hands back the swapchain image of a frame that failed before its submission: an empty submission
+    /// waits for the acquisition (unless a segment of the frame already did), moves the image to the present layout
+    /// and signals presentation, and the image is presented. Otherwise the image would stay acquired and its acquire
+    /// semaphore signaled, until reusing the semaphore broke the next acquisition or the swapchain ran out of images.</summary>
+    /// <remarks>Best effort: a failure here is dropped, so the frame's own exception is the one the caller sees.</remarks>
+    private void ReleaseAcquiredImage(ViewResource backbuffer)
+    {
+        var signal = _target.PresentSignal;
+        try
+        {
+            if (signal.IsNull) return;
+            var commands = _graphicsCommands.Begin(_graphics);
+            try
+            {
+                // What the failed recording did to the image never ran: its contents are discarded, and the
+                // transition orders after any segment of the frame that was submitted and wrote it.
+                backbuffer.Texture.States[0] = new HazardState
+                {
+                    Layout = VkImageLayout.Undefined,
+                    WriteStages = VkPipelineStageFlags2.ColorAttachmentOutput,
+                    WriteAccess = VkAccessFlags2.ColorAttachmentWrite,
+                };
+                TransitionForPresent(commands, backbuffer);
+                _device.Api.vkEndCommandBuffer(commands).CheckResult();
+            }
+            catch
+            {
+                _graphicsCommands.Discard(commands);
+                throw;
+            }
+            // Paced like a frame: the acquire semaphore it waits on comes round again only after it completes.
+            RecordPresent(SubmitSegment(commands, signal));
+            _target.Present();
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            _target.Abandon();
+        }
+        finally
+        {
+            _pendingAcquire = default;
+        }
     }
 
     /// <summary>Keeps an unpaced target one frame ahead of the GPU and a swapchain at most its frames in flight ahead.</summary>
@@ -131,7 +188,11 @@ public sealed unsafe partial class VulkanRenderer
     {
         JoinAsyncWork();
         var value = SubmitSegment(commands, signal);
-        if (!presenting) return;
+        if (presenting) RecordPresent(value);
+    }
+
+    private void RecordPresent(ulong value)
+    {
         _presentValues[_presentCursor] = value;
         _presentCursor = (_presentCursor + 1) % _presentValues.Length;
         _lastPresentValue = value;
@@ -154,7 +215,9 @@ public sealed unsafe partial class VulkanRenderer
         buffers[count++] = commands;
         var wait = _pendingAcquire;
         _pendingAcquire = default;
-        return SubmitGraphics(new ReadOnlySpan<VkCommandBuffer>(buffers, count), wait, signal);
+        var value = SubmitGraphics(new ReadOnlySpan<VkCommandBuffer>(buffers, count), wait, signal);
+        if (_journaling) CommitJournal();
+        return value;
     }
 
     /// <summary>Submits command buffers to the graphics queue, signalling the next timeline value.</summary>
@@ -265,12 +328,15 @@ public sealed unsafe partial class VulkanRenderer
             switch (resource)
             {
                 case BufferResource buffer when !_asyncResources.Contains(buffer):
+                    Journal(buffer);
                     buffer.State = default;
                     break;
                 case AccelerationStructureResource structure when !_asyncResources.Contains(structure):
+                    Journal(structure);
                     structure.State = default;
                     break;
                 case ViewResource view when !_asyncResources.Contains(view.Texture):
+                    Journal(view.Texture);
                     for (var layer = view.BaseLayer; layer < view.BaseLayer + view.LayerCount; layer++)
                     {
                         for (var mip = view.BaseMip; mip < view.BaseMip + view.MipCount; mip++)
@@ -321,6 +387,7 @@ public sealed unsafe partial class VulkanRenderer
         }
         _computeCommands!.Submitted(value);
         AsyncSubmissions++;
+        if (_journaling) CommitJournal();
         return value;
     }
 
@@ -402,7 +469,7 @@ public sealed unsafe partial class VulkanRenderer
                         // A host callback may record against anything, so it waits for all async work.
                         if (_asyncUnjoined != 0) JoinAsync(ref cmd);
                         labelled = BeginLabel(cmd, names, passOrdinal);
-                        if (timed) _hostTimingSlots.Add(passOrdinal);
+                        if (timed) _hostTimingSlots[_timingPool].Add(passOrdinal);
                         WriteTimestamp(cmd, timed, passOrdinal, begin: true);
                         RunHostPass(cmd, host, target);
                         WriteTimestamp(cmd, timed, passOrdinal, begin: false);
@@ -727,6 +794,7 @@ public sealed unsafe partial class VulkanRenderer
 
     private void TransitionForPresent(VkCommandBuffer cmd, ViewResource backbuffer)
     {
+        Journal(backbuffer.Texture);
         ref var state = ref backbuffer.Texture.States[0];
         var barrier = new VkImageMemoryBarrier2
         {
@@ -776,6 +844,7 @@ public sealed unsafe partial class VulkanRenderer
         if (buffer.Released) throw new StaleHandleException("A submitted stream uses a buffer that was already destroyed.");
         if (buffer.PassStamp != _passStamp)
         {
+            Journal(buffer);
             buffer.PassStamp = _passStamp;
             buffer.PassStages = stages;
             buffer.PassAccess = access;
@@ -793,6 +862,7 @@ public sealed unsafe partial class VulkanRenderer
         if (view.Texture.Released) throw new StaleHandleException("A submitted stream uses a texture that was already destroyed.");
         if (view.PassStamp != _passStamp)
         {
+            Journal(view.Texture);
             view.PassStamp = _passStamp;
             view.PassStages = stages;
             view.PassAccess = access;
@@ -811,6 +881,7 @@ public sealed unsafe partial class VulkanRenderer
     {
         if (structure.PassStamp == _passStamp) return;
         structure.PassStamp = _passStamp;
+        Journal(structure);
         _passStructures.Add(structure);
         ref var state = ref structure.State;
         if (state.WriteStages != VkPipelineStageFlags2.None && (stages & ~state.VisibleStages) != 0)
