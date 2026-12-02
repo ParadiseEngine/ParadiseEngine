@@ -141,6 +141,7 @@ SceneOutput fragmentMain(Varyings input)
 
     float4 clip = mul(sdfFrame.viewProj, float4(p, 1.0));
     output.color = float4(sdfApplyFog(color, origin, direction, t), 1.0);
-    output.depth = saturate(clip.z / clip.w);
+    // Below 1, which means sky to the passes that read depth back, even at the far plane.
+    output.depth = clamp(clip.z / clip.w, 0.0, 0.99999994);
     return output;
 }
