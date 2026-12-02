@@ -366,18 +366,26 @@ Preserve these contracts:
   present but never run, slowed the plain frame by a quarter on the measured path, and on Dawn
   over Dozen a scene program that looks probes up ran 20–24% slower per pixel whether or not it
   read one (#470, #472). The scene pass is therefore one body, `Common/sdfSceneMain.slang`,
-  compiled by three entry files: plain (`sdfScene`), with `SDF_REFLECTIONS`, and with both
-  defines. A frame with probes and no reflections runs the plain program, and `Sdf.Ambient`
-  (`sdfAmbient.slang`) recovers each hit from `SdfTargets.Depth`, folds the field there again for
-  its normal and material, and adds the difference the probes make to the sky's ambient light,
-  through the fog, with additive blending. That is exact because the ambient term is linear in
-  irradiance and mirror radiance (`sdfAmbientWeights`) and fog is linear in color. Put new
+  compiled by four entry files: plain (`sdfScene`), with `SDF_REFLECTIONS`, with both defines,
+  and with `SDF_GBUFFER`. A frame with probes and no reflections runs the last: lit by the sky
+  like the plain program, it also writes each surface's ambient weights through occlusion and fog
+  and its octahedrally packed normal to `SdfTargets.AmbientIrradiance` and `AmbientSharp`
+  (`Rgba16Float`, as attachments 1 and 2). `Sdf.Ambient` (`sdfAmbient.slang`) recovers each hit
+  from `SdfTargets.Depth`, reads the two targets, and adds the difference the probes make to the
+  sky's ambient light with additive blending. That is exact because the ambient term is linear in
+  irradiance and mirror radiance (`sdfAmbientWeights`) and fog is linear in color. Reflections stay
+  in the scene pass: on Dawn over Dozen each extra attachment cost the scene pass about 0.3 ms at
+  1080p, whatever its format or load op, more than tracing them from the ambient pass saved. Put new
   optional field code behind a define and a program of its own, or a pass of its own, not behind
   a branch, and keep the plain program free of it.
 - The probe bindings (`sdfProbes`, `sdfGi`) exist only in programs that define `SDF_PROBES`, so
   the plain programs keep the two-entry group; the ambient pass adds the scene's depth at
-  binding 4 (`sdfDepthTexture`, read as unfilterable float). `ValidateScene` is told which kind
-  it checks.
+  binding 4 (`sdfDepthTexture`, read as unfilterable float) and the two targets at 5 and 6.
+  `ValidateScene` is told which kind it checks.
+- A pass may declare up to `RenderPassDesc.MaxColorAttachments` (8) color attachments on both
+  backends; a pipeline names the formats of attachments 1 and up with
+  `CreatePipeline(additionalColorFormats:)`, and every target takes its blend. Mind WebGPU's
+  `maxColorAttachmentBytesPerSample` (32 by default): HDR plus two `Rgba32Float` targets exceed it.
 - A probe stores the mean of the radiance around it and three times the mean of radiance times
   direction; a surface reads irradiance over π as `m + ⅔ v·n`. The factors 3 and ⅔ belong
   together and assume ray directions that average to zero with outer products averaging to a

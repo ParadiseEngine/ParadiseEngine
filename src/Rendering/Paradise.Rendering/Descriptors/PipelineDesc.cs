@@ -17,6 +17,11 @@ public readonly struct PipelineDesc : IEquatable<PipelineDesc>
     public PrimitiveTopology Topology { get; init; }
     public IndexFormat StripIndexFormat { get; init; }
     public TextureFormat ColorFormat { get; init; }
+
+    /// <summary>The formats of color attachments 1 and up, which the fragment stage writes as
+    /// <c>SV_Target1</c> onward; empty for a pipeline with one color target.</summary>
+    /// <remarks>Every color target takes <see cref="Blend"/>.</remarks>
+    public ReadOnlyMemory<TextureFormat> AdditionalColorFormats { get; init; }
     public TextureFormat? DepthStencilFormat { get; init; }
 
     /// <summary>Depth write toggle — only meaningful when <see cref="DepthStencilFormat"/> is set.
@@ -27,7 +32,7 @@ public readonly struct PipelineDesc : IEquatable<PipelineDesc>
     /// <summary>Depth test — only meaningful when <see cref="DepthStencilFormat"/> is set.</summary>
     public CompareFunction DepthCompare { get; init; } = CompareFunction.Less;
 
-    /// <summary>Color-target blend preset for attachment 0.</summary>
+    /// <summary>Color-target blend preset, for every color attachment.</summary>
     public BlendMode Blend { get; init; }
 
     /// <summary>Which faces rasterization discards.</summary>
@@ -60,6 +65,7 @@ public readonly struct PipelineDesc : IEquatable<PipelineDesc>
         if (Topology != other.Topology) return false;
         if (StripIndexFormat != other.StripIndexFormat) return false;
         if (ColorFormat != other.ColorFormat) return false;
+        if (!AdditionalColorFormats.Span.SequenceEqual(other.AdditionalColorFormats.Span)) return false;
         if (DepthStencilFormat != other.DepthStencilFormat) return false;
         if (DepthWriteEnabled != other.DepthWriteEnabled) return false;
         if (DepthCompare != other.DepthCompare) return false;
@@ -85,6 +91,8 @@ public readonly struct PipelineDesc : IEquatable<PipelineDesc>
         h.Add(Topology);
         h.Add(StripIndexFormat);
         h.Add(ColorFormat);
+        foreach (var format in AdditionalColorFormats.Span) h.Add(format);
+        h.Add(AdditionalColorFormats.Length);
         h.Add(DepthStencilFormat);
         h.Add(DepthWriteEnabled);
         h.Add(DepthCompare);

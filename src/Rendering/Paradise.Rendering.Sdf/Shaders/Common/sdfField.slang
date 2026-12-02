@@ -664,4 +664,25 @@ float3 sdfApplyFog(float3 color, float3 origin, float3 direction, float t)
     return lerp(color, sdfFrame.fogColor.rgb, sdfFogOpacity(origin, direction, t));
 }
 
+// A unit vector as a point of the octahedron |x| + |y| + |z| = 1 unfolded onto [-1, 1]^2, the
+// lower half folded over the corners, so two channels of a target hold a normal. Up maps to the
+// origin, where half floats are finest, so level ground keeps its normal exactly.
+float2 sdfOctEncode(float3 n)
+{
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    float2 e = n.xz;
+    if (n.y < 0.0)
+        e = (1.0 - abs(e.yx)) * float2(e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0);
+    return e;
+}
+
+float3 sdfOctDecode(float2 e)
+{
+    float3 n = float3(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
+    float fold = saturate(-n.y);
+    n.x += n.x >= 0.0 ? -fold : fold;
+    n.z += n.z >= 0.0 ? -fold : fold;
+    return normalize(n);
+}
+
 #endif // PARADISE_SDF_FIELD_SLANG

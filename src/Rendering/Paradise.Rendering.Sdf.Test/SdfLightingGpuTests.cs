@@ -515,6 +515,48 @@ public class SdfLightingGpuTests
         await Assert.That(gi.RaysTraced).IsEqualTo(16 * 7 * 4 * 7);
     }
 
+    /// <summary>The ambient pass adds the probes' light from what the scene pass wrote of each
+    /// surface, its weights through occlusion and fog and its packed normal, and draws what the
+    /// scene program that looks the probes up itself draws.</summary>
+    [Test]
+    public async Task the_ambient_pass_lights_from_the_probes_as_the_scene_pass_would()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var separate = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var inScene = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = TestFrame.LinearScene(TestFrame.Perspective(new Vector3(2.5f, 2.2f, 4.5f), new Vector3(0f, 0.6f, 0f), MathF.PI / 3.5f, 0.5f));
+        scene.Sky = scene.Sky with { AmbientIntensity = 1f };
+        scene.Fog = new SdfFog { Enabled = true, Density = 0.15f };
+        scene.Gi = Probes();
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
+        scene.Shapes.Add(Wall(new SdfMaterial(new Vector3(0.9f, 0.4f, 0.2f), 0.3f, 1f)));
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(0.6f, 0.5f, 0.6f), 0.5f) with
+        {
+            Material = new SdfMaterial(new Vector3(0.2f, 0.6f, 0.9f), 0.6f),
+        });
+        // With reflections on and nothing smooth enough to trace one, a frame runs the scene
+        // program that reads the probes itself. Each renderer's probes see the same frames.
+        var untraced = new SdfReflections { Enabled = true, MaxRoughness = 0.1f };
+
+        await Assert.That(LargestDifference(Draw(separate), Draw(inScene))).IsLessThanOrEqualTo(2);
+
+        // Under a dark sky the scene pass lights no ambient term of its own, and its targets
+        // still carry the occluded weights the probes' light needs.
+        scene.Sky = scene.Sky with { AmbientIntensity = 0f };
+        await Assert.That(LargestDifference(Draw(separate), Draw(inScene))).IsLessThanOrEqualTo(2);
+
+        byte[] Draw(SdfRenderer renderer)
+        {
+            scene.Reflections = renderer == inScene ? untraced : new SdfReflections();
+            var pixels = Converge(new WebGpuFrame(backend, renderer), scene);
+            // Only the renderer that adds the probes in a pass of its own runs the ambient pass.
+            if (renderer.LastPassNames.Contains("Sdf.Ambient") != (renderer == separate))
+                throw new InvalidOperationException($"Unexpected passes: {string.Join(", ", renderer.LastPassNames)}");
+            return pixels;
+        }
+    }
+
     [Test]
     public async Task bloom_spreads_light_past_a_bright_edge_and_leaves_a_dim_scene_alone()
     {

@@ -10,7 +10,7 @@ namespace Paradise.Rendering;
 public static class RenderCommandStreamValidator
 {
     /// <summary>The most color attachments a pass may declare on the current backends.</summary>
-    public const int MaxSupportedColorAttachments = 1;
+    public const int MaxSupportedColorAttachments = RenderPassDesc.MaxColorAttachments;
 
     /// <summary>Throws <see cref="InvalidOperationException"/> for a malformed stream.</summary>
     /// <param name="stream">The stream to check.</param>
@@ -26,8 +26,7 @@ public static class RenderCommandStreamValidator
             if (pass.ColorAttachmentCount > MaxSupportedColorAttachments)
             {
                 throw new NotSupportedException(
-                    $"At most one color attachment per pass is supported (got {pass.ColorAttachmentCount}). " +
-                    "Multi-attachment rendering is deferred.");
+                    $"At most {MaxSupportedColorAttachments} color attachments per pass are supported (got {pass.ColorAttachmentCount}).");
             }
         }
 
@@ -56,7 +55,7 @@ public static class RenderCommandStreamValidator
                     var index = command.BeginPass.PassIndex;
                     if ((uint)index >= (uint)passes.Length)
                         throw new InvalidOperationException($"BeginPass references pass index {index} but only {passes.Length} pass(es) declared.");
-                    if (!allowBackbuffer && passes[index].ColorAttachmentCount == 1 && !passes[index].Colors.Slot0.ColorView.IsValid)
+                    if (!allowBackbuffer && TargetsBackbuffer(passes[index]))
                     {
                         throw new InvalidOperationException(
                             "SubmitOffscreen streams must render only into explicit ColorView targets — " +
@@ -128,6 +127,13 @@ public static class RenderCommandStreamValidator
             throw new InvalidOperationException("RenderCommandStream ended with an open render pass — missing EndPass.");
         if (open == PassKind.Compute)
             throw new InvalidOperationException("RenderCommandStream ended with an open compute pass — missing EndComputePass.");
+    }
+
+    private static bool TargetsBackbuffer(RenderPassDesc pass)
+    {
+        for (var slot = 0; slot < pass.ColorAttachmentCount; slot++)
+            if (!pass[slot].ColorView.IsValid) return true;
+        return false;
     }
 
     private static void RequireRenderPass(PassKind open)

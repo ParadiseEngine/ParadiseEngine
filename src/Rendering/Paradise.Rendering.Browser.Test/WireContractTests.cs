@@ -29,6 +29,24 @@ public partial class WireContractTests
     {
         await Assert.That(Constant("PASS_STRIDE")).IsEqualTo(BrowserFrameLayout.PassStride);
         await Assert.That(Constant("OP_STRIDE")).IsEqualTo(BrowserFrameLayout.OpStride);
+        await Assert.That(Constant("COLORS_OFFSET")).IsEqualTo(BrowserFrameLayout.ColorsOffset);
+        await Assert.That(Constant("COLOR_STRIDE")).IsEqualTo(BrowserFrameLayout.ColorStride);
+    }
+
+    /// <summary>Every color attachment a pass may declare fits in its record.</summary>
+    [Test]
+    public async Task a_pass_record_holds_every_color_attachment()
+    {
+        var end = BrowserFrameLayout.ColorsOffset + RenderPassDesc.MaxColorAttachments * BrowserFrameLayout.ColorStride;
+        await Assert.That(end).IsLessThanOrEqualTo(BrowserFrameLayout.PassStride);
+    }
+
+    /// <summary>The shim builds one fragment target per format the pipeline names.</summary>
+    [Test]
+    public async Task pipelines_name_every_color_target()
+    {
+        await Assert.That(s_script).Contains("(d.colorFormats ?? [])");
+        await Assert.That(s_script).DoesNotContain("d.colorFormat ");
     }
 
     /// <summary>The pipeline descriptor names the cull mode the way the shim and WebGPU read it (#355).</summary>

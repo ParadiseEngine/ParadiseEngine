@@ -106,12 +106,16 @@ with resolution; the rest is the lookup at each pixel. With everything on the ga
 
 Code that marches the field costs frame time even in a frame whose settings switch it off: with
 the reflection and probe code merely present, the first scene above took 5.4 ms instead of 4.2.
-The scene pass is therefore compiled three times, plain, with reflections, and with both, and
-`SdfSceneFeature` runs the program a frame needs. A frame with probes and no reflections runs the
-plain program and adds the probes' light in a pass of its own, `Sdf.Ambient`, which costs less
-than the probe program did: on the benchmark's garden (see `Paradise.Rendering.Sdf.Benchmarks`)
-probe GI became 8% cheaper at 1920x1080 and 11% at 3840x2160. A frame pays for reflections or
-probes only while it uses them.
+The scene pass is therefore compiled several times, plain, with reflections, and with both, and
+`SdfSceneFeature` runs the program a frame needs. A frame with probes and no reflections runs a
+sky-lit program that also writes each surface's normal and ambient weights into two more targets,
+and adds the probes' light in a pass of its own, `Sdf.Ambient`, which reads them rather than
+folding the field again. On the benchmark's garden (see `Paradise.Rendering.Sdf.Benchmarks`) the
+separate pass made probe GI 8% cheaper at 1920x1080 and 11% at 3840x2160, and reading the targets
+made it a further 5% cheaper at 1920x1080 and 12% at 3840x2160. Reflections stay in the scene
+pass: traced from the ambient pass they cost less, but each extra target cost the scene pass about
+0.3 ms at 1920x1080, whatever its format, and the trace saved less than the two cost. A frame
+pays for reflections or probes only while it uses them.
 
 ## Lighting
 
@@ -293,6 +297,10 @@ through `renderer.Pipeline.Add(feature, order)` at a slot between those in `SdfF
 - `SdfTargets.Depth` holds the device depth of the traced surface, and 1 for sky. A raster pass
   that loads it as its depth attachment draws gizmos, particles or meshes correctly in front of
   and behind the traced shapes. `SdfHostFeatureTests` shows such a pass.
+- In frames with probes and no reflections, `SdfTargets.AmbientIrradiance` and
+  `SdfTargets.AmbientSharp` hold how much of the ambient irradiance and of the mirror direction's
+  light each traced surface reflects, through ambient occlusion and fog, with its normal packed
+  octahedrally across their alphas (`sdfOctDecode` unpacks it).
 
 Upload and release host resources on the render thread between `RenderFrame` calls. A rejected
 scene throws before anything is submitted and leaves the renderer usable.

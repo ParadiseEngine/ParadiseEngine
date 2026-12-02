@@ -25,9 +25,14 @@ public sealed partial class BrowserRenderer
         string? fragmentEntryPoint = null,
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
-        FrontFace frontFace = FrontFace.CounterClockwise)
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
     {
         ThrowIfDisposed();
+        if (additionalColorFormats.Length >= RenderPassDesc.MaxColorAttachments)
+            throw new ArgumentException(
+                $"At most {RenderPassDesc.MaxColorAttachments} color targets per pipeline (got {additionalColorFormats.Length + 1}).",
+                nameof(additionalColorFormats));
 
         var vsModule = SelectModule(program, ShaderStage.Vertex, vertexEntryPoint);
         if (vsModule is null)
@@ -56,8 +61,10 @@ public sealed partial class BrowserRenderer
             AppendJsonString(json, vsModule.EntryPoint);
             json.Append(",\"fs\":").Append(AcquireShaderModule(fsModule, shaders)).Append(",\"fsEntry\":");
             AppendJsonString(json, fsModule.EntryPoint);
-            json.Append(",\"colorFormat\":\"").Append(FormatName(colorFormat)).Append('"')
-                .Append(",\"blend\":").Append((int)blend);
+            json.Append(",\"colorFormats\":[\"").Append(FormatName(colorFormat)).Append('"');
+            foreach (var format in additionalColorFormats.Span)
+                json.Append(",\"").Append(FormatName(format)).Append('"');
+            json.Append("],\"blend\":").Append((int)blend);
             AppendPrimitive(json, topology, stripIndexFormat, cullMode, frontFace);
             AppendDepthState(json, depthStencilFormat, depthWriteEnabled, depthCompare);
             AppendVertexLayouts(json, vertexLayouts);
@@ -112,7 +119,7 @@ public sealed partial class BrowserRenderer
                 json.Append(",\"fs\":").Append(AcquireShaderModule(fsModule, shaders)).Append(",\"fsEntry\":");
                 AppendJsonString(json, fsModule.EntryPoint);
             }
-            json.Append(",\"colorFormat\":null,\"blend\":0");
+            json.Append(",\"colorFormats\":[],\"blend\":0");
             AppendPrimitive(json, PrimitiveTopology.TriangleList, IndexFormat.Uint16, cullMode, frontFace);
             AppendDepthState(json, depthStencilFormat, depthWriteEnabled: true, depthCompare);
             AppendVertexLayouts(json, vertexLayouts.Span);

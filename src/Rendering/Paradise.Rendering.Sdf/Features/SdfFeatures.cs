@@ -64,6 +64,18 @@ public static class SdfTargets
     /// with the traced scene.</remarks>
     public const string Depth = "SdfDepth";
 
+    public const TextureFormat AmbientFormat = TextureFormat.Rgba16Float;
+
+    /// <summary>How much of the ambient irradiance each traced surface reflects, through ambient
+    /// occlusion and fog, in rgb, and the first coordinate of its octahedrally packed normal in
+    /// alpha. Declared only in frames with probes and no reflections, whose ambient pass reads it.</summary>
+    public const string AmbientIrradiance = "SdfAmbientIrradiance";
+
+    /// <summary>How much of what the mirror direction shows each traced surface reflects, through
+    /// ambient occlusion and fog, in rgb, and the second coordinate of its packed normal in alpha.
+    /// Declared with <see cref="AmbientIrradiance"/>.</summary>
+    public const string AmbientSharp = "SdfAmbientSharp";
+
     public const TextureFormat ProbeFormat = TextureFormat.Rgba16Float;
 
     /// <summary>This frame's probe rays: a texel per ray, a row per probe, validity in alpha.</summary>
