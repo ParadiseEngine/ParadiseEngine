@@ -167,6 +167,50 @@ public class GpuDrivenTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task counted_draws_skip_empty_groups_and_draw_what_one_call_per_group_draws(bool occlusion)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        if (!backend.SupportsMultiDrawIndirectCount)
+        {
+            Skip.Test("The backend has no indirect count draws.");
+            return;
+        }
+        IReadbackRenderer reference;
+        try { reference = TestBackend.CreateHeadlessBaseline(Size, Size); }
+        catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
+        {
+            GpuRequirement.Skip($"No baseline backend: {error.Message}");
+            return;
+        }
+        using var ownedReference = reference;
+
+        byte[] Draw(IReadbackRenderer target, out GpuDrivenFeature feature, out IReadOnlyList<string> passes)
+        {
+            using var pbr = new PbrRenderer(target, new FeatureSwitches(), Size, Size);
+            var scene = Scene(pbr).Scene;
+            scene.Visibility.GpuDriven = true;
+            scene.Visibility.OcclusionEnabled = occlusion;
+            for (var frame = 0; frame < 3; frame++) Render(target, pbr, scene);
+            feature = pbr.Pipeline.Find<GpuDrivenFeature>()!;
+            passes = [.. pbr.LastPassNames];
+            return target.ReadbackColor(out _, out _).ToArray();
+        }
+
+        var counted = Draw(backend, out var countedFeature, out var countedPasses);
+        var expected = Draw(reference, out var referenceFeature, out var referencePasses);
+        await Assert.That(countedFeature.CountedDraws).IsTrue();
+        await Assert.That(referenceFeature.CountedDraws).IsFalse();
+        await Assert.That(countedPasses).Contains("GpuDriven.Count");
+        await Assert.That(countedPasses.Contains("GpuDriven.CountOcclusion")).IsEqualTo(occlusion);
+        await Assert.That(referencePasses.Any(name => name.StartsWith("GpuDriven.Count", StringComparison.Ordinal))).IsFalse();
+        await Assert.That(expected.Count(value => value > 40)).IsGreaterThan(expected.Length / 4);
+        AssertNearlySame(expected, counted);
+    }
+
+    [Test]
     public async Task without_indirect_first_instance_the_frame_stays_on_the_cpu_path()
     {
         using var backend = Backend();
