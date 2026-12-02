@@ -254,17 +254,43 @@ SdfSurface sceneSurface(float3 p)
     return surface;
 }
 
-// Four tetrahedral taps: the cheapest central-difference gradient.
-float3 sceneNormal(float3 p, float epsilon)
+// The blended material and the field's unit gradient at p in one fold, for a surface hit: each
+// shape's closed-form gradient, turned to world space, mixed by the same factor that mixes the
+// distances. SdfField.Gradient is the CPU twin.
+SdfSurface sceneSurfaceNormal(float3 p, out float3 normal)
 {
-    const float3 a = float3(1.0, -1.0, -1.0);
-    const float3 b = float3(-1.0, -1.0, 1.0);
-    const float3 c = float3(-1.0, 1.0, -1.0);
-    const float3 d = float3(1.0, 1.0, 1.0);
-    float3 gradient = a * sceneDistance(p + a * epsilon) + b * sceneDistance(p + b * epsilon)
-        + c * sceneDistance(p + c * epsilon) + d * sceneDistance(p + d * epsilon);
-    float len = length(gradient);
-    return len > 0.0 ? gradient / len : float3(0.0, 1.0, 0.0);
+    float accumulated = SDF_FAR;
+    float3 gradient = float3(0.0, 1.0, 0.0);
+    float4 albedoRoughness = float4(0.0, 0.0, 0.0, 0.0);
+    float4 emissiveMetallic = float4(0.0, 0.0, 0.0, 0.0);
+    bool every = gCandidateCount < 0;
+    int count = every ? (int)sdfFrame.counts.x : gCandidateCount;
+    for (int n = 0; n < count; n++)
+    {
+        int i = every ? n : gCandidates[n];
+        float4 params = sdfShapes[i].params;
+        if (sdfLeftOut(i, params, p, accumulated)) continue;
+        float3 local = mul(sdfShapes[i].worldToLocal, float4(p, 1.0)).xyz;
+        float shape = sdfPrimitive(params.x, local, sdfShapes[i].size) * params.w;
+        // The transpose of worldToLocal's linear part turns a local gradient back; it carries
+        // 1 / scale, which the uniform scale undoes.
+        float3 shapeGradient = mul(sdfPrimitiveGradient(params.x, local, sdfShapes[i].size), (float3x3)sdfShapes[i].worldToLocal) * params.w;
+        float weight;
+        float combined = sdfCombine(params.y, accumulated, shape, params.z, weight);
+        float toward = sdfGradientWeight(params.y, accumulated, shape, params.z, weight);
+        bool carves = params.y > 0.5 && params.y < 1.5;
+        gradient = lerp(gradient, carves ? -shapeGradient : shapeGradient, toward);
+        accumulated = combined;
+        albedoRoughness = albedoRoughness * (1.0 - weight) + sdfShapes[i].albedoRoughness * weight;
+        emissiveMetallic = emissiveMetallic * (1.0 - weight) + sdfShapes[i].emissiveMetallic * weight;
+    }
+    normal = sdfDirection(gradient);
+    SdfSurface surface;
+    surface.albedo = albedoRoughness.rgb;
+    surface.roughness = albedoRoughness.a;
+    surface.emissive = emissiveMetallic.rgb;
+    surface.metallic = emissiveMetallic.a;
+    return surface;
 }
 
 float3 skyColor(float3 direction)
@@ -568,8 +594,8 @@ float3 sdfSecondaryRadiance(float3 origin, float3 direction, float reach, int st
     gPlanesFrom = 0.0;
     float3 p = origin + direction * t;
     float threshold = 2.0 * sdfFrame.trace.x * (1.0 + t);
-    float3 normal = sceneNormal(p, max(threshold, 1e-4));
-    SdfSurface surface = sceneSurface(p);
+    float3 normal;
+    SdfSurface surface = sceneSurfaceNormal(p, normal);
     float bias = 2.0 * threshold + 1e-3;
     float3 color = surface.emissive + sdfLighting(p, normal, -direction, surface, bias, shadows, true);
     if (ambient)

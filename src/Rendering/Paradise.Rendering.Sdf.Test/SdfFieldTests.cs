@@ -150,6 +150,38 @@ public class SdfFieldTests
     }
 
     [Test]
+    public async Task the_folded_gradient_matches_the_tapped_normal_on_every_primitive_and_operation()
+    {
+        // Every kind, turned and scaled, under every operation, blended and then hard. Where the
+        // taps agree with themselves at two spacings the surface is smooth there, and the closed
+        // form must agree with them; on edges and creases they disagree with each other.
+        var blended = TestFrame.ParityScene().Shapes;
+        var hard = blended.Select(shape => shape with { Smoothness = 0f }).ToList();
+        var random = new Random(476);
+        var compared = 0;
+        var worst = 0f;
+        foreach (var shapes in new[] { blended, hard })
+        {
+            var field = Field([.. shapes]);
+            for (var ray = 0; ray < 4000; ray++)
+            {
+                var origin = Vector3.Normalize(Next(random, 2f) + new Vector3(0f, 1.2f, 0f)) * 6f;
+                var target = new Vector3((random.NextSingle() - 0.5f) * 4f, random.NextSingle() * 1.6f, (random.NextSingle() - 0.5f) * 4f);
+                var direction = Vector3.Normalize(target - origin);
+                if (!field.TryRaycast(origin, direction, 20f, out var distance, 512, 1e-6f)) continue;
+                var point = origin + direction * distance;
+                var fine = field.Normal(point, 1e-4f);
+                if (Vector3.Dot(fine, field.Normal(point, 1e-3f)) < MathF.Cos(0.5f * MathF.PI / 180f)) continue;
+                compared++;
+                worst = MathF.Max(worst, MathF.Acos(Math.Clamp(Vector3.Dot(fine, field.Gradient(point)), -1f, 1f)) * 180f / MathF.PI);
+            }
+        }
+
+        await Assert.That(compared).IsGreaterThan(3000);
+        await Assert.That(worst).IsLessThan(1f);
+    }
+
+    [Test]
     public async Task ray_margins_follow_only_the_blends_that_can_reach_a_shape()
     {
         var field = Field(

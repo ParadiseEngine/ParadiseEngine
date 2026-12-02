@@ -50,7 +50,8 @@ lights.
 ## Cost
 
 A pixel costs a few dozen samples of the field whatever it shows: the march to the surface, a
-march toward each shadow-casting light, and the taps for the normal and ambient occlusion. What
+march toward each shadow-casting light, one fold for the normal and material, and the taps for
+ambient occlusion. What
 the scene controls is how much each sample costs:
 
 - Each eye ray and shadow ray tests every shape's bounding sphere once, and the box around a
@@ -201,7 +202,8 @@ field.Set(CollectionsMarshal.AsSpan(scene.Shapes));
 
 var distance = field.Distance(point);              // signed, negative inside
 field.Sample(point, out var material);             // blended material at a point
-var normal = field.Normal(surfacePoint);
+var normal = field.Normal(surfacePoint);          // tetrahedral taps, as sdfFieldNormal
+var shaded = field.Gradient(surfacePoint);        // closed form, the normal the renderer shades with
 
 if (SdfMath.TryScreenPointToRay(mouse, viewport, view * projection, out var origin, out var direction, out var length)
     && field.TryRaycast(origin, direction, length, out var hit))

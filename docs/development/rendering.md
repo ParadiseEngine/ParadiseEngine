@@ -349,8 +349,12 @@ Preserve these contracts:
   equals the hard minimum outside its radius. Keep `SdfShapeGpu.Bounds` conservative.
 - Each ray selects its shapes once (`sdfSelectCandidates`) and its samples fold only those, in
   list order. A sample at ray parameter t reads surfaces within `pad + slope·t`; any new kind of
-  sample must be inside the reach its ray was selected with, as the normal taps and occlusion
-  samples are inside the eye ray's. Occlusion runs before the lights because each shadow ray
+  sample must be inside the reach its ray was selected with, as the occlusion samples are inside
+  the eye ray's. A hit's normal comes from the fold that blends its material
+  (`sceneSurfaceNormal`): each shape's closed-form gradient mixed by the factor that mixes its
+  distance (`sdfGradientWeight`), which the polynomial blends' correction term leaves alone.
+  `SdfField.Gradient` is its CPU twin; `SdfField.Normal` and `sdfFieldNormal` keep the tetrahedral
+  taps for game shaders. Occlusion runs before the lights because each shadow ray
   replaces the selection, and so do a probe lookup with visibility, a reflection ray and a
   probe ray: whatever reads the field after one of them selects again.
 - Field code costs frame time where a uniform switches it off: the reflection and probe code,

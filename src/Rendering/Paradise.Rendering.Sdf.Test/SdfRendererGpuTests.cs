@@ -356,6 +356,35 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task turned_and_scaled_faces_are_shaded_by_their_own_normal()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // The normal of a hit is each shape's local gradient turned back to world space. Seen and
+        // lit straight along a turned face's normal, the face shows Lambert at normal incidence
+        // (the albedo) and a rough specular lobe of about 0.01, whatever the turn.
+        var turn = Matrix4x4.CreateRotationX(0.7f) * Matrix4x4.CreateRotationZ(0.5f) * Matrix4x4.CreateRotationY(0.3f);
+        var face = Vector3.TransformNormal(Vector3.UnitY, turn);
+        var center = new Vector3(0f, 1f, 0f);
+        foreach (var kind in new[] { SdfShapeKind.Box, SdfShapeKind.Cylinder })
+        {
+            var place = Matrix4x4.CreateScale(1.3f) * turn * Matrix4x4.CreateTranslation(center);
+            var shape = kind == SdfShapeKind.Box
+                ? SdfShape.Box(place, new Vector3(1f, 0.4f, 1f))
+                : SdfShape.Cylinder(place, 1f, 0.4f);
+            var scene = TestFrame.LinearScene(TestFrame.Orthographic(center + face * 6f, center, 3f));
+            scene.Shapes.Add(shape with { Material = Matte(0.5f) });
+            scene.Lights.Add(new SdfLight { Direction = face });
+            var pixels = TestFrame.Render(backend, renderer, scene);
+
+            var expected = TestFrame.Encode(new Vector3(0.51f));
+            await Assert.That(TestFrame.Near(TestFrame.Pixel(pixels, Size, Center, Center), expected, 3)).IsTrue();
+            await Assert.That(TestFrame.Near(TestFrame.Pixel(pixels, Size, Center + 10, Center - 7), expected, 3)).IsTrue();
+        }
+    }
+
+    [Test]
     public async Task the_penumbra_reads_nothing_the_shadow_selection_leaves_out()
     {
         using var backend = TestFrame.Backend(Size);

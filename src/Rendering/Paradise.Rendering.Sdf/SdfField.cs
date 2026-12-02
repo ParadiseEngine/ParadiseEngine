@@ -102,6 +102,36 @@ public sealed class SdfField
         return distance;
     }
 
+    /// <summary>The field's unit gradient at <paramref name="point"/>, folded in closed form: the
+    /// normal the renderer shades a surface hit with.</summary>
+    /// <remarks>Each shape's gradient is mixed by the same factor that mixes its distance, which is
+    /// exact for the polynomial blends: their correction term adds nothing to the gradient. Unlike
+    /// <see cref="Normal"/> it is not filtered over a tap spacing, so at a hard edge it takes one
+    /// side or the other.</remarks>
+    public Vector3 Gradient(Vector3 point)
+    {
+        var distance = SdfMath.Far;
+        var gradient = Vector3.UnitY;
+        foreach (ref readonly var shape in Shapes)
+        {
+            var smoothness = shape.Params.Z;
+            if (CanSkip(in shape, point, distance, smoothness)) continue;
+            var kind = (SdfShapeKind)shape.Params.X;
+            var operation = (SdfOperation)shape.Params.Y;
+            var local = Vector3.Transform(point, shape.WorldToLocal);
+            var value = SdfMath.Primitive(kind, local, shape.Size) * shape.Params.W;
+            // The transpose of WorldToLocal's linear part turns a local gradient back; it carries
+            // 1 / scale, which the uniform scale undoes.
+            var shapeGradient = Vector3.TransformNormal(SdfMath.PrimitiveGradient(kind, local, shape.Size), Matrix4x4.Transpose(shape.WorldToLocal)) * shape.Params.W;
+            var combined = SdfMath.Combine(operation, distance, value, smoothness, out var weight);
+            var toward = SdfMath.GradientWeight(operation, distance, value, smoothness, weight);
+            gradient = Vector3.Lerp(gradient, operation == SdfOperation.Subtraction ? -shapeGradient : shapeGradient, toward);
+            distance = combined;
+        }
+        var length = gradient.Length();
+        return length > 0f ? gradient / length : Vector3.UnitY;
+    }
+
     /// <summary>The field's unit gradient at <paramref name="point"/>, from four tetrahedral taps.</summary>
     public Vector3 Normal(Vector3 point, float epsilon = 1e-3f)
     {
