@@ -244,23 +244,46 @@ float sdfAdvance(float t, float clearance)
 
 // The closest approach of the field to the shadow ray, relative to distance travelled, bounds
 // the penumbra: a near miss far from the receiver darkens less than one close to it.
+//
+// The closest approach usually lies between two samples, so it is estimated where the empty
+// spheres around this sample and the previous one meet nearest the ray (Aaltonen, GDC 2018): taken
+// at the samples alone, the penumbra bands with where the steps happen to land.
 float softShadow(float3 origin, float3 direction, float maxDistance, float sharpness)
 {
     // A sample at t is darkened by anything within t / sharpness of it, which is the cone the
-    // selection tests; the fixed part covers the blocker threshold below.
+    // selection tests; the fixed part covers the blocker threshold below. The estimate between
+    // samples takes no sample of its own: it combines the clearances of the two around it.
     sdfSelectCandidates(origin, direction, maxDistance, 0.001, 1.0 / sharpness, 0.001, 1.0 / sharpness);
     if (gCandidateCount == 0) return 1.0;
 
     float visibility = 1.0;
     float t = 0.02;
+    // The previous sample's clearance, or SDF_FAR where it says nothing about the field here: at the
+    // first sample and where planes have joined the field since.
+    float previous = SDF_FAR;
+    float stepped = 0.0;
     for (int i = 0; i < SDF_SHADOW_STEPS; i++)
     {
         if (t >= maxDistance) break;
         gRayT = t;
         float clearance = sceneDistance(origin + direction * t);
         if (clearance < 0.0005) return 0.0;
-        visibility = min(visibility, sharpness * clearance / t);
-        t = sdfAdvance(t, max(clearance, 0.01));
+        // The two spheres' circle of intersection lies back from t along the ray and gap from it.
+        // Spheres that do not meet in a circle (a minimum step longer than both clearances, or a
+        // field that grew where planes left it) leave only this sample's own estimate.
+        float back = 0.0;
+        if (previous < SDF_FAR)
+        {
+            float meet = (clearance * clearance + stepped * stepped - previous * previous) / (2.0 * stepped);
+            if (meet <= clearance) back = max(meet, 0.0);
+        }
+        float gap = sqrt(clearance * clearance - back * back);
+        visibility = min(visibility, sharpness * gap / max(t - back, 1e-4));
+        float next = sdfAdvance(t, max(clearance, 0.01));
+        bool joins = (t < gBandFrom && next >= gBandFrom) || (t < gPlanesFrom && next >= gPlanesFrom);
+        previous = joins ? SDF_FAR : clearance;
+        stepped = next - t;
+        t = next;
     }
     return saturate(visibility);
 }

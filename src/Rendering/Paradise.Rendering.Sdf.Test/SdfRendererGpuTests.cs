@@ -291,6 +291,50 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task the_penumbra_reads_nothing_the_shadow_selection_leaves_out()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // A soft light: each shadow ray selects shapes by a wide cone, and the penumbra, which is
+        // estimated between samples rather than at them, spans many pixels.
+        var scene = TestFrame.LinearScene(GroundCamera());
+        scene.Tracing = scene.Tracing with { ShadowSharpness = 4f };
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
+        scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateRotationY(0.6f) * Matrix4x4.CreateTranslation(-0.8f, 0.5f, 0f), new Vector3(0.4f)));
+        scene.Shapes.Add(SdfShape.Capsule(Matrix4x4.CreateTranslation(1f, 0.8f, 0.3f), 0.06f, 0.6f));
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(-0.5f, 0.7f, -0.4f) });
+        var selected = TestFrame.Render(backend, renderer, scene);
+
+        // Every ray keeps an intersection, and more of them than a ray may select make every ray
+        // fold the whole list. A sphere around everything leaves the field as it was.
+        for (var i = 0; i < 33; i++)
+            scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 1000f) with { Operation = SdfOperation.Intersection });
+        var unselected = TestFrame.Render(backend, renderer, scene);
+
+        // A shape left out lengthens steps, so the samples land elsewhere and penumbra pixels move
+        // a few levels either way. A shape the penumbra needed would lighten them all: a cone half
+        // as wide lightens this frame by 1,100 levels in total, a quarter as wide by 3,100.
+        var penumbra = 0;
+        var lightening = 0;
+        var mostLightened = 0;
+        for (var y = 0; y < Size; y++)
+        {
+            for (var x = 0; x < Size; x++)
+            {
+                var pixel = TestFrame.Pixel(selected, Size, x, y);
+                if (pixel.R is > 30 and < 150) penumbra++;
+                var difference = pixel.R - TestFrame.Pixel(unselected, Size, x, y).R;
+                lightening += difference;
+                mostLightened = Math.Max(mostLightened, difference);
+            }
+        }
+        await Assert.That(penumbra).IsGreaterThan(100);
+        await Assert.That(lightening).IsLessThan(600);
+        await Assert.That(mostLightened).IsLessThan(32);
+    }
+
+    [Test]
     public async Task a_point_light_reaches_exactly_as_far_as_its_range()
     {
         using var backend = TestFrame.Backend(Size);
