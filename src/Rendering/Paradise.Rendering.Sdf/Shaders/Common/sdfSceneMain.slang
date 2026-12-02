@@ -2,10 +2,12 @@
 // into linear HDR and device depth. Lighting reads the same field: marched soft shadows,
 // short-range ambient occlusion, and ambient light from the sky.
 //
-// Included by one entry file per combination of two optional parts, each of which the including
-// file asks for with a define: SDF_PROBES lights the ambient term from the irradiance probes,
-// SDF_REFLECTIONS traces mirror reflections. The renderer picks the program a frame needs, so a
-// frame pays only for what it uses. sdfField.slang holds the field and what every pass shares.
+// Included by one entry file per program: sdfScene.slang lit by the sky, sdfSceneReflections.slang
+// with SDF_REFLECTIONS, which traces mirror reflections, and sdfSceneProbesReflections.slang with
+// SDF_PROBES as well, which lights from the irradiance probes. A frame with probes and no
+// reflections runs sdfScene and lets the ambient pass (sdfAmbient.slang) add the probes' light.
+// Code that marches the field costs frame time even where it does not run, so a frame runs the
+// program with only what it uses. sdfField.slang holds the field and what every pass shares.
 
 #include "sdfField.slang"
 
@@ -35,10 +37,6 @@ Varyings vertexMain(uint vertexId : SV_VertexID)
 
 float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, float bias)
 {
-    float3 diffuseColor = surface.albedo * (1.0 - surface.metallic);
-    float3 f0 = lerp(float3(0.04, 0.04, 0.04), surface.albedo, surface.metallic);
-    float roughness = surface.roughness;
-    float nDotV = max(dot(normal, view), 1e-4);
     float ambientIntensity = sdfFrame.trace.w;
 #ifdef SDF_PROBES
     float probeGain = sdfGi.params.x;
@@ -46,14 +44,14 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
     float probeGain = 0.0;
 #endif
 #ifdef SDF_REFLECTIONS
-    bool traced = roughness <= sdfFrame.reflections.x;
+    bool traced = surface.roughness <= sdfFrame.reflections.x;
 #else
     bool traced = false;
 #endif
     bool ambient = ambientIntensity > 0.0 || probeGain > 0.0;
 
     // Before anything else: occlusion reads the primary ray's selection, which every ray and
-    // probe lookup below replaces.
+    // probe lookup below replaces. The ambient pass recomputes it by the same rule.
     float occlusion = 1.0;
     if (ambient && sdfFrame.trace.z > 0.0)
         occlusion = lerp(1.0, ambientOcclusion(p, normal), sdfFrame.trace.z);
@@ -62,8 +60,8 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
     if (!ambient && !traced) return color;
 
     // Smooth surfaces show what lies in the mirror direction: the scene where it is traced,
-    // otherwise the sky, or under probes their light from that side. Rough ones blur toward
-    // the irradiance.
+    // otherwise the sky, or under probes their light from that side. Rough ones blur toward the
+    // irradiance.
     float3 mirror = reflect(-view, normal);
     float3 irradiance = skyIrradiance(normal) * ambientIntensity;
     float3 sharp = skyColor(mirror) * ambientIntensity;
@@ -78,11 +76,10 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
 #ifdef SDF_REFLECTIONS
     if (traced) sharp = sdfTraceReflection(p + normal * bias, mirror);
 #endif
-    float3 reflection = lerp(sharp, irradiance, roughness);
-    float away = 1.0 - nDotV;
-    float away2 = away * away;
-    float3 fresnel = f0 + (max(float3(1.0 - roughness, 1.0 - roughness, 1.0 - roughness), f0) - f0) * (away2 * away2 * away);
-    return color + (diffuseColor * irradiance + fresnel * reflection) * occlusion;
+    float3 toIrradiance;
+    float3 toSharp;
+    sdfAmbientWeights(surface, normal, view, toIrradiance, toSharp);
+    return color + (toIrradiance * irradiance + toSharp * sharp) * occlusion;
 }
 
 [shader("fragment")]
@@ -144,6 +141,7 @@ SceneOutput fragmentMain(Varyings input)
 
     float4 clip = mul(sdfFrame.viewProj, float4(p, 1.0));
     output.color = float4(sdfApplyFog(color, origin, direction, t), 1.0);
-    output.depth = saturate(clip.z / clip.w);
+    // Below 1, which means sky to the passes that read depth back, even at the far plane.
+    output.depth = clamp(clip.z / clip.w, 0.0, 0.99999994);
     return output;
 }

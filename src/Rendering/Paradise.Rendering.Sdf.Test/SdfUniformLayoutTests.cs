@@ -13,8 +13,8 @@ public class SdfUniformLayoutTests
     {
         var scene = Load("Shaders.sdfScene");
         var sceneReflections = Load("Shaders.sdfSceneReflections");
-        var sceneProbes = Load("Shaders.sdfSceneProbes");
         var sceneBoth = Load("Shaders.sdfSceneProbesReflections");
+        var ambient = Load("Shaders.sdfAmbient");
         var probeTrace = Load("Shaders.sdfProbeTrace");
         var probeBlend = Load("Shaders.sdfProbeBlend");
         var bloom = Load("Shaders.sdfBloom");
@@ -23,8 +23,8 @@ public class SdfUniformLayoutTests
 
         SdfUniformLayout.ValidateScene(scene, probes: false);
         SdfUniformLayout.ValidateScene(sceneReflections, probes: false);
-        SdfUniformLayout.ValidateScene(sceneProbes, probes: true);
         SdfUniformLayout.ValidateScene(sceneBoth, probes: true);
+        SdfUniformLayout.ValidateScene(ambient, probes: true);
         SdfUniformLayout.ValidateScene(probeTrace, probes: true);
         SdfUniformLayout.ValidateGi(probeBlend);
         SdfUniformLayout.ValidateBloom(bloom);
@@ -34,8 +34,8 @@ public class SdfUniformLayoutTests
         // one block of its own.
         await Assert.That(scene.UniformBlocks.Length).IsEqualTo(1);
         await Assert.That(sceneReflections.UniformBlocks.Length).IsEqualTo(1);
-        await Assert.That(sceneProbes.UniformBlocks.Length).IsEqualTo(2);
         await Assert.That(sceneBoth.UniformBlocks.Length).IsEqualTo(2);
+        await Assert.That(ambient.UniformBlocks.Length).IsEqualTo(2);
         await Assert.That(probeTrace.UniformBlocks.Length).IsEqualTo(2);
         await Assert.That(probeBlend.UniformBlocks.Length).IsEqualTo(1);
         await Assert.That(bloom.UniformBlocks.Length).IsEqualTo(1);
@@ -56,23 +56,26 @@ public class SdfUniformLayoutTests
     }
 
     [Test]
-    [Arguments("Shaders.sdfScene", false)]
-    [Arguments("Shaders.sdfSceneReflections", false)]
-    [Arguments("Shaders.sdfSceneProbes", true)]
-    [Arguments("Shaders.sdfSceneProbesReflections", true)]
-    [Arguments("Shaders.sdfProbeTrace", true)]
-    public async Task field_programs_bind_the_frame_and_shapes_and_the_probes_only_where_they_light_from_them(string name, bool probes)
+    [Arguments("Shaders.sdfScene", false, false)]
+    [Arguments("Shaders.sdfSceneReflections", false, false)]
+    [Arguments("Shaders.sdfSceneProbesReflections", true, false)]
+    [Arguments("Shaders.sdfAmbient", true, true)]
+    [Arguments("Shaders.sdfProbeTrace", true, false)]
+    public async Task field_programs_bind_the_frame_and_shapes_and_the_probes_only_where_they_light_from_them(string name, bool probes, bool depth)
     {
         var program = Load(name);
 
         // The same bindings in every pass that reads the field, so they share the scene's
-        // buffers; a program without probes declares nothing of them.
+        // buffers; a program without probes declares nothing of them, and only the ambient pass
+        // reads the scene's depth back.
         await Assert.That(program.Layout.Groups.Length).IsEqualTo(1);
         var entries = program.Layout.Groups[0].Entries;
-        await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(probes ? [0u, 1u, 2u, 3u] : [0u, 1u])).IsTrue();
+        uint[] expected = [0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. depth ? [4u] : Array.Empty<uint>()];
+        await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(expected)).IsTrue();
         await Assert.That(entries[0].Type).IsEqualTo(BindingResourceType.UniformBuffer);
         await Assert.That(entries[1].Type).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
         if (probes) await Assert.That(entries[3].Type).IsEqualTo(BindingResourceType.UniformBuffer);
+        if (depth) await Assert.That(entries[^1].Type).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);
     }
 
     [Test]

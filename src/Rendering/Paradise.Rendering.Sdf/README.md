@@ -106,9 +106,12 @@ with resolution; the rest is the lookup at each pixel. With everything on the ga
 
 Code that marches the field costs frame time even in a frame whose settings switch it off: with
 the reflection and probe code merely present, the first scene above took 5.4 ms instead of 4.2.
-The scene pass is therefore compiled four times, with and without each of the two, and
-`SdfSceneFeature` runs the program a frame needs. A frame pays for reflections or probes only
-while it uses them.
+The scene pass is therefore compiled three times, plain, with reflections, and with both, and
+`SdfSceneFeature` runs the program a frame needs. A frame with probes and no reflections runs the
+plain program and adds the probes' light in a pass of its own, `Sdf.Ambient`, which costs less
+than the probe program did: on the benchmark's garden (see `Paradise.Rendering.Sdf.Benchmarks`)
+probe GI became 8% cheaper at 1920x1080 and 11% at 3840x2160. A frame pays for reflections or
+probes only while it uses them.
 
 ## Lighting
 
@@ -270,7 +273,7 @@ The frame is a `RenderPipeline` of five features, in this order:
 | Feature | Switch | Passes |
 | --- | --- | --- |
 | `SdfGiFeature` | `rendering.sdfGi` | `Sdf.ProbeTrace`, `Sdf.ProbeBlend` |
-| `SdfSceneFeature` | `rendering.sdfScene` | `Sdf.Scene` |
+| `SdfSceneFeature` | `rendering.sdfScene` | `Sdf.Scene`, and `Sdf.Ambient` with probes and no reflections |
 | `SdfBloomFeature` | `rendering.sdfBloom` | `Sdf.Bloom.Bright`, `.Down`, `.Up` |
 | `SdfCompositeFeature` | `rendering.sdfComposite` | `Sdf.Composite` |
 | `SdfFxaaFeature` | `rendering.sdfFxaa` | `Sdf.Fxaa` |

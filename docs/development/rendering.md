@@ -358,13 +358,21 @@ Preserve these contracts:
   replaces the selection, and so do a probe lookup with visibility, a reflection ray and a
   probe ray: whatever reads the field after one of them selects again.
 - Field code costs frame time where a uniform switches it off: the reflection and probe code,
-  present but never run, slowed the plain frame by a quarter on the measured path. The scene
-  pass is therefore one body, `Common/sdfSceneMain.slang`, compiled by four entry files that
-  define `SDF_PROBES` and `SDF_REFLECTIONS` or not, and `SdfSceneFeature` picks the program per
-  frame. Put new optional field code behind a define and a program of its own, not behind a
-  branch, and keep the plain program free of it.
+  present but never run, slowed the plain frame by a quarter on the measured path, and on Dawn
+  over Dozen a scene program that looks probes up ran 20–24% slower per pixel whether or not it
+  read one (#470, #472). The scene pass is therefore one body, `Common/sdfSceneMain.slang`,
+  compiled by three entry files: plain (`sdfScene`), with `SDF_REFLECTIONS`, and with both
+  defines. A frame with probes and no reflections runs the plain program, and `Sdf.Ambient`
+  (`sdfAmbient.slang`) recovers each hit from `SdfTargets.Depth`, folds the field there again for
+  its normal and material, and adds the difference the probes make to the sky's ambient light,
+  through the fog, with additive blending. That is exact because the ambient term is linear in
+  irradiance and mirror radiance (`sdfAmbientWeights`) and fog is linear in color. Put new
+  optional field code behind a define and a program of its own, or a pass of its own, not behind
+  a branch, and keep the plain program free of it.
 - The probe bindings (`sdfProbes`, `sdfGi`) exist only in programs that define `SDF_PROBES`, so
-  the plain programs keep the two-entry group. `ValidateScene` is told which kind it checks.
+  the plain programs keep the two-entry group; the ambient pass adds the scene's depth at
+  binding 4 (`sdfDepthTexture`, read as unfilterable float). `ValidateScene` is told which kind
+  it checks.
 - A probe stores the mean of the radiance around it and three times the mean of radiance times
   direction; a surface reads irradiance over π as `m + ⅔ v·n`. The factors 3 and ⅔ belong
   together and assume ray directions that average to zero with outer products averaging to a

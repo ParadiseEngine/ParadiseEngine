@@ -105,6 +105,28 @@ bool sdfMissesExtent(int index, float3 origin, float3 direction, float reach, fl
     return first > last;
 }
 
+// An eye ray: from the near plane through a point of the screen, as far as the far plane or the
+// tracing distance allows. The scene pass builds the same ray from its fragment's NDC.
+struct SdfEyeRay
+{
+    float3 origin;
+    float3 direction;
+    float reach;
+};
+
+SdfEyeRay sdfEyeRay(float2 ndc)
+{
+    float4 nearPoint = mul(sdfFrame.invViewProj, float4(ndc, 0.0, 1.0));
+    float4 farPoint = mul(sdfFrame.invViewProj, float4(ndc, 1.0, 1.0));
+    SdfEyeRay ray;
+    ray.origin = nearPoint.xyz / nearPoint.w;
+    float3 span = farPoint.xyz / farPoint.w - ray.origin;
+    float spanLength = length(span);
+    ray.direction = span / max(spanLength, 1e-6);
+    ray.reach = min(spanLength, sdfFrame.counts.w);
+    return ray;
+}
+
 // Selects the shapes a ray can read, and where its union planes begin to matter.
 //
 // A sample at ray parameter t reads surfaces within pad + slope * t of it: the hit threshold of a
@@ -432,6 +454,23 @@ float3 sdfLighting(float3 p, float3 normal, float3 view, SdfSurface surface, flo
     return color;
 }
 
+// How much ambient light a surface reflects, before occlusion: the ambient term is
+// toIrradiance * irradiance + toSharp * sharp, its diffuse share and the specular share that
+// blurs from what the mirror direction shows (sharp) toward the irradiance as roughness grows.
+// Linear in both, which lets the ambient pass add a change of either to what the scene pass wrote.
+void sdfAmbientWeights(SdfSurface surface, float3 normal, float3 view, out float3 toIrradiance, out float3 toSharp)
+{
+    float3 diffuseColor = surface.albedo * (1.0 - surface.metallic);
+    float3 f0 = lerp(float3(0.04, 0.04, 0.04), surface.albedo, surface.metallic);
+    float roughness = surface.roughness;
+    float nDotV = max(dot(normal, view), 1e-4);
+    float away = 1.0 - nDotV;
+    float away2 = away * away;
+    float3 fresnel = f0 + (max(float3(1.0 - roughness, 1.0 - roughness, 1.0 - roughness), f0) - f0) * (away2 * away2 * away);
+    toIrradiance = diffuseColor + fresnel * roughness;
+    toSharp = fresnel * (1.0 - roughness);
+}
+
 #ifdef SDF_PROBES
 // The light the probes around a surface point hold, as a linear function of direction.
 struct SdfProbeLight
@@ -594,13 +633,13 @@ float3 sdfTraceReflection(float3 origin, float3 direction)
         sdfFrame.reflections.w > 0.5, true, probeGain);
 }
 
-// Exponential fog between the eye and a point t along a ray that starts at origin. With a height
+// How much exponential fog covers a point t along a ray that starts at origin. With a height
 // falloff the density is density * exp(-falloff * (y - base)), integrated along the ray in closed
 // form. SdfMath.FogOpacity is the CPU twin.
-float3 sdfApplyFog(float3 color, float3 origin, float3 direction, float t)
+float sdfFogOpacity(float3 origin, float3 direction, float t)
 {
     float density = sdfFrame.fogColor.a;
-    if (density <= 0.0) return color;
+    if (density <= 0.0) return 0.0;
     // From the eye, or an orthographic camera's plane, to where the ray starts on the near plane.
     float lead = dot(origin - sdfFrame.cameraPosition.xyz, direction);
     float start = sdfFrame.fogShape.z;
@@ -617,8 +656,12 @@ float3 sdfApplyFog(float3 color, float3 origin, float3 direction, float t)
         float thickness = abs(rise) > 1e-4 ? (1.0 - exp(-clamp(rise, -60.0, 60.0))) / rate : travelled;
         depth = density * exp(clamp(-falloff * height, -60.0, 60.0)) * thickness;
     }
-    float opacity = min(1.0 - exp(-depth), sdfFrame.fogShape.w);
-    return lerp(color, sdfFrame.fogColor.rgb, opacity);
+    return min(1.0 - exp(-depth), sdfFrame.fogShape.w);
+}
+
+float3 sdfApplyFog(float3 color, float3 origin, float3 direction, float t)
+{
+    return lerp(color, sdfFrame.fogColor.rgb, sdfFogOpacity(origin, direction, t));
 }
 
 #endif // PARADISE_SDF_FIELD_SLANG

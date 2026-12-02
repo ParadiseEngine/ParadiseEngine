@@ -489,12 +489,12 @@ public class SdfLightingGpuTests
 
         scene.Gi = Probes() with { RaysPerProbe = 16 };
         var lit = TestFrame.Render(backend, renderer, scene).ToArray();
-        await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.ProbeTrace", "Sdf.ProbeBlend", "Sdf.Scene", "Sdf.Composite"])).IsTrue();
+        await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.ProbeTrace", "Sdf.ProbeBlend", "Sdf.Scene", "Sdf.Ambient", "Sdf.Composite"])).IsTrue();
         await Assert.That(gi.Grid.Count).IsEqualTo(7 * 4 * 7);
         await Assert.That(gi.RaysTraced).IsEqualTo(16 * 7 * 4 * 7);
         await Assert.That(lit.AsSpan().SequenceEqual(plain)).IsFalse();
 
-        // Probes that contribute nothing leave the sky's picture, drawn by the probe program.
+        // Probes that contribute nothing leave the sky's picture, with the ambient pass adding nothing.
         var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
         scene.Gi = scene.Gi with { Intensity = 0f };
         await Assert.That(LargestDifference(TestFrame.Render(backend, renderer, scene), plain)).IsLessThanOrEqualTo(2);
