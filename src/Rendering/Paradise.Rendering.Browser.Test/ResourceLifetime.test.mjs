@@ -98,17 +98,74 @@ test('render pipelines take the cull mode and winding they are given', async () 
     } finally { shim.dispose(); }
 });
 
-test('a depth-only fragment stage writes no colour target, and a colour pipeline keeps its one', async () => {
+test('a depth-only fragment stage writes no colour target, and a colour pipeline keeps its own', async () => {
     const { shim } = await createFixture();
     try {
-        const fragment = { ...JSON.parse(renderDescriptor), fs: 0, fsEntry: 'fragment', blend: 0 };
-        shim.createPipeline(0, JSON.stringify({ ...fragment, colorFormat: null }));
-        shim.createPipeline(1, JSON.stringify({ ...fragment, colorFormat: 'rgba16float' }));
+        const fragment = { ...JSON.parse(renderDescriptor), fs: 0, fsEntry: 'fragment', blend: 2 };
+        shim.createPipeline(0, JSON.stringify({ ...fragment, colorFormats: [] }));
+        shim.createPipeline(1, JSON.stringify({ ...fragment, colorFormats: ['rgba16float'] }));
+        shim.createPipeline(2, JSON.stringify({ ...fragment, colorFormats: ['rgba16float', 'rgba8unorm', 'bgra8unorm'] }));
 
         assert.equal(shim.state.pipelines[0].descriptor.fragment.entryPoint, 'fragment');
         assert.deepEqual(shim.state.pipelines[0].descriptor.fragment.targets, []);
         assert.equal(shim.state.pipelines[1].descriptor.fragment.targets.length, 1);
         assert.equal(shim.state.pipelines[1].descriptor.fragment.targets[0].format, 'rgba16float');
+        // Several targets, in attachment order, each with the pipeline's blend.
+        const targets = shim.state.pipelines[2].descriptor.fragment.targets;
+        assert.deepEqual(targets.map(target => target.format), ['rgba16float', 'rgba8unorm', 'bgra8unorm']);
+        for (const target of targets) assert.deepEqual(target.blend, targets[0].blend);
+        assert.notEqual(targets[0].blend, undefined);
+    } finally { shim.dispose(); }
+});
+
+test('a pass record begins a pass with every colour attachment it holds, then its depth', async () => {
+    const { shim } = await createFixture();
+    try {
+        const passes = [];
+        shim.state.device.createCommandEncoder = () => ({
+            beginRenderPass: (descriptor) => { passes.push(descriptor); return { end: () => {} }; },
+            finish: () => 'commands',
+        });
+        shim.state.device.queue = { submit: () => {} };
+        shim.state.context.getCurrentTexture = () => ({ createView: () => 'backbuffer' });
+        shim.state.textureViews[3] = 'gbuffer0';
+        shim.state.textureViews[5] = 'gbuffer1';
+        shim.state.textureViews[7] = 'depthLayer';
+
+        // Mirrors BrowserRenderer.EncodePass: the colour count, the depth attachment from byte 4,
+        // then a 28-byte slot per colour attachment from byte 28.
+        const passStride = 256;
+        const frame = new Uint8Array(passStride + 2 * 48);
+        const dv = new DataView(frame.buffer);
+        dv.setUint32(0, 3, true);
+        dv.setUint32(4, 1, true);
+        dv.setUint32(8, 0, true);
+        dv.setInt32(12, 7, true);
+        dv.setUint32(16, 1, true);
+        dv.setUint32(20, 0, true);
+        dv.setFloat32(24, 1, true);
+        const views = [-1, 3, 5];
+        for (let slot = 0; slot < 3; slot++) {
+            const c = 28 + slot * 28;
+            dv.setUint32(c, slot === 0 ? 1 : 0, true);
+            dv.setUint32(c + 4, 0, true);
+            dv.setInt32(c + 8, views[slot], true);
+            dv.setFloat32(c + 12, slot / 4, true);
+        }
+        // BeginPass 0, then EndPass.
+        dv.setUint8(passStride, 0);
+        dv.setUint32(passStride + 4, 0, true);
+        dv.setUint8(passStride + 48, 1);
+        shim.submitFrame(frame, 1, 2);
+
+        assert.equal(passes.length, 1);
+        const [pass] = passes;
+        assert.deepEqual(pass.colorAttachments.map(attachment => attachment.view), ['backbuffer', 'gbuffer0', 'gbuffer1']);
+        assert.deepEqual(pass.colorAttachments.map(attachment => attachment.loadOp), ['clear', 'load', 'load']);
+        assert.deepEqual(pass.colorAttachments.map(attachment => attachment.clearValue.r), [0, 0.25, 0.5]);
+        assert.equal(pass.depthStencilAttachment.view, 'depthLayer');
+        assert.equal(pass.depthStencilAttachment.depthLoadOp, 'clear');
+        assert.equal(pass.depthStencilAttachment.depthClearValue, 1);
     } finally { shim.dispose(); }
 });
 
