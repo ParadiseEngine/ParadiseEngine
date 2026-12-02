@@ -280,6 +280,11 @@ bounds. This uses WebGPU compute, without baking or hardware ray tracing:
   wrap border. Hits use current lights/shadows and previous probes for multiple bounces; misses
   use sky ambient. `pbrCore.slang` samples probes inside the volume with Chebyshev visibility.
   `RayTracedAoFeature` provides a simpler visible tracer check.
+- Where the backend has ray queries (`SupportsRayQuery`, the Vulkan backend), `TraceScene` also keeps a
+  bottom-level acceleration structure per traced mesh and a top-level one over the visible instances
+  (`TraceScene.Hardware.cs`), and RTAO traces the same rays against them (`rtaoRayQuery.slang`, which
+  shares `Common/rtaoCore.slang` with `rtao.slang`). Both tracers see the same meshes and instances, and a
+  test checks they occlude alike. GI stays on the compute tracer.
 
 Preserve these contracts:
 
@@ -397,11 +402,38 @@ Preserve these contracts:
 - Tests that render carry `[NotInParallel]`: on a software adapter concurrent frames outlast
   `ReadbackColor`'s five-second wait.
 
+### Backends
+
+Two backends implement `IRenderer` and run the same command streams: `WebGpuRenderer` (Dawn, the default, and
+the only one on macOS and in browsers) and `VulkanRenderer`, a native Vulkan 1.3 backend (#479). Optional
+GPU features are `IRenderer` capabilities that default to false and are false on Dawn; see the
+[Vulkan README](../../src/Rendering/Paradise.Rendering.Vulkan/README.md) for the list, the environment
+variables (`PARADISE_VULKAN_VALIDATION`, `PARADISE_VULKAN_DEVICE`) and how the backend reproduces WebGPU's
+conventions.
+
+Preserve these contracts:
+
+- A renderer path that uses an optional feature checks its capability and keeps the WebGPU path beside
+  it: PBR's async light binning (`SupportsAsyncCompute`) and ray-query RTAO (`SupportsRayQuery`) are the
+  models. Dawn and the browser backend refuse the commands that need one.
+- Shaders compile once to WGSL and SPIR-V with one reflection; an entry point that needs an optional
+  feature goes in a file of its own, marked `SpirvOnly="true"` in the project, since a module declares the
+  capabilities of all its entry points. Never rely on Slang's SPIR-V instance or vertex index semantics:
+  the Vulkan backend patches them to WGSL's.
+- `PassBuilder.AsyncCompute()` is a hint for work that reads nothing rendered earlier in the frame; the
+  backend joins it back before the first pass that binds what it used.
+- Signature and baseline tests run on `TestBackend.CreateHeadlessBaseline`, which turns off the Vulkan
+  features Dawn lacks by default, so both backends record the same streams. `PARADISE_RENDER_BACKEND=vulkan`
+  runs the PBR and SDF GPU suites on Vulkan; the pixel goldens stay Dawn's, and the parity tests compare
+  the two backends on the same device.
+
 ### Profiling
 
 Build with `-p:ParadiseProfiling=true` to enable `PARADISE_PROFILING` timestamps, CPU phase laps
 and the sample benchmark. API members remain present otherwise but report no timings.
 `WebGpuRenderer.PassTimingEnabled` and `ReadPassTimings` use `FrameGraph.LivePassNames`.
+`VulkanRenderer` times passes in every build, as Vulkan's timestamps need no optional feature.
+`Paradise.Rendering.Pbr.Benchmarks --backend dawn,vulkan` compares the two backends on one scene.
 
 Run `src/Paradise.Rendering.Sample` in the sibling
 [ParadiseSamples](https://github.com/ParadiseEngine/ParadiseSamples) repository with `--gi-demo --bench`; `--pbr --bench` reports nothing. On Apple GPUs, overlapping

@@ -3,11 +3,13 @@
 Measures `PbrRenderer` on a large instanced scene, comparing the CPU path with the GPU-driven path
 (`PbrVisibilitySettings.GpuDriven`), with and without occlusion and multi-draw (#457). The scene has a
 ground plane and up to 50,000 instances of 200 meshes, each with three levels of detail, using eight
-materials and lit by a shadowing sun with four cascades. It renders headless at 1280x720.
+materials and lit by a shadowing sun with four cascades. It renders headless at 1280x720, on Dawn or on the
+native Vulkan backend (#479).
 
 ```sh
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 50000 --moving 500 --only multi-draw
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --backend dawn,dawn-vulkan,vulkan
 ```
 
 Options:
@@ -21,6 +23,7 @@ Options:
 | `--moving` | Instances moved each frame | `0` |
 | `--size` | Resolution, `WxH` | `1280x720` |
 | `--only` | Run only configurations whose name contains this text | all |
+| `--backend` | Comma-separated backends: `dawn` (Dawn's default API), `dawn-vulkan`, `dawn-d3d12`, `dawn-metal`, `vulkan` (the native backend) | `dawn` |
 
 Every frame starts with the GPU idle. Each column is a median over the measured frames:
 
@@ -32,12 +35,102 @@ Every frame starts with the GPU idle. Each column is a median over the measured 
 | GPU passes | The sum of the passes' GPU timestamps |
 | Scene calls, Shadow calls | Draw calls in the main pass and in the shadow views |
 
-`ParadiseProfiling` is what turns on the CPU phase timings and the timestamps. The GPU-driven rows
-need an adapter with indirect first instance, without which the renderer stays on the CPU path. The
-multi-draw rows also need multi-draw indirect under Dawn's `allow_unsafe_apis`. Where the adapter
-lacks either one, the tool prints the row with the missing feature instead of numbers.
+`ParadiseProfiling` is what turns on the CPU phase timings, and Dawn's timestamps; the Vulkan backend
+times passes in every build. The GPU-driven rows need an adapter with indirect first instance, without
+which the renderer stays on the CPU path. The multi-draw rows also need multi-draw indirect, which Dawn
+offers only under its `allow_unsafe_apis`; the other rows run with it off on both backends. Where the
+adapter lacks either one, the tool prints the row with the missing feature instead of numbers. The Vulkan
+backend picks the most capable device, or the one `PARADISE_VULKAN_DEVICE` names (`Microsoft` for Dozen).
+On Vulkan the frame also uses what the device offers beyond Dawn: here, light binning runs on the async
+compute queue.
 
 ## Results
+
+### AMD RX 6900 XT, native Windows: Dawn and the Vulkan backend
+
+Measured on an Intel i5-12400 with 64 GB and an AMD RX 6900 XT under Windows 11 (build 26300), with the
+same scene and settings as below, on three backends: Dawn on its default API here, D3D12 (the tool prints
+it as `Dawn`), Dawn on Vulkan, and the native Vulkan backend. The Vulkan device offers async compute, ray queries and multi-draw count.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --frames 20 --warmup 5 --backend dawn,dawn-vulkan,vulkan
+```
+
+| Instances | Backend | Path | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls |
+|---:|---|---|---:|---:|---:|---:|---:|---:|
+| 12500 | Dawn (D3D12) | CPU path | 14.28 | 22.90 | 39.06 | 2.62 | 8259 | 1231 |
+| 12500 | Dawn (Vulkan) | CPU path | 12.63 | 17.79 | 36.38 | 4.46 | 8259 | 1231 |
+| 12500 | Vulkan | CPU path | 11.43 | 5.98 | 18.10 | 2.24 | 8259 | 1231 |
+| 12500 | Dawn (D3D12) | CPU path, occlusion | 12.74 | 38.09 | 51.22 | 3.21 | 8259 | 1231 |
+| 12500 | Dawn (Vulkan) | CPU path, occlusion | 12.94 | 27.83 | 44.82 | 5.11 | 8259 | 1231 |
+| 12500 | Vulkan | CPU path, occlusion | 13.45 | 6.04 | 20.10 | 2.94 | 8259 | 1231 |
+| 12500 | Dawn (D3D12) | GPU-driven | 2.14 | 7.90 | 14.07 | 3.60 | 601 | 2404 |
+| 12500 | Dawn (Vulkan) | GPU-driven | 1.52 | 3.66 | 9.71 | 4.33 | 601 | 2404 |
+| 12500 | Vulkan | GPU-driven | 1.29 | 0.68 | 4.22 | 2.29 | 601 | 2404 |
+| 12500 | Dawn (D3D12) | GPU-driven, occlusion | 1.39 | 11.27 | 17.20 | 4.26 | 1202 | 2404 |
+| 12500 | Dawn (Vulkan) | GPU-driven, occlusion | 1.56 | 4.32 | 10.15 | 4.46 | 1202 | 2404 |
+| 12500 | Vulkan | GPU-driven, occlusion | 1.24 | 0.84 | 4.43 | 2.32 | 1202 | 2404 |
+| 12500 | Dawn (D3D12) | GPU-driven, multi-draw | 1.91 | 2.07 | 7.12 | 2.62 | 27 | 108 |
+| 12500 | Dawn (Vulkan) | GPU-driven, multi-draw | 1.29 | 1.64 | 7.63 | 4.26 | 27 | 108 |
+| 12500 | Vulkan | GPU-driven, multi-draw | 1.16 | 0.16 | 3.78 | 2.27 | 27 | 108 |
+| 12500 | Dawn (D3D12) | GPU-driven, occlusion, multi-draw | 1.22 | 1.70 | 6.71 | 2.88 | 54 | 108 |
+| 12500 | Dawn (Vulkan) | GPU-driven, occlusion, multi-draw | 1.39 | 1.97 | 8.27 | 4.33 | 54 | 108 |
+| 12500 | Vulkan | GPU-driven, occlusion, multi-draw | 1.45 | 0.25 | 4.05 | 2.30 | 54 | 108 |
+| 25000 | Dawn (D3D12) | CPU path | 22.12 | 35.06 | 59.48 | 4.92 | 16620 | 1465 |
+| 25000 | Dawn (Vulkan) | CPU path | 23.47 | 35.95 | 64.88 | 7.93 | 16620 | 1465 |
+| 25000 | Vulkan | CPU path | 23.77 | 6.93 | 33.36 | 4.23 | 16620 | 1465 |
+| 25000 | Dawn (D3D12) | CPU path, occlusion | 24.57 | 55.79 | 83.29 | 6.09 | 16620 | 1465 |
+| 25000 | Dawn (Vulkan) | CPU path, occlusion | 25.94 | 50.06 | 84.83 | 9.18 | 16620 | 1465 |
+| 25000 | Vulkan | CPU path, occlusion | 26.28 | 8.61 | 37.97 | 5.51 | 16620 | 1465 |
+| 25000 | Dawn (D3D12) | GPU-driven | 3.15 | 7.47 | 16.47 | 5.51 | 601 | 2404 |
+| 25000 | Dawn (Vulkan) | GPU-driven | 3.05 | 4.54 | 14.86 | 7.47 | 601 | 2404 |
+| 25000 | Vulkan | GPU-driven | 3.25 | 0.95 | 8.32 | 4.33 | 601 | 2404 |
+| 25000 | Dawn (D3D12) | GPU-driven, occlusion | 3.41 | 12.17 | 21.87 | 6.16 | 1202 | 2404 |
+| 25000 | Dawn (Vulkan) | GPU-driven, occlusion | 2.83 | 4.31 | 14.77 | 7.60 | 1202 | 2404 |
+| 25000 | Vulkan | GPU-driven, occlusion | 2.91 | 0.82 | 7.91 | 4.32 | 1202 | 2404 |
+| 25000 | Dawn (D3D12) | GPU-driven, multi-draw | 2.58 | 1.56 | 9.74 | 4.85 | 27 | 108 |
+| 25000 | Dawn (Vulkan) | GPU-driven, multi-draw | 2.69 | 1.70 | 12.47 | 7.54 | 27 | 108 |
+| 25000 | Vulkan | GPU-driven, multi-draw | 2.69 | 0.27 | 7.22 | 4.33 | 27 | 108 |
+| 25000 | Dawn (D3D12) | GPU-driven, occlusion, multi-draw | 2.89 | 2.23 | 10.97 | 5.05 | 54 | 108 |
+| 25000 | Dawn (Vulkan) | GPU-driven, occlusion, multi-draw | 3.02 | 2.09 | 13.32 | 7.80 | 54 | 108 |
+| 25000 | Vulkan | GPU-driven, occlusion, multi-draw | 2.69 | 0.21 | 7.28 | 4.32 | 54 | 108 |
+| 50000 | Dawn (D3D12) | CPU path | 48.67 | 69.18 | 124.81 | 9.50 | 33280 | 1680 |
+| 50000 | Dawn (Vulkan) | CPU path | 45.69 | 65.43 | 124.05 | 14.09 | 33280 | 1680 |
+| 50000 | Vulkan | CPU path | 48.62 | 12.04 | 67.41 | 8.44 | 33280 | 1680 |
+| 50000 | Dawn (D3D12) | CPU path, occlusion | 54.45 | 109.09 | 173.51 | 11.73 | 33280 | 1680 |
+| 50000 | Dawn (Vulkan) | CPU path, occlusion | 53.65 | 103.75 | 171.26 | 16.25 | 33280 | 1680 |
+| 50000 | Vulkan | CPU path, occlusion | 51.82 | 17.95 | 77.35 | 10.78 | 33280 | 1680 |
+| 50000 | Dawn (D3D12) | GPU-driven | 5.85 | 7.68 | 23.33 | 9.70 | 601 | 2404 |
+| 50000 | Dawn (Vulkan) | GPU-driven | 6.33 | 4.45 | 23.73 | 13.50 | 601 | 2404 |
+| 50000 | Vulkan | GPU-driven | 7.11 | 0.82 | 16.16 | 8.47 | 601 | 2404 |
+| 50000 | Dawn (D3D12) | GPU-driven, occlusion | 5.88 | 13.08 | 30.31 | 10.49 | 1202 | 2404 |
+| 50000 | Dawn (Vulkan) | GPU-driven, occlusion | 5.68 | 4.72 | 23.50 | 13.43 | 1202 | 2404 |
+| 50000 | Vulkan | GPU-driven, occlusion | 7.98 | 1.02 | 16.85 | 8.33 | 1202 | 2404 |
+| 50000 | Dawn (D3D12) | GPU-driven, multi-draw | 5.46 | 1.66 | 17.24 | 9.24 | 27 | 108 |
+| 50000 | Dawn (Vulkan) | GPU-driven, multi-draw | 6.69 | 1.95 | 22.44 | 13.50 | 27 | 108 |
+| 50000 | Vulkan | GPU-driven, multi-draw | 6.11 | 0.20 | 14.62 | 8.45 | 27 | 108 |
+| 50000 | Dawn (D3D12) | GPU-driven, occlusion, multi-draw | 4.74 | 1.66 | 16.75 | 9.37 | 54 | 108 |
+| 50000 | Dawn (Vulkan) | GPU-driven, occlusion, multi-draw | 6.13 | 2.13 | 22.65 | 13.43 | 54 | 108 |
+| 50000 | Vulkan | GPU-driven, occlusion, multi-draw | 5.39 | 0.22 | 14.34 | 8.32 | 54 | 108 |
+
+What the numbers show:
+
+- **Submit.** Encoding and handing the frame to the driver costs 4–10× less on the native backend:
+  12 ms against 65–69 ms for Dawn on the CPU path at 50,000 instances (33,280 draws), and 0.2 ms
+  against 1.7–2.0 ms for the multi-draw path. Dawn validates every command and translates it to the
+  underlying API; the native backend records Vulkan commands directly.
+- **Frame time.** It follows submit: the CPU path at 50,000 instances takes 67 ms against 124 ms on
+  either Dawn backend, and the GPU-driven multi-draw path 14.6 ms against 17.2 ms (D3D12) and 22.4 ms
+  (Dawn on Vulkan).
+- **GPU passes.** They take about as long on the native backend as on Dawn's D3D12 backend (8.4 ms
+  against 9.5 ms on the CPU path at 50,000), and less than on Dawn's Vulkan backend (14 ms), which adds
+  its own work to every pass on this driver.
+- **The renderer's own CPU work** (Engine) is the same on every backend, as it should be: the backend
+  starts at submit.
+- On the native backend, light binning runs on the async compute queue. This scene's only light is the
+  directional sun, which binning skips, so the overlap doesn't show in these totals.
+
+### AMD RX 6900 XT, WSL2 (Dozen): Dawn
 
 These were measured on an AMD RX 6900 XT under WSL2, running Dawn's Vulkan backend over Mesa's Dozen
 (Vulkan on D3D12). The scene is static and renders at 1280x720; each figure is the median of 20 frames
