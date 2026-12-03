@@ -44,6 +44,26 @@ internal sealed class SdfContext : IDisposable
     public Matrix4x4 InverseViewProjection { get; private set; }
     public Vector3 CameraPosition { get; private set; }
 
+    /// <summary>The camera's view-projection without this frame's jitter, for reprojection.</summary>
+    public Matrix4x4 UnjitteredViewProjection { get; private set; }
+
+    /// <summary>The inverse of <see cref="UnjitteredViewProjection"/>.</summary>
+    public Matrix4x4 UnjitteredInverseViewProjection { get; private set; }
+
+    /// <summary>Moves this frame's camera by a fraction of a pixel (x right, y down) before any pass
+    /// uploads it: every pass that unprojects through <see cref="ViewProjection"/> sees the same
+    /// jittered rays and writes matching depths, with no code of its own.</summary>
+    public void Jitter(Vector2 pixels)
+    {
+        var offset = Matrix4x4.Identity;
+        offset.M41 = 2f * pixels.X / Width;
+        offset.M42 = -2f * pixels.Y / Height;
+        var jittered = UnjitteredViewProjection * offset;
+        if (!Matrix4x4.Invert(jittered, out var inverse) || !SdfMath.IsFinite(inverse)) return;
+        ViewProjection = jittered;
+        InverseViewProjection = inverse;
+    }
+
     public void BeginFrame(SdfScene scene)
     {
         var viewProjection = scene.Camera.View * scene.Camera.Projection;
@@ -56,6 +76,8 @@ internal sealed class SdfContext : IDisposable
         CameraPosition = cameraToWorld.Translation;
         ViewProjection = viewProjection;
         InverseViewProjection = inverse;
+        UnjitteredViewProjection = viewProjection;
+        UnjitteredInverseViewProjection = inverse;
         SceneData.BeginFrame();
     }
 

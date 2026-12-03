@@ -301,6 +301,27 @@ public sealed record SdfBloom
     public float Intensity { get; init; } = 0.08f;
 }
 
+/// <summary>Temporal anti-aliasing of the linear HDR frame, before bloom and tonemapping.</summary>
+/// <remarks>Each frame's eye rays are jittered within their pixels and blended with the frames
+/// before, reprojected through the camera and clamped to the current frame's neighbourhood, so
+/// edges and shapes thinner than a pixel settle into their coverage, which FXAA on the tonemapped
+/// frame cannot recover. Reprojection follows the camera only: a shape that moves between frames
+/// is kept from ghosting by the clamp, and smoothed less while it moves. A host that cuts to
+/// another view calls <see cref="SdfTemporalFeature.ResetHistory"/>.</remarks>
+public sealed record SdfTemporal
+{
+    public bool Enabled { get; init; }
+
+    /// <summary>How much of the history each frame keeps, from 0 to 0.98; halved toward fast motion.</summary>
+    public float HistoryWeight { get; init; } = 0.9f;
+
+    /// <summary>How many standard deviations of the current neighbourhood the history may lie outside it.</summary>
+    public float VarianceGamma { get; init; } = 1.25f;
+
+    /// <summary>The jitter's reach in pixels, from 0 to 2; 0 keeps every ray at its pixel's centre.</summary>
+    public float JitterScale { get; init; } = 1f;
+}
+
 /// <summary>Fast approximate anti-aliasing of the tonemapped frame.</summary>
 public sealed record SdfFxaa
 {
@@ -339,6 +360,7 @@ public sealed class SdfScene
     public SdfFog Fog = new();
     public SdfGi Gi = new();
     public SdfBloom Bloom = new();
+    public SdfTemporal Temporal = new();
     public SdfFxaa Fxaa = new();
 
     /// <summary>The field's primitives in fold order, at most <see cref="SdfRenderer.MaxShapes"/>.</summary>

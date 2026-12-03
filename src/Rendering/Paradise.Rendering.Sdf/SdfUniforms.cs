@@ -76,6 +76,16 @@ public struct SdfBloomUniformsGpu
     public Vector4 Threshold; // x threshold, y knee
 }
 
+/// <summary>Mirror of sdfTemporal.slang <c>SdfTemporalUniforms</c> (160 B).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct SdfTemporalUniformsGpu
+{
+    public Vector4 Screen;                     // xy texel size, zw resolution
+    public Vector4 Parameters;                 // x history weight, y variance gamma, z 1 = history valid
+    public Matrix4x4 InverseViewProjection;    // this frame's camera without its jitter: NDC -> world
+    public Matrix4x4 PreviousViewProjection;   // the last submitted frame's camera without its jitter
+}
+
 /// <summary>Mirror of sdfFxaa.slang <c>SdfFxaaUniforms</c> (32 B).</summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct SdfFxaaUniformsGpu
@@ -158,6 +168,18 @@ public static class SdfUniformLayout
     {
         var bloom = default(SdfBloomUniformsGpu);
         ShaderMirror.Uniform(program, "sdfBloom", ref bloom).Field("threshold", ref bloom.Threshold).End();
+    }
+
+    /// <inheritdoc cref="ValidateScene"/>
+    public static void ValidateTemporal(ShaderProgramDesc program)
+    {
+        var temporal = default(SdfTemporalUniformsGpu);
+        ShaderMirror.Uniform(program, "sdfTemporal", ref temporal)
+            .Field("screen", ref temporal.Screen)
+            .Field("parameters", ref temporal.Parameters)
+            .Field("inverseViewProjection", ref temporal.InverseViewProjection)
+            .Field("previousViewProjection", ref temporal.PreviousViewProjection)
+            .End();
     }
 
     /// <inheritdoc cref="ValidateScene"/>

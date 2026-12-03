@@ -93,6 +93,7 @@ lights, 4.9 ms without any of it):
 | Added | ms/frame added |
 | --- | --- |
 | Fog, bloom or FXAA | under 0.1 each |
+| Temporal anti-aliasing | 0.06 (0.4 at 3840x2160) |
 | Traced reflections on surfaces up to roughness 0.5, shadowed | 2.5 |
 | The same, unshadowed | 0.7 |
 | The same, shadowed, up to roughness 0.2 | 0.5 |
@@ -197,9 +198,16 @@ that fogs its own geometry to match.
 ### Bloom, anti-aliasing and tonemapping
 
 `SdfBloom` adds a glow around pixels brighter than `Threshold`, built from a chain of
-progressively halved blurs. `SdfFxaa` smooths edges of the tonemapped frame; it is the only
-anti-aliasing, and each pixel is still one ray. `SdfTonemap` selects linear or ACES output with
-an exposure.
+progressively halved blurs. `SdfFxaa` smooths edges of the tonemapped frame. `SdfTemporal`
+jitters each frame's camera within a pixel along an 8-point Halton sequence and blends the frames,
+reprojected through the camera and clamped to the current neighbourhood, in a pass before bloom:
+edges settle and shapes down to most of a pixel thick show their coverage instead of breaking
+up, which FXAA on one ray per pixel cannot recover. Reprojection follows the camera only, so a
+moving shape is kept from ghosting by the clamp and smoothed less while it moves; a host that cuts
+to another view calls `SdfTemporalFeature.ResetHistory()`. With a still camera, features thinner
+than about half a pixel still break up, since in some frames no ray of a neighbourhood crosses
+them and the clamp lets the history go. `SdfTonemap` selects linear or ACES output with an
+exposure.
 
 ## CPU queries
 
@@ -278,16 +286,20 @@ The frame is a `RenderPipeline` of five features, in this order:
 | --- | --- | --- |
 | `SdfGiFeature` | `rendering.sdfGi` | `Sdf.ProbeTrace`, `Sdf.ProbeBlend` |
 | `SdfSceneFeature` | `rendering.sdfScene` | `Sdf.Scene`, and `Sdf.Ambient` with probes and no reflections |
+| `SdfTemporalFeature` | `rendering.sdfTemporal` | `Sdf.Temporal` |
 | `SdfBloomFeature` | `rendering.sdfBloom` | `Sdf.Bloom.Bright`, `.Down`, `.Up` |
 | `SdfCompositeFeature` | `rendering.sdfComposite` | `Sdf.Composite` |
 | `SdfFxaaFeature` | `rendering.sdfFxaa` | `Sdf.Fxaa` |
 
 A switch turns a feature off whatever the scene asks; with the switch on, global illumination,
-bloom and FXAA run only while the scene's settings enable them. A host adds its own feature
+temporal anti-aliasing, bloom and FXAA run only while the scene's settings enable them. A host adds its own feature
 through `renderer.Pipeline.Add(feature, order)` at a slot between those in `SdfFeatureOrder`:
 
 - `SdfResults.SceneColor` is the current linear HDR stage on the frame blackboard. Read it, and
   advance it if the feature writes a new stage.
+- Under temporal anti-aliasing `SdfResults.SceneColor` is, from the resolve on, also the next
+  frame's history: an effect after it writes a target of its own and advances the stage rather
+  than drawing into it. The scene's depth is jittered with the camera.
 - `SdfResults.Probes` is the probe atlas of a frame in which global illumination ran, and
   `SdfResults.Bloom` the glow the composite will add.
 - A feature that returns `FrameRequirements.DisplayColor` makes the composite tonemap into
