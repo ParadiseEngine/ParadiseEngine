@@ -50,6 +50,7 @@ internal static class BenchScenes
         new("garden-all", aspect => Garden(aspect, extras: true, reflections: true, gi: true, post: true), 120),
         new("garden-fxaa", aspect => With(Garden(aspect, extras: true), scene => scene.Fxaa = new SdfFxaa { Enabled = true })),
         new("garden-temporal", aspect => With(Garden(aspect, extras: true), scene => scene.Temporal = new SdfTemporal { Enabled = true })),
+        new("primitives-475", Primitives475),
         new("aa-torus", AaTorus),
         new("aa-torus-fxaa", aspect => With(AaTorus(aspect), scene => scene.Fxaa = new SdfFxaa { Enabled = true })),
         new("aa-torus-temporal", aspect => With(AaTorus(aspect), scene => scene.Temporal = new SdfTemporal { Enabled = true })),
@@ -112,6 +113,38 @@ internal static class BenchScenes
     {
         var scene = new SdfScene { Camera = camera };
         scene.Sky = scene.Sky with { AmbientIntensity = 0.35f };
+        return scene;
+    }
+
+    /// <summary>The kinds #475 added: round cones as a tapered post and a limb blended into a
+    /// sphere, and revolved rectangles as a ring, a disc and a washer.</summary>
+    private static SdfScene Primitives475(float aspect)
+    {
+        var scene = NewScene(Orbit(aspect, new Vector3(0f, 0.6f, 0f), 0.5f, 0.35f, 6f));
+        scene.Lights.Add(Sun());
+        scene.Shapes.Add(SdfShape.Plane() with { Material = new SdfMaterial(new Vector3(0.6f, 0.58f, 0.55f), 0.9f) });
+        scene.Shapes.Add(SdfShape.RoundCone(Matrix4x4.CreateTranslation(-1.6f, 0.85f, 0f), 0.35f, 0.12f, 0.6f) with
+        {
+            Material = new SdfMaterial(new Vector3(0.8f, 0.3f, 0.2f), 0.5f),
+        });
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.5f, 0f), 0.45f) with { Material = new SdfMaterial(new Vector3(0.2f, 0.5f, 0.8f), 0.4f) });
+        scene.Shapes.Add(SdfShape.RoundCone(Matrix4x4.CreateRotationZ(-1.1f) * Matrix4x4.CreateTranslation(0.45f, 0.8f, 0f), 0.2f, 0.07f, 0.45f) with
+        {
+            Smoothness = 0.15f,
+            Material = new SdfMaterial(new Vector3(0.2f, 0.5f, 0.8f), 0.4f),
+        });
+        scene.Shapes.Add(SdfShape.RevolvedRectangle(Matrix4x4.CreateRotationX(MathF.PI / 2f) * Matrix4x4.CreateTranslation(1.6f, 0.7f, -0.3f), 0.5f, 0.12f, 0.06f, 0.03f) with
+        {
+            Material = new SdfMaterial(new Vector3(0.9f, 0.75f, 0.3f), 0.3f, 1f),
+        });
+        scene.Shapes.Add(SdfShape.RevolvedRectangle(Matrix4x4.CreateTranslation(0.4f, 0.06f, 1.4f), 0f, 0.5f, 0.06f, 0.04f) with
+        {
+            Material = new SdfMaterial(new Vector3(0.3f, 0.7f, 0.4f), 0.6f),
+        });
+        scene.Shapes.Add(SdfShape.RevolvedRectangle(Matrix4x4.CreateTranslation(-1.2f, 0.08f, 1.3f), 0.35f, 0.2f, 0.08f, 0.02f) with
+        {
+            Material = new SdfMaterial(new Vector3(0.7f, 0.7f, 0.75f), 0.35f, 1f),
+        });
         return scene;
     }
 

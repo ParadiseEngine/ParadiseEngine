@@ -42,6 +42,7 @@ more than 2, 8 and 32 levels.
 | `garden-reflections`, `-gi`, `-all` | the same with traced reflections, probe GI, or those with fog, bloom and FXAA |
 | `garden-gi-unweighed`, `garden-gi-unread` | probe GI without visibility weighing, and with probes traced and blended but read by no pixel (`Intensity` 0) |
 | `garden-fxaa`, `garden-temporal` | the garden with FXAA, or with temporal anti-aliasing: each minus `garden` is what that costs |
+| `primitives-475` | round cones and revolved rectangles: a tapered post, a limb blended into a sphere, a ring, a disc and a washer |
 | `aa-torus`, `aa-capsules` (and `-fxaa`, `-temporal`) | a torus whose tube is about half a pixel across, and rows of thin capsules running into the distance, for comparing anti-aliasing |
 | `*-unshadowed` | the scene without marched shadows |
 | `shadow-s4`, `-s16`, `-s64` | a box and a thin capsule casting onto the ground at that `ShadowSharpness` |
