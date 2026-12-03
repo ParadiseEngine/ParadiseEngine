@@ -4,9 +4,11 @@ using Paradise.Features;
 using Paradise.Rendering;
 using Paradise.Rendering.Sdf;
 using Paradise.Rendering.Sdf.Benchmarks;
+using Paradise.Rendering.Vulkan;
 using Paradise.Rendering.WebGPU;
 
-// Fixed SDF scenes rendered headless through the engine's own backend. Each frame starts with the
+// Fixed SDF scenes rendered headless through one of the engine's backends (--backend webgpu, the
+// default, or vulkan). Each frame starts with the
 // GPU idle; GPU ms sums the passes' timestamps, Scene ms is the Sdf.Scene pass alone, and Frame ms
 // is wall time until the GPU is done. With --out every scene's last frame is saved, and --diff
 // compares two such directories pixel by pixel.
@@ -18,12 +20,12 @@ if (args.Length == 3 && args[0] == "--diff")
 var options = Options.Parse(args);
 if (options.Timestamps)
 {
-    using var probe = WebGpuRenderer.CreateHeadless(16, 16);
+    using var probe = CreateBackend(options.Backend, 16, 16);
     if (!probe.SupportsPassTiming)
         throw new InvalidOperationException("No pass timestamps: build with -p:ParadiseProfiling=true on an adapter with timestamp queries, or pass --timestamps false.");
 }
 
-Console.WriteLine($"{options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
+Console.WriteLine($"{options.Backend}, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
 Console.WriteLine();
 Console.WriteLine("| Scene | Shapes | GPU ms | Scene ms | Frame ms |");
 Console.WriteLine("|---|---:|---:|---:|---:|");
@@ -39,7 +41,7 @@ return 0;
 
 static Result Measure(Options options, BenchScene bench)
 {
-    using var backend = WebGpuRenderer.CreateHeadless(options.Width, options.Height);
+    using var backend = CreateBackend(options.Backend, options.Width, options.Height);
     using var sdf = new SdfRenderer(backend, new FeatureSwitches(), options.Width, options.Height);
     var scene = bench.Build(sdf.AspectRatio);
     var fence = backend.CreateBuffer(new BufferDesc("SdfBenchFence", 4, BufferUsage.CopySrc | BufferUsage.Storage));
@@ -80,11 +82,18 @@ static Result Measure(Options options, BenchScene bench)
         Directory.CreateDirectory(directory);
         ImageDiff.WriteRaw(Path.Combine(directory, bench.Name + ".raw"), pixels, width, height);
         using var png = File.Create(Path.Combine(directory, bench.Name + ".png"));
-        PngWriter.Write(png, new ColorReadback(pixels, width, height), backend.ColorFormat);
+        PngWriter.Write(png, new Paradise.Rendering.WebGPU.ColorReadback(pixels, width, height), backend.ColorFormat);
     }
     backend.DestroyBuffer(fence);
     return new Result(scene.Shapes.Count, Median(gpu), Median(scenePass), Median(frame));
 }
+
+static IReadbackRenderer CreateBackend(string backend, uint width, uint height) => backend switch
+{
+    "webgpu" => WebGpuRenderer.CreateHeadless(width, height),
+    "vulkan" => VulkanRenderer.CreateHeadless(width, height),
+    _ => throw new ArgumentException($"Unknown backend '{backend}': webgpu or vulkan."),
+};
 
 static double Median(List<double> values)
 {
@@ -94,7 +103,8 @@ static double Median(List<double> values)
 
 internal readonly record struct Result(int Shapes, double Gpu, double Scene, double Frame);
 
-internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true)
+internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
+    string Backend = "webgpu")
 {
     public static Options Parse(string[] args)
     {
@@ -111,6 +121,7 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--only" => options with { Only = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) },
                 "--out" => options with { OutDirectory = value },
                 "--timestamps" => options with { Timestamps = bool.Parse(value) },
+                "--backend" => options with { Backend = value.ToLowerInvariant() },
                 "--size" => options with
                 {
                     Width = uint.Parse(value.Split('x')[0], CultureInfo.InvariantCulture),
