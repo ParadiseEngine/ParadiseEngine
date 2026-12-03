@@ -20,6 +20,7 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--only a,b*` | every scene | names, or prefixes ending in `*` |
 | `--out DIR` | | saves each scene's last frame as `.png` and `.raw` |
 | `--timestamps false` | true | times frames by wall clock only |
+| `--backend vulkan` | webgpu | renders through the native Vulkan backend instead of Dawn |
 | `--diff A B` | | compares the frames two `--out` runs saved, and writes the difference beside B |
 
 Each frame starts and ends with the GPU idle. **Frame ms** is the wall time between, the median
