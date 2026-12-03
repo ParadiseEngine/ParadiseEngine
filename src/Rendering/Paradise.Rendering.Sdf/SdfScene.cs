@@ -23,6 +23,15 @@ public enum SdfShapeKind : byte
 
     /// <summary>The half space below the local XZ plane; its surface normal is local +Y.</summary>
     Plane = 5,
+
+    /// <summary>Two spheres along local Y joined along their common tangents: Size.X the radius of
+    /// the one at −Size.Z, Size.Y of the one at +Size.Z. The radii differ by less than 2·Size.Z.</summary>
+    RoundCone = 6,
+
+    /// <summary>A rounded rectangle revolved about local Y: Size.X its centre's distance from the
+    /// axis, Size.Y its half width, Size.Z its half height, Size.W its corner radius. A ring,
+    /// washer, disc or drum.</summary>
+    RevolvedRectangle = 7,
 }
 
 /// <summary>How a shape combines with the field accumulated from the shapes before it.</summary>
@@ -101,6 +110,25 @@ public record struct SdfShape
         Kind = SdfShapeKind.Torus,
         Transform = transform,
         Size = new Vector4(ringRadius, tubeRadius, 0f, 0f),
+    };
+
+    /// <summary>A sphere of <paramref name="bottomRadius"/> at local −<paramref name="halfHeight"/>
+    /// and one of <paramref name="topRadius"/> at +halfHeight, joined along their tangents.</summary>
+    public static SdfShape RoundCone(in Matrix4x4 transform, float bottomRadius, float topRadius, float halfHeight) => new()
+    {
+        Kind = SdfShapeKind.RoundCone,
+        Transform = transform,
+        Size = new Vector4(bottomRadius, topRadius, halfHeight, 0f),
+    };
+
+    /// <summary>A rounded rectangle of <paramref name="halfWidth"/> by <paramref name="halfHeight"/>
+    /// revolved about local Y at <paramref name="offset"/> from it: offset above halfWidth makes a
+    /// ring or washer, offset zero a disc or drum.</summary>
+    public static SdfShape RevolvedRectangle(in Matrix4x4 transform, float offset, float halfWidth, float halfHeight, float cornerRadius = 0f) => new()
+    {
+        Kind = SdfShapeKind.RevolvedRectangle,
+        Transform = transform,
+        Size = new Vector4(offset, halfWidth, halfHeight, cornerRadius),
     };
 
     /// <summary>A horizontal ground: everything below <paramref name="height"/> is solid.</summary>

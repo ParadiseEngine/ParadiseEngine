@@ -43,6 +43,29 @@ public static class SdfMath
 
     public static float Plane(Vector3 point) => point.Y;
 
+    /// <summary>Two spheres along local Y, <paramref name="bottom"/> at −halfHeight and
+    /// <paramref name="top"/> at +halfHeight, joined along their common tangents. Exact.</summary>
+    public static float RoundCone(Vector3 point, float bottom, float top, float halfHeight)
+    {
+        var height = 2f * halfHeight;
+        var b = (bottom - top) / height;
+        var a = MathF.Sqrt(1f - b * b);
+        var q = new Vector2(MathF.Sqrt(point.X * point.X + point.Z * point.Z), point.Y + halfHeight);
+        var k = Vector2.Dot(q, new Vector2(-b, a));
+        if (k < 0f) return q.Length() - bottom;
+        if (k > a * height) return (q - new Vector2(0f, height)).Length() - top;
+        return Vector2.Dot(q, new Vector2(a, b)) - bottom;
+    }
+
+    /// <summary>A rounded rectangle revolved about local Y at <paramref name="offset"/> from it.
+    /// Exact outside; inside a lower bound where the profile reaches past the axis.</summary>
+    public static float RevolvedRectangle(Vector3 point, float offset, float halfWidth, float halfHeight, float corner)
+    {
+        var q = Vector2.Abs(new Vector2(MathF.Sqrt(point.X * point.X + point.Z * point.Z) - offset, point.Y))
+            - (new Vector2(halfWidth, halfHeight) - new Vector2(corner));
+        return Vector2.Max(q, Vector2.Zero).Length() + MathF.Min(MathF.Max(q.X, q.Y), 0f) - corner;
+    }
+
     /// <summary>The local-space distance of one primitive, before its uniform scale.</summary>
     public static float Primitive(SdfShapeKind kind, Vector3 point, Vector4 size) => kind switch
     {
@@ -51,6 +74,8 @@ public static class SdfMath
         SdfShapeKind.Capsule => Capsule(point, size.X, size.Y),
         SdfShapeKind.Cylinder => Cylinder(point, size.X, size.Y, size.W),
         SdfShapeKind.Torus => Torus(point, size.X, size.Y),
+        SdfShapeKind.RoundCone => RoundCone(point, size.X, size.Y, size.Z),
+        SdfShapeKind.RevolvedRectangle => RevolvedRectangle(point, size.X, size.Y, size.Z, size.W),
         _ => Plane(point),
     };
 
@@ -91,6 +116,31 @@ public static class SdfMath
                     return Direction(new Vector3(outward.X * w.X, up * w.Y, outward.Y * w.X));
                 }
                 return radial > axial ? new Vector3(outward.X, 0f, outward.Y) : new Vector3(0f, up, 0f);
+            }
+            case SdfShapeKind.RoundCone:
+            case SdfShapeKind.RevolvedRectangle:
+            {
+                var ring = MathF.Sqrt(point.X * point.X + point.Z * point.Z);
+                var outward = ring > 0f ? new Vector2(point.X, point.Z) / ring : Vector2.UnitX;
+                Vector2 away;
+                if (kind == SdfShapeKind.RoundCone)
+                {
+                    var height = 2f * size.Z;
+                    var b = (size.X - size.Y) / height;
+                    var a = MathF.Sqrt(1f - b * b);
+                    var q = new Vector2(ring, point.Y + size.Z);
+                    var k = Vector2.Dot(q, new Vector2(-b, a));
+                    away = k < 0f ? q : (k > a * height ? q - new Vector2(0f, height) : new Vector2(a, b));
+                }
+                else
+                {
+                    var profile = new Vector2(ring - size.X, point.Y);
+                    var side = new Vector2(profile.X < 0f ? -1f : 1f, profile.Y < 0f ? -1f : 1f);
+                    var q = Vector2.Abs(profile) - (new Vector2(size.Y, size.Z) - new Vector2(size.W));
+                    if (MathF.Max(q.X, q.Y) > 0f) away = side * Vector2.Max(q, Vector2.Zero);
+                    else away = q.X >= q.Y ? new Vector2(side.X, 0f) : new Vector2(0f, side.Y);
+                }
+                return Direction(new Vector3(outward.X * away.X, away.Y, outward.Y * away.X));
             }
             default:
                 return Vector3.UnitY;

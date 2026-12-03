@@ -82,6 +82,7 @@ bool sdfMissesExtent(int index, float3 origin, float3 direction, float reach, fl
     float4 params = sdfShapes[index].params;
     float4 size = sdfShapes[index].size;
     float3 extent;
+    // Spheres, planes and the kinds after them are tested against their bounding spheres alone.
     if (params.x < 0.5 || params.x > 4.5) return false;
     else if (params.x < 1.5) extent = size.xyz;
     else if (params.x < 2.5) extent = float3(size.x, size.x + size.y, size.x);
@@ -195,7 +196,7 @@ void sdfSelectCandidates(float3 origin, float3 direction, float reach, float pad
         int i = gCandidates[n];
         float4 params = sdfShapes[i].params;
         float4 cull = sdfShapes[i].cull;
-        if (params.x > 4.5)
+        if (abs(params.x - 5.0) < 0.5)
         {
             planes++;
             planeBlend = max(planeBlend, params.z);
@@ -233,7 +234,7 @@ void sdfSelectCandidates(float3 origin, float3 direction, float reach, float pad
 // at nor beside a blending shape of, or a union too far to change the accumulated distance.
 bool sdfLeftOut(int index, float4 params, float3 p, float accumulated)
 {
-    if (params.x > 4.5 && params.y < 0.5 && gRayT < gPlanesFrom && (gRayT < gBandFrom || gRayT > gBandUntil)) return true;
+    if (abs(params.x - 5.0) < 0.5 && params.y < 0.5 && gRayT < gPlanesFrom && (gRayT < gBandFrom || gRayT > gBandUntil)) return true;
     return sdfCanSkip(index, p, accumulated, params.z);
 }
 

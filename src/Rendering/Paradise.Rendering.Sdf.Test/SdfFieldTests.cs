@@ -119,11 +119,16 @@ public class SdfFieldTests
         var field = Field(
             SdfShape.Box(Matrix4x4.Identity, new Vector3(1f, 2f, 3f), cornerRadius: 9f),
             SdfShape.Sphere(Vector3.Zero, -4f),
-            SdfShape.Plane(2f) with { Size = new Vector4(5f) });
+            SdfShape.Plane(2f) with { Size = new Vector4(5f) },
+            SdfShape.RevolvedRectangle(Matrix4x4.Identity, 1f, 0.3f, 0.2f, cornerRadius: 9f),
+            SdfShape.RoundCone(Matrix4x4.Identity, 0.4f, 0.1f, 0.5f) with { Size = new Vector4(0.4f, 0.1f, 0.5f, 7f) });
 
         await Assert.That(field.Shapes[0].Size.W).IsEqualTo(1f);
         await Assert.That(field.Shapes[1].Size.X).IsEqualTo(0f);
         await Assert.That(field.Shapes[2].Size).IsEqualTo(Vector4.Zero);
+        // A corner fits the section; a round cone has no fourth parameter.
+        await Assert.That(field.Shapes[3].Size).IsEqualTo(new Vector4(1f, 0.3f, 0.2f, 0.2f));
+        await Assert.That(field.Shapes[4].Size).IsEqualTo(new Vector4(0.4f, 0.1f, 0.5f, 0f));
         await Assert.That(field.Shapes[0].Params).IsEqualTo(new Vector4(1f, 0f, 0f, 1f));
     }
 
@@ -376,6 +381,8 @@ public class SdfFieldTests
             await Assert.That(field.Count).IsEqualTo(0);
         }
         await Assert.That(() => field.Set([SdfShape.Sphere(Vector3.Zero, float.PositiveInfinity)])).Throws<ArgumentException>();
+        // One sphere of a round cone inside the other leaves no tangent cone to join them.
+        await Assert.That(() => field.Set([SdfShape.RoundCone(Matrix4x4.Identity, 1f, 0.2f, 0.3f)])).Throws<ArgumentException>();
 
         // A mirrored shape is still a similarity: distances hold.
         field.Set([SdfShape.Box(Matrix4x4.CreateScale(-1f, 1f, 1f), Vector3.One)]);

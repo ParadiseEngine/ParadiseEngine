@@ -78,6 +78,18 @@ internal static class TestFrame
         {
             Material = Emissive(0.7f, 0.2f, 0.8f),
         });
+        scene.Shapes.Add(SdfShape.RoundCone(
+            Matrix4x4.CreateScale(1.2f) * Matrix4x4.CreateRotationX(-0.5f) * Matrix4x4.CreateTranslation(0.7f, 0.45f, 1.9f), 0.22f, 0.08f, 0.3f) with
+        {
+            Smoothness = 0.15f,
+            Material = Emissive(0.9f, 0.5f, 0.2f),
+        });
+        scene.Shapes.Add(SdfShape.RevolvedRectangle(
+            Matrix4x4.CreateRotationZ(0.3f) * Matrix4x4.CreateTranslation(-0.9f, 0.25f, -0.9f), 0.35f, 0.15f, 0.08f, 0.03f) with
+        {
+            Smoothness = 0.1f,
+            Material = Emissive(0.2f, 0.8f, 0.8f),
+        });
         // Clips the ground to a disc, so the horizon is sky.
         scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 5f) with
         {

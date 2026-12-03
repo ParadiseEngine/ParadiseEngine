@@ -43,15 +43,46 @@ float sdfPlane(float3 p)
     return p.y;
 }
 
-// kind follows SdfShapeKind: 0 sphere, 1 box, 2 capsule, 3 cylinder, 4 torus, 5 plane.
+// Two spheres along local Y, radius bottom at y = -halfHeight and top at +halfHeight, joined along
+// their common tangents (Quilez's round cone). Exact. The radii differ by less than the spheres are
+// apart, which SdfField.Set enforces.
+float sdfRoundCone(float3 p, float bottom, float top, float halfHeight)
+{
+    float height = 2.0 * halfHeight;
+    float b = (bottom - top) / height;
+    float a = sqrt(1.0 - b * b);
+    float2 q = float2(length(p.xz), p.y + halfHeight);
+    float k = dot(q, float2(-b, a));
+    if (k < 0.0) return length(q) - bottom;
+    if (k > a * height) return length(q - float2(0.0, height)) - top;
+    return dot(q, float2(a, b)) - bottom;
+}
+
+// A rounded rectangle, halfWidth across and halfHeight up with corners rounded by corner, revolved
+// about local Y at offset from it: a ring, washer, disc or drum. Exact outside; inside, where the
+// profile reaches past the axis (offset < halfWidth), the distance to a wall beyond the axis makes
+// it a lower bound.
+float sdfRevolvedRectangle(float3 p, float offset, float halfWidth, float halfHeight, float corner)
+{
+    float2 q = abs(float2(length(p.xz) - offset, p.y)) - (float2(halfWidth, halfHeight) - corner);
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner;
+}
+
+// kind follows SdfShapeKind: 0 sphere, 1 box, 2 capsule, 3 cylinder, 4 torus, 5 plane, 6 round
+// cone, 7 revolved rectangle. The plane, in almost every scene and folded into every sample, is
+// two tests in: placed after the kinds added later, it cost every scene 1-2% (#475).
 float sdfPrimitive(float kind, float3 p, float4 size)
 {
-    if (kind < 0.5) return sdfSphere(p, size.x);
-    if (kind < 1.5) return sdfBox(p, size.xyz, size.w);
-    if (kind < 2.5) return sdfCapsule(p, size.x, size.y);
-    if (kind < 3.5) return sdfCylinder(p, size.x, size.y, size.w);
-    if (kind < 4.5) return sdfTorus(p, size.x, size.y);
-    return sdfPlane(p);
+    if (kind < 2.5)
+    {
+        if (kind < 0.5) return sdfSphere(p, size.x);
+        if (kind < 1.5) return sdfBox(p, size.xyz, size.w);
+        return sdfCapsule(p, size.x, size.y);
+    }
+    if (kind < 4.5) return kind < 3.5 ? sdfCylinder(p, size.x, size.y, size.w) : sdfTorus(p, size.x, size.y);
+    if (kind < 5.5) return sdfPlane(p);
+    if (kind < 6.5) return sdfRoundCone(p, size.x, size.y, size.z);
+    return sdfRevolvedRectangle(p, size.x, size.y, size.z, size.w);
 }
 
 // A direction from a vector, or straight up where the vector vanishes.
@@ -94,7 +125,24 @@ float3 sdfPrimitiveGradient(float kind, float3 p, float4 size)
         float across = ring - size.x;
         return sdfDirection(float3(outward.x * across, p.y, outward.y * across));
     }
-    return float3(0.0, 1.0, 0.0);
+    if (kind < 5.5) return float3(0.0, 1.0, 0.0);
+    if (kind < 6.5)
+    {
+        float height = 2.0 * size.z;
+        float b = (size.x - size.y) / height;
+        float a = sqrt(1.0 - b * b);
+        float2 q = float2(ring, p.y + size.z);
+        float k = dot(q, float2(-b, a));
+        float2 away = k < 0.0 ? q : (k > a * height ? q - float2(0.0, height) : float2(a, b));
+        return sdfDirection(float3(outward.x * away.x, away.y, outward.y * away.x));
+    }
+    float2 profile = float2(ring - size.x, p.y);
+    float2 side = float2(profile.x < 0.0 ? -1.0 : 1.0, profile.y < 0.0 ? -1.0 : 1.0);
+    float2 q = abs(profile) - (size.yz - size.w);
+    float2 away;
+    if (max(q.x, q.y) > 0.0) away = side * max(q, 0.0);
+    else away = q.x >= q.y ? float2(side.x, 0.0) : float2(0.0, side.y);
+    return sdfDirection(float3(outward.x * away.x, away.y, outward.y * away.x));
 }
 
 float sdfMix(float a, float b, float h)

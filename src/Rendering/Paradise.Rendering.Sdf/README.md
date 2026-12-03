@@ -33,8 +33,10 @@ sdf.RenderFrame(scene); // once per frame, on the render thread
 
 ## The field
 
-`SdfShapeKind` offers sphere, box, capsule, cylinder, torus and plane; `SdfShape.Size` holds each
-kind's local dimensions. Shapes fold in list order: each combines with everything before it through
+`SdfShapeKind` offers sphere, box, capsule, cylinder, torus, plane, round cone (two spheres of
+different radius joined along their tangents, for limbs and tapers) and revolved rectangle (a
+rounded rectangle turned about the shape's axis at an offset: a ring, washer, disc or drum);
+`SdfShape.Size` holds each kind's local dimensions. Shapes fold in list order: each combines with everything before it through
 its `Operation` (union, subtraction, intersection), so a subtraction carves the earlier shapes and
 none of the later ones. `Smoothness` is the blend radius in world units; zero gives a hard edge. A
 union or intersection blends the two materials across that radius, while a subtraction leaves the
