@@ -159,7 +159,7 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
 
     /// <summary>Build a mesh-shading pipeline: an optional task stage, a mesh stage and a fragment stage.</summary>
     /// <remarks>Requires <see cref="SupportsMeshShaders"/>. Entry points select among modules as in
-    /// <see cref="CreatePipeline(in ShaderProgramDesc, TextureFormat, PrimitiveTopology, IndexFormat, TextureFormat?, BlendMode, bool, CompareFunction, string?, string?, CullMode, FrontFace)"/>;
+    /// <see cref="CreatePipeline(in ShaderProgramDesc, TextureFormat, PrimitiveTopology, IndexFormat, TextureFormat?, BlendMode, bool, CompareFunction, string?, string?, CullMode, FrontFace, ReadOnlyMemory{TextureFormat})"/>;
     /// a null <paramref name="taskEntryPoint"/> builds no task stage.</remarks>
     PipelineHandle CreateMeshPipeline(
         in ShaderProgramDesc program,

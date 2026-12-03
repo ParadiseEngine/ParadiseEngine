@@ -32,7 +32,9 @@ internal readonly record struct RasterState(
     BlendMode Blend,
     CullMode Cull,
     FrontFace FrontFace,
-    PrimitiveTopology Topology);
+    PrimitiveTopology Topology,
+    // The formats of color attachments 1 and up; every target takes Blend.
+    TextureFormat[]? AdditionalColorFormats = null);
 
 /// <summary>A native pipeline shared by every handle built from the same content, with the leases it holds.</summary>
 internal sealed class NativePipeline : IDisposable
@@ -206,10 +208,14 @@ internal sealed unsafe class Pipelines : IDisposable
     private static void AppendModule(StringBuilder key, SpirvKey module, string entryPoint) =>
         key.Append(module.Hash).Append(':').Append(module.Bytes.Length).Append(':').Append(entryPoint).Append(';');
 
-    private static void AppendState(StringBuilder key, in RasterState s) =>
+    private static void AppendState(StringBuilder key, in RasterState s)
+    {
         key.Append('|').Append((int)s.ColorFormat).Append(',').Append(s.DepthFormat is { } d ? (int)d : -1).Append(',')
            .Append(s.WritesColor ? 1 : 0).Append(',').Append(s.DepthWrite ? 1 : 0).Append(',').Append((int)s.DepthCompare).Append(',')
            .Append((int)s.Blend).Append(',').Append((int)s.Cull).Append(',').Append((int)s.FrontFace).Append(',').Append((int)s.Topology);
+        if (s.AdditionalColorFormats is { } extra)
+            foreach (var format in extra) key.Append('+').Append((int)format);
+    }
 
     private NativePipeline BuildGraphics(
         RefCountedCache<string, LayoutEntry>.Lease layout, SpirvKey firstKey, string firstEntry, SpirvKey? fragmentKey, string? fragmentEntry,
@@ -302,14 +308,24 @@ internal sealed unsafe class Pipelines : IDisposable
                     break;
             }
             var hasColor = state.WritesColor;
-            var blend = new VkPipelineColorBlendStateCreateInfo { attachmentCount = hasColor ? 1u : 0u, pAttachments = &attachment };
+            var extra = state.AdditionalColorFormats ?? [];
+            var colorCount = hasColor ? 1 + extra.Length : 0;
+            // Every color target takes the same blend.
+            var attachments = stackalloc VkPipelineColorBlendAttachmentState[RenderPassDesc.MaxColorAttachments];
+            var colorFormats = stackalloc VkFormat[RenderPassDesc.MaxColorAttachments];
+            colorFormats[0] = hasColor ? VulkanFormats.ToVk(state.ColorFormat, _device.DepthStencilFormat) : VkFormat.Undefined;
+            for (var i = 0; i < colorCount; i++)
+            {
+                attachments[i] = attachment;
+                if (i > 0) colorFormats[i] = VulkanFormats.ToVk(extra[i - 1], _device.DepthStencilFormat);
+            }
+            var blend = new VkPipelineColorBlendStateCreateInfo { attachmentCount = (uint)colorCount, pAttachments = attachments };
             var dynamicStates = stackalloc VkDynamicState[] { VkDynamicState.Viewport, VkDynamicState.Scissor };
             var dynamic = new VkPipelineDynamicStateCreateInfo { dynamicStateCount = 2, pDynamicStates = dynamicStates };
-            var colorFormat = hasColor ? VulkanFormats.ToVk(state.ColorFormat, _device.DepthStencilFormat) : VkFormat.Undefined;
             var rendering = new VkPipelineRenderingCreateInfo
             {
-                colorAttachmentCount = hasColor ? 1u : 0u,
-                pColorAttachmentFormats = &colorFormat,
+                colorAttachmentCount = (uint)colorCount,
+                pColorAttachmentFormats = colorFormats,
                 depthAttachmentFormat = state.DepthFormat is { } df ? VulkanFormats.ToVk(df, _device.DepthStencilFormat) : VkFormat.Undefined,
             };
             var info = new VkGraphicsPipelineCreateInfo
