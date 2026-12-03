@@ -95,8 +95,11 @@ public sealed unsafe partial class VulkanRenderer
     private void WriteTimestamp(VkCommandBuffer cmd, bool timed, int ordinal, bool begin)
     {
         if (!timed || ordinal >= MaxTimedPasses) return;
-        var stage = begin ? VkPipelineStageFlags2.TopOfPipe : VkPipelineStageFlags2.BottomOfPipe;
-        _device.CmdWriteTimestamp2(cmd, stage, _timingPools[_timingPool], (uint)(ordinal * 2 + (begin ? 0 : 1)));
+        // Both ends at the bottom of the pipe: a timestamp there is written once everything recorded before it has
+        // finished. A begin timestamp at the top of the pipe is written as soon as the GPU reaches it, before the
+        // barriers that wait for the previous pass, so each pass's interval also held its predecessor's tail and the
+        // passes' times added up to more than the frame (#486).
+        _device.CmdWriteTimestamp2(cmd, VkPipelineStageFlags2.BottomOfPipe, _timingPools[_timingPool], (uint)(ordinal * 2 + (begin ? 0 : 1)));
         if (!begin) _timedPasses[_timingPool] = ordinal + 1;
     }
 
