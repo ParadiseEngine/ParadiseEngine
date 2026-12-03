@@ -18,13 +18,19 @@ public sealed partial class VulkanRenderer
         string? fragmentEntryPoint = null,
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
-        FrontFace frontFace = FrontFace.CounterClockwise)
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (additionalColorFormats.Length >= RenderPassDesc.MaxColorAttachments)
+            throw new ArgumentException(
+                $"At most {RenderPassDesc.MaxColorAttachments} color targets per pipeline (got {additionalColorFormats.Length + 1}).",
+                nameof(additionalColorFormats));
         var vertex = SelectModule(program, ShaderStage.Vertex, vertexEntryPoint, "vertex")!;
         var fragment = SelectModule(program, ShaderStage.Fragment, fragmentEntryPoint, "fragment")!;
         var layouts = program.VertexBuffersByEntryPoint.TryGetValue(vertex.EntryPoint, out var perEntry) ? perEntry : program.VertexBuffers;
-        var state = new RasterState(colorFormat, depthStencilFormat, true, depthWriteEnabled, depthCompare, blend, cullMode, frontFace, topology);
+        var state = new RasterState(colorFormat, depthStencilFormat, true, depthWriteEnabled, depthCompare, blend, cullMode, frontFace, topology,
+            additionalColorFormats.IsEmpty ? null : additionalColorFormats.ToArray());
         var lease = _pipelines.AcquireGraphics(program.Layout, vertex, fragment, layouts, state);
         return RegisterRenderPipeline(lease, depthStencilFormat is not null);
     }

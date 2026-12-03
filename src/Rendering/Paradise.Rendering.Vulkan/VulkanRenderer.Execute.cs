@@ -664,21 +664,30 @@ public sealed unsafe partial class VulkanRenderer
 
     // -------- Render passes --------
 
+    // The current pass's color attachments, reused from pass to pass.
+    private readonly ViewResource?[] _passColors = new ViewResource?[RenderPassDesc.MaxColorAttachments];
+
     private void BeginRenderPass(ref VkCommandBuffer cmd, in RenderPassDesc pass, ViewResource? backbuffer, ReadOnlySpan<RenderCommand> commands,
         int start, IReadOnlyList<string>? names, int ordinal, bool timed, out bool labelled)
     {
         ResetBindings();
         BeginUsage();
-        ViewResource? color = null;
-        if (pass.ColorAttachmentCount == 1)
+        // Every color attachment: the backbuffer where ColorView is unset, otherwise that view.
+        // A copy, so the count-aware indexer can be read from a readonly reference.
+        var attachments = pass;
+        var colorCount = attachments.ColorAttachmentCount;
+        var colors = _passColors;
+        for (var slot = 0; slot < colorCount; slot++)
         {
-            var src = pass.Colors.Slot0;
-            color = src.ColorView.IsValid
+            var src = attachments[slot];
+            var view = src.ColorView.IsValid
                 ? ResolveView(src.ColorView)
                 : backbuffer ?? throw new InvalidOperationException("SubmitOffscreen streams must render only into explicit ColorView targets.");
-            UseView(color, VkPipelineStageFlags2.ColorAttachmentOutput,
+            colors[slot] = view;
+            UseView(view, VkPipelineStageFlags2.ColorAttachmentOutput,
                 VkAccessFlags2.ColorAttachmentRead | VkAccessFlags2.ColorAttachmentWrite, true, VkImageLayout.AttachmentOptimal);
         }
+        var color = colorCount > 0 ? colors[0] : null;
 
         ViewResource? depth = null;
         if (pass.Depth is { } d)
@@ -722,13 +731,13 @@ public sealed unsafe partial class VulkanRenderer
         var reference = color ?? depth ?? throw new InvalidOperationException("A render pass needs a color or depth attachment.");
         var width = Math.Max(1, reference.Texture.Width >> (int)reference.BaseMip);
         var height = Math.Max(1, reference.Texture.Height >> (int)reference.BaseMip);
-        var colorInfo = default(VkRenderingAttachmentInfo);
-        if (color is not null)
+        var colorInfos = stackalloc VkRenderingAttachmentInfo[RenderPassDesc.MaxColorAttachments];
+        for (var slot = 0; slot < colorCount; slot++)
         {
-            var src = pass.Colors.Slot0;
-            colorInfo = new VkRenderingAttachmentInfo
+            var src = attachments[slot];
+            colorInfos[slot] = new VkRenderingAttachmentInfo
             {
-                imageView = color.View,
+                imageView = colors[slot]!.View,
                 imageLayout = VkImageLayout.AttachmentOptimal,
                 loadOp = src.Load == LoadOp.Clear ? VkAttachmentLoadOp.Clear : VkAttachmentLoadOp.Load,
                 storeOp = src.Store == StoreOp.Store ? VkAttachmentStoreOp.Store : VkAttachmentStoreOp.DontCare,
@@ -751,8 +760,8 @@ public sealed unsafe partial class VulkanRenderer
         {
             renderArea = new VkRect2D { extent = new VkExtent2D { width = width, height = height } },
             layerCount = 1,
-            colorAttachmentCount = color is null ? 0u : 1u,
-            pColorAttachments = color is null ? null : &colorInfo,
+            colorAttachmentCount = (uint)colorCount,
+            pColorAttachments = colorCount == 0 ? null : colorInfos,
             pDepthAttachment = depth is null ? null : &depthInfo,
         };
         _device.CmdBeginRendering(cmd, &rendering);
