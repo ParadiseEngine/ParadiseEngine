@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Sdf.Test;
 
@@ -513,6 +514,79 @@ public class SdfLightingGpuTests
         scene.Gi = scene.Gi with { Hysteresis = 0.9f };
         await Assert.That(TestFrame.Render(backend, renderer, scene).AsSpan().SequenceEqual(lit)).IsFalse();
         await Assert.That(gi.RaysTraced).IsEqualTo(16 * 7 * 4 * 7);
+    }
+
+    /// <summary>A feature set up after the probes that fails the frame on request, as a host's can.</summary>
+    private sealed class FailingFeature : IRenderFeature
+    {
+        public bool Fail;
+
+        public FeatureDefinition Definition { get; } = new("test.sdfFailingFrame", true, "Fails the frame on request.");
+        public FrameRequirements Requires => FrameRequirements.None;
+
+        public void Resize(uint width, uint height)
+        {
+        }
+
+        public void Setup(in FrameContext frame)
+        {
+            if (Fail) throw new InvalidOperationException("The frame fails after the probes set up.");
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>A frame the GPU never ran leaves the probes as the last submitted frame left them:
+    /// the atlas the next frame reads, the ray rotation and whether the atlases hold light (#451).</summary>
+    /// <remarks>Two renderers see the same frames but one fails a frame in between, with probes on
+    /// or switched off; afterwards they must draw the same pictures.</remarks>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task a_failed_frame_leaves_the_probes_as_the_last_submitted_frame_left_them(bool probesOffInFailedFrame)
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var steady = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var failing = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var failure = new FailingFeature();
+        failing.Pipeline.Add(failure, SdfFeatureOrder.Gi + 1);
+        var scene = TestFrame.LinearScene(GroundCamera());
+        var grey = new Vector3(0.5f);
+        scene.Sky = new SdfSky { Zenith = grey, Horizon = grey, Ground = grey, AmbientIntensity = 1f };
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
+        scene.Shapes.Add(Wall(Matte(0.8f)));
+        scene.Gi = Probes() with { Hysteresis = 0.6f };
+        for (var i = 0; i < 3; i++)
+        {
+            TestFrame.Render(backend, steady, scene);
+            TestFrame.Render(backend, failing, scene);
+        }
+
+        var probes = scene.Gi;
+        if (probesOffInFailedFrame) scene.Gi = probes with { Enabled = false };
+        failure.Fail = true;
+        var threw = false;
+        try
+        {
+            failing.RenderFrame(scene);
+        }
+        catch (Exception)
+        {
+            threw = true;
+        }
+        failure.Fail = false;
+        scene.Gi = probes;
+        await Assert.That(threw).IsTrue();
+
+        for (var i = 0; i < 3; i++)
+        {
+            var expected = TestFrame.Render(backend, steady, scene);
+            var actual = TestFrame.Render(backend, failing, scene);
+            await Assert.That(actual.AsSpan().SequenceEqual(expected)).IsTrue();
+        }
     }
 
     /// <summary>The ambient pass adds the probes' light from what the scene pass wrote of each

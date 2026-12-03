@@ -10,7 +10,8 @@ namespace Paradise.Rendering.Sdf;
 /// each, and one folds them into the probe atlas, blending with last frame's. The atlas is two
 /// textures written in turn, so a frame reads the one before it. The scene pass finds the atlas
 /// under <see cref="SdfResults.Probes"/>; in a frame this feature does not run it lights from the
-/// sky alone.</remarks>
+/// sky alone. Which atlas is current, the ray rotation and whether the atlases hold light advance
+/// only for frames the GPU ran (<see cref="EndFrame"/>).</remarks>
 public sealed class SdfGiFeature : IRenderFeature
 {
     private readonly SdfContext _ctx;
@@ -23,6 +24,11 @@ public sealed class SdfGiFeature : IRenderFeature
     private int _current;
     private int _frame;
     private bool _hasHistory;
+    // What a frame leaves for the next once the GPU has run it: the atlas it wrote, the ray set it
+    // used, whether the atlases hold light. A dropped or failed frame wrote nothing, so the next
+    // frame reads the atlas and rotation the last submitted one left (#451).
+    private (int Current, int Frame, bool HasHistory) _next;
+    private bool _advancePending;
 
     internal SdfGiFeature(SdfContext ctx)
     {
@@ -60,10 +66,14 @@ public sealed class SdfGiFeature : IRenderFeature
 
     public void Setup(in FrameContext frame)
     {
+        // A frame set up but never ended is one the GPU never ran.
+        if (_advancePending) EndFrame(submitted: false);
         var settings = _ctx.Scene.Gi;
         if (!settings.Enabled)
         {
-            _hasHistory = false;
+            // Probes that sit out a frame the GPU runs start over when they return.
+            _next = (_current, _frame, false);
+            _advancePending = true;
             RaysTraced = 0;
             return;
         }
@@ -72,7 +82,8 @@ public sealed class SdfGiFeature : IRenderFeature
         var rays = Math.Clamp(settings.RaysPerProbe, 4, SdfGiMath.MaxRaysPerProbe);
         if (grid != _grid || rays != _rays)
         {
-            // Moved or resized probes hold light from somewhere else: start over.
+            // Moved or resized probes hold light from somewhere else: start over. Immediate, not
+            // left for EndFrame: the atlases are recreated here, whether or not this frame runs.
             _grid = grid;
             _rays = rays;
             _hasHistory = false;
@@ -103,11 +114,11 @@ public sealed class SdfGiFeature : IRenderFeature
         _ctx.Renderer.UpdateBuffer<SdfGiUniformsGpu>(_ctx.GiUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
 
         var previousName = SdfTargets.Probes[_current];
-        _current ^= 1;
+        var current = _current ^ 1;
         var graph = frame.Graph;
         var previous = graph.Texture(previousName);
         var previousView = _ctx.Targets.View(previousName);
-        var target = graph.Texture(SdfTargets.Probes[_current]);
+        var target = graph.Texture(SdfTargets.Probes[current]);
         var rayTexture = graph.Texture(SdfTargets.ProbeRays);
         var black = new ColorRgba(0f, 0f, 0f, 0f);
 
@@ -140,8 +151,18 @@ public sealed class SdfGiFeature : IRenderFeature
             .ReadsHistory(previous)
             .Record(this, RecordBlend);
         frame.Blackboard.Publish(SdfResults.Probes, target);
-        _hasHistory = true;
-        _frame++;
+        _next = (current, _frame + 1, true);
+        _advancePending = true;
+    }
+
+    /// <summary>Makes the atlas this frame wrote the one the next frame reads, and moves the ray
+    /// set on, but only when the frame was submitted.</summary>
+    public void EndFrame(bool submitted)
+    {
+        if (!_advancePending) return;
+        _advancePending = false;
+        if (!submitted) return;
+        (_current, _frame, _hasHistory) = _next;
     }
 
     // Fractions of the probe spacing: how far a lookup steps off its surface before weighing the
