@@ -121,7 +121,12 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--only" => options with { Only = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) },
                 "--out" => options with { OutDirectory = value },
                 "--timestamps" => options with { Timestamps = bool.Parse(value) },
-                "--backend" => options with { Backend = value.ToLowerInvariant() },
+                "--backend" => options with
+                {
+                    Backend = value.ToLowerInvariant() is "webgpu" or "vulkan"
+                        ? value.ToLowerInvariant()
+                        : throw new ArgumentException($"Unknown backend '{value}': webgpu or vulkan."),
+                },
                 "--size" => options with
                 {
                     Width = uint.Parse(value.Split('x')[0], CultureInfo.InvariantCulture),

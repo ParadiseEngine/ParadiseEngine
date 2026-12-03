@@ -1,7 +1,7 @@
 # Paradise.Rendering.Sdf.Benchmarks
 
 Frame cost of `SdfRenderer` on fixed scenes, rendered headless through the engine's own WebGPU
-backend, and the images those frames draw, so a change to the renderer can be judged by what it
+backend (Dawn), or its native Vulkan backend with `--backend vulkan`, and the images those frames draw, so a change to the renderer can be judged by what it
 shows as well as by what it costs.
 
 ```bash
