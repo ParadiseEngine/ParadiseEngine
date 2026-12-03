@@ -88,11 +88,16 @@ static Result Measure(Options options, BenchScene bench)
     return new Result(scene.Shapes.Count, Median(gpu), Median(scenePass), Median(frame));
 }
 
+// webgpu-* pins Dawn to one native API, so Dawn over Vulkan and the native Vulkan backend can be told apart
+// on one driver.
 static IReadbackRenderer CreateBackend(string backend, uint width, uint height) => backend switch
 {
     "webgpu" => WebGpuRenderer.CreateHeadless(width, height),
+    "webgpu-d3d12" => WebGpuRenderer.CreateHeadlessWithBackend(WebGpuBackend.Direct3D12, width, height),
+    "webgpu-vulkan" => WebGpuRenderer.CreateHeadlessWithBackend(WebGpuBackend.Vulkan, width, height),
+    "webgpu-metal" => WebGpuRenderer.CreateHeadlessWithBackend(WebGpuBackend.Metal, width, height),
     "vulkan" => VulkanRenderer.CreateHeadless(width, height),
-    _ => throw new ArgumentException($"Unknown backend '{backend}': webgpu or vulkan."),
+    _ => throw new ArgumentException($"Unknown backend '{backend}'."),
 };
 
 static double Median(List<double> values)
@@ -123,9 +128,9 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--timestamps" => options with { Timestamps = bool.Parse(value) },
                 "--backend" => options with
                 {
-                    Backend = value.ToLowerInvariant() is "webgpu" or "vulkan"
+                    Backend = value.ToLowerInvariant() is "webgpu" or "webgpu-d3d12" or "webgpu-vulkan" or "webgpu-metal" or "vulkan"
                         ? value.ToLowerInvariant()
-                        : throw new ArgumentException($"Unknown backend '{value}': webgpu or vulkan."),
+                        : throw new ArgumentException($"Unknown backend '{value}': webgpu, webgpu-d3d12, webgpu-vulkan, webgpu-metal or vulkan."),
                 },
                 "--size" => options with
                 {
