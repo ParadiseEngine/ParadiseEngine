@@ -382,6 +382,18 @@ Preserve these contracts:
   the plain programs keep the two-entry group; the ambient pass adds the scene's depth at
   binding 4 (`sdfDepthTexture`, read as unfilterable float) and the two targets at 5 and 6.
   `ValidateScene` is told which kind it checks.
+- A new `SdfShapeKind` needs a distance and a gradient twin (`Common/sdf.slang`, `SdfMath`), a
+  conservative bounding radius in `SdfField.Pack`, a never-overestimates test and a place in
+  `TestFrame.ParityScene`, which the GPU parity tests fold. Kinds past the plane (5) are not planes:
+  `sdfField.slang` tests for the plane as `abs(kind - 5) < 0.5`. `sdfPrimitive` dispatches as a
+  balanced tree; appending the round cone and revolved rectangle after the plane in a chain cost
+  every scene 1-2% (#475).
+- Temporal anti-aliasing (`SdfTemporalFeature`, #474) jitters the frame's camera matrices in
+  `PrepareFrame`, before any pass uploads them, so the field programs carry no jitter code; the
+  resolve (`sdfTemporal.slang`, the SDF path's own copy of the approach of the PBR `taa.slang`)
+  reprojects through the unjittered matrices (`SdfContext.UnjitteredViewProjection`). A per-pixel
+  interleaved jitter, which keeps lines under half a pixel through the clamp, was measured and left
+  out: it zippers edges in motion. Its state advances only in `EndFrame(submitted)` (#451).
 - A pass may declare up to `RenderPassDesc.MaxColorAttachments` (8) color attachments on both
   backends; a pipeline names the formats of attachments 1 and up with
   `CreatePipeline(additionalColorFormats:)`, and every target takes its blend. Mind WebGPU's

@@ -33,6 +33,103 @@ public class SdfMathTests
         await Assert.That(SdfMath.Plane(new Vector3(7f, -2f, -4f))).IsEqualTo(-2f).Within(Tolerance);
     }
 
+    // The kinds added in #475, with parameters that exercise every region of their formulas.
+    private static readonly (SdfShapeKind Kind, Vector4 Size)[] s_newKinds =
+    [
+        (SdfShapeKind.RoundCone, new Vector4(0.5f, 0.2f, 0.6f, 0f)),
+        (SdfShapeKind.RoundCone, new Vector4(0.1f, 0.45f, 0.3f, 0f)),
+        (SdfShapeKind.RevolvedRectangle, new Vector4(1.2f, 0.3f, 0.2f, 0.05f)),
+        (SdfShapeKind.RevolvedRectangle, new Vector4(0.2f, 0.5f, 0.15f, 0.1f)),
+    ];
+
+    [Test]
+    public async Task round_cones_and_revolved_rectangles_return_exact_distances()
+    {
+        // Below the bottom sphere, above the top one, and beside the tangent cone.
+        await Assert.That(SdfMath.RoundCone(new Vector3(0f, -3f, 0f), 0.5f, 0.25f, 1f)).IsEqualTo(1.5f).Within(Tolerance);
+        await Assert.That(SdfMath.RoundCone(new Vector3(0f, 3f, 0f), 0.5f, 0.25f, 1f)).IsEqualTo(1.75f).Within(Tolerance);
+        // A washer: inside its section, on the axis facing its inner wall, above it.
+        await Assert.That(SdfMath.RevolvedRectangle(new Vector3(2f, 0f, 0f), 2f, 0.5f, 0.25f, 0f)).IsEqualTo(-0.25f).Within(Tolerance);
+        await Assert.That(SdfMath.RevolvedRectangle(Vector3.Zero, 2f, 0.5f, 0.25f, 0f)).IsEqualTo(1.5f).Within(Tolerance);
+        await Assert.That(SdfMath.RevolvedRectangle(new Vector3(0f, 1f, -2f), 2f, 0.5f, 0.25f, 0f)).IsEqualTo(0.75f).Within(Tolerance);
+
+        // Where they reduce to kinds that exist, they equal them everywhere: equal radii make a
+        // capsule, no offset a cylinder, and a corner as wide as the section a torus.
+        var random = new Random(475);
+        for (var i = 0; i < 2000; i++)
+        {
+            var p = new Vector3(random.NextSingle() * 6f - 3f, random.NextSingle() * 6f - 3f, random.NextSingle() * 6f - 3f);
+            await Assert.That(SdfMath.RoundCone(p, 0.4f, 0.4f, 0.7f)).IsEqualTo(SdfMath.Capsule(p, 0.4f, 0.7f)).Within(Tolerance);
+            await Assert.That(SdfMath.RevolvedRectangle(p, 0f, 0.6f, 0.8f, 0.1f)).IsEqualTo(SdfMath.Cylinder(p, 0.6f, 0.8f, 0.1f)).Within(Tolerance);
+            await Assert.That(SdfMath.RevolvedRectangle(p, 1.5f, 0.3f, 0.3f, 0.3f)).IsEqualTo(SdfMath.Torus(p, 1.5f, 0.3f)).Within(Tolerance);
+        }
+    }
+
+    /// <summary>The marcher steps by the value it is given, so a primitive may never report more
+    /// than the true distance: it changes no faster than distance does, and the ball it reports
+    /// around a point outside holds no point inside.</summary>
+    [Test]
+    public async Task round_cones_and_revolved_rectangles_never_overestimate()
+    {
+        var random = new Random(4750);
+        Vector3 Point() => new(random.NextSingle() * 4f - 2f, random.NextSingle() * 4f - 2f, random.NextSingle() * 4f - 2f);
+        foreach (var (kind, size) in s_newKinds)
+        {
+            var steepest = 0f;
+            for (var i = 0; i < 20000; i++)
+            {
+                var p = Point();
+                var q = p + (Point() * 0.1f);
+                var apart = Vector3.Distance(p, q);
+                if (apart < 1e-3f) continue;
+                steepest = MathF.Max(steepest, MathF.Abs(SdfMath.Primitive(kind, p, size) - SdfMath.Primitive(kind, q, size)) / apart);
+            }
+            await Assert.That(steepest).IsLessThanOrEqualTo(1.0001f);
+
+            var deepest = 0f;
+            for (var i = 0; i < 400; i++)
+            {
+                var p = Point();
+                var reported = SdfMath.Primitive(kind, p, size);
+                if (reported < 0.02f) continue;
+                for (var j = 0; j < 100; j++)
+                {
+                    var offset = new Vector3(random.NextSingle() * 2f - 1f, random.NextSingle() * 2f - 1f, random.NextSingle() * 2f - 1f);
+                    if (offset.LengthSquared() > 1f) continue;
+                    deepest = MathF.Min(deepest, SdfMath.Primitive(kind, p + offset * reported * 0.999f, size));
+                }
+            }
+            await Assert.That(deepest).IsGreaterThanOrEqualTo(-1e-5f);
+        }
+    }
+
+    [Test]
+    public async Task round_cone_and_revolved_rectangle_gradients_match_their_distances()
+    {
+        var random = new Random(4751);
+        foreach (var (kind, size) in s_newKinds)
+        {
+            var compared = 0;
+            var worst = 0f;
+            for (var i = 0; i < 4000; i++)
+            {
+                var p = new Vector3(random.NextSingle() * 4f - 2f, random.NextSingle() * 4f - 2f, random.NextSingle() * 4f - 2f);
+                Vector3 Taps(float e) => Vector3.Normalize(new Vector3(
+                    SdfMath.Primitive(kind, p + new Vector3(e, 0f, 0f), size) - SdfMath.Primitive(kind, p - new Vector3(e, 0f, 0f), size),
+                    SdfMath.Primitive(kind, p + new Vector3(0f, e, 0f), size) - SdfMath.Primitive(kind, p - new Vector3(0f, e, 0f), size),
+                    SdfMath.Primitive(kind, p + new Vector3(0f, 0f, e), size) - SdfMath.Primitive(kind, p - new Vector3(0f, 0f, e), size)));
+                var fine = Taps(1e-4f);
+                // Skip creases, where the taps disagree with themselves.
+                if (Vector3.Dot(fine, Taps(1e-3f)) < MathF.Cos(0.25f * MathF.PI / 180f)) continue;
+                compared++;
+                var dot = Math.Clamp(Vector3.Dot(fine, SdfMath.PrimitiveGradient(kind, p, size)), -1f, 1f);
+                worst = MathF.Max(worst, MathF.Acos(dot) * 180f / MathF.PI);
+            }
+            await Assert.That(compared).IsGreaterThan(3000);
+            await Assert.That(worst).IsLessThan(0.5f);
+        }
+    }
+
     [Test]
     public async Task hard_operations_are_min_and_max()
     {

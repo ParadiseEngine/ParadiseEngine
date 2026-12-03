@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Numerics;
 using Paradise.Features;
 using Paradise.Rendering;
 using Paradise.Rendering.Sdf;
@@ -44,6 +45,7 @@ static Result Measure(Options options, BenchScene bench)
     using var backend = CreateBackend(options.Backend, options.Width, options.Height);
     using var sdf = new SdfRenderer(backend, new FeatureSwitches(), options.Width, options.Height);
     var scene = bench.Build(sdf.AspectRatio);
+    var camera = scene.Camera;
     var fence = backend.CreateBuffer(new BufferDesc("SdfBenchFence", 4, BufferUsage.CopySrc | BufferUsage.Storage));
     void Idle() => backend.ReadbackBuffer(fence, 0, 4);
 
@@ -56,6 +58,7 @@ static Result Measure(Options options, BenchScene bench)
     {
         var timed = i >= warmup;
         backend.PassTimingEnabled = timed && options.Timestamps;
+        Orbit(scene, camera, options.Orbit, i);
         Idle();
         clock.Restart();
         sdf.RenderFrame(scene);
@@ -77,6 +80,7 @@ static Result Measure(Options options, BenchScene bench)
 
     if (options.OutDirectory is { } directory)
     {
+        Orbit(scene, camera, options.Orbit, warmup + options.Frames);
         sdf.RenderFrame(scene);
         var pixels = backend.ReadbackColor(out var width, out var height);
         Directory.CreateDirectory(directory);
@@ -88,12 +92,25 @@ static Result Measure(Options options, BenchScene bench)
     return new Result(scene.Shapes.Count, Median(gpu), Median(scenePass), Median(frame));
 }
 
+// webgpu-* pins Dawn to one native API, so Dawn over Vulkan and the native Vulkan backend can be told apart
+// on one driver.
 static IReadbackRenderer CreateBackend(string backend, uint width, uint height) => backend switch
 {
     "webgpu" => WebGpuRenderer.CreateHeadless(width, height),
+    "webgpu-d3d12" => WebGpuRenderer.CreateHeadlessWithBackend(WebGpuBackend.Direct3D12, width, height),
+    "webgpu-vulkan" => WebGpuRenderer.CreateHeadlessWithBackend(WebGpuBackend.Vulkan, width, height),
+    "webgpu-metal" => WebGpuRenderer.CreateHeadlessWithBackend(WebGpuBackend.Metal, width, height),
     "vulkan" => VulkanRenderer.CreateHeadless(width, height),
-    _ => throw new ArgumentException($"Unknown backend '{backend}': webgpu or vulkan."),
+    _ => throw new ArgumentException($"Unknown backend '{backend}'."),
 };
+
+// --orbit turns the world about its vertical axis by that many degrees a frame, so the camera
+// circles it: a moving view for temporal anti-aliasing, with the same scene.
+static void Orbit(SdfScene scene, SdfCamera camera, float degreesPerFrame, int frame)
+{
+    if (degreesPerFrame == 0f) return;
+    scene.Camera = camera with { View = Matrix4x4.CreateRotationY(degreesPerFrame * frame * MathF.PI / 180f) * camera.View };
+}
 
 static double Median(List<double> values)
 {
@@ -104,7 +121,7 @@ static double Median(List<double> values)
 internal readonly record struct Result(int Shapes, double Gpu, double Scene, double Frame);
 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
-    string Backend = "webgpu")
+    string Backend = "webgpu", float Orbit = 0f)
 {
     public static Options Parse(string[] args)
     {
@@ -121,11 +138,12 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--only" => options with { Only = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) },
                 "--out" => options with { OutDirectory = value },
                 "--timestamps" => options with { Timestamps = bool.Parse(value) },
+                "--orbit" => options with { Orbit = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--backend" => options with
                 {
-                    Backend = value.ToLowerInvariant() is "webgpu" or "vulkan"
+                    Backend = value.ToLowerInvariant() is "webgpu" or "webgpu-d3d12" or "webgpu-vulkan" or "webgpu-metal" or "vulkan"
                         ? value.ToLowerInvariant()
-                        : throw new ArgumentException($"Unknown backend '{value}': webgpu or vulkan."),
+                        : throw new ArgumentException($"Unknown backend '{value}': webgpu, webgpu-d3d12, webgpu-vulkan, webgpu-metal or vulkan."),
                 },
                 "--size" => options with
                 {

@@ -15,6 +15,10 @@ public static class SdfFeatures
         "rendering.sdfScene", true,
         "Sphere-trace the SDF scene into HDR color and depth. Off, nothing is traced and the frame is black.");
 
+    public static FeatureDefinition Temporal { get; } = new(
+        "rendering.sdfTemporal", true,
+        "Accumulate jittered SDF frames into an anti-aliased history before bloom, where the scene enables it.");
+
     public static FeatureDefinition Bloom { get; } = new(
         "rendering.sdfBloom", true,
         "Add a glow around the SDF scene's bright pixels, where the scene enables it.");
@@ -28,7 +32,7 @@ public static class SdfFeatures
         "Anti-alias the tonemapped SDF frame, where the scene enables it.");
 
     /// <summary>All of them, in frame order, for a listing that constructs no renderer.</summary>
-    public static IReadOnlyList<FeatureDefinition> All { get; } = [Gi, Scene, Bloom, Composite, Fxaa];
+    public static IReadOnlyList<FeatureDefinition> All { get; } = [Gi, Scene, Temporal, Bloom, Composite, Fxaa];
 
     /// <summary>Declares every built-in into <paramref name="switches"/>.</summary>
     public static void DeclareAll(FeatureSwitches switches)
@@ -45,6 +49,7 @@ public static class SdfFeatureOrder
 {
     public const int Gi = 50;
     public const int Scene = 100;
+    public const int Temporal = 600;
     public const int Bloom = 700;
     public const int Composite = 900;
     public const int Fxaa = 950;
@@ -83,6 +88,11 @@ public static class SdfTargets
 
     /// <summary>The two probe atlases, written in turn so each frame reads the one before it.</summary>
     public static IReadOnlyList<string> Probes { get; } = ["SdfProbesA", "SdfProbesB"];
+
+    /// <summary>The temporal resolve's two HDR histories, written in turn so each frame reads the
+    /// one before it. The one written this frame is also the frame's <see cref="SdfResults.SceneColor"/>
+    /// from the resolve on: a later effect that changes the scene color writes a target of its own.</summary>
+    public static IReadOnlyList<string> TemporalHistory { get; } = ["SdfTemporalA", "SdfTemporalB"];
 
     /// <summary>The most levels the bloom chain declares; fewer at small frame sizes.</summary>
     public const int BloomLevels = 6;

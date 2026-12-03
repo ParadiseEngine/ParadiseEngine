@@ -20,7 +20,8 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--only a,b*` | every scene | names, or prefixes ending in `*` |
 | `--out DIR` | | saves each scene's last frame as `.png` and `.raw` |
 | `--timestamps false` | true | times frames by wall clock only |
-| `--backend vulkan` | webgpu | renders through the native Vulkan backend instead of Dawn |
+| `--orbit D` | 0 | circles the camera D degrees a frame about the vertical axis through the origin, for moving views |
+| `--backend vulkan` | webgpu | renders through the native Vulkan backend instead of Dawn; `webgpu-d3d12`, `webgpu-vulkan` and `webgpu-metal` pin Dawn to one native API |
 | `--diff A B` | | compares the frames two `--out` runs saved, and writes the difference beside B |
 
 Each frame starts and ends with the GPU idle. **Frame ms** is the wall time between, the median
@@ -40,6 +41,9 @@ more than 2, 8 and 32 levels.
 | `garden` | today's sample garden, 16 shapes and three shadowed lights, without the optional lighting |
 | `garden-reflections`, `-gi`, `-all` | the same with traced reflections, probe GI, or those with fog, bloom and FXAA |
 | `garden-gi-unweighed`, `garden-gi-unread` | probe GI without visibility weighing, and with probes traced and blended but read by no pixel (`Intensity` 0) |
+| `garden-fxaa`, `garden-temporal` | the garden with FXAA, or with temporal anti-aliasing: each minus `garden` is what that costs |
+| `primitives-475` | round cones and revolved rectangles: a tapered post, a limb blended into a sphere, a ring, a disc and a washer |
+| `aa-torus`, `aa-capsules` (and `-fxaa`, `-temporal`) | a torus whose tube is about half a pixel across, and rows of thin capsules running into the distance, for comparing anti-aliasing |
 | `*-unshadowed` | the scene without marched shadows |
 | `shadow-s4`, `-s16`, `-s64` | a box and a thin capsule casting onto the ground at that `ShadowSharpness` |
 | `shadow-low-sun` | a post and a ball under a sun 7° above the horizon |

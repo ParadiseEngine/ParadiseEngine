@@ -48,6 +48,15 @@ internal static class BenchScenes
         new("garden-gi-unweighed", aspect => Unweighed(Garden(aspect, extras: true, gi: true)), 120),
         new("garden-gi-unread", aspect => Unread(Garden(aspect, extras: true, gi: true)), 120),
         new("garden-all", aspect => Garden(aspect, extras: true, reflections: true, gi: true, post: true), 120),
+        new("garden-fxaa", aspect => With(Garden(aspect, extras: true), scene => scene.Fxaa = new SdfFxaa { Enabled = true })),
+        new("garden-temporal", aspect => With(Garden(aspect, extras: true), scene => scene.Temporal = new SdfTemporal { Enabled = true })),
+        new("primitives-475", Primitives475),
+        new("aa-torus", AaTorus),
+        new("aa-torus-fxaa", aspect => With(AaTorus(aspect), scene => scene.Fxaa = new SdfFxaa { Enabled = true })),
+        new("aa-torus-temporal", aspect => With(AaTorus(aspect), scene => scene.Temporal = new SdfTemporal { Enabled = true })),
+        new("aa-capsules", AaCapsules),
+        new("aa-capsules-fxaa", aspect => With(AaCapsules(aspect), scene => scene.Fxaa = new SdfFxaa { Enabled = true })),
+        new("aa-capsules-temporal", aspect => With(AaCapsules(aspect), scene => scene.Temporal = new SdfTemporal { Enabled = true })),
         new("shadow-s4", aspect => Shadows(aspect, 4f)),
         new("shadow-s16", aspect => Shadows(aspect, 16f)),
         new("shadow-s64", aspect => Shadows(aspect, 64f)),
@@ -104,6 +113,80 @@ internal static class BenchScenes
     {
         var scene = new SdfScene { Camera = camera };
         scene.Sky = scene.Sky with { AmbientIntensity = 0.35f };
+        return scene;
+    }
+
+    /// <summary>The kinds #475 added: round cones as a tapered post and a limb blended into a
+    /// sphere, and revolved rectangles as a ring, a disc and a washer.</summary>
+    private static SdfScene Primitives475(float aspect)
+    {
+        var scene = NewScene(Orbit(aspect, new Vector3(0f, 0.6f, 0f), 0.5f, 0.35f, 6f));
+        scene.Lights.Add(Sun());
+        scene.Shapes.Add(SdfShape.Plane() with { Material = new SdfMaterial(new Vector3(0.6f, 0.58f, 0.55f), 0.9f) });
+        scene.Shapes.Add(SdfShape.RoundCone(Matrix4x4.CreateTranslation(-1.6f, 0.85f, 0f), 0.35f, 0.12f, 0.6f) with
+        {
+            Material = new SdfMaterial(new Vector3(0.8f, 0.3f, 0.2f), 0.5f),
+        });
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.5f, 0f), 0.45f) with { Material = new SdfMaterial(new Vector3(0.2f, 0.5f, 0.8f), 0.4f) });
+        scene.Shapes.Add(SdfShape.RoundCone(Matrix4x4.CreateRotationZ(-1.1f) * Matrix4x4.CreateTranslation(0.45f, 0.8f, 0f), 0.2f, 0.07f, 0.45f) with
+        {
+            Smoothness = 0.15f,
+            Material = new SdfMaterial(new Vector3(0.2f, 0.5f, 0.8f), 0.4f),
+        });
+        scene.Shapes.Add(SdfShape.RevolvedRectangle(Matrix4x4.CreateRotationX(MathF.PI / 2f) * Matrix4x4.CreateTranslation(1.6f, 0.7f, -0.3f), 0.5f, 0.12f, 0.06f, 0.03f) with
+        {
+            Material = new SdfMaterial(new Vector3(0.9f, 0.75f, 0.3f), 0.3f, 1f),
+        });
+        scene.Shapes.Add(SdfShape.RevolvedRectangle(Matrix4x4.CreateTranslation(0.4f, 0.06f, 1.4f), 0f, 0.5f, 0.06f, 0.04f) with
+        {
+            Material = new SdfMaterial(new Vector3(0.3f, 0.7f, 0.4f), 0.6f),
+        });
+        scene.Shapes.Add(SdfShape.RevolvedRectangle(Matrix4x4.CreateTranslation(-1.2f, 0.08f, 1.3f), 0.35f, 0.2f, 0.08f, 0.02f) with
+        {
+            Material = new SdfMaterial(new Vector3(0.7f, 0.7f, 0.75f), 0.35f, 1f),
+        });
+        return scene;
+    }
+
+    /// <summary>For anti-aliasing (#474): a flat torus whose tube is about half a pixel across at
+    /// 1920x1080, beside a box and a sphere whose edges show stair steps.</summary>
+    private static SdfScene AaTorus(float aspect)
+    {
+        var scene = NewScene(Orbit(aspect, Vector3.Zero, 0.35f, 0.42f, 9f));
+        scene.Lights.Add(Sun());
+        scene.Shapes.Add(SdfShape.Plane() with { Material = new SdfMaterial(new Vector3(0.55f, 0.5f, 0.45f), 0.9f) });
+        scene.Shapes.Add(SdfShape.Torus(Matrix4x4.CreateTranslation(0f, 0.6f, 0f), 2.5f, 0.0025f) with
+        {
+            Material = new SdfMaterial(new Vector3(0.95f, 0.85f, 0.3f), 0.4f, 1f),
+        });
+        scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateRotationY(0.4f) * Matrix4x4.CreateTranslation(-0.6f, 0.5f, 0.2f), new Vector3(0.5f), 0.02f) with
+        {
+            Material = new SdfMaterial(new Vector3(0.8f, 0.2f, 0.15f), 0.5f),
+        });
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(0.9f, 0.6f, -0.3f), 0.6f) with { Material = new SdfMaterial(new Vector3(0.2f, 0.45f, 0.85f), 0.3f) });
+        return scene;
+    }
+
+    /// <summary>For anti-aliasing (#474): rows of thin capsules lying on the ground and running away
+    /// from a low camera, so they shrink below a pixel and alias into moire in the distance.</summary>
+    private static SdfScene AaCapsules(float aspect)
+    {
+        var scene = NewScene(Orbit(aspect, new Vector3(0f, 0f, -12f), 0.2f, 0.16f, 12f));
+        scene.Lights.Add(Sun());
+        scene.Shapes.Add(SdfShape.Plane() with { Material = new SdfMaterial(new Vector3(0.3f, 0.35f, 0.3f), 0.9f) });
+        var material = new SdfMaterial(new Vector3(0.9f, 0.9f, 0.85f), 0.5f);
+        for (var row = 0; row < 24; row++)
+        for (var column = 0; column < 9; column++)
+        {
+            var transform = Matrix4x4.CreateRotationZ(MathF.PI / 2f) * Matrix4x4.CreateTranslation((column - 4) * 1.6f, 0.012f, -row * 1.5f);
+            scene.Shapes.Add(SdfShape.Capsule(transform, 0.01f, 0.6f) with { Material = material });
+        }
+        return scene;
+    }
+
+    private static SdfScene With(SdfScene scene, Action<SdfScene> change)
+    {
+        change(scene);
         return scene;
     }
 

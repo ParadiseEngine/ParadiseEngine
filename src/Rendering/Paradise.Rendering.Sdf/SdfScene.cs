@@ -23,6 +23,15 @@ public enum SdfShapeKind : byte
 
     /// <summary>The half space below the local XZ plane; its surface normal is local +Y.</summary>
     Plane = 5,
+
+    /// <summary>Two spheres along local Y joined along their common tangents: Size.X the radius of
+    /// the one at −Size.Z, Size.Y of the one at +Size.Z. The radii differ by less than 2·Size.Z.</summary>
+    RoundCone = 6,
+
+    /// <summary>A rounded rectangle revolved about local Y: Size.X its centre's distance from the
+    /// axis, Size.Y its half width, Size.Z its half height, Size.W its corner radius. A ring,
+    /// washer, disc or drum.</summary>
+    RevolvedRectangle = 7,
 }
 
 /// <summary>How a shape combines with the field accumulated from the shapes before it.</summary>
@@ -101,6 +110,25 @@ public record struct SdfShape
         Kind = SdfShapeKind.Torus,
         Transform = transform,
         Size = new Vector4(ringRadius, tubeRadius, 0f, 0f),
+    };
+
+    /// <summary>A sphere of <paramref name="bottomRadius"/> at local −<paramref name="halfHeight"/>
+    /// and one of <paramref name="topRadius"/> at +halfHeight, joined along their tangents.</summary>
+    public static SdfShape RoundCone(in Matrix4x4 transform, float bottomRadius, float topRadius, float halfHeight) => new()
+    {
+        Kind = SdfShapeKind.RoundCone,
+        Transform = transform,
+        Size = new Vector4(bottomRadius, topRadius, halfHeight, 0f),
+    };
+
+    /// <summary>A rounded rectangle of <paramref name="halfWidth"/> by <paramref name="halfHeight"/>
+    /// revolved about local Y at <paramref name="offset"/> from it: offset above halfWidth makes a
+    /// ring or washer, offset zero a disc or drum.</summary>
+    public static SdfShape RevolvedRectangle(in Matrix4x4 transform, float offset, float halfWidth, float halfHeight, float cornerRadius = 0f) => new()
+    {
+        Kind = SdfShapeKind.RevolvedRectangle,
+        Transform = transform,
+        Size = new Vector4(offset, halfWidth, halfHeight, cornerRadius),
     };
 
     /// <summary>A horizontal ground: everything below <paramref name="height"/> is solid.</summary>
@@ -301,6 +329,27 @@ public sealed record SdfBloom
     public float Intensity { get; init; } = 0.08f;
 }
 
+/// <summary>Temporal anti-aliasing of the linear HDR frame, before bloom and tonemapping.</summary>
+/// <remarks>Each frame's eye rays are jittered within their pixels and blended with the frames
+/// before, reprojected through the camera and clamped to the current frame's neighbourhood, so
+/// edges and shapes thinner than a pixel settle into their coverage, which FXAA on the tonemapped
+/// frame cannot recover. Reprojection follows the camera only: a shape that moves between frames
+/// is kept from ghosting by the clamp, and smoothed less while it moves. A host that cuts to
+/// another view calls <see cref="SdfTemporalFeature.ResetHistory"/>.</remarks>
+public sealed record SdfTemporal
+{
+    public bool Enabled { get; init; }
+
+    /// <summary>How much of the history each frame keeps, from 0 to 0.98; halved toward fast motion.</summary>
+    public float HistoryWeight { get; init; } = 0.9f;
+
+    /// <summary>How many standard deviations of the current neighbourhood the history may lie outside it.</summary>
+    public float VarianceGamma { get; init; } = 1.25f;
+
+    /// <summary>The jitter's reach in pixels, from 0 to 2; 0 keeps every ray at its pixel's centre.</summary>
+    public float JitterScale { get; init; } = 1f;
+}
+
 /// <summary>Fast approximate anti-aliasing of the tonemapped frame.</summary>
 public sealed record SdfFxaa
 {
@@ -339,6 +388,7 @@ public sealed class SdfScene
     public SdfFog Fog = new();
     public SdfGi Gi = new();
     public SdfBloom Bloom = new();
+    public SdfTemporal Temporal = new();
     public SdfFxaa Fxaa = new();
 
     /// <summary>The field's primitives in fold order, at most <see cref="SdfRenderer.MaxShapes"/>.</summary>

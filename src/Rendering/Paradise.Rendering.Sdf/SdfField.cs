@@ -236,6 +236,17 @@ public sealed class SdfField
                 size = Vector4.Zero;
                 localRadius = UnboundedRadius;
                 break;
+            case SdfShapeKind.RoundCone:
+                size = new Vector4(size.X, size.Y, size.Z, 0f);
+                // Otherwise one sphere holds the other and the tangent cone does not exist.
+                if (!(MathF.Abs(size.X - size.Y) < 2f * size.Z))
+                    throw new ArgumentException($"SDF shape {index}: a round cone's radii must differ by less than the distance between its spheres.");
+                localRadius = size.Z + MathF.Max(size.X, size.Y);
+                break;
+            case SdfShapeKind.RevolvedRectangle:
+                size.W = MathF.Min(size.W, MathF.Min(size.Y, size.Z));
+                localRadius = new Vector2(size.X + size.Y, size.Z).Length();
+                break;
             default:
                 throw new ArgumentException($"SDF shape {index}: unknown kind {shape.Kind}.");
         }
