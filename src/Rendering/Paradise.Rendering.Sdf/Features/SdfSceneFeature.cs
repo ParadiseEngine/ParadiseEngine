@@ -14,7 +14,7 @@ namespace Paradise.Rendering.Sdf;
 /// probes up was measurably slower at every pixel, whether or not it read one. Reflections stay in
 /// the scene pass: traced from the ambient pass they cost less, but on the hosts measured not as
 /// much less as the two targets cost the scene pass.</remarks>
-public sealed class SdfSceneFeature : IRenderFeature
+public sealed partial class SdfSceneFeature : IRenderFeature
 {
     private static readonly TextureFormat[] s_ambientFormats = [SdfTargets.AmbientFormat, SdfTargets.AmbientFormat];
 
@@ -39,6 +39,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         // Adds the difference the probes make to what the scene pass wrote.
         _ambient = new Variant(_ctx.Renderer.CreatePipeline(ambient, SdfTargets.HdrFormat, blend: BlendMode.Additive),
             SdfContext.FindGroup(ambient, 0));
+        _experiment = CreateExperiment(Environment.GetEnvironmentVariable(ExperimentVariable));
     }
 
     private Variant CreateScene(string name, bool probes, bool ambientTargets)
@@ -95,6 +96,12 @@ public sealed class SdfSceneFeature : IRenderFeature
         var depth = graph.Texture(SdfTargets.Depth);
         var frameUniforms = GraphBinding.Buffer(0, data.FrameBuffer, 0, SdfSceneData.FrameBytes);
         var shapes = GraphBinding.Buffer(1, data.ShapeBuffer, 0, SdfSceneData.ShapeBytes);
+        if (_experiment is { } experiment && (experiment.Zero ? !UsedProbes && !UsedReflections : UsedReflections))
+        {
+            SetupExperiment(experiment, graph, hdr, depth, frameUniforms, shapes, probes);
+            frame.Blackboard.Publish(SdfResults.SceneColor, hdr);
+            return;
+        }
         var program = UsedReflections ? (UsedProbes ? Program.ProbesReflections : Program.Reflections)
             : UsedProbes ? Program.GBuffer : Program.Sky;
         var scenePass = graph.AddRasterPass("Sdf.Scene", RenderPassEvent.Opaque)
@@ -161,6 +168,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         _ctx.Renderer.DestroyPipeline(_sceneProbesReflections.Pipeline);
         _ctx.Renderer.DestroyPipeline(_sceneGBuffer.Pipeline);
         _ctx.Renderer.DestroyPipeline(_ambient.Pipeline);
+        DisposeExperiment();
     }
 
     private sealed record Variant(PipelineHandle Pipeline, BindGroupLayoutDesc Layout);

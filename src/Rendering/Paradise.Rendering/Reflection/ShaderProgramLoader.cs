@@ -197,7 +197,7 @@ public static class ShaderProgramLoader
                     binding.Index, defaultVisibility, BindingResourceType.DepthTextureArray),
                 "resource" when p.Name == PrepassDepthTextureName => new BindGroupLayoutEntryDesc(
                     binding.Index, defaultVisibility, BindingResourceType.UnfilterableFloatTexture),
-                "resource" when p.Name is CaptureDepthTextureName or HistoryDepthTextureName or SdfDepthTextureName => new BindGroupLayoutEntryDesc(
+                "resource" when p.Name is CaptureDepthTextureName or HistoryDepthTextureName or SdfDepthTextureName or "sdfExpSurfaceTexture" => new BindGroupLayoutEntryDesc(
                     binding.Index, defaultVisibility, BindingResourceType.UnfilterableFloatTexture),
                 // WTexture2D / RWTexture2D → WGSL texture_storage_2d<format, access>. The
                 // [format("...")] attribute is REQUIRED: without it slangc silently defaults the

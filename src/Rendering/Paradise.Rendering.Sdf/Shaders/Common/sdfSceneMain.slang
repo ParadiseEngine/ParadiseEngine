@@ -22,11 +22,25 @@ struct SceneOutput
 {
     float4 color : SV_Target0;
 #ifdef SDF_GBUFFER
+#ifdef SDF_GBUFFER_EXACT
+    // EXPERIMENT: the normal in full precision. Rgba32Float: packed normal, toIrradiance.b, toSharp.b.
+    float4 surface : SV_Target1;
+    // Rgba16Float: toIrradiance.rg, toSharp.rg.
+    float4 weights : SV_Target2;
+#else
     // What the ambient pass needs of the surface: how much of the ambient irradiance and of what
     // the mirror direction shows it reflects, through occlusion and fog (the change the probes
     // make is linear in both), and its normal across the two alphas.
     float4 toIrradiance : SV_Target1;
     float4 toSharp : SV_Target2;
+#endif
+#endif
+#if defined(SDF_ZERO_TARGETS)
+    // EXPERIMENT: attachments that cost what an attachment costs and carry nothing.
+    float4 zero1 : SV_Target1;
+#if SDF_ZERO_TARGETS >= 2
+    float4 zero2 : SV_Target2;
+#endif
 #endif
     float depth : SV_Depth;
 };
@@ -54,14 +68,14 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
     float ambientIntensity = sdfFrame.trace.w;
 #ifdef SDF_PROBES
     float probeGain = sdfGi.params.x;
-#elif defined(SDF_GBUFFER)
+#elif defined(SDF_GBUFFER) && !defined(SDF_GBUFFER_SKY)
     // A frame that runs this program lights from the probes, whose light the ambient pass adds:
     // the ambient term is lit, and occluded, even where the sky's is dark.
     float probeGain = 1.0;
 #else
     float probeGain = 0.0;
 #endif
-#ifdef SDF_REFLECTIONS
+#if defined(SDF_REFLECTIONS) || defined(SDF_GBUFFER_TRACED)
     bool traced = surface.roughness <= sdfFrame.reflections.x;
 #else
     bool traced = false;
@@ -101,6 +115,10 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
     // The sky's light here; the ambient pass adds the difference the probes make.
     gToIrradiance = toIrradiance * occlusion;
     gToSharp = toSharp * occlusion;
+#ifdef SDF_GBUFFER_TRACED
+    // EXPERIMENT: negative where the ambient pass traces the reflection.
+    if (traced) gToSharp = -gToSharp;
+#endif
 #endif
     return color + (toIrradiance * irradiance + toSharp * sharp) * occlusion;
 }
@@ -150,8 +168,19 @@ SceneOutput fragmentMain(Varyings input)
         // surface clipped there and no seam opens between them when the far plane is close.
         output.color = float4(sdfApplyFog(skyColor(direction), origin, direction, maxDistance), 1.0);
 #ifdef SDF_GBUFFER
+#ifdef SDF_GBUFFER_EXACT
+        output.surface = float4(0.0, 0.0, 0.0, 0.0);
+        output.weights = float4(0.0, 0.0, 0.0, 0.0);
+#else
         output.toIrradiance = float4(0.0, 0.0, 0.0, 0.0);
         output.toSharp = float4(0.0, 0.0, 0.0, 0.0);
+#endif
+#endif
+#if defined(SDF_ZERO_TARGETS)
+        output.zero1 = float4(0.0, 0.0, 0.0, 0.0);
+#if SDF_ZERO_TARGETS >= 2
+        output.zero2 = float4(0.0, 0.0, 0.0, 0.0);
+#endif
 #endif
         output.depth = 1.0;
         return output;
@@ -171,10 +200,23 @@ SceneOutput fragmentMain(Varyings input)
     float fog = sdfFogOpacity(origin, direction, t);
     output.color = float4(lerp(color, sdfFrame.fogColor.rgb, fog), 1.0);
     float2 packedNormal = sdfOctEncode(normal);
+#ifdef SDF_GBUFFER_EXACT
+    float3 toIrradianceOut = gToIrradiance * (1.0 - fog);
+    float3 toSharpOut = gToSharp * (1.0 - fog);
+    output.surface = float4(packedNormal, toIrradianceOut.b, toSharpOut.b);
+    output.weights = float4(toIrradianceOut.rg, toSharpOut.rg);
+#else
     output.toIrradiance = float4(gToIrradiance * (1.0 - fog), packedNormal.x);
     output.toSharp = float4(gToSharp * (1.0 - fog), packedNormal.y);
+#endif
 #else
     output.color = float4(sdfApplyFog(color, origin, direction, t), 1.0);
+#endif
+#if defined(SDF_ZERO_TARGETS)
+    output.zero1 = float4(0.0, 0.0, 0.0, 0.0);
+#if SDF_ZERO_TARGETS >= 2
+    output.zero2 = float4(0.0, 0.0, 0.0, 0.0);
+#endif
 #endif
     // Below 1, which means sky to the passes that read depth back, even at the far plane.
     output.depth = clamp(clip.z / clip.w, 0.0, 0.99999994);
