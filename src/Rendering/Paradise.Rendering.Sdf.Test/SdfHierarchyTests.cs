@@ -88,6 +88,7 @@ public class SdfHierarchyTests
         shapes.Add(SdfShape.Sphere(Vector3.Zero, side * 2f) with { Operation = SdfOperation.Intersection });
         var field = new SdfField();
         field.Set(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(shapes));
+        field.BuildHierarchy();
         return field;
     }
 
@@ -179,6 +180,7 @@ public class SdfHierarchyTests
     {
         var field = new SdfField();
         field.Set([SdfShape.Plane(), SdfShape.Plane(2f) with { Operation = SdfOperation.Subtraction }]);
+        field.BuildHierarchy();
         await Assert.That(field.HierarchyCount).IsEqualTo(2);
         await Assert.That(field.Hierarchy[0].Link.Shape).IsEqualTo(0);
         await Assert.That(field.Hierarchy[0].Link.Next).IsEqualTo(1);
@@ -186,6 +188,7 @@ public class SdfHierarchyTests
         await Assert.That(field.Hierarchy[1].Link.Next).IsEqualTo(-1);
 
         field.Set([]);
+        field.BuildHierarchy();
         await Assert.That(field.HierarchyCount).IsEqualTo(0);
     }
 }

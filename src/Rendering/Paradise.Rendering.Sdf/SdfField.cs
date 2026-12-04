@@ -28,6 +28,9 @@ public sealed class SdfField
 
     internal int HierarchyCount { get; private set; }
 
+    /// <summary>The array behind <see cref="Shapes"/>, for builds that work on it from several threads.</summary>
+    internal SdfShapeGpu[] Packed => _shapes;
+
     /// <summary>Replaces the field's shapes.</summary>
     /// <remarks>Packing overwrites the previous shapes in place, so a rejected scene leaves the
     /// field empty rather than holding half of two scenes.</remarks>
@@ -38,7 +41,14 @@ public sealed class SdfField
         if (_shapes.Length < shapes.Length) _shapes = new SdfShapeGpu[Math.Max(shapes.Length, _shapes.Length * 2)];
         Count = 0;
         HierarchyCount = 0;
-        for (var i = 0; i < shapes.Length; i++) _shapes[i] = Pack(in shapes[i], i);
+        if (shapes.Length < ParallelPacking)
+        {
+            for (var i = 0; i < shapes.Length; i++) _shapes[i] = Pack(in shapes[i], i);
+        }
+        else
+        {
+            PackInParallel(shapes);
+        }
 
         // A shape's blend, or a later shape's, can carry its influence past its bounds; the margin
         // is how far a ray must stay away before the renderer may leave the shape out of it.
@@ -55,13 +65,55 @@ public sealed class SdfField
             shape.Cull = new Vector4(RayMarginPerBlend * reach, always ? 1f : 0f, 0f, 0f);
         }
 
-        if (_nodes.Length < SdfHierarchy.Capacity(shapes.Length)) _nodes = new SdfBvhNodeGpu[SdfHierarchy.Capacity(_shapes.Length)];
-        if (_order.Length < shapes.Length) _order = new int[_shapes.Length];
-        HierarchyCount = SdfHierarchy.Build(_shapes, shapes.Length, _nodes, _order);
         Count = shapes.Length;
     }
 
+    /// <summary>Builds <see cref="Hierarchy"/> over the current shapes. The renderer needs it only
+    /// for scenes too large to list and too small for its grid, so <see cref="Set"/> leaves it out.</summary>
+    internal void BuildHierarchy()
+    {
+        if (_nodes.Length < SdfHierarchy.Capacity(Count)) _nodes = new SdfBvhNodeGpu[SdfHierarchy.Capacity(_shapes.Length)];
+        if (_order.Length < Count) _order = new int[_shapes.Length];
+        HierarchyCount = SdfHierarchy.Build(_shapes, Count, _nodes, _order);
+    }
+
     private readonly BlendGrid _blends = new();
+
+    /// <summary>Shapes from which packing is split across threads.</summary>
+    private const int ParallelPacking = 2048;
+
+    private SdfShape[] _input = [];
+
+    /// <summary>Packs each shape on whichever thread is free; every shape packs on its own. A
+    /// rejected shape is reported as a sequential pack would: the first one in the list.</summary>
+    private void PackInParallel(ReadOnlySpan<SdfShape> shapes)
+    {
+        if (_input.Length < shapes.Length) _input = new SdfShape[_shapes.Length];
+        shapes.CopyTo(_input);
+        var count = shapes.Length;
+        var chunks = Math.Min(Environment.ProcessorCount * 4, (count + 255) / 256);
+        var rejected = int.MaxValue;
+        ArgumentException? rejection = null;
+        Parallel.For(0, chunks, chunk =>
+        {
+            for (int i = chunk * count / chunks, end = (chunk + 1) * count / chunks; i < end; i++)
+            {
+                try
+                {
+                    _shapes[i] = Pack(in _input[i], i);
+                }
+                catch (ArgumentException exception)
+                {
+                    lock (_input)
+                    {
+                        if (i < rejected) (rejected, rejection) = (i, exception);
+                    }
+                    return;
+                }
+            }
+        });
+        if (rejection is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(rejection);
+    }
 
     /// <summary>The blending shapes after the one being packed, binned in space, so that a shape
     /// finds the blends that reach it among its neighbors rather than the whole list.</summary>
@@ -81,7 +133,9 @@ public sealed class SdfField
     {
         private int[] _heads = [];
         private int[] _next = [];
+        private Vector3 _origin;
         private float _cell;
+        private (int X, int Y, int Z) _dims;
         private float _unbounded;
         private bool _any;
 
@@ -89,38 +143,50 @@ public sealed class SdfField
         {
             var smoothest = 0f;
             var widest = 0f;
+            var min = new Vector3(float.PositiveInfinity);
+            var max = new Vector3(float.NegativeInfinity);
             for (var i = 0; i < count; i++)
             {
                 smoothest = MathF.Max(smoothest, shapes[i].Params.Z);
-                if (shapes[i].Bounds.W < UnboundedRadius) widest = MathF.Max(widest, shapes[i].Bounds.W);
+                if (!(shapes[i].Bounds.W < UnboundedRadius)) continue;
+                widest = MathF.Max(widest, shapes[i].Bounds.W);
+                min = Vector3.Min(min, Center(in shapes[i]));
+                max = Vector3.Max(max, Center(in shapes[i]));
             }
             _any = smoothest > 0f;
             _unbounded = 0f;
-            if (!_any) return;
+            if (!_any || !(min.X <= max.X)) return;
+            // A dense array of cells over the bounded shapes' centers, widened until it holds no
+            // more cells than a few per shape: wider cells still hold every blend that can reach.
             _cell = MathF.Max(RayMarginPerBlend * smoothest + 2f * widest, 1e-3f);
-            var buckets = 1;
-            while (buckets < 2 * count) buckets *= 2;
-            if (_heads.Length < buckets) _heads = new int[buckets];
-            _heads.AsSpan(0, buckets).Fill(-1);
-            Buckets = buckets;
+            _origin = min;
+            var limit = Math.Max(8L * count, 64L);
+            while (true)
+            {
+                var extent = (max - min) / _cell;
+                _dims = ((int)Math.Min(extent.X, 1e6f) + 1, (int)Math.Min(extent.Y, 1e6f) + 1, (int)Math.Min(extent.Z, 1e6f) + 1);
+                if ((long)_dims.X * _dims.Y * _dims.Z <= limit) break;
+                _cell *= 1.5f;
+            }
+            var cells = _dims.X * _dims.Y * _dims.Z;
+            if (_heads.Length < cells) _heads = new int[Math.Max(cells, _heads.Length * 2)];
+            _heads.AsSpan(0, cells).Fill(-1);
             if (_next.Length < count) _next = new int[Math.Max(count, _next.Length * 2)];
         }
-
-        private int Buckets { get; set; }
 
         public float Reach(SdfShapeGpu[] shapes, float[] reaches, int index)
         {
             ref readonly var shape = ref shapes[index];
             var reach = MathF.Max(shape.Params.Z, _unbounded);
-            if (!_any || !(shape.Bounds.W < UnboundedRadius))
-                return _any && !(shape.Bounds.W < UnboundedRadius) ? MathF.Max(reach, LargestBounded(shapes, reaches, index)) : reach;
+            if (!_any) return reach;
+            if (!(shape.Bounds.W < UnboundedRadius)) return MathF.Max(reach, LargestBounded(reaches));
             var center = Center(in shape);
             var (x, y, z) = Cell(center);
-            for (var dx = -1; dx <= 1; dx++)
-            for (var dy = -1; dy <= 1; dy++)
-            for (var dz = -1; dz <= 1; dz++)
+            for (var cz = Math.Max(z - 1, 0); cz <= Math.Min(z + 1, _dims.Z - 1); cz++)
+            for (var cy = Math.Max(y - 1, 0); cy <= Math.Min(y + 1, _dims.Y - 1); cy++)
+            for (var cx = Math.Max(x - 1, 0); cx <= Math.Min(x + 1, _dims.X - 1); cx++)
             {
-                for (var later = _heads[Bucket(x + dx, y + dy, z + dz)]; later >= 0; later = _next[later])
+                for (var later = _heads[cx + _dims.X * (cy + _dims.Y * cz)]; later >= 0; later = _next[later])
                 {
                     var carried = reaches[later];
                     if (carried <= reach) continue;
@@ -144,27 +210,29 @@ public sealed class SdfField
                 return;
             }
             var (x, y, z) = Cell(Center(in shapes[index]));
-            var bucket = Bucket(x, y, z);
-            _next[index] = _heads[bucket];
-            _heads[bucket] = index;
+            var cell = x + _dims.X * (y + _dims.Y * z);
+            _next[index] = _heads[cell];
+            _heads[cell] = index;
         }
 
         /// <summary>An unbounded shape is within reach of every later blend: the largest of them.</summary>
-        private float LargestBounded(SdfShapeGpu[] shapes, float[] reaches, int index)
+        private float LargestBounded(float[] reaches)
         {
             var largest = 0f;
-            for (var bucket = 0; bucket < Buckets; bucket++)
-                for (var later = _heads[bucket]; later >= 0; later = _next[later])
+            var cells = _dims.X * _dims.Y * _dims.Z;
+            for (var cell = 0; cell < cells; cell++)
+                for (var later = _heads[cell]; later >= 0; later = _next[later])
                     largest = MathF.Max(largest, reaches[later]);
             return largest;
         }
 
-        // In 64 bits, so that far shapes over small cells cannot overflow into the wrong cell.
-        private (long X, long Y, long Z) Cell(Vector3 center) =>
-            ((long)Math.Floor(center.X / (double)_cell), (long)Math.Floor(center.Y / (double)_cell), (long)Math.Floor(center.Z / (double)_cell));
-
-        private int Bucket(long x, long y, long z) =>
-            (int)((uint)HashCode.Combine(x, y, z) & (uint)(Buckets - 1));
+        // Clamped into the array: a bounded center lies inside it, and the clamp keeps rounding at
+        // its far faces from stepping out.
+        private (int X, int Y, int Z) Cell(Vector3 center)
+        {
+            var at = (center - _origin) / _cell;
+            return (Math.Clamp((int)at.X, 0, _dims.X - 1), Math.Clamp((int)at.Y, 0, _dims.Y - 1), Math.Clamp((int)at.Z, 0, _dims.Z - 1));
+        }
 
         private static Vector3 Center(in SdfShapeGpu shape) => new(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z);
     }

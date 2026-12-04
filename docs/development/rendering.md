@@ -387,6 +387,21 @@ Preserve these contracts:
   `LightBuffer` and their sizes after `Upload`, every frame, since a grown buffer is a new
   handle. A pass binds only what its program's layout declares (`SdfContext.Declared`). Moving
   the lights out of the frame uniforms changed no image and no frame time on Dozen.
+- Past `SdfGrid.MinShapes` (1,024) shapes the scene and ambient passes and the probe trace run
+  the programs whose entry files define `SDF_GRID` (`sdf*Grid.slang`), chosen per frame by the
+  shape count. Their samples fold their cell's list in `sdfGrid` (binding 9) and declare no
+  hierarchy; every other program compiles to the WGSL it did before the grid, which the small
+  scenes need: the grid's code merely present cost them 25-32% on Dozen and native Vulkan.
+  The grid's one invariant: every shape a cell leaves out lies farther than the cell's
+  clearance from it, by its bounds plus its ray margin. A sample therefore returns at most that
+  clearance; `sdfAdvance` may step further only along the marched ray, to the cell's edge plus
+  the clearance. Shadow rays clear `gRayDirection` and step by what their samples answer, since
+  the penumbra estimate between samples needs consecutive spheres to meet; with cell-edge steps
+  the lit comparison tests failed. Planes join a cell's fold where its shapes blend, in place of
+  the band. `a_cell_s_list_is_the_whole_field_within_its_clearance_and_never_more_than_it` checks
+  the invariant on the CPU; `the_grid_programs_light_a_scene_as_the_others_do` renders each grid
+  program against its twin. `SdfSceneData` skips packing and uploading when the scene's shapes
+  are byte for byte unchanged.
 - Past `SDF_LIST_SHAPES` (64) shapes, `sdfSelectCandidates` walks the bounding hierarchy
   (`SdfHierarchy`, binding 8) instead of the list. It must select exactly what the list would:
   a leaf runs the list's test on its shape's own bounds, an inner sphere holds every shape below

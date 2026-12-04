@@ -46,6 +46,7 @@ static Result Measure(Options options, BenchScene bench)
     using var sdf = new SdfRenderer(backend, new FeatureSwitches(), options.Width, options.Height);
     var scene = bench.Build(sdf.AspectRatio);
     var camera = scene.Camera;
+    var placed = scene.Shapes.ToArray();
     var fence = backend.CreateBuffer(new BufferDesc("SdfBenchFence", 4, BufferUsage.CopySrc | BufferUsage.Storage));
     void Idle() => backend.ReadbackBuffer(fence, 0, 4);
 
@@ -59,6 +60,7 @@ static Result Measure(Options options, BenchScene bench)
         var timed = i >= warmup;
         backend.PassTimingEnabled = timed && options.Timestamps;
         Orbit(scene, camera, options.Orbit, i);
+        if (options.Moving) Nudge(scene, placed, i);
         Idle();
         clock.Restart();
         sdf.RenderFrame(scene);
@@ -118,10 +120,18 @@ static double Median(List<double> values)
     return values[values.Count / 2];
 }
 
+// Moves every shape a tenth of a millimetre up or back, outside the timed frame, so that the
+// renderer packs the whole scene again as it would for one whose shapes all move.
+static void Nudge(SdfScene scene, SdfShape[] placed, int frame)
+{
+    var lift = Matrix4x4.CreateTranslation(0f, frame % 2 == 0 ? 1e-4f : 0f, 0f);
+    for (var i = 0; i < placed.Length; i++) scene.Shapes[i] = placed[i] with { Transform = placed[i].Transform * lift };
+}
+
 internal readonly record struct Result(int Shapes, double Gpu, double Scene, double Frame);
 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
-    string Backend = "webgpu", float Orbit = 0f)
+    string Backend = "webgpu", float Orbit = 0f, bool Moving = false)
 {
     public static Options Parse(string[] args)
     {
@@ -139,6 +149,7 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--out" => options with { OutDirectory = value },
                 "--timestamps" => options with { Timestamps = bool.Parse(value) },
                 "--orbit" => options with { Orbit = float.Parse(value, CultureInfo.InvariantCulture) },
+                "--moving" => options with { Moving = bool.Parse(value) },
                 "--backend" => options with
                 {
                     Backend = value.ToLowerInvariant() is "webgpu" or "webgpu-d3d12" or "webgpu-vulkan" or "webgpu-metal" or "vulkan"

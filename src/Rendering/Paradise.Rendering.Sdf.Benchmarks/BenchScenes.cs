@@ -41,6 +41,9 @@ internal static class BenchScenes
         new("shapes256", aspect => Field(aspect, 256)),
         new("shapes1024", aspect => Field(aspect, 1024)),
         new("shapes4096", aspect => Field(aspect, 4096)),
+        new("street4096", aspect => Street(aspect, 4096)),
+        new("street16384", aspect => Street(aspect, 16384)),
+        new("street65536", aspect => Street(aspect, 65536)),
         new("lamps32", aspect => Lamps(Field(aspect, 64), 32, shadowed: 3)),
         new("lamps128", aspect => Lamps(Field(aspect, 64), 128, shadowed: 3)),
         // With the sun, as many lights as a scene may hold.
@@ -86,6 +89,23 @@ internal static class BenchScenes
     private static SdfScene Unshadowed(SdfScene scene)
     {
         scene.Tracing = scene.Tracing with { Shadows = false };
+        return scene;
+    }
+
+    /// <summary>The field of count shapes seen from eye height at its edge, looking across it to
+    /// the far side, with the far plane and the tracing distance past the field: rays pass near
+    /// many shapes on their way, as through a town.</summary>
+    private static SdfScene Street(float aspect, int count)
+    {
+        var scene = Field(aspect, count);
+        var side = MathF.Sqrt(count - 1) * 1.3f;
+        var eye = new Vector3(-0.1f * side, 1.7f, 0.45f * side);
+        scene.Camera = new SdfCamera
+        {
+            View = Matrix4x4.CreateLookAt(eye, new Vector3(0.1f * side, 0.6f, -0.5f * side), Vector3.UnitY),
+            Projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3f, aspect, 0.1f, 1.5f * side),
+        };
+        scene.Tracing = scene.Tracing with { MaxDistance = 1.5f * side };
         return scene;
     }
 

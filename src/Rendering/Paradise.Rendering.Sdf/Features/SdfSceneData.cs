@@ -15,12 +15,19 @@ internal sealed class SdfSceneData : IDisposable
     /// <summary>Lights the light buffer holds before it first has to grow.</summary>
     internal const int InitialLightCapacity = 8;
 
+    /// <summary>Up to this many shapes a ray tests them in a list (the shader's <c>SDF_LIST_SHAPES</c>).</summary>
+    internal const int ListShapes = 64;
+
     private readonly IRenderer _renderer;
     private readonly SdfField _field = new();
     private readonly GrowingBuffer<SdfShapeGpu> _shapes;
     private readonly GrowingBuffer<SdfLightGpu> _lightBuffer;
     private readonly GrowingBuffer<SdfBvhNodeGpu> _hierarchy;
+    private readonly GrowingBuffer<uint> _gridBuffer;
+    private readonly SdfGrid _grid = new();
     private SdfLightGpu[] _lights = new SdfLightGpu[InitialLightCapacity];
+    private SdfShape[] _packed = [];
+    private int _packedCount = -1;
     private bool _uploaded;
 
     public SdfSceneData(IRenderer renderer)
@@ -31,6 +38,7 @@ internal sealed class SdfSceneData : IDisposable
         _shapes = new GrowingBuffer<SdfShapeGpu>(renderer, "SdfShapes", InitialShapeCapacity);
         _lightBuffer = new GrowingBuffer<SdfLightGpu>(renderer, "SdfLights", InitialLightCapacity);
         _hierarchy = new GrowingBuffer<SdfBvhNodeGpu>(renderer, "SdfHierarchy", SdfHierarchy.Capacity(InitialShapeCapacity));
+        _gridBuffer = new GrowingBuffer<uint>(renderer, "SdfGrid", 64);
     }
 
     public static ulong FrameBytes => (ulong)Unsafe.SizeOf<SdfFrameUniformsGpu>();
@@ -54,6 +62,14 @@ internal sealed class SdfSceneData : IDisposable
     public BufferHandle HierarchyBuffer => _hierarchy.Handle;
     public ulong HierarchyBytes => _hierarchy.Bytes;
 
+    /// <summary>The grid of shape lists (binding 9), which samples of a scene of more than
+    /// <see cref="SdfGrid.MinShapes"/> shapes fold instead of their ray's selection.</summary>
+    public BufferHandle GridBuffer => _gridBuffer.Handle;
+    public ulong GridBytes => _gridBuffer.Bytes;
+
+    /// <summary>The grid the last upload built; empty for a scene the grid does not serve.</summary>
+    internal SdfGrid Grid => _grid;
+
     public int ShapeCount { get; private set; }
     public int LightCount { get; private set; }
 
@@ -69,15 +85,54 @@ internal sealed class SdfSceneData : IDisposable
         if (scene.Lights.Count > SdfRenderer.MaxLights)
             throw new ArgumentException($"The SDF scene supports at most {SdfRenderer.MaxLights} lights.");
 
-        _field.Set(CollectionsMarshal.AsSpan(scene.Shapes));
-        ShapeCount = _field.Count;
+        var shapes = CollectionsMarshal.AsSpan(scene.Shapes);
         LightCount = scene.Lights.Count;
-        _shapes.Upload(_field.Shapes);
-        _hierarchy.Upload(_field.Hierarchy);
+        if (!Unchanged(shapes)) PackShapes(shapes);
         if (_lights.Length < LightCount) _lights = new SdfLightGpu[Math.Max(LightCount, _lights.Length * 2)];
         for (var i = 0; i < LightCount; i++) _lights[i] = Pack(scene.Lights[i]);
         _lightBuffer.Upload(_lights.AsSpan(0, LightCount));
+        UploadFrame(ctx);
+        _uploaded = true;
+    }
 
+    /// <summary>Whether the scene holds the shapes it held when they were last packed, byte for
+    /// byte: then the packed shapes, their hierarchy or grid and their buffers stand as they are,
+    /// and a still scene pays for none of it.</summary>
+    private bool Unchanged(ReadOnlySpan<SdfShape> shapes) =>
+        _packedCount == shapes.Length
+        && MemoryMarshal.AsBytes(shapes).SequenceEqual(MemoryMarshal.AsBytes(_packed.AsSpan(0, _packedCount)));
+
+    private void PackShapes(ReadOnlySpan<SdfShape> shapes)
+    {
+        // Forgotten first, so that a scene Set rejects is packed again next frame, not taken as done.
+        _packedCount = -1;
+        _field.Set(shapes);
+        ShapeCount = _field.Count;
+        _shapes.Upload(_field.Shapes);
+        // The shader reads the list, the hierarchy or the grid by the shape count; the others keep
+        // whatever they last held.
+        if (ShapeCount > SdfGrid.MinShapes)
+        {
+            _grid.Build(_field.Packed, _field.Count);
+        }
+        else
+        {
+            _grid.Clear();
+            if (ShapeCount > ListShapes)
+            {
+                _field.BuildHierarchy();
+                _hierarchy.Upload(_field.Hierarchy);
+            }
+        }
+        _gridBuffer.Upload(_grid.Data);
+        if (_packed.Length < shapes.Length) _packed = new SdfShape[Math.Max(shapes.Length, _packed.Length * 2)];
+        shapes.CopyTo(_packed);
+        _packedCount = shapes.Length;
+    }
+
+    private void UploadFrame(SdfContext ctx)
+    {
+        var scene = ctx.Scene;
         var tracing = scene.Tracing;
         var sky = scene.Sky;
         var fog = scene.Fog;
@@ -108,7 +163,6 @@ internal sealed class SdfSceneData : IDisposable
             Occlusion = OcclusionReach(tracing),
         };
         _renderer.UpdateBuffer<SdfFrameUniformsGpu>(FrameBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
-        _uploaded = true;
     }
 
     /// <summary>A storage buffer that doubles until it holds what it is given. A replaced buffer is
@@ -195,5 +249,6 @@ internal sealed class SdfSceneData : IDisposable
         _shapes.Dispose();
         _lightBuffer.Dispose();
         _hierarchy.Dispose();
+        _gridBuffer.Dispose();
     }
 }

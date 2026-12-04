@@ -87,6 +87,82 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task through_the_grid_traced_pixels_still_match_the_cpu_field()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = TestFrame.WithFarShapes(TestFrame.ParityScene());
+
+        var agreement = CompareWithCpuField(TestFrame.Render(backend, renderer, scene), scene);
+
+        await Assert.That(renderer.Pipeline.Find<SdfSceneFeature>()!.UsedGrid).IsTrue();
+        await Assert.That(agreement.Hits).IsGreaterThan(agreement.Total / 4);
+        await Assert.That(agreement.InteriorMismatches).IsEqualTo(0);
+        await Assert.That(agreement.Mismatches).IsLessThan(agreement.Total / 100);
+    }
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task the_grid_programs_light_a_scene_as_the_others_do(bool probes, bool reflections)
+    {
+        // The same lit scene twice, once with shapes far out of every ray's reach that put it on
+        // the grid: every grid program (scene, ambient, probe trace) against its twin.
+        byte[] Draw(bool far)
+        {
+            using var backend = TestFrame.Backend(Size)!;
+            using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+            var scene = new SdfScene { Camera = TestFrame.Perspective(new Vector3(3f, 2.5f, 4.5f), new Vector3(0f, 0.5f, 0f)) };
+            scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.7f) });
+            scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(-0.8f, 0.6f, -0.5f), new Vector3(0.6f, 0.6f, 0.2f), 0.05f) with
+            {
+                Material = new SdfMaterial(new Vector3(0.9f, 0.2f, 0.1f), 0.6f),
+            });
+            scene.Shapes.Add(SdfShape.Sphere(new Vector3(0.6f, 0.5f, 0.3f), 0.5f) with
+            {
+                Smoothness = 0.2f,
+                Material = new SdfMaterial(new Vector3(0.8f), 0.1f, 1f),
+            });
+            scene.Shapes.Add(SdfShape.Torus(Matrix4x4.CreateTranslation(0.2f, 0.15f, 1.4f), 0.4f, 0.12f) with
+            {
+                Material = new SdfMaterial(new Vector3(0.2f, 0.5f, 0.9f), 0.4f),
+            });
+            scene.Lights.Add(new SdfLight { Direction = new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
+            scene.Lights.Add(new SdfLight { Type = SdfLightType.Point, Position = new Vector3(-0.5f, 1.5f, 1f), Intensity = 3f, Range = 5f });
+            scene.Gi = new SdfGi { Enabled = probes, BoundsMin = new Vector3(-3f, -0.5f, -3f), BoundsMax = new Vector3(3f, 2.5f, 3f), ProbeSpacing = 1f };
+            scene.Reflections = new SdfReflections { Enabled = reflections };
+            if (far) TestFrame.WithFarShapes(scene);
+            byte[] pixels = [];
+            // Long enough for the probes to settle.
+            for (var frame = 0; frame < (probes ? 60 : 1); frame++) pixels = TestFrame.Render(backend, renderer, scene);
+            if (renderer.Pipeline.Find<SdfSceneFeature>()!.UsedGrid != far) throw new InvalidOperationException("The frame ran the wrong programs.");
+            return pixels;
+        }
+
+        if (TestFrame.Backend(Size) is not { } probe) return;
+        probe.Dispose();
+        var listed = Draw(far: false);
+        var gridded = Draw(far: true);
+
+        var differing = 0;
+        var largest = 0;
+        for (var y = 0; y < Size; y++)
+        for (var x = 0; x < Size; x++)
+        {
+            var (a, b) = (TestFrame.Pixel(listed, Size, x, y), TestFrame.Pixel(gridded, Size, x, y));
+            var difference = Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
+            largest = Math.Max(largest, difference);
+            if (difference > 4) differing++;
+        }
+        // The grid's steps end at cell clearances, so a hit can land a little elsewhere within
+        // the threshold and a penumbra read a little darker; nothing more.
+        await Assert.That(differing).IsLessThan((int)(Size * Size) / 100);
+        await Assert.That(largest).IsLessThan(48);
+    }
+
+    [Test]
     public async Task a_scene_that_outgrows_the_shape_buffer_is_traced_whole_and_the_next_one_still_matches()
     {
         using var backend = TestFrame.Backend(Size);

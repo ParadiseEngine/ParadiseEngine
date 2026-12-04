@@ -26,6 +26,9 @@ static const int SDF_MAX_CANDIDATES = 32;
 // Up to this many shapes a ray tests them in a list; past it, it walks their hierarchy.
 static const int SDF_LIST_SHAPES = 64;
 
+// Past SdfGrid.MinShapes shapes the renderer runs the programs that define SDF_GRID, whose samples
+// fold the list of their cell in the scene's grid instead of their ray's selection.
+
 // The reach ambient occlusion was tuned at: its samples' heights and weight scale with the
 // frame's reach relative to this, so a scene built at another scale occludes alike.
 static const float SDF_AO_REACH = 0.13;
@@ -66,7 +69,17 @@ struct SdfBvhNode
     float4 sphere; // a leaf: its shape's bounds; an inner node: a sphere holding every shape below with its margin
     int4 link;     // x the node after this subtree, y the leaf's shape or -1
 };
+#ifndef SDF_GRID
 [[vk::binding(8, 0)]] StructuredBuffer<SdfBvhNode> sdfBvh;
+#endif
+
+#ifdef SDF_GRID
+// The grid of shape lists of a large scene (SdfGrid.cs): a header (dims xyz, kept count, origin
+// xyz, cell size, guard, the kept list's start), four uints a cell (list start, list length,
+// 1 where its shapes blend, clearance), then the lists, in fold order. Declared, like all that
+// reads it, only in the programs that serve scenes of more than SDF_GRID_SHAPES shapes.
+[[vk::binding(9, 0)]] StructuredBuffer<uint> sdfGrid;
+#endif
 #ifdef SDF_PROBES
 // Irradiance probes, read with Load only. Declared, like everything that reads them, only for
 // the programs that light from probes.
@@ -84,6 +97,53 @@ static float gPlanesFrom = 0.0;
 static float gBandFrom = 0.0;
 static float gBandUntil = 0.0;
 static float gRayT = 0.0;
+#ifdef SDF_GRID
+// The direction of the ray being marched, set when it selects; and from the last sample, the
+// field of its list alone and how far along that direction a step may go before it could reach a
+// shape the list leaves out: to where the ray leaves the cell, and the cell's clearance beyond.
+static float3 gRayDirection = float3(0.0, 0.0, 0.0);
+static float gListDistance = 0.0;
+static float gStepLimit = 0.0;
+// Whether the current grid cell's shapes blend, so that union planes take part there as beside
+// a selected blending shape. Always false outside the grid.
+static bool gCellBlends = false;
+
+// The list a sample at p folds in a grid scene, and how far p is from every shape the list leaves
+// out: no farther than that does the list's field answer for the whole field.
+void sdfGridCell(float3 p, out uint start, out uint count, out float clear)
+{
+    uint3 dims = uint3(sdfGrid[0], sdfGrid[1], sdfGrid[2]);
+    float3 origin = asfloat(uint3(sdfGrid[4], sdfGrid[5], sdfGrid[6]));
+    float cell = asfloat(sdfGrid[7]);
+    float3 at = (p - origin) / max(cell, 1e-30);
+    if (dims.x == 0u || any(at < 0.0) || any(at >= float3(dims)))
+    {
+        // Outside the grid, which holds every grown bound: only the shapes every ray keeps.
+        start = sdfGrid[10];
+        count = sdfGrid[3];
+        gCellBlends = false;
+        float3 outside = max(max(origin - p, p - (origin + float3(dims) * cell)), float3(0.0, 0.0, 0.0));
+        clear = dims.x == 0u ? SDF_FAR : asfloat(sdfGrid[8]) + length(outside);
+        gStepLimit = clear;
+        return;
+    }
+    uint3 index = uint3(at);
+    uint record = 16u + 4u * (index.x + dims.x * (index.y + dims.y * index.z));
+    start = sdfGrid[record];
+    count = sdfGrid[record + 1u];
+    gCellBlends = sdfGrid[record + 2u] != 0u;
+    clear = asfloat(sdfGrid[record + 3u]);
+    // Every shape the list leaves out is farther than clear from the cell, so a ray is safe to
+    // where it leaves the cell and clear beyond it. A direction of zero leaves only clear.
+    float3 boxMin = origin + float3(index) * cell;
+    float3 exits = float3(
+        gRayDirection.x > 0.0 ? (boxMin.x + cell - p.x) / gRayDirection.x : gRayDirection.x < 0.0 ? (boxMin.x - p.x) / gRayDirection.x : SDF_FAR,
+        gRayDirection.y > 0.0 ? (boxMin.y + cell - p.y) / gRayDirection.y : gRayDirection.y < 0.0 ? (boxMin.y - p.y) / gRayDirection.y : SDF_FAR,
+        gRayDirection.z > 0.0 ? (boxMin.z + cell - p.z) / gRayDirection.z : gRayDirection.z < 0.0 ? (boxMin.z - p.z) / gRayDirection.z : SDF_FAR);
+    float exit = max(min(exits.x, min(exits.y, exits.z)), 0.0);
+    gStepLimit = clear + (exit < SDF_FAR ? exit : 0.0);
+}
+#endif
 
 // Whether a ray from origin along direction, up to reach, stays farther than margin from shape
 // index's local box: the shape within it, grown by margin, which holds everything within margin of
@@ -157,6 +217,40 @@ SdfEyeRay sdfEyeRay(float2 ndc)
 // ground toward them. The march stops at the start of each rather than stepping past.
 void sdfSelectCandidates(float3 origin, float3 direction, float reach, float pad, float slope, float planePad, float planeSlope)
 {
+#ifdef SDF_GRID
+    {
+        // Every sample folds its cell's list, so the ray selects nothing; nonzero, so a shadow
+        // ray still marches. Its union planes still join where it reaches them, or in cells whose
+        // shapes blend, which take the place of the band beside blending shapes.
+        gCandidateCount = 1;
+        gBandFrom = SDF_FAR;
+        gBandUntil = -SDF_FAR;
+        gRayDirection = direction;
+        uint keptStart = sdfGrid[10];
+        uint kept = sdfGrid[3];
+        float planesFrom = SDF_FAR;
+        int planeCount = 0;
+        float planeBlends = 0.0;
+        for (uint k = 0u; k < kept; k++)
+        {
+            int i = (int)sdfGrid[keptStart + k];
+            float4 params = sdfShapes[i].params;
+            if (abs(params.x - 5.0) >= 0.5) continue;
+            planeCount++;
+            planeBlends = max(planeBlends, params.z);
+            if (params.y > 0.5) continue;
+            float height = mul(sdfShapes[i].worldToLocal, float4(origin, 1.0)).y * params.w;
+            float climb = mul(sdfShapes[i].worldToLocal, float4(direction, 0.0)).y * params.w;
+            float gap = height - planePad;
+            float closing = planeSlope - climb;
+            if (gap <= 0.0) planesFrom = 0.0;
+            else if (closing > 1e-6) planesFrom = min(planesFrom, gap / closing);
+        }
+        if (planeCount > 1 && planeBlends > 0.0) planesFrom = 0.0;
+        gPlanesFrom = planesFrom;
+    }
+#else
+
     int count = (int)sdfFrame.counts.x;
     // The closest approach of a cone of this slope to a point, relative to that of its axis.
     float narrow = slope < 1.0 ? sqrt(1.0 - slope * slope) : 0.0;
@@ -293,30 +387,53 @@ void sdfSelectCandidates(float3 origin, float3 direction, float reach, float pad
     gPlanesFrom = planesFrom;
     gBandFrom = bandFrom;
     gBandUntil = bandUntil;
+#endif
 }
 
 // Whether the fold leaves this shape out of the current sample: a union plane the ray is neither
 // at nor beside a blending shape of, or a union too far to change the accumulated distance.
 bool sdfLeftOut(int index, float4 params, float3 p, float accumulated)
 {
+#ifdef SDF_GRID
+    if (abs(params.x - 5.0) < 0.5 && params.y < 0.5 && gRayT < gPlanesFrom && !gCellBlends) return true;
+#else
     if (abs(params.x - 5.0) < 0.5 && params.y < 0.5 && gRayT < gPlanesFrom && (gRayT < gBandFrom || gRayT > gBandUntil)) return true;
+#endif
     return sdfCanSkip(index, p, accumulated, params.z);
 }
 
+// In a grid program the sample folds its cell's list and answers no more than the cell's
+// clearance, within which the list's field is the whole field's: so a step never passes a shape
+// the list leaves out, and a penumbra or an occlusion read from it is never lighter than the field's.
 float sceneDistance(float3 p)
 {
     float accumulated = SDF_FAR;
+#ifdef SDF_GRID
+    uint start;
+    uint count;
+    float clear;
+    sdfGridCell(p, start, count, clear);
+    for (uint n = 0u; n < count; n++)
+    {
+        int i = (int)sdfGrid[start + n];
+#else
     bool every = gCandidateCount < 0;
     int count = every ? (int)sdfFrame.counts.x : gCandidateCount;
     for (int n = 0; n < count; n++)
     {
         int i = every ? n : gCandidates[n];
+#endif
         float4 params = sdfShapes[i].params;
         if (sdfLeftOut(i, params, p, accumulated)) continue;
         float weight;
         accumulated = sdfCombine(params.y, accumulated, sdfEvaluate(i, p), params.z, weight);
     }
+#ifdef SDF_GRID
+    gListDistance = accumulated;
+    return min(accumulated, clear);
+#else
     return accumulated;
+#endif
 }
 
 // The blended material and the field's unit gradient at p in one fold, for a surface hit: each
@@ -328,11 +445,21 @@ SdfSurface sceneSurfaceNormal(float3 p, out float3 normal)
     float3 gradient = float3(0.0, 1.0, 0.0);
     float4 albedoRoughness = float4(0.0, 0.0, 0.0, 0.0);
     float4 emissiveMetallic = float4(0.0, 0.0, 0.0, 0.0);
+#ifdef SDF_GRID
+    uint start;
+    uint count;
+    float clear;
+    sdfGridCell(p, start, count, clear);
+    for (uint n = 0u; n < count; n++)
+    {
+        int i = (int)sdfGrid[start + n];
+#else
     bool every = gCandidateCount < 0;
     int count = every ? (int)sdfFrame.counts.x : gCandidateCount;
     for (int n = 0; n < count; n++)
     {
         int i = every ? n : gCandidates[n];
+#endif
         float4 params = sdfShapes[i].params;
         if (sdfLeftOut(i, params, p, accumulated)) continue;
         float3 local = mul(sdfShapes[i].worldToLocal, float4(p, 1.0)).xyz;
@@ -377,7 +504,13 @@ float3 skyIrradiance(float3 normal)
 // point where the ray's planes join the field.
 float sdfAdvance(float t, float clearance)
 {
+#ifdef SDF_GRID
+    // The sample answered no more than its cell's clearance; along the ray the list's own field
+    // holds as far as the step limit.
+    float next = t + max(clearance, min(gListDistance, gStepLimit));
+#else
     float next = t + clearance;
+#endif
     if (t < gBandFrom && next > gBandFrom) next = gBandFrom;
     if (t < gPlanesFrom && next > gPlanesFrom) next = gPlanesFrom;
     return next;
@@ -396,6 +529,11 @@ float softShadow(float3 origin, float3 direction, float maxDistance, float sharp
     // samples takes no sample of its own: it combines the clearances of the two around it.
     sdfSelectCandidates(origin, direction, maxDistance, 0.001, 1.0 / sharpness, 0.001, 1.0 / sharpness);
     if (gCandidateCount == 0) return 1.0;
+#ifdef SDF_GRID
+    // A shadow ray steps no farther than its samples answer: the estimate between two samples
+    // needs their spheres to meet, and a step to a cell's edge would part them.
+    gRayDirection = float3(0.0, 0.0, 0.0);
+#endif
 
     float visibility = 1.0;
     float t = 0.02;

@@ -21,6 +21,7 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--out DIR` | | saves each scene's last frame as `.png` and `.raw` |
 | `--timestamps false` | true | times frames by wall clock only |
 | `--orbit D` | 0 | circles the camera D degrees a frame about the vertical axis through the origin, for moving views |
+| `--moving true` | false | moves every shape a little each frame, outside the timing, so the renderer packs the scene again as it would one whose shapes all move; without it a frame whose shapes did not change skips that |
 | `--backend vulkan` | webgpu | renders through the native Vulkan backend instead of Dawn; `webgpu-d3d12`, `webgpu-vulkan` and `webgpu-metal` pin Dawn to one native API |
 | `--diff A B` | | compares the frames two `--out` runs saved, and writes the difference beside B |
 
@@ -36,6 +37,7 @@ more than 2, 8 and 32 levels.
 | `blended12` | the sample garden as first published: 12 shapes, mostly blended, a sun and a lamp, both shadowed |
 | `ground16` | a ground plane and 15 hard shapes in a grid, the same lights |
 | `shapes64`, `128`, `256`, `1024`, `4096` | a ground plane and shapes of every kind scattered over a square that grows with the count, a quarter of them blended |
+| `street4096`, `16384`, `65536` | the same field seen from eye height at its edge, looking across it, with the far plane past it: rays pass near many shapes on their way, as through a town |
 | `lamps32`, `128`, `255` | `shapes64` lit by the sun and that many point lamps reaching 4 m each, three of them shadowed, in place of its lamp, spread wider as they grow in number |
 | `thin64` | a ground plane and 63 long, thin capsules and boxes lying across each other: bounding spheres many times wider than the shapes |
 | `late-blend64` | `shapes64` with every shape hard but one widely blended sphere at the end of the list, in a corner |

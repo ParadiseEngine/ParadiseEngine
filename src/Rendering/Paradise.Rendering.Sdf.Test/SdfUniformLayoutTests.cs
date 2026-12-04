@@ -66,31 +66,39 @@ public class SdfUniformLayoutTests
     [Arguments("Shaders.sdfSceneGBuffer", false, false)]
     [Arguments("Shaders.sdfAmbient", true, true)]
     [Arguments("Shaders.sdfProbeTrace", true, false)]
+    [Arguments("Shaders.sdfSceneGrid", false, false)]
+    [Arguments("Shaders.sdfSceneReflectionsGrid", false, false)]
+    [Arguments("Shaders.sdfSceneProbesReflectionsGrid", true, false)]
+    [Arguments("Shaders.sdfSceneGBufferGrid", false, false)]
+    [Arguments("Shaders.sdfAmbientGrid", true, true)]
+    [Arguments("Shaders.sdfProbeTraceGrid", true, false)]
     public async Task field_programs_bind_the_frame_and_shapes_and_the_probes_only_where_they_light_from_them(
         string name, bool probes, bool gBuffer)
     {
         var program = Load(name);
+        var grid = name.EndsWith("Grid", StringComparison.Ordinal);
 
         // The same bindings in every pass that reads the field, so they share the scene's
         // buffers; a program without probes declares nothing of them, only the ambient pass
         // reads back the scene's depth and the targets the scene pass wrote beside it, and every
-        // one of them binds the lights at 7 and the shapes' hierarchy at 8.
+        // one of them binds the lights at 7. A program selects shapes through their hierarchy at
+        // 8, or, in a grid program, folds the grid at 9, never both.
         await Assert.That(program.Layout.Groups.Length).IsEqualTo(1);
         var entries = program.Layout.Groups[0].Entries;
         uint[] expected =
         [
-            0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. gBuffer ? [4u, 5u, 6u] : Array.Empty<uint>(), 7u, 8u,
+            0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. gBuffer ? [4u, 5u, 6u] : Array.Empty<uint>(), 7u, grid ? 9u : 8u,
         ];
         await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(expected)).IsTrue();
         await Assert.That(SdfUniformLayout.DeclaresLights(program)).IsTrue();
-        await Assert.That(SdfUniformLayout.DeclaresHierarchy(program)).IsTrue();
+        await Assert.That(SdfUniformLayout.DeclaresHierarchy(program)).IsEqualTo(!grid);
         const bool lights = true;
         BindingResourceType TypeAt(uint binding) => entries.First(entry => entry.Binding == binding).Type;
         await Assert.That(TypeAt(0)).IsEqualTo(BindingResourceType.UniformBuffer);
         await Assert.That(TypeAt(1)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
         if (probes) await Assert.That(TypeAt(3)).IsEqualTo(BindingResourceType.UniformBuffer);
         if (lights) await Assert.That(TypeAt(7)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
-        await Assert.That(TypeAt(8)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
+        await Assert.That(TypeAt(grid ? 9u : 8u)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
         if (gBuffer)
         {
             await Assert.That(TypeAt(4)).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);
