@@ -39,6 +39,12 @@ internal sealed class SdfGrid
     /// exhaust memory; past it the cells widen.</summary>
     public const int MaxCells = 1 << 20;
 
+    /// <summary>The most the grid's buffer may hold, header, cells and lists together: a buffer
+    /// doubling from 64 elements that holds it is 128 MiB, the storage binding size WebGPU allows by
+    /// default. Every listed cell repeats the shapes every ray keeps, so a dense grid of a field
+    /// with many intersections could pass it; past it the cells widen.</summary>
+    public const int MaxUints = 1 << 25;
+
     /// <summary>A cell's width as a share of the mean diameter of the shapes' grown bounds.</summary>
     /// <remarks>Measured on the benchmark's 4,096 to 65,536-shape fields: half a diameter, with a
     /// guard of half a cell, gave the least GPU time; a cell then lists about five shapes. Narrower
@@ -126,31 +132,42 @@ internal sealed class SdfGrid
         var guard = cell * GuardPerCell;
         Vector3 origin;
         (int X, int Y, int Z) dims;
+        int cells, slabs;
+        (Vector3 Origin, float Cell, float Guard, (int X, int Y, int Z) Dims) grid;
         while (true)
         {
-            origin = min - new Vector3(guard);
-            var size = max - min + new Vector3(2f * guard);
-            dims = (Math.Max(1, (int)MathF.Ceiling(size.X / cell)), Math.Max(1, (int)MathF.Ceiling(size.Y / cell)),
-                Math.Max(1, (int)MathF.Ceiling(size.Z / cell)));
-            if ((long)dims.X * dims.Y * dims.Z <= MaxCells) break;
+            while (true)
+            {
+                origin = min - new Vector3(guard);
+                var size = max - min + new Vector3(2f * guard);
+                dims = (Math.Max(1, (int)MathF.Ceiling(size.X / cell)), Math.Max(1, (int)MathF.Ceiling(size.Y / cell)),
+                    Math.Max(1, (int)MathF.Ceiling(size.Z / cell)));
+                if ((long)dims.X * dims.Y * dims.Z <= MaxCells) break;
+                cell *= 1.25f;
+                guard = cell * GuardPerCell;
+            }
+            cells = dims.X * dims.Y * dims.Z;
+            if (_counts.Length < cells)
+            {
+                _counts = new int[cells];
+                _offsets = new int[cells + 1];
+                _distance = new int[cells];
+                _starts = new int[cells];
+            }
+            Array.Clear(_counts, 0, cells);
+            slabs = Math.Clamp(Environment.ProcessorCount, 1, dims.Z);
+            grid = (origin, cell, guard, dims);
+
+            // Count each cell's shapes; they are placed once the buffer they make fits a binding.
+            var counting = grid;
+            var countingSlabs = slabs;
+            Parallel.For(0, slabs, slab => Slab(packed, counting, slab, countingSlabs, count: true));
+            if (Fits(cells) || cells == 1) break;
             cell *= 1.25f;
             guard = cell * GuardPerCell;
         }
-        var cells = dims.X * dims.Y * dims.Z;
-        if (_counts.Length < cells)
-        {
-            _counts = new int[cells];
-            _offsets = new int[cells + 1];
-            _distance = new int[cells];
-            _starts = new int[cells];
-        }
-        Array.Clear(_counts, 0, cells);
-        var slabs = Math.Clamp(Environment.ProcessorCount, 1, dims.Z);
         var layer = dims.X * dims.Y;
-        var grid = (Origin: origin, Cell: cell, Guard: guard, Dims: dims);
 
-        // Count each cell's shapes, then place them.
-        Parallel.For(0, slabs, slab => Slab(packed, grid, slab, slabs, count: true));
         _offsets[0] = 0;
         for (var c = 0; c < cells; c++) _offsets[c + 1] = _offsets[c] + _counts[c];
         var placed = _offsets[cells];
@@ -180,6 +197,16 @@ internal sealed class SdfGrid
             for (var c = from; c < to; c++) Record(packed, c, keptStart, cellsStart, cell, guard);
         });
         Length = at;
+    }
+
+    /// <summary>Whether the counted cells' records and lists, each listed cell's merged with the
+    /// kept shapes, fit in <see cref="MaxUints"/>.</summary>
+    private bool Fits(int cells)
+    {
+        long total = HeaderUints + (long)CellUints * cells + _kept.Count;
+        for (var c = 0; c < cells; c++)
+            if (_counts[c] > 0) total += _counts[c] + _kept.Count;
+        return total <= MaxUints;
     }
 
     /// <summary>Counts or places the shapes of one slab of cells along z.</summary>

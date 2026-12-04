@@ -117,6 +117,45 @@ public class SdfGridTests
     }
 
     [Test]
+    public async Task the_grid_fits_one_storage_binding_however_many_shapes_every_list_keeps()
+    {
+        // A dense field fills about every cell of the grid, and every listed cell repeats what every
+        // ray keeps: sixty clipping intersections would have taken the lists past 128 MiB, the
+        // binding size WebGPU allows by default.
+        var random = new Random(5);
+        var shapes = new List<SdfShape> { SdfShape.Plane() };
+        var side = 60f;
+        for (var i = 0; i < 40000; i++)
+            shapes.Add(SdfShape.Sphere(new Vector3(((float)random.NextDouble() - 0.5f) * side, (float)random.NextDouble() * 3f, ((float)random.NextDouble() - 0.5f) * side), 0.1f + 0.2f * (float)random.NextDouble()));
+        for (var i = 0; i < 60; i++)
+            shapes.Add(SdfShape.Sphere(Vector3.Zero, side + i) with { Operation = SdfOperation.Intersection });
+        var field = new SdfField();
+        field.Set(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(shapes));
+        var grid = new SdfGrid();
+        grid.Build(field.Shapes);
+        await Assert.That((long)grid.Length).IsLessThanOrEqualTo(SdfGrid.MaxUints);
+        await Assert.That(grid.Dims.X * grid.Dims.Y * grid.Dims.Z).IsGreaterThan(1000);
+
+        // Widened, the cells still answer as the field does.
+        var data = grid.Data.ToArray();
+        var near = 0;
+        for (var sample = 0; sample < 300; sample++)
+        {
+            var point = new Vector3(((float)random.NextDouble() - 0.5f) * side, (float)random.NextDouble() * 4f, ((float)random.NextDouble() - 0.5f) * side);
+            var (start, length, clear) = Cell(data, point);
+            var whole = field.Distance(point);
+            var listed = Fold(field, data, start, length, point);
+            if (MathF.Min(listed, clear) > whole + 1e-3f) Assert.Fail($"At {point} the cell answers more than the field.");
+            if (listed < clear - 1e-3f && listed > -0.05f)
+            {
+                near++;
+                if (MathF.Abs(listed - whole) > 1e-3f) Assert.Fail($"At {point} the list gives {listed}, the field {whole}.");
+            }
+        }
+        await Assert.That(near).IsGreaterThan(30);
+    }
+
+    [Test]
     public async Task a_field_with_nothing_bounded_lists_only_what_every_ray_keeps()
     {
         var field = new SdfField();
