@@ -23,6 +23,9 @@ static const float SDF_PI = 3.14159265358979;
 // A ray near more shapes than this folds the whole list, as if nothing were selected.
 static const int SDF_MAX_CANDIDATES = 32;
 
+// Up to this many shapes a ray tests them in a list; past it, it walks their hierarchy.
+static const int SDF_LIST_SHAPES = 64;
+
 // The reach ambient occlusion was tuned at: its samples' heights and weight scale with the
 // frame's reach relative to this, so a scene built at another scale occludes alike.
 static const float SDF_AO_REACH = 0.13;
@@ -55,6 +58,15 @@ struct SdfFrameUniforms
 // The scene's lights, counts.y of them, in a buffer that grows with the scene. Programs that
 // light no surface leave it out of their layout.
 [[vk::binding(7, 0)]] StructuredBuffer<SdfLight> sdfLights;
+
+// The bounding hierarchy a ray walks to select its shapes (SdfHierarchy.cs), depth first: an inner
+// node's first child follows it, and link.x is the node after its subtree, -1 after the last.
+struct SdfBvhNode
+{
+    float4 sphere; // a leaf: its shape's bounds; an inner node: a sphere holding every shape below with its margin
+    int4 link;     // x the node after this subtree, y the leaf's shape or -1
+};
+[[vk::binding(8, 0)]] StructuredBuffer<SdfBvhNode> sdfBvh;
 #ifdef SDF_PROBES
 // Irradiance probes, read with Load only. Declared, like everything that reads them, only for
 // the programs that light from probes.
@@ -149,14 +161,53 @@ void sdfSelectCandidates(float3 origin, float3 direction, float reach, float pad
     // The closest approach of a cone of this slope to a point, relative to that of its axis.
     float narrow = slope < 1.0 ? sqrt(1.0 - slope * slope) : 0.0;
     int selected = 0;
-    for (int i = 0; i < count; i++)
+    if (count <= SDF_LIST_SHAPES)
     {
-        float4 bounds = sdfShapes[i].bounds;
-        float4 cull = sdfShapes[i].cull;
-        float3 toCenter = bounds.xyz - origin;
+        for (int i = 0; i < count; i++)
+        {
+            float4 bounds = sdfShapes[i].bounds;
+            float4 cull = sdfShapes[i].cull;
+            float3 toCenter = bounds.xyz - origin;
+            float along = clamp(dot(toCenter, direction), 0.0, reach);
+            float away = length(toCenter - direction * along);
+            if (cull.y < 0.5 && away * narrow - bounds.w >= cull.x + pad + slope * along) continue;
+            if (selected == SDF_MAX_CANDIDATES)
+            {
+                gCandidateCount = -1;
+                gPlanesFrom = 0.0;
+                gBandFrom = SDF_FAR;
+                gBandUntil = -SDF_FAR;
+                return;
+            }
+            gCandidates[selected] = i;
+            selected++;
+        }
+    }
+    else
+    {
+    // The hierarchy rather than the list: a subtree is left out whole where every shape in it
+    // would be, and a leaf tests its shape's own bounds as the list did, so the same shapes are
+    // selected. It has at most 2 count - 1 nodes, and the walk visits each at most once.
+    int node = count > 0 ? 0 : -1;
+    for (int visit = 0; visit < 2 * count && node >= 0; visit++)
+    {
+        float4 sphere = sdfBvh[node].sphere;
+        int4 link = sdfBvh[node].link;
+        float3 toCenter = sphere.xyz - origin;
         float along = clamp(dot(toCenter, direction), 0.0, reach);
         float away = length(toCenter - direction * along);
-        if (cull.y < 0.5 && away * narrow - bounds.w >= cull.x + pad + slope * along) continue;
+        int i = link.y;
+        if (i < 0)
+        {
+            // The distance to the ray segment and the clamped way along it change no faster than
+            // the point does, so a shape within sphere.w of the center, its margin included, misses
+            // the cone by at least what the center does less sphere.w * (1 + slope).
+            node = away * narrow - slope * along - pad >= sphere.w * (1.0 + slope) ? link.x : node + 1;
+            continue;
+        }
+        node = link.x;
+        float4 cull = sdfShapes[i].cull;
+        if (cull.y < 0.5 && away * narrow - sphere.w >= cull.x + pad + slope * along) continue;
         if (selected == SDF_MAX_CANDIDATES)
         {
             // Every shape and every plane, with no band left over from an earlier ray.
@@ -168,6 +219,19 @@ void sdfSelectCandidates(float3 origin, float3 direction, float reach, float pad
         }
         gCandidates[selected] = i;
         selected++;
+    }
+    // The walk finds shapes in space; the fold reads them in list order.
+    for (int sorted = 1; sorted < selected; sorted++)
+    {
+        int key = gCandidates[sorted];
+        int at = sorted - 1;
+        while (at >= 0 && gCandidates[at] > key)
+        {
+            gCandidates[at + 1] = gCandidates[at];
+            at--;
+        }
+        gCandidates[at + 1] = key;
+    }
     }
 
     // The sphere test keeps rays that pass far from a long, thin shape inside a wide sphere.

@@ -104,6 +104,24 @@ internal sealed class SdfContext : IDisposable
     public static ShaderProgramDesc LoadProgram(string name) =>
         ShaderProgramLoader.Load(typeof(SdfRenderer).Assembly, name);
 
+    /// <summary>The bindings of <paramref name="offered"/> that <paramref name="layout"/> declares, in
+    /// <paramref name="scratch"/>. Field programs share their bindings, and one that does not use a
+    /// buffer (an unlit pass, say) leaves it out of its layout, where binding it would be an error.</summary>
+    public static ReadOnlySpan<GraphBinding> Declared(BindGroupLayoutDesc layout, ReadOnlySpan<GraphBinding> offered, GraphBinding[] scratch)
+    {
+        var count = 0;
+        foreach (var binding in offered)
+        {
+            foreach (var entry in layout.Entries)
+            {
+                if (entry.Binding != binding.Binding) continue;
+                scratch[count++] = binding;
+                break;
+            }
+        }
+        return scratch.AsSpan(0, count);
+    }
+
     public static BindGroupLayoutDesc FindGroup(ShaderProgramDesc program, uint groupIndex)
     {
         foreach (var group in program.Layout.Groups)

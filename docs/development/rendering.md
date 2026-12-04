@@ -385,8 +385,16 @@ Preserve these contracts:
 - Shapes (binding 1) and lights (binding 7, `sdfLights`) are storage buffers that start at 256
   and 8 elements and double when a scene outgrows them. A pass reads `SdfSceneData.ShapeBuffer`,
   `LightBuffer` and their sizes after `Upload`, every frame, since a grown buffer is a new
-  handle. A program binds the lights only where it reflects them (`DeclaresLights`). Moving the
-  lights out of the frame uniforms changed no image and no frame time on Dozen.
+  handle. A pass binds only what its program's layout declares (`SdfContext.Declared`). Moving
+  the lights out of the frame uniforms changed no image and no frame time on Dozen.
+- Past `SDF_LIST_SHAPES` (64) shapes, `sdfSelectCandidates` walks the bounding hierarchy
+  (`SdfHierarchy`, binding 8) instead of the list. It must select exactly what the list would:
+  a leaf runs the list's test on its shape's own bounds, an inner sphere holds every shape below
+  with its margin, and its test subtracts the radius times `1 + slope`, since distance to the
+  ray and the clamped way along it change no faster than the point. Shapes every ray keeps are
+  leaves before the tree. `the_walk_selects_exactly_the_shapes_the_list_does` repeats the walk
+  on the CPU, and the benchmark's images are byte-identical with and without the hierarchy.
+  Below 64 shapes the walk was up to 24% slower on Dozen, so the list stays there.
 - A new `SdfShapeKind` needs a distance and a gradient twin (`Common/sdf.slang`, `SdfMath`), a
   conservative bounding radius in `SdfField.Pack`, a never-overestimates test and a place in
   `TestFrame.ParityScene`, which the GPU parity tests fold. Kinds past the plane (5) are not planes:

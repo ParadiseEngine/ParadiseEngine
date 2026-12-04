@@ -58,10 +58,12 @@ march toward each shadow-casting light, one fold for the normal and material, an
 ambient occlusion. What
 the scene controls is how much each sample costs:
 
-- Each eye ray and shadow ray tests every shape's bounding sphere once, and the box around a
-  shape whose sphere it passes, and then samples only the shapes it can come near, at most 32; a
-  ray near more than that samples the whole list. Shape count therefore costs one bounds test
-  per shape per ray, not one per sample, and long, thin shapes cost no more than compact ones.
+- Each eye ray and shadow ray finds the shapes it can come near once, and then samples only
+  those, at most 32; a ray near more than that samples the whole list. Up to 64 shapes it tests
+  every shape's bounding sphere; past that it walks a bounding hierarchy over them, built on the
+  CPU each frame, which finds the same shapes while testing only those near its path. It then
+  tests the box around each shape whose sphere it passes, so long, thin shapes cost no more than
+  compact ones.
 - `Smoothness` widens that test. A shape is kept by any ray within 2.5 times the largest blend
   radius that can reach it: its own, or that of a later blending shape near enough to blend with
   it, through chains of such shapes. Large blend radii are selected by more rays, as are shapes
@@ -91,21 +93,23 @@ Cost is linear in pixels: the first scene takes 2.2 ms at 1280×720 and 14.7 ms 
 Shadows are about half of a frame. Selecting per ray is what keeps the larger scenes affordable;
 with every sample walking the list, 256 shapes took 151 ms.
 
-The bounds tests themselves walk the whole list, once per ray, so past a few hundred shapes they
-are most of a frame. Through the engine's Dawn backend on the same GPU (the benchmark's
-`shapes64` to `shapes4096`, 1920×1080):
+Through the engine's Dawn backend on the same GPU (the benchmark's `shapes64` to `shapes4096`,
+1920×1080), with the list each ray walked before the hierarchy for comparison:
 
-| Shapes | ms/frame |
-| --- | --- |
-| 64 | 5.4 |
-| 256 | 9.9 |
-| 1,024 | 30.5 |
-| 4,096 | 133 |
+| Shapes | ms/frame | with the list |
+| --- | --- | --- |
+| 64 | 4.9 | 4.8 |
+| 256 | 5.8 | 9.8 |
+| 1,024 | 6.1 | 30.7 |
+| 4,096 | 8.5 | 134 |
+
+Packing the scene, its blend margins and the hierarchy is CPU work on the render thread each
+frame, about 1.2 ms for 1,024 shapes and 2.4 ms for 4,096 on an i5-12400.
 
 Lights cost little until they light a pixel. A point or spot light whose range ends short of a
 surface, or that faces away from it, is a few instructions there and marches no shadow: 32 lamps
-reaching 4 m each, three of them shadowed, over the 64-shape field cost 5.42 ms in the run above,
-against 5.36 ms for the field with its two lights (`lamps32`).
+reaching 4 m each, three of them shadowed, over the 64-shape field cost 5.4 ms, against 4.9 ms
+for the field with its sun and one shadowed lamp (`lamps32`, `shapes64`).
 
 The optional lighting, measured the same way on the sample garden (16 shapes, three shadowed
 lights, 4.9 ms without any of it):

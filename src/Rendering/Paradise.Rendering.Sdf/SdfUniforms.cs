@@ -124,17 +124,35 @@ public static class SdfUniformLayout
 
         ValidateShapes(program);
         if (DeclaresLights(program)) ValidateLights(program);
+        if (DeclaresHierarchy(program)) ValidateHierarchy(program);
         if (probes) ValidateGi(program);
+    }
+
+    /// <summary>Whether a program walks the shapes' bounding hierarchy (<c>sdfBvh</c>), which every
+    /// program that selects shapes for its rays does.</summary>
+    public static bool DeclaresHierarchy(ShaderProgramDesc program) => Declares(program, "sdfBvh");
+
+    /// <summary>Checks the <c>sdfBvh</c> buffer of a program that selects shapes for its rays.</summary>
+    /// <inheritdoc cref="ValidateScene"/>
+    public static void ValidateHierarchy(ShaderProgramDesc program)
+    {
+        var node = default(SdfBvhNodeGpu);
+        ShaderMirror.Storage(program, "sdfBvh", ref node)
+            .Field("sphere", ref node.Sphere)
+            .Field("link", ref node.Link)
+            .End();
+    }
+
+    private static bool Declares(ShaderProgramDesc program, string buffer)
+    {
+        foreach (var block in program.StorageBlocks)
+            if (block.Name == buffer) return true;
+        return false;
     }
 
     /// <summary>Whether a program reads the <c>sdfLights</c> buffer. Programs that light no surface
     /// leave it out of their layout, and the passes that run them bind no lights.</summary>
-    public static bool DeclaresLights(ShaderProgramDesc program)
-    {
-        foreach (var block in program.StorageBlocks)
-            if (block.Name == "sdfLights") return true;
-        return false;
-    }
+    public static bool DeclaresLights(ShaderProgramDesc program) => Declares(program, "sdfLights");
 
     /// <summary>Checks the <c>sdfLights</c> buffer of a program that lights surfaces.</summary>
     /// <inheritdoc cref="ValidateScene"/>

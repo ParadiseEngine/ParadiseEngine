@@ -29,6 +29,7 @@ public sealed class SdfGiFeature : IRenderFeature
     // frame reads the atlas and rotation the last submitted one left (#451).
     private (int Current, int Frame, bool HasHistory) _next;
     private bool _advancePending;
+    private readonly GraphBinding[] _traceBindings = new GraphBinding[8];
 
     internal SdfGiFeature(SdfContext ctx)
     {
@@ -126,15 +127,15 @@ public sealed class SdfGiFeature : IRenderFeature
         // that writes it, and its bounce gain is zero until it holds something.
         graph.AddRasterPass("Sdf.ProbeTrace", RenderPassEvent.GlobalIllumination)
             .Color(0, rayTexture, LoadOp.Clear, clear: black)
-            .BindGroup(0, "SdfProbeTrace", _traceLayout,
+            .BindGroup(0, "SdfProbeTrace", _traceLayout, SdfContext.Declared(_traceLayout,
             [
                 GraphBinding.Buffer(0, data.FrameBuffer, 0, SdfSceneData.FrameBytes),
                 GraphBinding.Buffer(1, data.ShapeBuffer, 0, data.ShapeBytes),
-                // Probe rays light the surfaces they reach.
-                GraphBinding.Buffer(7, data.LightBuffer, 0, data.LightBytes),
                 GraphBinding.View(2, previousView),
                 GraphBinding.Buffer(3, _ctx.GiUniforms, 0, SdfContext.GiBytes),
-            ])
+                GraphBinding.Buffer(7, data.LightBuffer, 0, data.LightBytes),
+                GraphBinding.Buffer(8, data.HierarchyBuffer, 0, data.HierarchyBytes),
+            ], _traceBindings))
             .ReadsHistory(previous)
             .Record(this, RecordTrace);
         // The atlas is next frame's history whether or not anything reads it this frame: with the

@@ -18,6 +18,9 @@ public sealed class SdfSceneFeature : IRenderFeature
 {
     private static readonly TextureFormat[] s_ambientFormats = [SdfTargets.AmbientFormat, SdfTargets.AmbientFormat];
 
+    private readonly GraphBinding[] _sceneBindings = new GraphBinding[16];
+    private readonly GraphBinding[] _ambientBindings = new GraphBinding[16];
+
     private readonly SdfContext _ctx;
     private readonly Variant _scene;
     private readonly Variant _sceneReflections;
@@ -38,7 +41,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         SdfUniformLayout.ValidateScene(ambient, probes: true);
         // Adds the difference the probes make to what the scene pass wrote.
         _ambient = new Variant(_ctx.Renderer.CreatePipeline(ambient, SdfTargets.HdrFormat, blend: BlendMode.Additive),
-            SdfContext.FindGroup(ambient, 0), SdfUniformLayout.DeclaresLights(ambient));
+            SdfContext.FindGroup(ambient, 0));
     }
 
     private Variant CreateScene(string name, bool probes, bool ambientTargets)
@@ -49,7 +52,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         var pipeline = _ctx.Renderer.CreatePipeline(program, SdfTargets.HdrFormat,
             depthStencilFormat: SdfTargets.DepthFormat, depthWriteEnabled: true, depthCompare: CompareFunction.Always,
             additionalColorFormats: ambientTargets ? s_ambientFormats : default);
-        return new Variant(pipeline, SdfContext.FindGroup(program, 0), SdfUniformLayout.DeclaresLights(program));
+        return new Variant(pipeline, SdfContext.FindGroup(program, 0));
     }
 
     public FeatureDefinition Definition => SdfFeatures.Scene;
@@ -96,6 +99,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         var frameUniforms = GraphBinding.Buffer(0, data.FrameBuffer, 0, SdfSceneData.FrameBytes);
         var shapes = GraphBinding.Buffer(1, data.ShapeBuffer, 0, data.ShapeBytes);
         var lights = GraphBinding.Buffer(7, data.LightBuffer, 0, data.LightBytes);
+        var hierarchy = GraphBinding.Buffer(8, data.HierarchyBuffer, 0, data.HierarchyBytes);
         var program = UsedReflections ? (UsedProbes ? Program.ProbesReflections : Program.Reflections)
             : UsedProbes ? Program.GBuffer : Program.Sky;
         var scenePass = graph.AddRasterPass("Sdf.Scene", RenderPassEvent.Opaque)
@@ -103,13 +107,12 @@ public sealed class SdfSceneFeature : IRenderFeature
             .Depth(depth, LoadOp.Clear, clear: 1f);
         var probeAtlas = UsedProbes ? GraphBinding.Texture(2, probes) : default;
         var probeUniforms = GraphBinding.Buffer(3, _ctx.GiUniforms, 0, SdfContext.GiBytes);
+        // Only the program with probes declares their bindings, and only a frame with probes runs it.
+        // Without probes there is no atlas to offer: a default binding would claim binding 0.
         var scene = Scene(program);
-        if (program == Program.ProbesReflections)
-            scenePass.BindGroup(0, "SdfSceneProbes", scene.Layout, scene.Lights
-                ? [frameUniforms, shapes, probeAtlas, probeUniforms, lights]
-                : [frameUniforms, shapes, probeAtlas, probeUniforms]);
-        else
-            scenePass.BindGroup(0, "SdfScene", scene.Layout, scene.Lights ? [frameUniforms, shapes, lights] : [frameUniforms, shapes]);
+        scenePass.BindGroup(0, program == Program.ProbesReflections ? "SdfSceneProbes" : "SdfScene", scene.Layout, UsedProbes
+            ? SdfContext.Declared(scene.Layout, [frameUniforms, shapes, probeAtlas, probeUniforms, lights, hierarchy], _sceneBindings)
+            : SdfContext.Declared(scene.Layout, [frameUniforms, shapes, lights, hierarchy], _sceneBindings));
         scenePass.Record(this, RecordScene, (int)program);
 
         if (program == Program.GBuffer)
@@ -124,11 +127,12 @@ public sealed class SdfSceneFeature : IRenderFeature
                 .Color(2, toSharp, LoadOp.Clear, clear: default);
             graph.AddRasterPass("Sdf.Ambient", RenderPassEvent.Opaque, offset: 1)
                 .Color(0, hdr, LoadOp.Load)
-                .BindGroup(0, "SdfAmbient", _ambient.Layout, _ambient.Lights
-                    ? [frameUniforms, shapes, probeAtlas, probeUniforms,
-                        GraphBinding.Texture(4, depth), GraphBinding.Texture(5, toIrradiance), GraphBinding.Texture(6, toSharp), lights]
-                    : [frameUniforms, shapes, probeAtlas, probeUniforms,
-                        GraphBinding.Texture(4, depth), GraphBinding.Texture(5, toIrradiance), GraphBinding.Texture(6, toSharp)])
+                .BindGroup(0, "SdfAmbient", _ambient.Layout, SdfContext.Declared(_ambient.Layout,
+                [
+                    frameUniforms, shapes, probeAtlas, probeUniforms,
+                    GraphBinding.Texture(4, depth), GraphBinding.Texture(5, toIrradiance), GraphBinding.Texture(6, toSharp),
+                    lights, hierarchy,
+                ], _ambientBindings))
                 .Record(this, RecordAmbient);
         }
         frame.Blackboard.Publish(SdfResults.SceneColor, hdr);
@@ -165,6 +169,5 @@ public sealed class SdfSceneFeature : IRenderFeature
         _ctx.Renderer.DestroyPipeline(_ambient.Pipeline);
     }
 
-    /// <param name="Lights">Whether the program reads the light buffer, and so binds it.</param>
-    private sealed record Variant(PipelineHandle Pipeline, BindGroupLayoutDesc Layout, bool Lights);
+    private sealed record Variant(PipelineHandle Pipeline, BindGroupLayoutDesc Layout);
 }

@@ -51,6 +51,7 @@ public class SdfUniformLayoutTests
     {
         await Assert.That(Unsafe.SizeOf<SdfShapeGpu>()).IsEqualTo(160);
         await Assert.That(Unsafe.SizeOf<SdfLightGpu>()).IsEqualTo(64);
+        await Assert.That(Unsafe.SizeOf<SdfBvhNodeGpu>()).IsEqualTo(32);
         await Assert.That(Unsafe.SizeOf<SdfFrameUniformsGpu>()).IsEqualTo(288);
         await Assert.That(Unsafe.SizeOf<SdfGiUniformsGpu>()).IsEqualTo(128);
         await Assert.That(Unsafe.SizeOf<SdfBloomUniformsGpu>()).IsEqualTo(16);
@@ -59,35 +60,37 @@ public class SdfUniformLayoutTests
     }
 
     [Test]
-    [Arguments("Shaders.sdfScene", false, false, true)]
-    [Arguments("Shaders.sdfSceneReflections", false, false, true)]
-    [Arguments("Shaders.sdfSceneProbesReflections", true, false, true)]
-    [Arguments("Shaders.sdfSceneGBuffer", false, false, true)]
-    [Arguments("Shaders.sdfAmbient", true, true, true)]
-    [Arguments("Shaders.sdfProbeTrace", true, false, true)]
+    [Arguments("Shaders.sdfScene", false, false)]
+    [Arguments("Shaders.sdfSceneReflections", false, false)]
+    [Arguments("Shaders.sdfSceneProbesReflections", true, false)]
+    [Arguments("Shaders.sdfSceneGBuffer", false, false)]
+    [Arguments("Shaders.sdfAmbient", true, true)]
+    [Arguments("Shaders.sdfProbeTrace", true, false)]
     public async Task field_programs_bind_the_frame_and_shapes_and_the_probes_only_where_they_light_from_them(
-        string name, bool probes, bool gBuffer, bool lights)
+        string name, bool probes, bool gBuffer)
     {
         var program = Load(name);
 
         // The same bindings in every pass that reads the field, so they share the scene's
         // buffers; a program without probes declares nothing of them, only the ambient pass
         // reads back the scene's depth and the targets the scene pass wrote beside it, and every
-        // one of them binds the light buffer at 7.
+        // one of them binds the lights at 7 and the shapes' hierarchy at 8.
         await Assert.That(program.Layout.Groups.Length).IsEqualTo(1);
         var entries = program.Layout.Groups[0].Entries;
         uint[] expected =
         [
-            0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. gBuffer ? [4u, 5u, 6u] : Array.Empty<uint>(),
-            .. lights ? [7u] : Array.Empty<uint>(),
+            0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. gBuffer ? [4u, 5u, 6u] : Array.Empty<uint>(), 7u, 8u,
         ];
         await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(expected)).IsTrue();
-        await Assert.That(SdfUniformLayout.DeclaresLights(program)).IsEqualTo(lights);
+        await Assert.That(SdfUniformLayout.DeclaresLights(program)).IsTrue();
+        await Assert.That(SdfUniformLayout.DeclaresHierarchy(program)).IsTrue();
+        const bool lights = true;
         BindingResourceType TypeAt(uint binding) => entries.First(entry => entry.Binding == binding).Type;
         await Assert.That(TypeAt(0)).IsEqualTo(BindingResourceType.UniformBuffer);
         await Assert.That(TypeAt(1)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
         if (probes) await Assert.That(TypeAt(3)).IsEqualTo(BindingResourceType.UniformBuffer);
         if (lights) await Assert.That(TypeAt(7)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
+        await Assert.That(TypeAt(8)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
         if (gBuffer)
         {
             await Assert.That(TypeAt(4)).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);

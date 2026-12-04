@@ -14,11 +14,19 @@ public sealed class SdfField
 
     private SdfShapeGpu[] _shapes = [];
     private float[] _reach = [];
+    private SdfBvhNodeGpu[] _nodes = [];
+    private int[] _order = [];
 
     public int Count { get; private set; }
 
     /// <summary>The packed shapes in fold order, in the layout the shader reads.</summary>
     public ReadOnlySpan<SdfShapeGpu> Shapes => _shapes.AsSpan(0, Count);
+
+    /// <summary>The bounding hierarchy over <see cref="Shapes"/> that the renderer's rays walk to
+    /// select their shapes (<see cref="SdfHierarchy"/>).</summary>
+    internal ReadOnlySpan<SdfBvhNodeGpu> Hierarchy => _nodes.AsSpan(0, HierarchyCount);
+
+    internal int HierarchyCount { get; private set; }
 
     /// <summary>Replaces the field's shapes.</summary>
     /// <remarks>Packing overwrites the previous shapes in place, so a rejected scene leaves the
@@ -29,46 +37,136 @@ public sealed class SdfField
     {
         if (_shapes.Length < shapes.Length) _shapes = new SdfShapeGpu[Math.Max(shapes.Length, _shapes.Length * 2)];
         Count = 0;
+        HierarchyCount = 0;
         for (var i = 0; i < shapes.Length; i++) _shapes[i] = Pack(in shapes[i], i);
 
         // A shape's blend, or a later shape's, can carry its influence past its bounds; the margin
         // is how far a ray must stay away before the renderer may leave the shape out of it.
         if (_reach.Length < shapes.Length) _reach = new float[_shapes.Length];
+        _blends.Begin(_shapes, shapes.Length);
         for (var i = shapes.Length - 1; i >= 0; i--)
         {
             ref var shape = ref _shapes[i];
-            var reach = Reach(i, shapes.Length);
+            var reach = _blends.Reach(_shapes, _reach, i);
             _reach[i] = reach;
+            _blends.Add(_shapes, reach, i);
             // An intersection removes everything outside it, so no ray is beyond its reach.
             var always = (SdfOperation)shape.Params.Y == SdfOperation.Intersection;
             shape.Cull = new Vector4(RayMarginPerBlend * reach, always ? 1f : 0f, 0f, 0f);
         }
+
+        if (_nodes.Length < SdfHierarchy.Capacity(shapes.Length)) _nodes = new SdfBvhNodeGpu[SdfHierarchy.Capacity(_shapes.Length)];
+        if (_order.Length < shapes.Length) _order = new int[_shapes.Length];
+        HierarchyCount = SdfHierarchy.Build(_shapes, shapes.Length, _nodes, _order);
         Count = shapes.Length;
     }
 
-    /// <summary>The largest blend radius that can carry shape <paramref name="index"/>'s influence:
-    /// its own, or that of a later blending shape whose margin reaches its bounds.</summary>
-    /// <remarks>A blend acts only where its two distances are within its radius, so a later shape
-    /// blends with this one only near both. A blending shape passes on the reach of the blends
-    /// that reach it, which covers chains of blends; a hard one passes on nothing, since a hard
-    /// union carries no shape's pull past where that shape is itself the nearest. A blending
-    /// plane is unbounded and reaches every shape before it.</remarks>
-    private float Reach(int index, int count)
+    private readonly BlendGrid _blends = new();
+
+    /// <summary>The blending shapes after the one being packed, binned in space, so that a shape
+    /// finds the blends that reach it among its neighbors rather than the whole list.</summary>
+    /// <remarks>
+    /// <para>A shape's reach is the largest blend radius that can carry its influence: its own, or
+    /// that of a later blending shape whose margin reaches its bounds. A blend acts only where its
+    /// two distances are within its radius, so a later shape blends with this one only near both. A
+    /// blending shape passes on the reach of the blends that reach it, which covers chains of
+    /// blends; a hard one passes on nothing, since a hard union carries no shape's pull past where
+    /// that shape is itself the nearest. A blending plane is unbounded and reaches every shape
+    /// before it.</para>
+    /// <para>Two shapes that blend lie within 2.5 times a blend radius plus both their bounds, which
+    /// is at most the cell size, so the blends that reach a shape are all in the 27 cells around
+    /// it. The answer is the same maximum the whole list gives.</para>
+    /// </remarks>
+    private sealed class BlendGrid
     {
-        ref readonly var shape = ref _shapes[index];
-        var center = new Vector3(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z);
-        var reach = shape.Params.Z;
-        for (var later = index + 1; later < count; later++)
+        private int[] _heads = [];
+        private int[] _next = [];
+        private float _cell;
+        private float _unbounded;
+        private bool _any;
+
+        public void Begin(SdfShapeGpu[] shapes, int count)
         {
-            ref readonly var other = ref _shapes[later];
-            var carried = other.Params.Z > 0f ? _reach[later] : 0f;
-            if (carried <= reach) continue;
-            // Within the margin of each other's bounds, compared squared: Set runs every frame and
-            // over every pair. A plane's radius squares to infinity, which still compares.
-            var within = RayMarginPerBlend * carried + shape.Bounds.W + other.Bounds.W;
-            if ((new Vector3(other.Bounds.X, other.Bounds.Y, other.Bounds.Z) - center).LengthSquared() <= within * within) reach = carried;
+            var smoothest = 0f;
+            var widest = 0f;
+            for (var i = 0; i < count; i++)
+            {
+                smoothest = MathF.Max(smoothest, shapes[i].Params.Z);
+                if (shapes[i].Bounds.W < UnboundedRadius) widest = MathF.Max(widest, shapes[i].Bounds.W);
+            }
+            _any = smoothest > 0f;
+            _unbounded = 0f;
+            if (!_any) return;
+            _cell = MathF.Max(RayMarginPerBlend * smoothest + 2f * widest, 1e-3f);
+            var buckets = 1;
+            while (buckets < 2 * count) buckets *= 2;
+            if (_heads.Length < buckets) _heads = new int[buckets];
+            _heads.AsSpan(0, buckets).Fill(-1);
+            Buckets = buckets;
+            if (_next.Length < count) _next = new int[Math.Max(count, _next.Length * 2)];
         }
-        return reach;
+
+        private int Buckets { get; set; }
+
+        public float Reach(SdfShapeGpu[] shapes, float[] reaches, int index)
+        {
+            ref readonly var shape = ref shapes[index];
+            var reach = MathF.Max(shape.Params.Z, _unbounded);
+            if (!_any || !(shape.Bounds.W < UnboundedRadius))
+                return _any && !(shape.Bounds.W < UnboundedRadius) ? MathF.Max(reach, LargestBounded(shapes, reaches, index)) : reach;
+            var center = Center(in shape);
+            var (x, y, z) = Cell(center);
+            for (var dx = -1; dx <= 1; dx++)
+            for (var dy = -1; dy <= 1; dy++)
+            for (var dz = -1; dz <= 1; dz++)
+            {
+                for (var later = _heads[Bucket(x + dx, y + dy, z + dz)]; later >= 0; later = _next[later])
+                {
+                    var carried = reaches[later];
+                    if (carried <= reach) continue;
+                    ref readonly var other = ref shapes[later];
+                    // Within the margin of each other's bounds, compared squared.
+                    var within = RayMarginPerBlend * carried + shape.Bounds.W + other.Bounds.W;
+                    if ((Center(in other) - center).LengthSquared() <= within * within) reach = carried;
+                }
+            }
+            return reach;
+        }
+
+        /// <summary>Bins a blending shape for the shapes before it to find.</summary>
+        public void Add(SdfShapeGpu[] shapes, float reach, int index)
+        {
+            if (!_any || !(shapes[index].Params.Z > 0f)) return;
+            if (!(shapes[index].Bounds.W < UnboundedRadius))
+            {
+                // An unbounded blend reaches everything before it.
+                _unbounded = MathF.Max(_unbounded, reach);
+                return;
+            }
+            var (x, y, z) = Cell(Center(in shapes[index]));
+            var bucket = Bucket(x, y, z);
+            _next[index] = _heads[bucket];
+            _heads[bucket] = index;
+        }
+
+        /// <summary>An unbounded shape is within reach of every later blend: the largest of them.</summary>
+        private float LargestBounded(SdfShapeGpu[] shapes, float[] reaches, int index)
+        {
+            var largest = 0f;
+            for (var bucket = 0; bucket < Buckets; bucket++)
+                for (var later = _heads[bucket]; later >= 0; later = _next[later])
+                    largest = MathF.Max(largest, reaches[later]);
+            return largest;
+        }
+
+        // In 64 bits, so that far shapes over small cells cannot overflow into the wrong cell.
+        private (long X, long Y, long Z) Cell(Vector3 center) =>
+            ((long)Math.Floor(center.X / (double)_cell), (long)Math.Floor(center.Y / (double)_cell), (long)Math.Floor(center.Z / (double)_cell));
+
+        private int Bucket(long x, long y, long z) =>
+            (int)((uint)HashCode.Combine(x, y, z) & (uint)(Buckets - 1));
+
+        private static Vector3 Center(in SdfShapeGpu shape) => new(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z);
     }
 
     /// <summary>The signed distance from <paramref name="point"/> to the field's surface.</summary>
