@@ -46,8 +46,10 @@ A transform may rotate, translate and scale uniformly. Shear and non-uniform sca
 with `ArgumentException`: a distance survives only a similarity transform, and anything else makes
 the marcher step through surfaces. Stretch a shape through its `Size` instead.
 
-The scene holds at most `SdfRenderer.MaxShapes` (256) shapes and `SdfRenderer.MaxLights` (8)
-lights.
+The scene holds at most `SdfRenderer.MaxShapes` (65,536) shapes and `SdfRenderer.MaxLights`
+(256) lights. Their buffers start at 256 shapes and 8 lights and double when a scene outgrows them,
+so a scene within those sizes never reallocates. How cost grows past a few hundred shapes is under
+Cost below.
 
 ## Cost
 
@@ -56,10 +58,16 @@ march toward each shadow-casting light, one fold for the normal and material, an
 ambient occlusion. What
 the scene controls is how much each sample costs:
 
-- Each eye ray and shadow ray tests every shape's bounding sphere once, and the box around a
-  shape whose sphere it passes, and then samples only the shapes it can come near, at most 32; a
-  ray near more than that samples the whole list. Shape count therefore costs one bounds test
-  per shape per ray, not one per sample, and long, thin shapes cost no more than compact ones.
+- Up to 1,024 shapes, each eye ray and shadow ray finds the shapes it can come near once, and
+  then samples only those, at most 32; a ray near more than that samples the whole list. Up to
+  64 shapes it tests every shape's bounding sphere; past that it walks a bounding hierarchy over
+  them, built on the CPU each frame, which finds the same shapes while testing only those near
+  its path. It then tests the box around each shape whose sphere it passes, so long, thin shapes
+  cost no more than compact ones.
+- Past 1,024 shapes a sample reads no ray's selection but the list of its cell in a grid over
+  the scene, about five shapes, so no ray is ever limited to 32: a ray that crosses a crowded
+  field from eye height passes far more than that, and through the selection it would fold every
+  shape at every sample. See Large scenes below.
 - `Smoothness` widens that test. A shape is kept by any ray within 2.5 times the largest blend
   radius that can reach it: its own, or that of a later blending shape near enough to blend with
   it, through chains of such shapes. Large blend radii are selected by more rays, as are shapes
@@ -88,6 +96,57 @@ Direct light and sky ambient only, none of the optional lighting below:
 Cost is linear in pixels: the first scene takes 2.2 ms at 1280×720 and 14.7 ms at 3840×2160.
 Shadows are about half of a frame. Selecting per ray is what keeps the larger scenes affordable;
 with every sample walking the list, 256 shapes took 151 ms.
+
+Through the engine's Dawn backend on the same GPU (the benchmark's `shapes64` to `shapes4096`,
+1920×1080), with the list each ray walked before the hierarchy for comparison:
+
+| Shapes | ms/frame | with the list |
+| --- | --- | --- |
+| 64 | 4.9 | 4.8 |
+| 256 | 5.8 | 9.8 |
+| 1,024 | 6.1 | 30.7 |
+| 4,096 | 8.5 | 134 |
+
+Packing the scene, its blend margins and the hierarchy is CPU work on the render thread, about
+1.2 ms for 1,024 shapes on an i5-12400. A frame whose shapes are byte for byte those of the frame
+before skips it, and uploads nothing of them.
+
+### Large scenes
+
+Past 1,024 shapes the frame runs programs of their own, whose samples fold the list of their cell
+in a uniform grid of shape lists built on the CPU. A cell lists, in fold order, the shapes whose
+bounds and blend margin come within a guard of half a cell of it, with the planes and
+intersections every ray keeps; a cell is half a shape's mean grown diameter wide. A sample
+answers no more than its cell's clearance from every shape it left out, so a step never reaches
+one and a shadow is never lighter for it; a march toward a surface steps as far as the ray
+stays within that clearance of its cell, and empty cells count their distance to the nearest
+listed one. The grid's code lives only in those programs: present in the others it cost every
+small scene a quarter of its frame.
+
+The benchmark's `street` scenes look across fields of 4,096 to 65,536 shapes from eye height;
+through the hierarchy the first took 1,946 ms a frame, since 8% of its rays passed more than 32
+shapes, and the larger ones lost the device. Through the grid (Dawn, 1920×1080; GPU time from
+the Vulkan backend's timestamps):
+
+| Scene | GPU ms | ms/frame, still | ms/frame, every shape moving |
+| --- | --- | --- | --- |
+| `street4096` | 4.9 | 6.4 | 9.9 |
+| `street16384` | 5.2 | 6.7 | 20 |
+| `street65536` | 6.5 | 8.9 | 66 |
+| `shapes4096` (from above) | 3.9 | 5.3 | 12.5 |
+
+GPU time hardly grows with the count. Rebuilding the grid when shapes move is CPU work, split
+across threads: 26 ms for 65,536 shapes, plus 8 ms packing them and the upload of the lists
+(29 MiB). A scene that moves all its shapes each frame pays it every frame; one whose shapes
+stand still pays it once. From above, 4,096 moving shapes cost more through the grid (12.5 ms)
+than through the hierarchy (8.9 ms), but a ray across them may not exceed 32 shapes there.
+Images through the grid match the hierarchy's but at silhouettes, where a ray can land on one
+shape or its neighbor: 0.08% of `street4096`'s pixels moved more than 32 levels.
+
+Lights cost little until they light a pixel. A point or spot light whose range ends short of a
+surface, or that faces away from it, is a few instructions there and marches no shadow: 32 lamps
+reaching 4 m each, three of them shadowed, over the 64-shape field cost 5.4 ms, against 4.9 ms
+for the field with its sun and one shadowed lamp (`lamps32`, `shapes64`).
 
 The optional lighting, measured the same way on the sample garden (16 shapes, three shadowed
 lights, 4.9 ms without any of it):

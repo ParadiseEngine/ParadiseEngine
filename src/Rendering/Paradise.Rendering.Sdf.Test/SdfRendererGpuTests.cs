@@ -87,6 +87,142 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task through_the_grid_traced_pixels_still_match_the_cpu_field()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = TestFrame.WithFarShapes(TestFrame.ParityScene());
+
+        var agreement = CompareWithCpuField(TestFrame.Render(backend, renderer, scene), scene);
+
+        await Assert.That(renderer.Pipeline.Find<SdfSceneFeature>()!.UsedGrid).IsTrue();
+        await Assert.That(agreement.Hits).IsGreaterThan(agreement.Total / 4);
+        await Assert.That(agreement.InteriorMismatches).IsEqualTo(0);
+        await Assert.That(agreement.Mismatches).IsLessThan(agreement.Total / 100);
+    }
+
+    [Test]
+    [Arguments(false, false, false)]
+    [Arguments(true, false, false)]
+    [Arguments(true, true, false)]
+    [Arguments(false, false, true)]
+    public async Task the_grid_programs_light_a_scene_as_the_others_do(bool probes, bool reflections, bool crowded)
+    {
+        // The same lit scene twice, once with shapes far out of every ray's reach that put it on
+        // the grid: every grid program (scene, ambient, probe trace) against its twin.
+        byte[] Draw(bool far)
+        {
+            using var backend = TestFrame.Backend(Size)!;
+            using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+            var scene = new SdfScene { Camera = TestFrame.Perspective(new Vector3(3f, 2.5f, 4.5f), new Vector3(0f, 0.5f, 0f)) };
+            scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.7f) });
+            scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(-0.8f, 0.6f, -0.5f), new Vector3(0.6f, 0.6f, 0.2f), 0.05f) with
+            {
+                Material = new SdfMaterial(new Vector3(0.9f, 0.2f, 0.1f), 0.6f),
+            });
+            scene.Shapes.Add(SdfShape.Sphere(new Vector3(0.6f, 0.5f, 0.3f), 0.5f) with
+            {
+                Smoothness = 0.2f,
+                Material = new SdfMaterial(new Vector3(0.8f), 0.1f, 1f),
+            });
+            scene.Shapes.Add(SdfShape.Torus(Matrix4x4.CreateTranslation(0.2f, 0.15f, 1.4f), 0.4f, 0.12f) with
+            {
+                Material = new SdfMaterial(new Vector3(0.2f, 0.5f, 0.9f), 0.4f),
+            });
+            if (crowded)
+            {
+                // Columns of small blending spheres, as a crowd's figures are: narrow cells up to
+                // head height, through which a low sun's shadow rays run for metres. Read from the
+                // cells' clearance, those shadows came out in dark blocks.
+                var random = new Random(472);
+                for (var column = 0; column < 90; column++)
+                {
+                    var at = new Vector3((float)random.NextDouble() * 6f - 3f, 0f, (float)random.NextDouble() * 6f - 3.5f);
+                    for (var level = 0; level < 7; level++)
+                        scene.Shapes.Add(SdfShape.Sphere(at + new Vector3(0f, 0.07f + 0.13f * level, 0f), 0.06f) with
+                        {
+                            Smoothness = 0.05f,
+                            Material = Matte(0.4f),
+                        });
+                }
+            }
+            scene.Lights.Add(new SdfLight { Direction = crowded ? new Vector3(0.85f, 0.42f, 0.3f) : new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
+            scene.Lights.Add(new SdfLight { Type = SdfLightType.Point, Position = new Vector3(-0.5f, 1.5f, 1f), Intensity = 3f, Range = 5f });
+            scene.Gi = new SdfGi { Enabled = probes, BoundsMin = new Vector3(-3f, -0.5f, -3f), BoundsMax = new Vector3(3f, 2.5f, 3f), ProbeSpacing = 1f };
+            scene.Reflections = new SdfReflections { Enabled = reflections };
+            if (far) TestFrame.WithFarShapes(scene);
+            byte[] pixels = [];
+            // Long enough for the probes to settle.
+            for (var frame = 0; frame < (probes ? 60 : 1); frame++) pixels = TestFrame.Render(backend, renderer, scene);
+            if (renderer.Pipeline.Find<SdfSceneFeature>()!.UsedGrid != far) throw new InvalidOperationException("The frame ran the wrong programs.");
+            return pixels;
+        }
+
+        if (TestFrame.Backend(Size) is not { } probe) return;
+        probe.Dispose();
+        var listed = Draw(far: false);
+        var gridded = Draw(far: true);
+
+        var differing = 0;
+        var darker = 0;
+        var largest = 0;
+        for (var y = 0; y < Size; y++)
+        for (var x = 0; x < Size; x++)
+        {
+            var (a, b) = (TestFrame.Pixel(listed, Size, x, y), TestFrame.Pixel(gridded, Size, x, y));
+            var difference = Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
+            largest = Math.Max(largest, difference);
+            if (difference > 4) differing++;
+            if (difference > 4 && b.R + b.G + b.B < a.R + a.G + a.B) darker++;
+        }
+        // The grid's steps end at cell clearances, so a hit can land a little elsewhere within
+        // the threshold and a penumbra read a little darker; nothing more. Among the columns a
+        // shadow ray passes no shape it never comes within a cell's guard of, so a penumbra's far
+        // edge can come out lighter there, but never darker. (Read from the cells' clearance,
+        // the crowded scene's shadows came out darker over 538 of these 9,216 pixels.)
+        await Assert.That(darker).IsLessThan((int)(Size * Size) / 100);
+        await Assert.That(differing).IsLessThan((int)(Size * Size) / (crowded ? 25 : 100));
+        if (!crowded) await Assert.That(largest).IsLessThan(48);
+    }
+
+    [Test]
+    public async Task a_scene_that_outgrows_the_shape_buffer_is_traced_whole_and_the_next_one_still_matches()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var camera = TestFrame.Orthographic(new Vector3(0f, 0f, 6f), Vector3.Zero, 6f);
+
+        // 306 boxes facing the camera, each its own color: one the buffer dropped would leave its
+        // square showing the sky, and one read from the wrong place would show another's color.
+        var crowded = TestFrame.LinearScene(camera);
+        const int Columns = 18, Rows = 17;
+        for (var row = 0; row < Rows; row++)
+        for (var column = 0; column < Columns; column++)
+        {
+            var index = row * Columns + column;
+            var center = new Vector3((column - (Columns - 1) * 0.5f) * 0.33f, (row - (Rows - 1) * 0.5f) * 0.33f, 0f);
+            crowded.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(center), new Vector3(0.14f)) with
+            {
+                Material = TestFrame.Emissive((index % 7) / 6f, (index / 7 % 7) / 6f, (index / 49) / 6f),
+            });
+        }
+        await Assert.That(crowded.Shapes.Count).IsGreaterThan(256);
+
+        var agreement = CompareWithCpuField(TestFrame.Render(backend, renderer, crowded), crowded);
+        await Assert.That(agreement.Hits).IsGreaterThan(agreement.Total / 3);
+        await Assert.That(agreement.InteriorMismatches).IsEqualTo(0);
+        await Assert.That(renderer.Pipeline.Find<SdfSceneFeature>()!.ShapeCount).IsEqualTo(crowded.Shapes.Count);
+
+        // The grown buffer serves a small scene as well.
+        var small = TestFrame.ParityScene();
+        agreement = CompareWithCpuField(TestFrame.Render(backend, renderer, small), small);
+        await Assert.That(agreement.InteriorMismatches).IsEqualTo(0);
+        await Assert.That(agreement.Mismatches).IsLessThan(agreement.Total / 100);
+    }
+
+    [Test]
     public async Task rays_land_on_planes_they_never_marched_toward()
     {
         using var backend = TestFrame.Backend(Size);
@@ -273,6 +409,32 @@ public class SdfRendererGpuTests
         await Assert.That(center.R - limb.R).IsGreaterThan(40);
         await Assert.That(TestFrame.Pixel(full, Size, 2, 2)).IsEqualTo(TestFrame.Encode(TestFrame.SkyBlue));
         await Assert.That(renderer.Pipeline.Find<SdfSceneFeature>()!.LightCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task scenes_with_more_lights_than_the_buffer_first_holds_light_with_every_one()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = TestFrame.LinearScene(TestFrame.Perspective(new Vector3(0f, 0f, 5f), Vector3.Zero));
+        scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 1f) with { Material = Matte(0.5f) });
+        const int Count = 24;
+        for (var i = 0; i < Count; i++)
+            scene.Lights.Add(new SdfLight { Direction = Vector3.UnitZ, CastsShadows = false, Intensity = 0f });
+
+        // Only the last light shines: a buffer that kept the first eight would leave the sphere dark.
+        scene.Lights[^1].Intensity = 1f;
+        var last = TestFrame.Render(backend, renderer, scene).ToArray();
+        // Every light shines a share: they add up to one light at full strength.
+        foreach (var light in scene.Lights) light.Intensity = 1f / Count;
+        var shared = TestFrame.Render(backend, renderer, scene).ToArray();
+
+        // As a_lit_sphere_follows_the_engine_light_units works out: albedo plus the rough lobe at F = 0.04.
+        var head = TestFrame.Encode(new Vector3(0.5f + 0.01f));
+        await Assert.That(TestFrame.Near(TestFrame.Pixel(last, Size, Center, Center), head, 3)).IsTrue();
+        await Assert.That(TestFrame.Near(TestFrame.Pixel(shared, Size, Center, Center), head, 3)).IsTrue();
+        await Assert.That(renderer.Pipeline.Find<SdfSceneFeature>()!.LightCount).IsEqualTo(Count);
     }
 
     [Test]

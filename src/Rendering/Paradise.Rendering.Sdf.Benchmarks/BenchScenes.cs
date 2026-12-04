@@ -39,6 +39,21 @@ internal static class BenchScenes
         new("shapes64", aspect => Field(aspect, 64)),
         new("shapes128", aspect => Field(aspect, 128)),
         new("shapes256", aspect => Field(aspect, 256)),
+        new("shapes1024", aspect => Field(aspect, 1024)),
+        new("shapes4096", aspect => Field(aspect, 4096)),
+        // Under the grid's threshold, then the same crowd on the grid: what the grid changes.
+        new("crowd60", aspect => Crowd(aspect, 60)),
+        new("crowd60-grid", aspect => Buried(Crowd(aspect, 60))),
+        new("crowd512", aspect => Crowd(aspect, 512)),
+        new("crowd2048", aspect => Crowd(aspect, 2048)),
+        new("crowd3072", aspect => Crowd(aspect, 3072)),
+        new("street4096", aspect => Street(aspect, 4096)),
+        new("street16384", aspect => Street(aspect, 16384)),
+        new("street65536", aspect => Street(aspect, 65536)),
+        new("lamps32", aspect => Lamps(Field(aspect, 64), 32, shadowed: 3)),
+        new("lamps128", aspect => Lamps(Field(aspect, 64), 128, shadowed: 3)),
+        // With the sun, as many lights as a scene may hold.
+        new("lamps255", aspect => Lamps(Field(aspect, 64), 255, shadowed: 3)),
         new("thin64", Thin64),
         new("late-blend64", LateBlend64),
         new("garden", aspect => Garden(aspect, extras: true)),
@@ -80,6 +95,116 @@ internal static class BenchScenes
     private static SdfScene Unshadowed(SdfScene scene)
     {
         scene.Tracing = scene.Tracing with { Shadows = false };
+        return scene;
+    }
+
+    /// <summary>Count instances of three figures, a tree and a lamp post, about 20 shapes each,
+    /// scattered over a ground plane two metres apart and seen from eye height at the edge, as a
+    /// town square, each instance's shapes copied into the scene's own list.</summary>
+    private static SdfScene Crowd(float aspect, int count)
+    {
+        var side = MathF.Sqrt(count) * 2f;
+        var scene = NewScene(default);
+        var eye = new Vector3(-0.1f * side, 1.7f, 0.5f * side + 2f);
+        scene.Camera = new SdfCamera
+        {
+            View = Matrix4x4.CreateLookAt(eye, new Vector3(0.1f * side, 0.8f, -0.5f * side), Vector3.UnitY),
+            Projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3f, aspect, 0.1f, 1.6f * side + 10f),
+        };
+        scene.Tracing = scene.Tracing with { MaxDistance = 1.6f * side + 10f };
+        scene.Lights.Add(Sun());
+        scene.Shapes.Add(SdfShape.Plane() with { Material = s_ground });
+        var groups = CrowdGroups();
+        var random = new Random(394);
+        for (var i = 0; i < count; i++)
+        {
+            var at = new Vector3(((float)random.NextDouble() - 0.5f) * side, 0f, ((float)random.NextDouble() - 0.5f) * side);
+            var group = i % 7 < 5 ? i % 3 : 3 + i % 2;
+            var place = Matrix4x4.CreateScale(0.85f + 0.3f * (float)random.NextDouble())
+                * Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau) * Matrix4x4.CreateTranslation(at);
+            foreach (var shape in groups[group].Shapes) scene.Shapes.Add(shape with { Transform = shape.Transform * place });
+        }
+        return scene;
+    }
+
+    /// <summary>The scene with small spheres buried in its ground, enough that it folds through
+    /// the grid: against the scene alone, what the grid changes. Buried rather than far, so that
+    /// the grid's cells stay as narrow as the scene's own shapes make them.</summary>
+    private static SdfScene Buried(SdfScene scene)
+    {
+        for (var i = 0; scene.Shapes.Count <= 1100; i++)
+            scene.Shapes.Add(SdfShape.Sphere(new Vector3((i % 30) * 0.4f - 6f, -1f - (i / 900) * 0.4f, (i / 30 % 30) * 0.4f - 6f), 0.12f));
+        return scene;
+    }
+
+    private static BenchGroup[] CrowdGroups()
+    {
+        static BenchGroup Figure(Vector3 shirt, bool hat)
+        {
+            var group = new BenchGroup();
+            var skin = new SdfMaterial(new Vector3(0.85f, 0.65f, 0.5f), 0.6f);
+            var cloth = new SdfMaterial(shirt, 0.8f);
+            var dark = new SdfMaterial(new Vector3(0.15f, 0.15f, 0.2f), 0.7f);
+            var s = group.Shapes;
+            s.Add(SdfShape.Capsule(Matrix4x4.CreateTranslation(-0.09f, 0.42f, 0f), 0.08f, 0.32f) with { Material = dark });
+            s.Add(SdfShape.Capsule(Matrix4x4.CreateTranslation(0.09f, 0.42f, 0f), 0.08f, 0.32f) with { Material = dark, Smoothness = 0.05f });
+            s.Add(SdfShape.RoundCone(Matrix4x4.CreateTranslation(0f, 0.95f, 0f), 0.2f, 0.16f, 0.25f) with { Material = cloth, Smoothness = 0.08f });
+            s.Add(SdfShape.Capsule(Matrix4x4.CreateRotationZ(0.25f) * Matrix4x4.CreateTranslation(-0.27f, 1.05f, 0f), 0.055f, 0.25f) with { Material = cloth, Smoothness = 0.05f });
+            s.Add(SdfShape.Capsule(Matrix4x4.CreateRotationZ(-0.25f) * Matrix4x4.CreateTranslation(0.27f, 1.05f, 0f), 0.055f, 0.25f) with { Material = cloth, Smoothness = 0.05f });
+            s.Add(SdfShape.Sphere(new Vector3(-0.33f, 0.78f, 0f), 0.06f) with { Material = skin, Smoothness = 0.04f });
+            s.Add(SdfShape.Sphere(new Vector3(0.33f, 0.78f, 0f), 0.06f) with { Material = skin, Smoothness = 0.04f });
+            s.Add(SdfShape.Capsule(Matrix4x4.CreateTranslation(0f, 1.38f, 0f), 0.05f, 0.05f) with { Material = skin, Smoothness = 0.04f });
+            s.Add(SdfShape.Sphere(new Vector3(0f, 1.58f, 0f), 0.15f) with { Material = skin, Smoothness = 0.06f });
+            s.Add(SdfShape.Sphere(new Vector3(-0.05f, 1.62f, 0.13f), 0.025f) with { Operation = SdfOperation.Subtraction, Smoothness = 0.01f });
+            s.Add(SdfShape.Sphere(new Vector3(0.05f, 1.62f, 0.13f), 0.025f) with { Operation = SdfOperation.Subtraction, Smoothness = 0.01f });
+            s.Add(SdfShape.RoundCone(Matrix4x4.CreateRotationX(MathF.PI / 2f) * Matrix4x4.CreateTranslation(0f, 1.56f, 0.14f), 0.025f, 0.012f, 0.03f) with { Material = skin, Smoothness = 0.02f });
+            s.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 1.5f, 0.11f), new Vector3(0.04f, 0.008f, 0.03f), 0.005f) with { Operation = SdfOperation.Subtraction });
+            s.Add(SdfShape.Sphere(new Vector3(-0.15f, 1.6f, 0f), 0.035f) with { Material = skin, Smoothness = 0.03f });
+            s.Add(SdfShape.Sphere(new Vector3(0.15f, 1.6f, 0f), 0.035f) with { Material = skin, Smoothness = 0.03f });
+            s.Add(SdfShape.Box(Matrix4x4.CreateTranslation(-0.09f, 0.04f, 0.04f), new Vector3(0.06f, 0.04f, 0.11f), 0.02f) with { Material = dark });
+            s.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0.09f, 0.04f, 0.04f), new Vector3(0.06f, 0.04f, 0.11f), 0.02f) with { Material = dark });
+            s.Add(SdfShape.Torus(Matrix4x4.CreateTranslation(0f, 0.72f, 0f), 0.17f, 0.03f) with { Material = dark, Smoothness = 0.02f });
+            if (hat)
+            {
+                s.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 1.78f, 0f), 0.12f, 0.08f, 0.01f) with { Material = dark });
+                s.Add(SdfShape.RevolvedRectangle(Matrix4x4.CreateTranslation(0f, 1.7f, 0f), 0.1f, 0.08f, 0.01f, 0.005f) with { Material = dark });
+            }
+            return group;
+        }
+        var tree = new BenchGroup();
+        var bark = new SdfMaterial(new Vector3(0.4f, 0.28f, 0.18f), 0.9f);
+        var leaves = new SdfMaterial(new Vector3(0.25f, 0.55f, 0.2f), 0.8f);
+        tree.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 1f, 0f), 0.12f, 1f, 0.03f) with { Material = bark });
+        for (var b = 0; b < 12; b++)
+        {
+            var angle = b * 2.4f;
+            var height = 2.1f + 0.08f * b;
+            tree.Shapes.Add(SdfShape.Sphere(new Vector3(0.45f * MathF.Cos(angle), height, 0.45f * MathF.Sin(angle)), 0.45f - 0.015f * b) with { Material = leaves, Smoothness = 0.25f });
+        }
+        var post = new BenchGroup();
+        var iron = new SdfMaterial(new Vector3(0.2f, 0.2f, 0.22f), 0.4f, 1f);
+        post.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 0.08f, 0f), 0.18f, 0.08f, 0.02f) with { Material = iron });
+        post.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 1.5f, 0f), 0.05f, 1.5f) with { Material = iron, Smoothness = 0.05f });
+        post.Shapes.Add(SdfShape.Torus(Matrix4x4.CreateTranslation(0f, 2.6f, 0f), 0.1f, 0.02f) with { Material = iron });
+        post.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 3.1f, 0f), new Vector3(0.14f, 0.18f, 0.14f), 0.02f) with { Material = new SdfMaterial(Vector3.One, 0.3f, 0f, new Vector3(4f, 3.4f, 2.4f)) });
+        post.Shapes.Add(SdfShape.RoundCone(Matrix4x4.CreateTranslation(0f, 3.32f, 0f), 0.18f, 0.03f, 0.12f) with { Material = iron, Smoothness = 0.03f });
+        return [Figure(new Vector3(0.8f, 0.25f, 0.2f), false), Figure(new Vector3(0.2f, 0.4f, 0.8f), true), Figure(new Vector3(0.9f, 0.8f, 0.3f), true), tree, post];
+    }
+
+    /// <summary>The field of count shapes seen from eye height at its edge, looking across it to
+    /// the far side, with the far plane and the tracing distance past the field: rays pass near
+    /// many shapes on their way, as through a town.</summary>
+    private static SdfScene Street(float aspect, int count)
+    {
+        var scene = Field(aspect, count);
+        var side = MathF.Sqrt(count - 1) * 1.3f;
+        var eye = new Vector3(-0.1f * side, 1.7f, 0.45f * side);
+        scene.Camera = new SdfCamera
+        {
+            View = Matrix4x4.CreateLookAt(eye, new Vector3(0.1f * side, 0.6f, -0.5f * side), Vector3.UnitY),
+            Projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3f, aspect, 0.1f, 1.5f * side),
+        };
+        scene.Tracing = scene.Tracing with { MaxDistance = 1.5f * side };
         return scene;
     }
 
@@ -293,6 +418,30 @@ internal static class BenchScenes
         return scene;
     }
 
+    /// <summary>The scene with its lamp replaced by count point lamps over its ground, each reaching
+    /// 4 m, the first few of them casting shadows: a night scene with lamps along the paths. The
+    /// lamps spread over the field, or wider as they grow in number, so that about as many reach a
+    /// point whatever their count.</summary>
+    private static SdfScene Lamps(SdfScene scene, int count, int shadowed)
+    {
+        var random = new Random(3941);
+        var side = MathF.Max(2f * MathF.Max(MathF.Abs(scene.Shapes.Max(shape => shape.Transform.Translation.X)), 4f), 2f * MathF.Sqrt(count));
+        scene.Lights.RemoveAll(light => light.Type == SdfLightType.Point);
+        for (var i = 0; i < count; i++)
+        {
+            scene.Lights.Add(new SdfLight
+            {
+                Type = SdfLightType.Point,
+                Position = new Vector3(((float)random.NextDouble() - 0.5f) * side, 1.2f, ((float)random.NextDouble() - 0.5f) * side),
+                Color = s_blobColors[i % s_blobColors.Length],
+                Intensity = 3f,
+                Range = 4f,
+                CastsShadows = i < shadowed,
+            });
+        }
+        return scene;
+    }
+
     /// <summary>A ground plane and 63 long, thin capsules and boxes lying across each other: bounding
     /// spheres many times wider than the shapes.</summary>
     private static SdfScene Thin64(float aspect)
@@ -368,4 +517,10 @@ internal static class BenchScenes
         scene.Shapes.Add(SdfShape.Sphere(new Vector3(-1.2f, 0.4f, 0f), 0.4f) with { Material = s_ivory });
         return scene;
     }
+}
+
+/// <summary>A figure's, a tree's or a lamp post's shapes, which the crowd scenes copy into place.</summary>
+internal sealed class BenchGroup
+{
+    public List<SdfShape> Shapes { get; } = [];
 }

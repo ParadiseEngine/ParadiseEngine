@@ -1,0 +1,131 @@
+namespace Paradise.Rendering.Sdf.Test;
+
+/// <summary>The grid of shape lists the samples of a large scene fold (SdfGrid, sdfGridCell),
+/// checked on the CPU against the whole field.</summary>
+public class SdfGridTests
+{
+    /// <summary>Shapes of every kind and operation, a quarter blended, standing on a ground plane
+    /// that blends a little, with a wall plane and a clipping intersection: enough of them that the
+    /// renderer folds them through the grid.</summary>
+    private static SdfField Scattered(int count, int seed, out float side)
+    {
+        var random = new Random(seed);
+        side = MathF.Sqrt(count) * 1.3f;
+        var shapes = new List<SdfShape> { SdfShape.Plane() with { Smoothness = 0.1f } };
+        for (var i = 1; i < count; i++)
+        {
+            var at = new Vector3(((float)random.NextDouble() - 0.5f) * side, (float)random.NextDouble() * 1.5f, ((float)random.NextDouble() - 0.5f) * side);
+            var turn = Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau) * Matrix4x4.CreateTranslation(at);
+            var size = 0.1f + 0.4f * (float)random.NextDouble();
+            var shape = (i % 5) switch
+            {
+                0 => SdfShape.Sphere(at, size),
+                1 => SdfShape.Box(turn, new Vector3(size, size * 0.5f, size * 1.5f)),
+                2 => SdfShape.Capsule(turn, size * 0.3f, size * 2f),
+                3 => SdfShape.Torus(turn, size, size * 0.25f),
+                _ => SdfShape.Cylinder(turn, size, size * 0.6f),
+            };
+            if (i % 4 == 0) shape = shape with { Smoothness = 0.25f * (float)random.NextDouble() };
+            if (i % 13 == 0) shape = shape with { Operation = SdfOperation.Subtraction };
+            shapes.Add(shape);
+        }
+        shapes.Add(new SdfShape { Kind = SdfShapeKind.Plane, Transform = Matrix4x4.CreateRotationZ(MathF.PI / 2f) * Matrix4x4.CreateTranslation(side, 0f, 0f) });
+        shapes.Add(SdfShape.Sphere(Vector3.Zero, side) with { Operation = SdfOperation.Intersection });
+        var field = new SdfField();
+        field.Set(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(shapes));
+        return field;
+    }
+
+    /// <summary>The shader's cell lookup: the list a sample at <paramref name="point"/> folds, and
+    /// how far it is from every shape the list leaves out.</summary>
+    private static (int Start, int Count, float Clear) Cell(ReadOnlySpan<uint> data, Vector3 point)
+    {
+        var dims = (X: (int)data[0], Y: (int)data[1], Z: (int)data[2]);
+        var origin = new Vector3(BitConverter.UInt32BitsToSingle(data[4]), BitConverter.UInt32BitsToSingle(data[5]), BitConverter.UInt32BitsToSingle(data[6]));
+        var cell = BitConverter.UInt32BitsToSingle(data[7]);
+        var at = (point - origin) / cell;
+        if (dims.X == 0 || at.X < 0f || at.Y < 0f || at.Z < 0f || at.X >= dims.X || at.Y >= dims.Y || at.Z >= dims.Z)
+        {
+            var size = new Vector3(dims.X, dims.Y, dims.Z) * cell;
+            var outside = Vector3.Max(Vector3.Max(origin - point, point - (origin + size)), Vector3.Zero);
+            return ((int)data[10], (int)data[3], dims.X == 0 ? SdfMath.Far : BitConverter.UInt32BitsToSingle(data[8]) + outside.Length());
+        }
+        var record = SdfGrid.HeaderUints + SdfGrid.CellUints * ((int)at.X + dims.X * ((int)at.Y + dims.Y * (int)at.Z));
+        return ((int)data[record], (int)data[record + 1], BitConverter.UInt32BitsToSingle(data[record + 3]));
+    }
+
+    /// <summary>The field of the listed shapes alone, folded in list order.</summary>
+    private static float Fold(SdfField field, ReadOnlySpan<uint> data, int start, int count, Vector3 point)
+    {
+        var distance = SdfMath.Far;
+        var shapes = field.Shapes;
+        for (var n = 0; n < count; n++)
+        {
+            ref readonly var shape = ref shapes[(int)data[start + n]];
+            var local = Vector3.Transform(point, shape.WorldToLocal);
+            var value = SdfMath.Primitive((SdfShapeKind)shape.Params.X, local, shape.Size) * shape.Params.W;
+            distance = SdfMath.Combine((SdfOperation)shape.Params.Y, distance, value, shape.Params.Z, out _);
+        }
+        return distance;
+    }
+
+    [Test]
+    [Arguments(1500, 1)]
+    [Arguments(5000, 2)]
+    public async Task a_cell_s_list_is_the_whole_field_within_its_clearance_and_never_more_than_it(int count, int seed)
+    {
+        var field = Scattered(count, seed, out var side);
+        var grid = new SdfGrid();
+        grid.Build(field.Shapes);
+        // An array, since the checks below await.
+        var data = grid.Data.ToArray();
+        await Assert.That(grid.Dims.X * grid.Dims.Y * grid.Dims.Z).IsGreaterThan(1000);
+
+        var random = new Random(seed + 7);
+        int near = 0, inEmpty = 0, outside = 0;
+        for (var sample = 0; sample < 20000; sample++)
+        {
+            // Mostly among the shapes, some above and beyond them, some outside the grid.
+            var point = new Vector3(((float)random.NextDouble() - 0.5f) * side * 1.4f, -0.5f + (float)random.NextDouble() * (sample % 10 == 0 ? 20f : 3f),
+                ((float)random.NextDouble() - 0.5f) * side * 1.4f);
+            var (start, length, clear) = Cell(data, point);
+            await Assert.That(clear).IsGreaterThan(0f);
+            for (var n = 1; n < length; n++)
+                if (data[start + n - 1] >= data[start + n]) Assert.Fail($"The list at {point} is out of fold order.");
+
+            var whole = field.Distance(point);
+            var listed = Fold(field, data, start, length, point);
+            var answer = MathF.Min(listed, clear);
+            // A sample may answer less than the field, never more: a step never passes a shape.
+            if (answer > whole + 1e-3f)
+                Assert.Fail($"At {point} the cell answers {answer} (list {listed}, clear {clear}) but the field is {whole}.");
+            // Nearer than the clearance, the list is the field. Deep inside a solid a far
+            // subtraction can still raise it, as the renderer's own selection allows: nothing reads there.
+            if (listed < clear - 1e-3f && listed > -0.05f)
+            {
+                near++;
+                if (MathF.Abs(listed - whole) > 1e-3f)
+                    Assert.Fail($"At {point} the list gives {listed} within its clearance {clear}, the field {whole}.");
+            }
+            if (length == (int)data[3] && start == (int)data[10]) inEmpty++;
+            if (clear > grid.Guard + 1e-4f) outside++;
+        }
+        // Every case was exercised.
+        await Assert.That(near).IsGreaterThan(1000);
+        await Assert.That(inEmpty).IsGreaterThan(100);
+        await Assert.That(outside).IsGreaterThan(100);
+    }
+
+    [Test]
+    public async Task a_field_with_nothing_bounded_lists_only_what_every_ray_keeps()
+    {
+        var field = new SdfField();
+        field.Set([SdfShape.Plane(), SdfShape.Plane(2f) with { Operation = SdfOperation.Subtraction }]);
+        var grid = new SdfGrid();
+        grid.Build(field.Shapes);
+        var (start, length, clear) = Cell(grid.Data, new Vector3(3f, 1f, -2f));
+        await Assert.That(length).IsEqualTo(2);
+        await Assert.That(clear).IsEqualTo(SdfMath.Far);
+        await Assert.That(Fold(field, grid.Data, start, length, new Vector3(3f, 1f, -2f))).IsEqualTo(field.Distance(new Vector3(3f, 1f, -2f)));
+    }
+}

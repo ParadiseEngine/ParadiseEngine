@@ -379,9 +379,37 @@ Preserve these contracts:
   optional field code behind a define and a program of its own, or a pass of its own, not behind
   a branch, and keep the plain program free of it.
 - The probe bindings (`sdfProbes`, `sdfGi`) exist only in programs that define `SDF_PROBES`, so
-  the plain programs keep the two-entry group; the ambient pass adds the scene's depth at
+  the plain programs keep the frame, shapes and lights; the ambient pass adds the scene's depth at
   binding 4 (`sdfDepthTexture`, read as unfilterable float) and the two targets at 5 and 6.
   `ValidateScene` is told which kind it checks.
+- Shapes (binding 1) and lights (binding 7, `sdfLights`) are storage buffers that start at 256
+  and 8 elements and double when a scene outgrows them. A pass reads `SdfSceneData.ShapeBuffer`,
+  `LightBuffer` and their sizes after `Upload`, every frame, since a grown buffer is a new
+  handle. A pass binds only what its program's layout declares (`SdfContext.Declared`). Moving
+  the lights out of the frame uniforms changed no image and no frame time on Dozen.
+- Past `SdfGrid.MinShapes` (1,024) shapes the scene and ambient passes and the probe trace run
+  the programs whose entry files define `SDF_GRID` (`sdf*Grid.slang`), chosen per frame by the
+  shape count. Their samples fold their cell's list in `sdfGrid` (binding 9) and declare no
+  hierarchy; every other program compiles to the WGSL it did before the grid, which the small
+  scenes need: the grid's code merely present cost them 25-32% on Dozen and native Vulkan.
+  The grid's one invariant: every shape a cell leaves out lies farther than the cell's
+  clearance from it, by its bounds plus its ray margin. A sample therefore returns at most that
+  clearance; `sdfAdvance` may step further only along the marched ray, to the cell's edge plus
+  the clearance. Shadow rays clear `gRayDirection` and step by what their samples answer, since
+  the penumbra estimate between samples needs consecutive spheres to meet; with cell-edge steps
+  the lit comparison tests failed. Planes join a cell's fold where its shapes blend, in place of
+  the band. `a_cell_s_list_is_the_whole_field_within_its_clearance_and_never_more_than_it` checks
+  the invariant on the CPU; `the_grid_programs_light_a_scene_as_the_others_do` renders each grid
+  program against its twin. `SdfSceneData` skips packing and uploading when the scene's shapes
+  are byte for byte unchanged.
+- Past `SDF_LIST_SHAPES` (64) shapes, `sdfSelectCandidates` walks the bounding hierarchy
+  (`SdfHierarchy`, binding 8) instead of the list. It must select exactly what the list would:
+  a leaf runs the list's test on its shape's own bounds, an inner sphere holds every shape below
+  with its margin, and its test subtracts the radius times `1 + slope`, since distance to the
+  ray and the clamped way along it change no faster than the point. Shapes every ray keeps are
+  leaves before the tree. `the_walk_selects_exactly_the_shapes_the_list_does` repeats the walk
+  on the CPU, and the benchmark's images are byte-identical with and without the hierarchy.
+  Below 64 shapes the walk was up to 24% slower on Dozen, so the list stays there.
 - A new `SdfShapeKind` needs a distance and a gradient twin (`Common/sdf.slang`, `SdfMath`), a
   conservative bounding radius in `SdfField.Pack`, a never-overestimates test and a place in
   `TestFrame.ParityScene`, which the GPU parity tests fold. Kinds past the plane (5) are not planes:

@@ -99,6 +99,22 @@ internal static class TestFrame
         return scene;
     }
 
+    /// <summary>Adds small spheres buried in the ground plane every caller's scene stands on, out of
+    /// sight and out of reach of every ray the frame casts, until the scene has more shapes than
+    /// the grid's threshold: the frame then runs the grid programs and should draw what it drew
+    /// before. Buried rather than far, so that the grid stays as fine as the scene's own shapes make it.</summary>
+    public static SdfScene WithFarShapes(SdfScene scene)
+    {
+        var count = SdfGrid.MinShapes + 64 - scene.Shapes.Count;
+        for (var i = 0; i < count; i++)
+            scene.Shapes.Add(SdfShape.Sphere(new Vector3((i % 25) * 0.24f - 3f, -0.8f - (i / 625) * 0.3f, (i / 25 % 25) * 0.24f - 3f), 0.1f) with
+            {
+                Smoothness = i % 3 == 0 ? 0.2f : 0f,
+                Material = Emissive(1f, 0f, 1f),
+            });
+        return scene;
+    }
+
     public static float DeviceDepth(SdfScene scene, Vector3 point)
     {
         var clip = Vector4.Transform(new Vector4(point, 1f), scene.Camera.View * scene.Camera.Projection);

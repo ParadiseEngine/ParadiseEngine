@@ -15,9 +15,11 @@ namespace Paradise.Rendering.Sdf;
 public sealed class SdfGiFeature : IRenderFeature
 {
     private readonly SdfContext _ctx;
-    private readonly PipelineHandle _tracePipeline;
+    // The probe trace twice: for the list or hierarchy, and for the grid of a large scene ([1]).
+    private readonly PipelineHandle[] _tracePipeline = new PipelineHandle[2];
     private readonly PipelineHandle _blendPipeline;
-    private readonly BindGroupLayoutDesc _traceLayout;
+    private readonly BindGroupLayoutDesc[] _traceLayout = new BindGroupLayoutDesc[2];
+    private int _traceGrid;
     private readonly BindGroupLayoutDesc _blendLayout;
     private SdfProbeGrid _grid;
     private int _rays;
@@ -29,15 +31,19 @@ public sealed class SdfGiFeature : IRenderFeature
     // frame reads the atlas and rotation the last submitted one left (#451).
     private (int Current, int Frame, bool HasHistory) _next;
     private bool _advancePending;
+    private readonly GraphBinding[] _traceBindings = new GraphBinding[8];
 
     internal SdfGiFeature(SdfContext ctx)
     {
         _ctx = ctx;
         var renderer = ctx.Renderer;
-        var trace = SdfContext.LoadProgram("Shaders.sdfProbeTrace");
-        SdfUniformLayout.ValidateScene(trace, probes: true);
-        _traceLayout = SdfContext.FindGroup(trace, 0);
-        _tracePipeline = renderer.CreatePipeline(trace, SdfTargets.ProbeFormat);
+        for (var grid = 0; grid < 2; grid++)
+        {
+            var trace = SdfContext.LoadProgram(grid == 1 ? "Shaders.sdfProbeTraceGrid" : "Shaders.sdfProbeTrace");
+            SdfUniformLayout.ValidateScene(trace, probes: true);
+            _traceLayout[grid] = SdfContext.FindGroup(trace, 0);
+            _tracePipeline[grid] = renderer.CreatePipeline(trace, SdfTargets.ProbeFormat);
+        }
         var blend = SdfContext.LoadProgram("Shaders.sdfProbeBlend");
         SdfUniformLayout.ValidateGi(blend);
         _blendLayout = SdfContext.FindGroup(blend, 0);
@@ -95,6 +101,7 @@ public sealed class SdfGiFeature : IRenderFeature
 
         var data = _ctx.SceneData;
         data.Upload(_ctx);
+        _traceGrid = data.ShapeCount > SdfGrid.MinShapes ? 1 : 0;
         var uniforms = new SdfGiUniformsGpu
         {
             Origin = new Vector4(grid.Origin, grid.Spacing),
@@ -126,13 +133,16 @@ public sealed class SdfGiFeature : IRenderFeature
         // that writes it, and its bounce gain is zero until it holds something.
         graph.AddRasterPass("Sdf.ProbeTrace", RenderPassEvent.GlobalIllumination)
             .Color(0, rayTexture, LoadOp.Clear, clear: black)
-            .BindGroup(0, "SdfProbeTrace", _traceLayout,
+            .BindGroup(0, "SdfProbeTrace", _traceLayout[_traceGrid], SdfContext.Declared(_traceLayout[_traceGrid],
             [
                 GraphBinding.Buffer(0, data.FrameBuffer, 0, SdfSceneData.FrameBytes),
-                GraphBinding.Buffer(1, data.ShapeBuffer, 0, SdfSceneData.ShapeBytes),
+                GraphBinding.Buffer(1, data.ShapeBuffer, 0, data.ShapeBytes),
                 GraphBinding.View(2, previousView),
                 GraphBinding.Buffer(3, _ctx.GiUniforms, 0, SdfContext.GiBytes),
-            ])
+                GraphBinding.Buffer(7, data.LightBuffer, 0, data.LightBytes),
+                GraphBinding.Buffer(8, data.HierarchyBuffer, 0, data.HierarchyBytes),
+                GraphBinding.Buffer(9, data.GridBuffer, 0, data.GridBytes),
+            ], _traceBindings))
             .ReadsHistory(previous)
             .Record(this, RecordTrace);
         // The atlas is next frame's history whether or not anything reads it this frame: with the
@@ -171,14 +181,14 @@ public sealed class SdfGiFeature : IRenderFeature
     private const float ClearanceForValidity = 0.05f;
 
     private static void RecordTrace(SdfGiFeature self, ref PassRecording pass, int _) =>
-        SdfContext.DrawFullscreen(ref pass, self._tracePipeline);
+        SdfContext.DrawFullscreen(ref pass, self._tracePipeline[self._traceGrid]);
 
     private static void RecordBlend(SdfGiFeature self, ref PassRecording pass, int _) =>
         SdfContext.DrawFullscreen(ref pass, self._blendPipeline);
 
     public void Dispose()
     {
-        _ctx.Renderer.DestroyPipeline(_tracePipeline);
+        foreach (var trace in _tracePipeline) _ctx.Renderer.DestroyPipeline(trace);
         _ctx.Renderer.DestroyPipeline(_blendPipeline);
     }
 }
