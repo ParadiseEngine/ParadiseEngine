@@ -50,7 +50,8 @@ internal sealed class SdfSceneData : IDisposable
         _shapes = new GrowingBuffer<SdfShapeGpu>(renderer, "SdfShapes", InitialShapeCapacity);
         _lightBuffer = new GrowingBuffer<SdfLightGpu>(renderer, "SdfLights", InitialLightCapacity);
         _hierarchy = new GrowingBuffer<SdfBvhNodeGpu>(renderer, "SdfHierarchy", SdfHierarchy.Capacity(InitialShapeCapacity));
-        _gridBuffer = new GrowingBuffer<uint>(renderer, "SdfGrid", 64);
+        // CopySrc so that tests can read back the lists a frame drew from.
+        _gridBuffer = new GrowingBuffer<uint>(renderer, "SdfGrid", 64, BufferUsage.CopySrc);
         _instanceBuffer = new GrowingBuffer<SdfInstanceGpu>(renderer, "SdfInstances", 1);
         _groupShapeBuffer = new GrowingBuffer<SdfShapeGpu>(renderer, "SdfGroupShapes", 1);
     }
@@ -125,9 +126,10 @@ internal sealed class SdfSceneData : IDisposable
         {
             StopPruning();
             PrunedListsUploaded = false;
+            _pruneFailed = false;
             PackShapes(shapes, scene);
         }
-        else if (UsesGrid && (!_grid.Pruned || _pruning is not null))
+        else if (UsesGrid && !_pruneFailed && (!_grid.Pruned || _pruning is not null))
         {
             // Until the worker's lists are uploaded: the grid reads pruned as soon as it finishes.
             ContinuePruning();
@@ -155,12 +157,29 @@ internal sealed class SdfSceneData : IDisposable
             return;
         }
         if (!_pruning.IsCompleted) return;
-        _pruning.GetAwaiter().GetResult();
-        _pruning = null;
+        try
+        {
+            _pruning.GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // Reported once; the scene keeps its whole lists, and prunes again only once it changes.
+            _pruneFailed = true;
+            throw;
+        }
+        finally
+        {
+            _pruning = null;
+            _stopPruning!.Dispose();
+            _stopPruning = null;
+        }
+        // The worker wrote Pruned; GetResult on its completed task orders that write before this read.
         if (!_grid.Pruned) return;
         _gridBuffer.Upload(_grid.Data);
         PrunedListsUploaded = true;
     }
+
+    private bool _pruneFailed;
 
     /// <summary>Whether the frames now read the grid's pruned lists, for tests.</summary>
     internal bool PrunedListsUploaded { get; private set; }
@@ -353,10 +372,13 @@ internal sealed class SdfSceneData : IDisposable
         private readonly IRenderer _renderer;
         private readonly string _name;
 
-        public GrowingBuffer(IRenderer renderer, string name, int capacity)
+        private readonly BufferUsage _extraUsage;
+
+        public GrowingBuffer(IRenderer renderer, string name, int capacity, BufferUsage extraUsage = default)
         {
             _renderer = renderer;
             _name = name;
+            _extraUsage = extraUsage;
             Capacity = capacity;
             Handle = Create(capacity);
         }
@@ -380,8 +402,7 @@ internal sealed class SdfSceneData : IDisposable
         }
 
         private BufferHandle Create(int capacity) => _renderer.CreateBuffer(new BufferDesc(
-            // CopySrc so that tests can read back what the frame read.
-            _name, (ulong)(Unsafe.SizeOf<T>() * capacity), BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc));
+            _name, (ulong)(Unsafe.SizeOf<T>() * capacity), BufferUsage.Storage | BufferUsage.CopyDst | _extraUsage));
 
         public void Dispose() => _renderer.DestroyBuffer(Handle);
     }
