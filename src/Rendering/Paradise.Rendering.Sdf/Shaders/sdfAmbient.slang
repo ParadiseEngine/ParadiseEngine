@@ -1,8 +1,8 @@
 // The ambient pass: adds the irradiance probes' light to the HDR target the scene pass wrote, in
 // frames with probes and no traced reflections (a frame with both runs a scene program that
 // looks the probes up itself). Each pixel recovers the scene pass's hit from depth and reads its
-// normal and ambient weights from the targets sdfSceneGBuffer.slang writes beside it, so nothing
-// here folds the field but the probes' visibility.
+// normal and ambient weights from the targets sdfSceneGBuffer.slang writes beside it, and weighs
+// the probes' visibility by their stored distances, so nothing here folds the field.
 //
 // The scene pass lit every surface with the sky's ambient light. Ambient light is linear in the
 // irradiance and in what the mirror direction shows (sdfAmbientWeights), and fog is linear in

@@ -58,7 +58,7 @@ public struct SdfGiUniformsGpu
 {
     public Vector4 Origin;        // xyz world position of probe (0, 0, 0), w spacing
     public Vector4 Counts;        // xyz probes along each axis, w probes per atlas row
-    public Vector4 Params;        // x intensity (0 = no probes), y 1 = weigh probes by field visibility, z normal bias, w rays per probe
+    public Vector4 Params;        // x intensity (0 = no probes), y 1 = weigh probes by their stored distances, z normal bias, w rays per probe
     public Vector4 Update;        // x blend weight of this frame's rays, y longest ray, z clearance at which a probe is fully valid, w bounce gain
     public Matrix4x4 RayRotation; // this frame's rotation of the ray set
 }

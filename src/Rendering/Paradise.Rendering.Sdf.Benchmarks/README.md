@@ -26,8 +26,9 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--diff A B` | | compares the frames two `--out` runs saved, and writes the difference beside B |
 
 Each frame starts and ends with the GPU idle. **Frame ms** is the wall time between, the median
-over the timed frames; **GPU ms** sums the passes' timestamps and **Scene ms** is `Sdf.Scene`
-alone, both zero without timestamps. `--diff` counts the pixels whose largest channel moved by
+over the timed frames; **GPU ms** sums the passes' timestamps, **Scene ms** is `Sdf.Scene`
+alone, **Probes ms** the passes that trace and blend the probes (`Sdf.Probe*`) and **Ambient ms**
+the pass that adds their light (`Sdf.Ambient`), all zero without timestamps. `--diff` counts the pixels whose largest channel moved by
 more than 2, 8 and 32 levels.
 
 ## Scenes

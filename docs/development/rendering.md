@@ -360,8 +360,9 @@ Preserve these contracts:
   distance (`sdfGradientWeight`), which the polynomial blends' correction term leaves alone.
   `SdfField.Gradient` is its CPU twin; `SdfField.Normal` and `sdfFieldNormal` keep the tetrahedral
   taps for game shaders. Occlusion runs before the lights because each shadow ray
-  replaces the selection, and so do a probe lookup with visibility, a reflection ray and a
-  probe ray: whatever reads the field after one of them selects again.
+  replaces the selection, and so do a reflection ray and a probe ray: whatever reads the field
+  after one of them selects again. A probe lookup reads no field: it weighs visibility by the
+  probes' stored distances.
 - Field code costs frame time where a uniform switches it off: the reflection and probe code,
   present but never run, slowed the plain frame by a quarter on the measured path, and on Dawn
   over Dozen a scene program that looks probes up ran 20–24% slower per pixel whether or not it
@@ -378,10 +379,23 @@ Preserve these contracts:
   1080p, whatever its format or load op, more than tracing them from the ambient pass saved. Put new
   optional field code behind a define and a program of its own, or a pass of its own, not behind
   a branch, and keep the plain program free of it.
-- The probe bindings (`sdfProbes`, `sdfGi`) exist only in programs that define `SDF_PROBES`, so
-  the plain programs keep the frame, shapes and lights; the ambient pass adds the scene's depth at
-  binding 4 (`sdfDepthTexture`, read as unfilterable float) and the two targets at 5 and 6.
-  `ValidateScene` is told which kind it checks.
+- The probe bindings (`sdfProbes`, `sdfGi`, and `sdfProbeDistances` at 10) exist only in
+  programs that define `SDF_PROBES`, so the plain programs keep the frame, shapes and lights; the
+  ambient pass adds the scene's depth at binding 4 (`sdfDepthTexture`, read as unfilterable float)
+  and the two targets at 5 and 6. `ValidateScene` is told which kind it checks. Without
+  `SdfGi.Visibility` no distance pass runs and the passes bind `Textures.Black` at 10.
+- Probe visibility follows DDGI (Majercik et al. 2019, #470). The probe trace writes each ray's
+  hit distance to a second target (`SdfTargets.ProbeRayDistances`; `SDF_PROBE_RAY_DISTANCE`, in
+  the trace's program only, exposes it), and `Sdf.ProbeDistances` (`sdfProbeDistances.slang`)
+  folds those into `SdfTargets.ProbeDistances`: per probe a tile of 14x14 octahedral texels
+  (`sdfOctEncode`, the G-buffer's normal packing) with a one-texel border, holding the mean
+  distance and mean squared distance in probe spacings, capped at 3.5, blended over frames as the
+  light is. `sdfSampleProbes` reads four texels a probe and weighs it by the cubed Chebyshev bound.
+  `SdfGiMath.OctEncode`, `OctDecode` and `DistanceBorderSource` are the CPU twins. It replaced a
+  field sample halfway to each probe, which cost the ambient pass 0.43 ms at 1080p and the probes
+  and reflections program 3.5 ms; it reads no field, so the ambient pass declares no selection.
+  Its failure mode is DDGI's: thin walls seen at grazing angles pass a little light (the field
+  test passed some too, at walls under a fifth of the spacing).
 - Shapes (binding 1) and lights (binding 7, `sdfLights`) are storage buffers that start at 256
   and 8 elements and double when a scene outgrows them. A pass reads `SdfSceneData.ShapeBuffer`,
   `LightBuffer` and their sizes after `Upload`, every frame, since a grown buffer is a new

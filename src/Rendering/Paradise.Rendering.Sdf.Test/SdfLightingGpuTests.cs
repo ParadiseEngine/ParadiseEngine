@@ -393,6 +393,105 @@ public class SdfLightingGpuTests
         await Assert.That(sealedOff.R).IsLessThan(20);
     }
 
+    /// <summary>The leak test's wall thinned to a tenth of the spacing, half the lookup's normal
+    /// bias: the stored distances still see it from the bright probes, and pass a few percent of
+    /// their light. A field sample halfway to each probe passed over half of it at z = -1.8, where
+    /// the halfway point fell beyond the wall.</summary>
+    [Test]
+    public async Task probe_light_barely_leaks_through_a_wall_a_tenth_of_the_spacing_thick()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = DarkScene(TestFrame.Orthographic(new Vector3(0f, 6f, -6f), Vector3.Zero, 6f));
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
+        scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 1f, -1.25f), new Vector3(2.5f, 1f, 0.05f), 0f) with { Material = Matte(1f) });
+        scene.Lights.Add(new SdfLight
+        {
+            Type = SdfLightType.Spot,
+            Position = new Vector3(0f, 1f, 3f),
+            Direction = Vector3.UnitZ,
+            Intensity = 64f,
+            InnerConeAngle = 8f * MathF.PI / 180f,
+            OuterConeAngle = 12f * MathF.PI / 180f,
+        });
+        (int X, int Y)[] behind = [Project(scene, new Vector3(0f, 0f, -1.5f)), Project(scene, new Vector3(0f, 0f, -1.8f))];
+
+        // Smoothed over many frames, so that what the few rays of one frame find does not show.
+        scene.Gi = Probes() with { Hysteresis = 0.9f };
+        var weighed = Settle();
+        scene.Gi = scene.Gi with { Visibility = false };
+        var unweighed = Settle();
+        foreach (var pixel in behind)
+        {
+            await Assert.That(At(unweighed, pixel).R).IsGreaterThan(80);
+            await Assert.That(At(weighed, pixel).R).IsLessThan(At(unweighed, pixel).R / 10);
+        }
+
+        byte[] Settle()
+        {
+            byte[] pixels = [];
+            for (var i = 0; i < 60; i++) pixels = TestFrame.Render(backend, renderer, scene).ToArray();
+            return pixels;
+        }
+    }
+
+    /// <summary>Visibility weighs a probe by what its rays found toward the point it lights, so it
+    /// takes nothing from probes that see a surface clearly, and costs a pass only while it is on.</summary>
+    [Test]
+    public async Task stored_distances_dim_no_probe_that_sees_the_surface_and_are_kept_only_for_visibility()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var frame = new WebGpuFrame(backend, renderer);
+        // The scene of probes_carry_a_lit_walls_color_onto_ground_the_light_misses: the ground
+        // before the wall is lit by nothing but the wall's bounce, which every probe around it
+        // sees in the open.
+        var scene = DarkScene(GroundCamera());
+        scene.Tracing = scene.Tracing with { AmbientOcclusion = 0f };
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
+        scene.Shapes.Add(Wall(new SdfMaterial(new Vector3(1f, 0f, 0f), 1f)));
+        scene.Lights.Add(new SdfLight
+        {
+            Type = SdfLightType.Spot,
+            Position = new Vector3(0f, 1f, 3f),
+            Direction = Vector3.UnitZ,
+            Intensity = 64f,
+            InnerConeAngle = 10f * MathF.PI / 180f,
+            OuterConeAngle = 14f * MathF.PI / 180f,
+        });
+        (int X, int Y)[] open = [GroundPixel(0f, 0.5f), GroundPixel(-1.3f, 1.7f), GroundPixel(1.6f, 2.4f)];
+
+        // Smoothed over many frames, so that what the few rays of one frame find does not show.
+        scene.Gi = Probes() with { Hysteresis = 0.9f };
+        var weighed = Settle(scene);
+        await Assert.That(renderer.LastPassNames.Contains("Sdf.ProbeDistances")).IsTrue();
+        scene.Gi = scene.Gi with { Visibility = false };
+        var unweighed = Settle(scene);
+        await Assert.That(renderer.LastPassNames.Contains("Sdf.ProbeDistances")).IsFalse();
+        // Back on, the probes start over and settle where they did.
+        scene.Gi = scene.Gi with { Visibility = true };
+        var again = Settle(scene);
+        await Assert.That(renderer.LastPassNames.Contains("Sdf.ProbeDistances")).IsTrue();
+
+        foreach (var pixel in open)
+        {
+            // Lit by the bounce alone, so a probe hidden there would show. Settled probes still
+            // vary by two or three levels from frame to frame.
+            await Assert.That(At(unweighed, pixel).R).IsGreaterThan(40);
+            await Assert.That(TestFrame.Near(At(weighed, pixel), At(unweighed, pixel), 5)).IsTrue();
+            await Assert.That(TestFrame.Near(At(again, pixel), At(weighed, pixel), 5)).IsTrue();
+        }
+
+        byte[] Settle(SdfScene settling)
+        {
+            byte[] pixels = [];
+            for (var i = 0; i < 60; i++) pixels = TestFrame.Render(backend, renderer, settling).ToArray();
+            return pixels;
+        }
+    }
+
     [Test]
     public async Task probes_follow_a_change_over_as_many_frames_as_their_hysteresis_keeps()
     {
@@ -461,7 +560,7 @@ public class SdfLightingGpuTests
         for (var i = 0; i < 25; i++)
         {
             TestFrame.Render(backend, renderer, scene);
-            await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.ProbeTrace", "Sdf.ProbeBlend", "Sdf.Composite"])).IsTrue();
+            await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.ProbeTrace", "Sdf.ProbeBlend", "Sdf.ProbeDistances", "Sdf.Composite"])).IsTrue();
         }
 
         // So the first frame drawn is lit by converged probes. Culled, the probes would hold
@@ -490,7 +589,7 @@ public class SdfLightingGpuTests
 
         scene.Gi = Probes() with { RaysPerProbe = 16 };
         var lit = TestFrame.Render(backend, renderer, scene).ToArray();
-        await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.ProbeTrace", "Sdf.ProbeBlend", "Sdf.Scene", "Sdf.Ambient", "Sdf.Composite"])).IsTrue();
+        await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.ProbeTrace", "Sdf.ProbeBlend", "Sdf.ProbeDistances", "Sdf.Scene", "Sdf.Ambient", "Sdf.Composite"])).IsTrue();
         await Assert.That(gi.Grid.Count).IsEqualTo(7 * 4 * 7);
         await Assert.That(gi.RaysTraced).IsEqualTo(16 * 7 * 4 * 7);
         await Assert.That(lit.AsSpan().SequenceEqual(plain)).IsFalse();
