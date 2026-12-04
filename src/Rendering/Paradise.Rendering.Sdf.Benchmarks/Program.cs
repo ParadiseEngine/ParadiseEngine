@@ -10,7 +10,8 @@ using Paradise.Rendering.WebGPU;
 
 // Fixed SDF scenes rendered headless through one of the engine's backends (--backend webgpu, the
 // default, or vulkan). Each frame starts with the
-// GPU idle; GPU ms sums the passes' timestamps, Scene ms is the Sdf.Scene pass alone, and Frame ms
+// GPU idle; GPU ms sums the passes' timestamps, Scene ms is the Sdf.Scene pass alone, Probes ms the
+// passes that trace and blend the probes, Ambient ms the pass that adds their light, and Frame ms
 // is wall time until the GPU is done. With --out every scene's last frame is saved, and --diff
 // compares two such directories pixel by pixel.
 if (args.Length == 3 && args[0] == "--diff")
@@ -28,15 +29,15 @@ if (options.Timestamps)
 
 Console.WriteLine($"{options.Backend}, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
 Console.WriteLine();
-Console.WriteLine("| Scene | Shapes | GPU ms | Scene ms | Frame ms |");
-Console.WriteLine("|---|---:|---:|---:|---:|");
+Console.WriteLine("| Scene | Shapes | GPU ms | Scene ms | Probes ms | Ambient ms | Frame ms |");
+Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|");
 foreach (var bench in BenchScenes.All)
 {
     if (options.Only is { } only && !only.Any(o => bench.Name.Equals(o, StringComparison.OrdinalIgnoreCase)
         || (o.EndsWith('*') && bench.Name.StartsWith(o[..^1], StringComparison.OrdinalIgnoreCase)))) continue;
     var result = Measure(options, bench);
     Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-        $"| {bench.Name} | {result.Shapes} | {result.Gpu:0.00} | {result.Scene:0.00} | {result.Frame:0.00} |"));
+        $"| {bench.Name} | {result.Shapes} | {result.Gpu:0.00} | {result.Scene:0.00} | {result.Probes:0.00} | {result.Ambient:0.00} | {result.Frame:0.00} |"));
 }
 return 0;
 
@@ -53,6 +54,8 @@ static Result Measure(Options options, BenchScene bench)
     var warmup = Math.Max(options.Warmup, bench.MinimumWarmup);
     var gpu = new List<double>();
     var scenePass = new List<double>();
+    var probePasses = new List<double>();
+    var ambientPass = new List<double>();
     var frame = new List<double>();
     var clock = new Stopwatch();
     for (var i = 0; i < warmup + options.Frames; i++)
@@ -71,11 +74,17 @@ static Result Measure(Options options, BenchScene bench)
         gpu.Add(timings.Sum());
         var names = sdf.LastPassNames;
         var sceneMs = 0.0;
+        var probesMs = 0.0;
+        var ambientMs = 0.0;
         for (var p = 0; p < names.Count && p < timings.Length; p++)
         {
             if (names[p] == "Sdf.Scene") sceneMs += timings[p];
+            else if (names[p].StartsWith("Sdf.Probe", StringComparison.Ordinal)) probesMs += timings[p];
+            else if (names[p] == "Sdf.Ambient") ambientMs += timings[p];
         }
         scenePass.Add(sceneMs);
+        probePasses.Add(probesMs);
+        ambientPass.Add(ambientMs);
         frame.Add(finished);
     }
     backend.PassTimingEnabled = false;
@@ -91,7 +100,7 @@ static Result Measure(Options options, BenchScene bench)
         PngWriter.Write(png, new Paradise.Rendering.WebGPU.ColorReadback(pixels, width, height), backend.ColorFormat);
     }
     backend.DestroyBuffer(fence);
-    return new Result(scene.Shapes.Count, Median(gpu), Median(scenePass), Median(frame));
+    return new Result(scene.Shapes.Count, Median(gpu), Median(scenePass), Median(probePasses), Median(ambientPass), Median(frame));
 }
 
 // webgpu-* pins Dawn to one native API, so Dawn over Vulkan and the native Vulkan backend can be told apart
@@ -128,7 +137,7 @@ static void Nudge(SdfScene scene, SdfShape[] placed, int frame)
     for (var i = 0; i < placed.Length; i++) scene.Shapes[i] = placed[i] with { Transform = placed[i].Transform * lift };
 }
 
-internal readonly record struct Result(int Shapes, double Gpu, double Scene, double Frame);
+internal readonly record struct Result(int Shapes, double Gpu, double Scene, double Probes, double Ambient, double Frame);
 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
     string Backend = "webgpu", float Orbit = 0f, bool Moving = false)

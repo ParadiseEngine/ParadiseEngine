@@ -68,8 +68,8 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
 #endif
     bool ambient = ambientIntensity > 0.0 || probeGain > 0.0;
 
-    // Before anything else: occlusion reads the primary ray's selection, which every ray and
-    // probe lookup below replaces. The ambient pass recomputes it by the same rule.
+    // Before anything else: occlusion reads the primary ray's selection, which every ray below
+    // replaces. The ambient pass recomputes it by the same rule.
     float occlusion = 1.0;
     if (ambient && sdfFrame.trace.z > 0.0)
         occlusion = lerp(1.0, ambientOcclusion(p, normal), sdfFrame.trace.z);

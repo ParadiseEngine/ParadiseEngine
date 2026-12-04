@@ -88,6 +88,66 @@ public class SdfGiMathTests
     }
 
     [Test]
+    public async Task the_distance_atlas_holds_a_tile_for_every_probe_the_grid_can_have()
+    {
+        var grid = SdfGiMath.Fit(new SdfGi { BoundsMin = new Vector3(-3f, -0.5f, -2f), BoundsMax = new Vector3(3f, 3.5f, 2f), ProbeSpacing = 1f });
+        await Assert.That(grid.DistanceAtlasWidth).IsEqualTo((uint)(64 * SdfGiMath.DistanceTile));
+        await Assert.That(grid.DistanceAtlasHeight).IsEqualTo(3u * SdfGiMath.DistanceTile);
+
+        // The largest grid still fits a texture every adapter allows.
+        var largest = SdfGiMath.Fit(new SdfGi { BoundsMin = new Vector3(-50f), BoundsMax = new Vector3(50f), ProbeSpacing = 0.01f, MaxProbes = int.MaxValue });
+        await Assert.That(largest.DistanceAtlasWidth * largest.DistanceAtlasHeight / (uint)(SdfGiMath.DistanceTile * SdfGiMath.DistanceTile))
+            .IsGreaterThanOrEqualTo((uint)largest.Count);
+        await Assert.That(Math.Max(largest.DistanceAtlasWidth, largest.DistanceAtlasHeight)).IsLessThanOrEqualTo(8192u);
+    }
+
+    [Test]
+    public async Task octahedral_directions_round_trip_and_a_tile_s_border_continues_it_across_each_edge()
+    {
+        var random = new Random(470);
+        for (var i = 0; i < 1000; i++)
+        {
+            var direction = Vector3.Normalize(new Vector3(
+                (float)random.NextDouble() * 2f - 1f, (float)random.NextDouble() * 2f - 1f, (float)random.NextDouble() * 2f - 1f));
+            var encoded = SdfGiMath.OctEncode(direction);
+            await Assert.That(MathF.Max(MathF.Abs(encoded.X), MathF.Abs(encoded.Y))).IsLessThanOrEqualTo(1f);
+            await Assert.That(Vector3.Distance(SdfGiMath.OctDecode(encoded), direction)).IsLessThan(1e-5f);
+        }
+
+        // A bilinear read near a tile's edge mixes the edge texels with the border beyond them,
+        // which must hold directions as near the edge texels as interior neighbors are to each
+        // other: across an edge the map meets itself mirrored, and its corners are one direction.
+        const int n = SdfGiMath.DistanceTexels;
+        var neighbors = 0f;
+        for (var y = 1; y <= n; y++)
+        for (var x = 1; x <= n; x++)
+        {
+            var here = SdfGiMath.DistanceTexelDirection(x, y);
+            if (x < n) neighbors = MathF.Max(neighbors, Angle(here, SdfGiMath.DistanceTexelDirection(x + 1, y)));
+            if (y < n) neighbors = MathF.Max(neighbors, Angle(here, SdfGiMath.DistanceTexelDirection(x, y + 1)));
+        }
+        for (var y = 0; y <= n + 1; y++)
+        for (var x = 0; x <= n + 1; x++)
+        {
+            var source = SdfGiMath.DistanceBorderSource(x, y);
+            await Assert.That(source.X is >= 1 and <= n && source.Y is >= 1 and <= n).IsTrue();
+            var inside = x is >= 1 and <= n && y is >= 1 and <= n;
+            if (inside)
+            {
+                await Assert.That(source).IsEqualTo((x, y));
+                continue;
+            }
+            // The edge texel the border texel lies beside, diagonally at a corner.
+            var edge = SdfGiMath.DistanceTexelDirection(Math.Clamp(x, 1, n), Math.Clamp(y, 1, n));
+            var corner = (x == 0 || x == n + 1) && (y == 0 || y == n + 1);
+            await Assert.That(Angle(SdfGiMath.DistanceTexelDirection(source.X, source.Y), edge))
+                .IsLessThanOrEqualTo(neighbors * (corner ? 1.5f : 1.01f));
+        }
+
+        static float Angle(Vector3 a, Vector3 b) => MathF.Acos(Math.Clamp(Vector3.Dot(a, b), -1f, 1f));
+    }
+
+    [Test]
     public async Task frame_rotations_are_rigid_and_differ_from_frame_to_frame()
     {
         var previous = SdfGiMath.FrameRotation(0);

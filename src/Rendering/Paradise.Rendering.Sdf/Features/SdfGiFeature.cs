@@ -7,22 +7,28 @@ namespace Paradise.Rendering.Sdf;
 
 /// <summary>Keeps a grid of irradiance probes lit by tracing the field from each of them.</summary>
 /// <remarks>Two passes a frame, both before the scene: one traces every probe's rays, a texel
-/// each, and one folds them into the probe atlas, blending with last frame's. The atlas is two
-/// textures written in turn, so a frame reads the one before it. The scene pass finds the atlas
-/// under <see cref="SdfResults.Probes"/>; in a frame this feature does not run it lights from the
-/// sky alone. Which atlas is current, the ray rotation and whether the atlases hold light advance
-/// only for frames the GPU ran (<see cref="EndFrame"/>).</remarks>
+/// each, and one folds them into the probe atlas, blending with last frame's. With
+/// <see cref="SdfGi.Visibility"/> a third folds how far the rays went into the distance atlas, by
+/// which a lookup weighs each probe by whether it sees the point it lights. Each atlas is two
+/// textures written in turn, so a frame reads the one before it. The scene pass finds the atlases
+/// under <see cref="SdfResults.Probes"/> and <see cref="SdfResults.ProbeDistances"/>; in a frame
+/// this feature does not run it lights from the sky alone. Which atlas is current, the ray
+/// rotation and whether the atlases hold light advance only for frames the GPU ran
+/// (<see cref="EndFrame"/>).</remarks>
 public sealed class SdfGiFeature : IRenderFeature
 {
     private readonly SdfContext _ctx;
     // The probe trace twice: for the list or hierarchy, and for the grid of a large scene ([1]).
     private readonly PipelineHandle[] _tracePipeline = new PipelineHandle[2];
     private readonly PipelineHandle _blendPipeline;
+    private readonly PipelineHandle _distancePipeline;
     private readonly BindGroupLayoutDesc[] _traceLayout = new BindGroupLayoutDesc[2];
     private int _traceGrid;
     private readonly BindGroupLayoutDesc _blendLayout;
+    private readonly BindGroupLayoutDesc _distanceLayout;
     private SdfProbeGrid _grid;
     private int _rays;
+    private bool _visibility;
     private int _current;
     private int _frame;
     private bool _hasHistory;
@@ -32,6 +38,7 @@ public sealed class SdfGiFeature : IRenderFeature
     private (int Current, int Frame, bool HasHistory) _next;
     private bool _advancePending;
     private readonly GraphBinding[] _traceBindings = new GraphBinding[8];
+    private static readonly TextureFormat[] s_rayDistanceFormat = [SdfTargets.ProbeFormat];
 
     internal SdfGiFeature(SdfContext ctx)
     {
@@ -42,12 +49,16 @@ public sealed class SdfGiFeature : IRenderFeature
             var trace = SdfContext.LoadProgram(grid == 1 ? "Shaders.sdfProbeTraceGrid" : "Shaders.sdfProbeTrace");
             SdfUniformLayout.ValidateScene(trace, probes: true);
             _traceLayout[grid] = SdfContext.FindGroup(trace, 0);
-            _tracePipeline[grid] = renderer.CreatePipeline(trace, SdfTargets.ProbeFormat);
+            _tracePipeline[grid] = renderer.CreatePipeline(trace, SdfTargets.ProbeFormat, additionalColorFormats: s_rayDistanceFormat);
         }
         var blend = SdfContext.LoadProgram("Shaders.sdfProbeBlend");
         SdfUniformLayout.ValidateGi(blend);
         _blendLayout = SdfContext.FindGroup(blend, 0);
         _blendPipeline = renderer.CreatePipeline(blend, SdfTargets.ProbeFormat);
+        var distances = SdfContext.LoadProgram("Shaders.sdfProbeDistances");
+        SdfUniformLayout.ValidateGi(distances);
+        _distanceLayout = SdfContext.FindGroup(distances, 0);
+        _distancePipeline = renderer.CreatePipeline(distances, SdfTargets.ProbeFormat);
     }
 
     public FeatureDefinition Definition => SdfFeatures.Gi;
@@ -94,9 +105,16 @@ public sealed class SdfGiFeature : IRenderFeature
             _rays = rays;
             _hasHistory = false;
             _ctx.Targets.Ensure(SdfTargets.ProbeRays, SdfContext.Target((uint)rays, (uint)grid.Count, SdfTargets.ProbeFormat));
+            _ctx.Targets.Ensure(SdfTargets.ProbeRayDistances, SdfContext.Target((uint)rays, (uint)grid.Count, SdfTargets.ProbeFormat));
             foreach (var atlas in SdfTargets.Probes)
                 _ctx.Targets.Ensure(atlas, SdfContext.Target(grid.AtlasWidth, grid.AtlasHeight, SdfTargets.ProbeFormat));
+            foreach (var atlas in SdfTargets.ProbeDistances)
+                _ctx.Targets.Ensure(atlas, SdfContext.Target(grid.DistanceAtlasWidth, grid.DistanceAtlasHeight, SdfTargets.ProbeFormat));
         }
+        // Distances are kept only while visibility reads them, so ones that sat out a frame
+        // describe a scene that may have moved on: switching visibility on starts over as well.
+        if (settings.Visibility && !_visibility) _hasHistory = false;
+        _visibility = settings.Visibility;
         RaysTraced = rays * grid.Count;
 
         var data = _ctx.SceneData;
@@ -127,12 +145,18 @@ public sealed class SdfGiFeature : IRenderFeature
         var previousView = _ctx.Targets.View(previousName);
         var target = graph.Texture(SdfTargets.Probes[current]);
         var rayTexture = graph.Texture(SdfTargets.ProbeRays);
+        var rayDistances = graph.Texture(SdfTargets.ProbeRayDistances);
         var black = new ColorRgba(0f, 0f, 0f, 0f);
+        var previousDistancesName = SdfTargets.ProbeDistances[_current];
+        var previousDistances = graph.Texture(previousDistancesName);
+        var previousDistancesView = _ctx.Targets.View(previousDistancesName);
 
-        // Last frame's atlas is bound by view and declared as history: this frame has no pass
-        // that writes it, and its bounce gain is zero until it holds something.
-        graph.AddRasterPass("Sdf.ProbeTrace", RenderPassEvent.GlobalIllumination)
+        // Last frame's atlases are bound by view and declared as history: this frame has no pass
+        // that writes them, and the bounce gain is zero until they hold something. Without
+        // visibility no lookup reads distances, and the trace binds black in their place.
+        var trace = graph.AddRasterPass("Sdf.ProbeTrace", RenderPassEvent.GlobalIllumination)
             .Color(0, rayTexture, LoadOp.Clear, clear: black)
+            .Color(1, rayDistances, LoadOp.Clear, clear: black)
             .BindGroup(0, "SdfProbeTrace", _traceLayout[_traceGrid], SdfContext.Declared(_traceLayout[_traceGrid],
             [
                 GraphBinding.Buffer(0, data.FrameBuffer, 0, SdfSceneData.FrameBytes),
@@ -142,9 +166,11 @@ public sealed class SdfGiFeature : IRenderFeature
                 GraphBinding.Buffer(7, data.LightBuffer, 0, data.LightBytes),
                 GraphBinding.Buffer(8, data.HierarchyBuffer, 0, data.HierarchyBytes),
                 GraphBinding.Buffer(9, data.GridBuffer, 0, data.GridBytes),
+                settings.Visibility ? GraphBinding.View(10, previousDistancesView) : GraphBinding.Texture(10, frame.Black),
             ], _traceBindings))
-            .ReadsHistory(previous)
-            .Record(this, RecordTrace);
+            .ReadsHistory(previous);
+        if (settings.Visibility) trace.ReadsHistory(previousDistances);
+        trace.Record(this, RecordTrace);
         // The atlas is next frame's history whether or not anything reads it this frame: with the
         // scene or the composite switched off nothing does, and the graph would cull the blend,
         // or keep it and infer a discarding store, while this feature still swaps atlases and
@@ -161,6 +187,22 @@ public sealed class SdfGiFeature : IRenderFeature
             .ReadsHistory(previous)
             .Record(this, RecordBlend);
         frame.Blackboard.Publish(SdfResults.Probes, target);
+        if (settings.Visibility)
+        {
+            var distances = graph.Texture(SdfTargets.ProbeDistances[current]);
+            graph.AddRasterPass("Sdf.ProbeDistances", RenderPassEvent.GlobalIllumination, offset: 2)
+                .NeverCull()
+                .Color(0, distances, LoadOp.Clear, StoreOp.Store, black)
+                .BindGroup(0, "SdfProbeDistances", _distanceLayout,
+                [
+                    GraphBinding.Texture(0, rayDistances),
+                    GraphBinding.View(1, previousDistancesView),
+                    GraphBinding.Buffer(2, _ctx.GiUniforms, 0, SdfContext.GiBytes),
+                ])
+                .ReadsHistory(previousDistances)
+                .Record(this, RecordDistances);
+            frame.Blackboard.Publish(SdfResults.ProbeDistances, distances);
+        }
         _next = (current, _frame + 1, true);
         _advancePending = true;
     }
@@ -186,9 +228,13 @@ public sealed class SdfGiFeature : IRenderFeature
     private static void RecordBlend(SdfGiFeature self, ref PassRecording pass, int _) =>
         SdfContext.DrawFullscreen(ref pass, self._blendPipeline);
 
+    private static void RecordDistances(SdfGiFeature self, ref PassRecording pass, int _) =>
+        SdfContext.DrawFullscreen(ref pass, self._distancePipeline);
+
     public void Dispose()
     {
         foreach (var trace in _tracePipeline) _ctx.Renderer.DestroyPipeline(trace);
         _ctx.Renderer.DestroyPipeline(_blendPipeline);
+        _ctx.Renderer.DestroyPipeline(_distancePipeline);
     }
 }

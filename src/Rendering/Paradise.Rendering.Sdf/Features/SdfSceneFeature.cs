@@ -121,11 +121,14 @@ public sealed class SdfSceneFeature : IRenderFeature
             .Depth(depth, LoadOp.Clear, clear: 1f);
         var probeAtlas = UsedProbes ? GraphBinding.Texture(2, probes) : default;
         var probeUniforms = GraphBinding.Buffer(3, _ctx.GiUniforms, 0, SdfContext.GiBytes);
+        // Without visibility no lookup reads distances, and black stands in for them.
+        var probeDistances = GraphBinding.Texture(10,
+            frame.Blackboard.TryGet(SdfResults.ProbeDistances, out var distances) ? distances : frame.Black);
         // Only the program with probes declares their bindings, and only a frame with probes runs it.
         // Without probes there is no atlas to offer: a default binding would claim binding 0.
         var scene = Scene(program);
         scenePass.BindGroup(0, program == Program.ProbesReflections ? "SdfSceneProbes" : "SdfScene", scene.Layout, UsedProbes
-            ? SdfContext.Declared(scene.Layout, [frameUniforms, shapes, probeAtlas, probeUniforms, lights, hierarchy, grid], _sceneBindings)
+            ? SdfContext.Declared(scene.Layout, [frameUniforms, shapes, probeAtlas, probeUniforms, lights, hierarchy, grid, probeDistances], _sceneBindings)
             : SdfContext.Declared(scene.Layout, [frameUniforms, shapes, lights, hierarchy, grid], _sceneBindings));
         scenePass.Record(this, RecordScene, (int)program);
 
@@ -145,7 +148,7 @@ public sealed class SdfSceneFeature : IRenderFeature
                 [
                     frameUniforms, shapes, probeAtlas, probeUniforms,
                     GraphBinding.Texture(4, depth), GraphBinding.Texture(5, toIrradiance), GraphBinding.Texture(6, toSharp),
-                    lights, hierarchy, grid,
+                    lights, hierarchy, grid, probeDistances,
                 ], _ambientBindings))
                 .Record(this, RecordAmbient);
         }

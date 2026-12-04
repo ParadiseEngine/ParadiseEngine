@@ -86,8 +86,18 @@ public static class SdfTargets
     /// <summary>This frame's probe rays: a texel per ray, a row per probe, validity in alpha.</summary>
     public const string ProbeRays = "SdfProbeRays";
 
+    /// <summary>How far each of this frame's probe rays went before it hit, in r, laid out as
+    /// <see cref="ProbeRays"/>; 6e4 where it hit nothing, which the distance atlas keeps as open
+    /// past every lookup rather than as the ray's reach.</summary>
+    public const string ProbeRayDistances = "SdfProbeRayDistances";
+
     /// <summary>The two probe atlases, written in turn so each frame reads the one before it.</summary>
     public static IReadOnlyList<string> Probes { get; } = ["SdfProbesA", "SdfProbesB"];
+
+    /// <summary>The two atlases of the probes' distances to the surfaces around them, which weigh a
+    /// probe's light by whether it sees the point it lights, written in turn as <see cref="Probes"/> are.
+    /// Updated only while <see cref="SdfGi.Visibility"/> is on.</summary>
+    public static IReadOnlyList<string> ProbeDistances { get; } = ["SdfProbeDistancesA", "SdfProbeDistancesB"];
 
     /// <summary>The temporal resolve's two HDR histories, written in turn so each frame reads the
     /// one before it. The one written this frame is also the frame's <see cref="SdfResults.SceneColor"/>
@@ -115,6 +125,10 @@ public static class SdfResults
 
     /// <summary>The probe atlas this frame updated, for passes that light from it.</summary>
     public const string Probes = "Sdf.Probes";
+
+    /// <summary>The probe distance atlas this frame updated, published with <see cref="Probes"/>
+    /// while <see cref="SdfGi.Visibility"/> is on.</summary>
+    public const string ProbeDistances = "Sdf.ProbeDistances";
 
     /// <summary>The bloom to add to the scene, at half resolution.</summary>
     public const string Bloom = "Sdf.Bloom";

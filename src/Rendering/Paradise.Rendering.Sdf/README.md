@@ -163,7 +163,10 @@ lights, 4.9 ms without any of it):
 | All of it | 6.3 |
 
 Of the 2.6 ms for global illumination, 0.7 ms traces and blends the probes and does not grow
-with resolution; the rest is the lookup at each pixel. With everything on the garden takes
+with resolution; the rest is the lookup at each pixel. Visibility has since read stored
+distances instead of the field (#470): on the benchmark's garden at 1920x1080 through Dawn it
+costs 0.10 ms instead of 0.57, and through the native Vulkan backend the ambient pass takes
+0.18 ms instead of 0.59. With everything on the garden takes
 6.5 ms at 1280×720, 11.2 ms at 1920×1080 and 36.6 ms at 3840×2160.
 
 Code that marches the field costs frame time even in a frame whose settings switch it off: with
@@ -228,9 +231,13 @@ it.
 - `Hysteresis` is how much of a probe's history survives a frame. The default 0.92 smooths the
   few rays of one frame; a change in the scene or its lights fades in over about 28 frames, half
   a second at 60 frames a second. The rate is per frame, so a slower frame rate takes longer.
-- `Visibility` weighs each probe by whether the field is clear halfway to it, so a probe on the
-  far side of a wall contributes nothing. Without it light leaks through walls thinner than the
-  spacing.
+- `Visibility` weighs each probe by whether it sees the surface, as DDGI does (Majercik et al.
+  2019): every probe keeps, per direction, the mean distance its rays travel and the mean of its
+  square, and a probe whose rays stop short of the surface counts for almost nothing. Without it
+  light leaks through walls thinner than the spacing. The test is statistical: a wall a tenth of
+  the spacing thick, seen at a grazing angle, passes a few percent of the light behind it, and a
+  probe close to a surface is dimmed less than a test of the field would dim it. Switching it on
+  restarts the probes; off, the distance pass does not run.
 - The grid is centered on the bounds and widens its spacing to stay within `MaxProbes`, at most
   4,096. `SdfGiMath.Fit` returns the grid a setting produces. Changing the bounds, spacing or
   ray count restarts the probes from nothing.
