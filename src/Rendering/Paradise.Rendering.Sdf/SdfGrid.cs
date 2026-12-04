@@ -229,6 +229,154 @@ internal sealed class SdfGrid
             for (var c = from; c < to; c++) Record(c, keptStart, cellsStart, cell, guard);
         });
         Length = at;
+        Pruned = false;
+    }
+
+    /// <summary>Whether <see cref="Prune"/> has run on the grid since it was last built.</summary>
+    public bool Pruned { get; private set; } = true;
+
+    /// <summary>Shortens every listed cell's list in place to what its fold needs within the cell
+    /// (Barbier et al., "Lipschitz Pruning", EG 2025, for a fold in list order). The fold is unchanged
+    /// everywhere in the cell, for distance and material alike, so the renderer runs it on a scene
+    /// that has stood still for a frame: a scene that moves every frame never pays for it.</summary>
+    /// <remarks>
+    /// <para>Every shape is 1-Lipschitz, so within a cell it lies within R of its distance at the
+    /// center, R the cell's half-diagonal. The polynomial blends equal their hard operations once
+    /// their operands are a blend radius apart. Walking the list with an interval for the fold so
+    /// far, a union shape a blend radius above the fold's upper bound changes it nowhere and is
+    /// dropped; one a blend radius below its lower bound is the whole fold, so everything before it
+    /// is dropped; a subtraction that never comes within a blend radius of carving, and an
+    /// intersection the cell lies deep inside, are dropped.</para>
+    /// <para>An instance's run folds the same way in the instance's space, where the radius is R over
+    /// its scale, and unions hard after the scene: a run never below the fold is dropped whole, and
+    /// one below it throughout the cell drops everything before it.</para>
+    /// <para>Cells keep their records' clearance and blend flag, which still hold for the shorter lists.</para>
+    /// </remarks>
+    /// <param name="cancel">Stops the pruning between slabs of cells; a stopped grid is left partly
+    /// pruned, every list still exact, and <see cref="Pruned"/> false.</param>
+    public void Prune(SdfShapeGpu[] shapes, SdfInstanceGpu[] instances, SdfShapeGpu[] groupShapes, CancellationToken cancel = default)
+    {
+        if (Pruned) return;
+        var dims = Dims;
+        if (dims.X == 0)
+        {
+            Pruned = true;
+            return;
+        }
+        var keptStart = _data[10];
+        var radius = Cell * 0.8660254f * 1.0001f + 1e-5f;
+        var (origin, cell, data) = (Origin, Cell, _data);
+        Parallel.For(0, dims.Z, (z, loop) =>
+        {
+            if (cancel.IsCancellationRequested)
+            {
+                loop.Stop();
+                return;
+            }
+            for (var y = 0; y < dims.Y; y++)
+            for (var x = 0; x < dims.X; x++)
+            {
+                var record = HeaderUints + CellUints * (x + dims.X * (y + dims.Y * z));
+                var start = (int)data[record];
+                // Empty cells share the kept list, which every ray outside the grid folds too.
+                if ((uint)start == keptStart) continue;
+                var center = origin + (new Vector3(x, y, z) + new Vector3(0.5f)) * cell;
+                data[record + 1] = (uint)PruneList(data, start, (int)data[record + 1], center, radius, shapes, instances, groupShapes);
+            }
+        });
+        Pruned = !cancel.IsCancellationRequested;
+    }
+
+    /// <summary>Tolerance on the pruning's comparisons, for the rounding of the evaluations at the center.</summary>
+    private const float PruneSlack = 1e-5f;
+
+    private static int PruneList(uint[] data, int start, int length, Vector3 center, float radius,
+        SdfShapeGpu[] shapes, SdfInstanceGpu[] instances, SdfShapeGpu[] groupShapes)
+    {
+        float low = SdfMath.Far, high = SdfMath.Far;
+        var kept = 0;
+        var n = 0;
+        while (n < length)
+        {
+            var entry = data[start + n];
+            if (entry < InstanceBit)
+            {
+                n++;
+                if (Keeps(in shapes[(int)entry], center, radius, ref low, ref high, out var restarts))
+                {
+                    if (restarts) kept = 0;
+                    data[start + kept++] = entry;
+                }
+                continue;
+            }
+
+            // A run: one instance's shapes, folded in its space and unioned hard after the rest.
+            var instance = (int)((entry - InstanceBit) >> InstanceShapeBits);
+            ref readonly var placed = ref instances[instance];
+            var (first, scale) = ((int)placed.Group.X, placed.Group.Z);
+            var local = Vector3.Transform(center, placed.WorldToLocal);
+            var localRadius = radius / scale;
+            float runLow = SdfMath.Far, runHigh = SdfMath.Far;
+            var runStart = kept;
+            for (; n < length; n++)
+            {
+                var member = data[start + n];
+                if (member < InstanceBit || (int)((member - InstanceBit) >> InstanceShapeBits) != instance) break;
+                if (Keeps(in groupShapes[first + (int)(member & ((1u << InstanceShapeBits) - 1u))], local, localRadius, ref runLow, ref runHigh, out var restarts))
+                {
+                    if (restarts) kept = runStart;
+                    data[start + kept++] = member;
+                }
+            }
+            if (kept == runStart || runLow >= SdfMath.Far)
+            {
+                kept = runStart;
+                continue;
+            }
+            float worldLow = runLow * scale, worldHigh = runHigh * scale;
+            if (high < SdfMath.Far && worldLow >= high + PruneSlack)
+            {
+                kept = runStart;
+                continue;
+            }
+            if (low < SdfMath.Far && worldHigh <= low - PruneSlack && runStart > 0)
+            {
+                Array.Copy(data, start + runStart, data, start, kept - runStart);
+                kept -= runStart;
+            }
+            low = MathF.Min(low, worldLow);
+            high = MathF.Min(high, worldHigh);
+        }
+        return kept;
+    }
+
+    /// <summary>Whether a fold whose value within the cell lies in [low, high] needs
+    /// <paramref name="shape"/>, and the fold's interval after it; <paramref name="restarts"/> when the
+    /// shape is the whole fold throughout the cell, so that nothing before it is needed.</summary>
+    private static bool Keeps(in SdfShapeGpu shape, Vector3 center, float radius, ref float low, ref float high, out bool restarts)
+    {
+        restarts = false;
+        var d = SdfMath.Primitive((SdfShapeKind)shape.Params.X, Vector3.Transform(center, shape.WorldToLocal), shape.Size) * shape.Params.W;
+        float l = d - radius, u = d + radius, k = shape.Params.Z;
+        var operation = (SdfOperation)shape.Params.Y;
+        switch (operation)
+        {
+            case SdfOperation.Subtraction:
+                // Nothing to carve yet, or -d stays a blend radius below the fold: max(F, -d) is F.
+                if (low >= SdfMath.Far || -l <= low - k - PruneSlack) return false;
+                (low, high) = (SdfMath.Combine(operation, low, u, k, out _), SdfMath.Combine(operation, high, l, k, out _));
+                return true;
+            case SdfOperation.Intersection:
+                // Nothing to clip yet, or the cell lies a blend radius inside: max(F, d) is F.
+                if (low >= SdfMath.Far || u <= low - k - PruneSlack) return false;
+                (low, high) = (SdfMath.Combine(operation, low, l, k, out _), SdfMath.Combine(operation, high, u, k, out _));
+                return true;
+            default:
+                if (high < SdfMath.Far && l >= high + k + PruneSlack) return false;
+                restarts = low >= SdfMath.Far || u <= low - k - PruneSlack;
+                (low, high) = (SdfMath.Combine(operation, low, l, k, out _), SdfMath.Combine(operation, high, u, k, out _));
+                return true;
+        }
     }
 
     /// <summary>Whether the counted cells' records and lists, each listed cell's merged with the

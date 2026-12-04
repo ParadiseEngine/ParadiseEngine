@@ -205,6 +205,54 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task a_still_scene_draws_with_its_pruned_lists_what_it_drew_with_the_whole_ones()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // The frame path: the lists prune on a worker, upload once, and a change starts over. That the
+        // pruning is exact is checked on the CPU (SdfGridTests), at points no 96-pixel frame samples.
+        // Columns of blending spheres over the ground, with a carved and a clipped shape, on the
+        // grid: lists the pruning shortens.
+        var scene = new SdfScene { Camera = TestFrame.Perspective(new Vector3(3f, 2.5f, 4.5f), new Vector3(0f, 0.5f, 0f)) };
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.7f), Smoothness = 0.05f });
+        var random = new Random(493);
+        for (var column = 0; column < 90; column++)
+        {
+            var at = new Vector3((float)random.NextDouble() * 6f - 3f, 0f, (float)random.NextDouble() * 6f - 3.5f);
+            for (var level = 0; level < 7; level++)
+                scene.Shapes.Add(SdfShape.Sphere(at + new Vector3(0f, 0.07f + 0.13f * level, 0f), 0.06f) with
+                {
+                    Smoothness = 0.05f,
+                    Material = new SdfMaterial(new Vector3(0.3f + 0.1f * (level % 3), 0.5f, 0.6f), 0.5f),
+                });
+        }
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.4f, 0f), 0.5f) with { Operation = SdfOperation.Subtraction, Smoothness = 0.1f });
+        scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 6f) with { Operation = SdfOperation.Intersection });
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(0.85f, 0.42f, 0.3f), Intensity = 2f });
+        TestFrame.WithFarShapes(scene);
+
+        var whole = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(renderer.SceneData.Grid.Pruned).IsFalse();
+        // The lists prune on a worker; the frame after it finishes uploads them.
+        for (var frame = 0; frame < 400 && !renderer.SceneData.Grid.Pruned; frame++)
+        {
+            TestFrame.Render(backend, renderer, scene);
+            Thread.Sleep(5);
+        }
+        await Assert.That(renderer.SceneData.Grid.Pruned).IsTrue();
+        var pruned = TestFrame.Render(backend, renderer, scene);
+        var largest = 0;
+        for (var i = 0; i < whole.Length; i++) largest = Math.Max(largest, Math.Abs(whole[i] - pruned[i]));
+        await Assert.That(largest).IsLessThanOrEqualTo(2);
+
+        // A change rebuilds the whole lists, and the next still frames prune them again.
+        scene.Shapes[1] = scene.Shapes[1] with { Transform = Matrix4x4.CreateTranslation(0.1f, 0f, 0f) * scene.Shapes[1].Transform };
+        TestFrame.Render(backend, renderer, scene);
+        await Assert.That(renderer.SceneData.Grid.Pruned).IsFalse();
+    }
+
+    [Test]
     public async Task a_scene_that_outgrows_the_shape_buffer_is_traced_whole_and_the_next_one_still_matches()
     {
         using var backend = TestFrame.Backend(Size);

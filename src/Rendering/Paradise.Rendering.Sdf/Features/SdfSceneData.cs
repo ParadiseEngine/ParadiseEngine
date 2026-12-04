@@ -121,12 +121,58 @@ internal sealed class SdfSceneData : IDisposable
 
         var shapes = CollectionsMarshal.AsSpan(scene.Shapes);
         LightCount = scene.Lights.Count;
-        if (!Unchanged(shapes) || !InstancesUnchanged(scene)) PackShapes(shapes, scene);
+        if (!Unchanged(shapes) || !InstancesUnchanged(scene))
+        {
+            StopPruning();
+            PackShapes(shapes, scene);
+        }
+        else if (UsesGrid && !_grid.Pruned)
+        {
+            ContinuePruning();
+        }
         if (_lights.Length < LightCount) _lights = new SdfLightGpu[Math.Max(LightCount, _lights.Length * 2)];
         for (var i = 0; i < LightCount; i++) _lights[i] = Pack(scene.Lights[i]);
         _lightBuffer.Upload(_lights.AsSpan(0, LightCount));
         UploadFrame(ctx);
         _uploaded = true;
+    }
+
+    private Task? _pruning;
+    private CancellationTokenSource? _stopPruning;
+
+    /// <summary>Shortens a still scene's grid lists (<see cref="SdfGrid.Prune"/>) on a worker, and
+    /// uploads them the first frame after it finishes: until then frames fold the whole lists, which
+    /// draw the same image. A scene that moves every frame rebuilds its grid instead and never prunes.</summary>
+    private void ContinuePruning()
+    {
+        if (_pruning is null)
+        {
+            _stopPruning = new CancellationTokenSource();
+            var (grid, field, stop) = (_grid, _field, _stopPruning.Token);
+            _pruning = Task.Run(() => grid.Prune(field.Packed, field.PackedInstances, field.PackedGroupShapes, stop));
+            return;
+        }
+        if (!_pruning.IsCompleted) return;
+        _pruning.GetAwaiter().GetResult();
+        _pruning = null;
+        if (_grid.Pruned) _gridBuffer.Upload(_grid.Data);
+    }
+
+    /// <summary>Stops a pruning in flight, before what it reads is packed again.</summary>
+    private void StopPruning()
+    {
+        if (_pruning is null) return;
+        _stopPruning!.Cancel();
+        try
+        {
+            _pruning.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            _pruning = null;
+            _stopPruning.Dispose();
+            _stopPruning = null;
+        }
     }
 
     /// <summary>Whether the scene holds the shapes it held when they were last packed, byte for
@@ -372,6 +418,7 @@ internal sealed class SdfSceneData : IDisposable
 
     public void Dispose()
     {
+        StopPruning();
         _renderer.DestroyBuffer(FrameBuffer);
         _shapes.Dispose();
         _lightBuffer.Dispose();

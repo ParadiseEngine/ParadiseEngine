@@ -9,6 +9,13 @@ public class SdfGridTests
     /// renderer folds them through the grid.</summary>
     private static SdfField Scattered(int count, int seed, out float side)
     {
+        var field = new SdfField();
+        field.Set(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ScatteredShapes(count, seed, out side)));
+        return field;
+    }
+
+    private static List<SdfShape> ScatteredShapes(int count, int seed, out float side)
+    {
         var random = new Random(seed);
         side = MathF.Sqrt(count) * 1.3f;
         var shapes = new List<SdfShape> { SdfShape.Plane() with { Smoothness = 0.1f } };
@@ -31,9 +38,7 @@ public class SdfGridTests
         }
         shapes.Add(new SdfShape { Kind = SdfShapeKind.Plane, Transform = Matrix4x4.CreateRotationZ(MathF.PI / 2f) * Matrix4x4.CreateTranslation(side, 0f, 0f) });
         shapes.Add(SdfShape.Sphere(Vector3.Zero, side) with { Operation = SdfOperation.Intersection });
-        var field = new SdfField();
-        field.Set(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(shapes));
-        return field;
+        return shapes;
     }
 
     /// <summary>The shader's cell lookup: the list a sample at <paramref name="point"/> folds, and
@@ -70,13 +75,16 @@ public class SdfGridTests
     }
 
     [Test]
-    [Arguments(1500, 1)]
-    [Arguments(5000, 2)]
-    public async Task a_cell_s_list_is_the_whole_field_within_its_clearance_and_never_more_than_it(int count, int seed)
+    [Arguments(1500, 1, false)]
+    [Arguments(5000, 2, false)]
+    [Arguments(1500, 1, true)]
+    [Arguments(5000, 2, true)]
+    public async Task a_cell_s_list_is_the_whole_field_within_its_clearance_and_never_more_than_it(int count, int seed, bool pruned)
     {
         var field = Scattered(count, seed, out var side);
         var grid = new SdfGrid();
         grid.Build(field.Shapes);
+        if (pruned) grid.Prune(field.Packed, field.PackedInstances, field.PackedGroupShapes);
         // An array, since the checks below await.
         var data = grid.Data.ToArray();
         await Assert.That(grid.Dims.X * grid.Dims.Y * grid.Dims.Z).IsGreaterThan(1000);
@@ -153,6 +161,114 @@ public class SdfGridTests
             }
         }
         await Assert.That(near).IsGreaterThan(30);
+    }
+
+    /// <summary>The fold of a list that may hold instance runs, as sdfField.slang folds it: the scene's
+    /// entries in order, then each run in its instance's space, unioned hard.</summary>
+    private static float FoldRuns(SdfField field, uint[] data, int start, int count, Vector3 point)
+    {
+        var distance = SdfMath.Far;
+        var shapes = field.Packed;
+        var n = 0;
+        for (; n < count && data[start + n] < SdfGrid.InstanceBit; n++)
+        {
+            ref readonly var shape = ref shapes[(int)data[start + n]];
+            var value = SdfMath.Primitive((SdfShapeKind)shape.Params.X, Vector3.Transform(point, shape.WorldToLocal), shape.Size) * shape.Params.W;
+            distance = SdfMath.Combine((SdfOperation)shape.Params.Y, distance, value, shape.Params.Z, out _);
+        }
+        while (n < count)
+        {
+            var instance = (int)((data[start + n] - SdfGrid.InstanceBit) >> SdfGrid.InstanceShapeBits);
+            ref readonly var placed = ref field.PackedInstances[instance];
+            var local = Vector3.Transform(point, placed.WorldToLocal);
+            var run = SdfMath.Far;
+            for (; n < count && (int)((data[start + n] - SdfGrid.InstanceBit) >> SdfGrid.InstanceShapeBits) == instance; n++)
+            {
+                ref readonly var shape = ref field.PackedGroupShapes[(int)placed.Group.X + (int)(data[start + n] & ((1u << SdfGrid.InstanceShapeBits) - 1u))];
+                var value = SdfMath.Primitive((SdfShapeKind)shape.Params.X, Vector3.Transform(local, shape.WorldToLocal), shape.Size) * shape.Params.W;
+                run = SdfMath.Combine((SdfOperation)shape.Params.Y, run, value, shape.Params.Z, out _);
+            }
+            distance = MathF.Min(distance, run * placed.Group.Z);
+        }
+        return distance;
+    }
+
+    [Test]
+    public async Task a_pruned_list_folds_as_the_whole_list_everywhere_in_its_cell()
+    {
+        // The scattered field, and three groups of blending, carving and clipping shapes placed
+        // among its shapes, scaled and turned, close enough to each other and to the field that runs
+        // overlap, dominate and fall behind.
+        var sceneShapes = ScatteredShapes(1500, 3, out var side);
+        var random = new Random(493);
+        var blob = new SdfShapeGroup();
+        blob.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.5f, 0f), 0.35f) with { Smoothness = 0.2f });
+        blob.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0.3f, 0.4f, 0f), new Vector3(0.2f), 0.02f) with { Smoothness = 0.2f });
+        blob.Shapes.Add(SdfShape.Sphere(new Vector3(0.1f, 0.7f, 0.2f), 0.12f) with { Operation = SdfOperation.Subtraction, Smoothness = 0.05f });
+        var post = new SdfShapeGroup();
+        post.Shapes.Add(SdfShape.Capsule(Matrix4x4.CreateTranslation(0f, 0.6f, 0f), 0.1f, 0.5f));
+        post.Shapes.Add(SdfShape.Torus(Matrix4x4.CreateTranslation(0f, 0.9f, 0f), 0.2f, 0.05f) with { Smoothness = 0.1f });
+        var clipped = new SdfShapeGroup();
+        clipped.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 0.5f, 0f), new Vector3(0.4f), 0f));
+        clipped.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.5f, 0f), 0.5f) with { Operation = SdfOperation.Intersection, Smoothness = 0.05f });
+        var instances = new List<SdfInstance>();
+        for (var i = 0; i < 300; i++)
+        {
+            var at = new Vector3(((float)random.NextDouble() - 0.5f) * side, 0f, ((float)random.NextDouble() - 0.5f) * side);
+            instances.Add(new SdfInstance(i % 3, Matrix4x4.CreateScale(0.6f + 0.8f * (float)random.NextDouble())
+                * Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau) * Matrix4x4.CreateTranslation(at)));
+        }
+        var field = new SdfField();
+        field.Set(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(sceneShapes), [blob, post, clipped], System.Runtime.InteropServices.CollectionsMarshal.AsSpan(instances));
+
+        // Their shapes placed as SdfSceneData places them.
+        var spheres = new List<Vector4>();
+        var entries = new List<uint>();
+        for (var k = 0; k < field.InstanceCount; k++)
+        {
+            var packed = field.PackedInstances[k];
+            for (var s = 0; s < (int)packed.Group.Y; s++)
+            {
+                ref readonly var shape = ref field.PackedGroupShapes[(int)packed.Group.X + s];
+                spheres.Add(field.GroupHasIntersection(field.PlacedInstances[k].Group) ? packed.Bounds
+                    : new Vector4(Vector3.Transform(new Vector3(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z), field.PlacedInstances[k].Transform),
+                        (shape.Bounds.W + shape.Cull.X) * packed.Group.Z * 1.001f + 1e-4f));
+                entries.Add(SdfGrid.InstanceEntry(k, s));
+            }
+        }
+        var grid = new SdfGrid();
+        grid.Build(field.Packed, field.Count, spheres.ToArray(), entries.ToArray());
+        var whole = grid.Data.ToArray();
+        grid.Prune(field.Packed, field.PackedInstances, field.PackedGroupShapes);
+        var pruned = grid.Data.ToArray();
+        var dims = grid.Dims;
+
+        long before = 0, after = 0;
+        var checkedPoints = 0;
+        var worst = 0f;
+        for (var c = 0; c < dims.X * dims.Y * dims.Z; c++)
+        {
+            var record = SdfGrid.HeaderUints + SdfGrid.CellUints * c;
+            var (start, length, kept) = ((int)whole[record], (int)whole[record + 1], (int)pruned[record + 1]);
+            if ((uint)start == whole[10]) continue;
+            before += length;
+            after += kept;
+            if (c % 7 != 0) continue;
+            var corner = grid.Origin + new Vector3(c % dims.X, c / dims.X % dims.Y, c / (dims.X * dims.Y)) * grid.Cell;
+            for (var sample = 0; sample < 4; sample++)
+            {
+                // Anywhere in the cell, its corners included.
+                var point = corner + new Vector3((float)random.NextDouble(), (float)random.NextDouble(), (float)random.NextDouble()) * grid.Cell;
+                var a = FoldRuns(field, whole, start, length, point);
+                var b = FoldRuns(field, pruned, start, kept, point);
+                worst = MathF.Max(worst, MathF.Abs(a - b));
+                if (MathF.Abs(a - b) > 1e-4f) Assert.Fail($"Cell {c} at {point}: the whole list folds to {a}, the pruned one to {b}.");
+                checkedPoints++;
+            }
+        }
+        await Assert.That(checkedPoints).IsGreaterThan(10000);
+        // It does shorten them.
+        await Assert.That(after).IsLessThan(before * 9 / 10);
     }
 
     [Test]
