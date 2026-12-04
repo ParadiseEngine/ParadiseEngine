@@ -180,11 +180,11 @@ apart, either copied into the scene or as instances (Vulkan backend, RX 6900 XT,
 
 | Crowd | GPU ms, copied | GPU ms, instanced | ms/frame, all moving, copied | ms/frame, all moving, instanced |
 | --- | --- | --- | --- | --- |
-| 512 | 11.8 | 9.0 | 26 | 23 |
-| 2,048 | 13.4 | 11.2 | 60 | 34 |
-| 3,072 | 13.0 | 11.3 | 81 | 48 |
-| 16,384 | over `MaxShapes` | 14.1 | | 65 |
-| 65,536 | over `MaxShapes` | 25.5 | | 142 |
+| 512 | 11.7 | 9.2 | 26 | 24 |
+| 2,048 | 13.4 | 11.5 | 60 | 34 |
+| 3,072 | 12.9 | 11.6 | 84 | 46 |
+| 16,384 | over `MaxShapes` | 14.3 | | 64 |
+| 65,536 | over `MaxShapes` | 26.0 | | 151 |
 
 The GPU time falls because blend margins stop at a group's edge, so cells are smaller and lists
 shorter. A moving instance saves packing its shapes, but the grid is still rebuilt whole each

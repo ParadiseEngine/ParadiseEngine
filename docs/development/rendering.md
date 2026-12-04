@@ -413,7 +413,11 @@ Preserve these contracts:
   present slowed the grid programs by 6-8%. `SdfField` folds instances with the same skips (each
   group in its instance's space, scaled back, hard union), and is the twin to change with
   `sdfField.slang`'s run fold; `traced_instances_match_the_cpu_field_in_coverage_and_material`
-  holds the two together.
+  holds the two together. A run skips a union shape beyond its own blend of the run so far, or
+  beyond the fold outside the run by the shape's ray margin (`cull.x`), never by that fold plus
+  its blend radius alone: a shape too far to beat the scene can still blend into a later sibling
+  that does. Skipping by the run alone cost the crowds 4-9% of their GPU time and moved no pixel
+  more than 2 levels against the margin rule.
 - Past `SDF_LIST_SHAPES` (64) shapes, `sdfSelectCandidates` walks the bounding hierarchy
   (`SdfHierarchy`, binding 8) instead of the list. It must select exactly what the list would:
   a leaf runs the list's test on its shape's own bounds, an inner sphere holds every shape below

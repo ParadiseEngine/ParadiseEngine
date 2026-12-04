@@ -128,7 +128,12 @@ internal static class TestFrame
             Smoothness = 0.05f,
             Material = Emissive(0.2f, 0.8f, 0.8f),
         });
-        scene.Groups.AddRange([blob, rounded, new SdfShapeGroup()]);
+        // A small hard sphere a wide blend later pulls in: farther than the scene from much of
+        // the blend, yet part of it.
+        var pulled = new SdfShapeGroup();
+        pulled.Shapes.Add(SdfShape.Sphere(new Vector3(0.9f, 0.3f, 0f), 0.08f) with { Material = Emissive(0.9f, 0.4f, 0.6f) });
+        pulled.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.3f, 0f), 0.22f) with { Smoothness = 1.2f, Material = Emissive(0.3f, 0.6f, 0.3f) });
+        scene.Groups.AddRange([blob, rounded, new SdfShapeGroup(), pulled]);
 
         scene.Instances.Add(new SdfInstance(0, Matrix4x4.CreateTranslation(0.45f, 0f, 0.1f)));
         scene.Instances.Add(new SdfInstance(0, Matrix4x4.CreateScale(1.4f) * Matrix4x4.CreateRotationY(2.2f) * Matrix4x4.CreateTranslation(-1.4f, 0f, 0.3f)));
@@ -137,6 +142,7 @@ internal static class TestFrame
         scene.Instances.Add(new SdfInstance(1, Matrix4x4.CreateRotationY(0.7f) * Matrix4x4.CreateTranslation(1.2f, 0f, 0.5f)));
         scene.Instances.Add(new SdfInstance(1, Matrix4x4.CreateScale(1.8f) * Matrix4x4.CreateRotationX(0.3f) * Matrix4x4.CreateTranslation(-0.6f, 0.1f, -1.4f)));
         scene.Instances.Add(new SdfInstance(2, Matrix4x4.CreateTranslation(0f, 0.5f, 1.5f)));
+        scene.Instances.Add(new SdfInstance(3, Matrix4x4.CreateRotationY(-0.6f) * Matrix4x4.CreateTranslation(-0.9f, 0f, 1.3f)));
         return scene;
     }
 

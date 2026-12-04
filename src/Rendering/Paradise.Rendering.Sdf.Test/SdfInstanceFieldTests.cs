@@ -90,6 +90,84 @@ public class SdfInstanceFieldTests
     }
 
     [Test]
+    public async Task a_group_shape_farther_than_the_scene_still_blends_into_a_later_sibling()
+    {
+        // At the origin: the scene's sphere 0.2 away, the group's first sphere 9 away and hard, its
+        // second 0.25 away blending over 20. The second pulls the first in, so the group folds
+        // to about -1.33 there, though the first alone is far behind the scene.
+        var green = new SdfMaterial(new Vector3(0f, 1f, 0f), 0.5f);
+        var group = new SdfShapeGroup();
+        group.Shapes.Add(SdfShape.Sphere(new Vector3(9.5f, 0f, 0f), 0.5f) with { Material = green });
+        group.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0f, 0.75f), 0.5f) with { Smoothness = 20f, Material = green });
+        var scene = new SdfScene();
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(-0.7f, 0f, 0f), 0.5f) with { Material = new SdfMaterial(new Vector3(1f, 0f, 0f), 0.5f) });
+        scene.Groups.Add(group);
+        scene.Instances.Add(new SdfInstance(0, Matrix4x4.Identity));
+        var field = Field(scene);
+
+        var folded = SdfMath.Combine(SdfOperation.Union, 9f, 0.25f, 20f, out _);
+        await Assert.That(folded).IsLessThan(-1f);
+        await Assert.That(field.Distance(Vector3.Zero)).IsEqualTo(folded).Within(1e-4f);
+        field.Sample(Vector3.Zero, out var material);
+        await Assert.That((material.Albedo - green.Albedo).Length()).IsLessThan(1e-5f);
+    }
+
+    [Test]
+    public async Task skipping_group_shapes_the_scene_is_nearer_than_never_moves_the_field()
+    {
+        // Groups of blending shapes, carving ones among them, placed among scene shapes: every skip
+        // a run takes, by its own fold or by the scene's, against the fold of every shape.
+        var random = new Random(4941);
+        var scene = new SdfScene();
+        scene.Shapes.Add(SdfShape.Plane() with { Smoothness = 0.1f });
+        for (var i = 0; i < 12; i++) scene.Shapes.Add(SdfShape.Sphere(Next(random, Vector3.Zero, 8f), 0.2f + random.NextSingle() * 0.5f) with { Smoothness = random.NextSingle() * 0.3f });
+        for (var g = 0; g < 3; g++)
+        {
+            var group = new SdfShapeGroup();
+            for (var i = 0; i < 8; i++)
+            {
+                group.Shapes.Add(new SdfShape
+                {
+                    Kind = (SdfShapeKind)(i % 5),
+                    Transform = Matrix4x4.CreateFromYawPitchRoll(random.NextSingle() * 6f, random.NextSingle() * 6f, 0f) * Matrix4x4.CreateTranslation(Next(random, Vector3.Zero, 3f)),
+                    Size = new Vector4(0.15f + random.NextSingle() * 0.3f, 0.1f + random.NextSingle() * 0.2f, 0.2f + random.NextSingle() * 0.3f, 0.03f),
+                    Operation = i % 4 == 3 ? SdfOperation.Subtraction : SdfOperation.Union,
+                    Smoothness = i % 3 == 0 ? 0f : random.NextSingle() * (i == 7 ? 2f : 0.4f),
+                });
+            }
+            scene.Groups.Add(group);
+        }
+        for (var k = 0; k < 10; k++)
+        {
+            scene.Instances.Add(new SdfInstance(k % 3, Matrix4x4.CreateScale(0.5f + random.NextSingle())
+                * Matrix4x4.CreateRotationY(random.NextSingle() * 6f) * Matrix4x4.CreateTranslation(Next(random, Vector3.Zero, 8f))));
+        }
+        var field = Field(scene);
+        var shapesOnly = new SdfField();
+        shapesOnly.Set(scene.Shapes.ToArray());
+
+        var worst = 0f;
+        for (var sample = 0; sample < 4000; sample++)
+        {
+            var point = Next(random, Vector3.Zero, 10f);
+            var expected = shapesOnly.Distance(point);
+            foreach (ref readonly var instance in field.Instances)
+            {
+                var local = SdfMath.Far;
+                var q = Vector3.Transform(point, instance.WorldToLocal);
+                foreach (ref readonly var shape in field.GroupShapes.Slice((int)instance.Group.X, (int)instance.Group.Y))
+                {
+                    var value = SdfMath.Primitive((SdfShapeKind)shape.Params.X, Vector3.Transform(q, shape.WorldToLocal), shape.Size) * shape.Params.W;
+                    local = SdfMath.Combine((SdfOperation)shape.Params.Y, local, value, shape.Params.Z, out _);
+                }
+                expected = MathF.Min(expected, local * instance.Group.Z);
+            }
+            worst = MathF.Max(worst, MathF.Abs(field.Distance(point) - expected));
+        }
+        await Assert.That(worst).IsLessThan(1e-4f);
+    }
+
+    [Test]
     public async Task an_instance_scale_scales_its_group_blends()
     {
         var pair = new SdfShapeGroup();

@@ -398,7 +398,7 @@ public sealed class SdfField
         foreach (ref readonly var shape in GroupOf(in instance))
         {
             var smoothness = shape.Params.Z;
-            if (CanSkip(in shape, q, MathF.Min(local, distance / scale), smoothness)) continue;
+            if (RunCanSkip(in shape, q, local, distance / scale)) continue;
             local = SdfMath.Combine((SdfOperation)shape.Params.Y, local, Evaluate(in shape, q), smoothness, out _);
         }
         return MathF.Min(distance, local * scale);
@@ -414,7 +414,7 @@ public sealed class SdfField
         var runEmissiveMetallic = Vector4.Zero;
         foreach (ref readonly var shape in GroupOf(in instance))
         {
-            if (CanSkip(in shape, q, MathF.Min(local, distance / scale), shape.Params.Z)) continue;
+            if (RunCanSkip(in shape, q, local, distance / scale)) continue;
             local = CombineMaterial(in shape, q, local, ref runAlbedoRoughness, ref runEmissiveMetallic);
         }
         if (!(local * scale < distance)) return distance;
@@ -432,12 +432,26 @@ public sealed class SdfField
         var runGradient = Vector3.UnitY;
         foreach (ref readonly var shape in GroupOf(in instance))
         {
-            if (CanSkip(in shape, q, MathF.Min(local, distance / scale), shape.Params.Z)) continue;
+            if (RunCanSkip(in shape, q, local, distance / scale)) continue;
             local = CombineGradient(in shape, q, local, ref runGradient);
         }
         if (!(local * scale < distance)) return distance;
         gradient = Vector3.TransformNormal(runGradient, Matrix4x4.Transpose(instance.WorldToLocal)) * scale;
         return local * scale;
+    }
+
+    /// <summary>Whether a union shape of an instance's group can change neither the group's fold so
+    /// far, <paramref name="local"/>, nor the field outside it, <paramref name="outside"/> in the
+    /// group's units (sdfField.slang, <c>sdfRunSkips</c>).</summary>
+    /// <remarks>Past the outside field by the shape's blend radius is not enough: a shape too far
+    /// to beat the scene can still blend into a later sibling that does. Past it by the shape's ray
+    /// margin, which covers the blend of every later sibling that can carry the shape, it is, as
+    /// far as the grid's own cells rely on that margin.</remarks>
+    private static bool RunCanSkip(in SdfShapeGpu shape, Vector3 q, float local, float outside)
+    {
+        if ((SdfOperation)shape.Params.Y != SdfOperation.Union) return false;
+        var center = new Vector3(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z);
+        return (q - center).Length() - shape.Bounds.W >= MathF.Min(local + shape.Params.Z, outside + shape.Cull.X);
     }
 
     private ReadOnlySpan<SdfShapeGpu> GroupOf(in SdfInstanceGpu instance) =>

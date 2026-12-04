@@ -448,10 +448,14 @@ SdfRun sdfOpenRun(uint instance, float3 p)
     return run;
 }
 
-// Whether a run's union shape is too far to change what the run or the fold holds.
-bool sdfRunSkips(float4 params, float4 bounds, float3 q, float bound)
+// Whether a run's union shape is too far to change what the run, or the fold it joins, holds:
+// beyond its own blend of the run so far, or farther than the fold outside the run (in the group's
+// units) by its ray margin, the reach of every later sibling's blend that can carry it. Past the
+// fold by its own blend radius alone is not enough: a shape too far to beat the scene can still
+// blend into a later sibling that does (SdfField.RunCanSkip is the twin).
+bool sdfRunSkips(float4 params, float4 bounds, float4 cull, float3 q, float local, float outside)
 {
-    return params.y < 0.5 && length(q - bounds.xyz) - bounds.w >= bound + params.z;
+    return params.y < 0.5 && length(q - bounds.xyz) - bounds.w >= min(local + params.z, outside + cull.x);
 }
 #endif
 
@@ -486,7 +490,7 @@ float sceneDistance(float3 p)
             }
             int j = run.first + (int)(entry & SDF_INSTANCE_SHAPE_MASK);
             float4 shapeParams = sdfGroupShapes[j].params;
-            if (sdfRunSkips(shapeParams, sdfGroupShapes[j].bounds, run.q, min(local, accumulated / run.scale))) continue;
+            if (sdfRunSkips(shapeParams, sdfGroupShapes[j].bounds, sdfGroupShapes[j].cull, run.q, local, accumulated / run.scale)) continue;
             float3 s = mul(sdfGroupShapes[j].worldToLocal, float4(run.q, 1.0)).xyz;
             float shapeWeight;
             local = sdfCombine(shapeParams.y, local, sdfPrimitive(shapeParams.x, s, sdfGroupShapes[j].size) * shapeParams.w, shapeParams.z, shapeWeight);
@@ -570,7 +574,7 @@ SdfSurface sceneSurfaceNormal(float3 p, out float3 normal)
             }
             int j = run.first + (int)(entry & SDF_INSTANCE_SHAPE_MASK);
             float4 shapeParams = sdfGroupShapes[j].params;
-            if (sdfRunSkips(shapeParams, sdfGroupShapes[j].bounds, run.q, min(runDistance, accumulated / run.scale))) continue;
+            if (sdfRunSkips(shapeParams, sdfGroupShapes[j].bounds, sdfGroupShapes[j].cull, run.q, runDistance, accumulated / run.scale)) continue;
             float3 s = mul(sdfGroupShapes[j].worldToLocal, float4(run.q, 1.0)).xyz;
             float runShape = sdfPrimitive(shapeParams.x, s, sdfGroupShapes[j].size) * shapeParams.w;
             float3 runShapeGradient = mul(sdfPrimitiveGradient(shapeParams.x, s, sdfGroupShapes[j].size), (float3x3)sdfGroupShapes[j].worldToLocal) * shapeParams.w;
