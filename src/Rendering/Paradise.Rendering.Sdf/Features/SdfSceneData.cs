@@ -124,10 +124,12 @@ internal sealed class SdfSceneData : IDisposable
         if (!Unchanged(shapes) || !InstancesUnchanged(scene))
         {
             StopPruning();
+            PrunedListsUploaded = false;
             PackShapes(shapes, scene);
         }
-        else if (UsesGrid && !_grid.Pruned)
+        else if (UsesGrid && (!_grid.Pruned || _pruning is not null))
         {
+            // Until the worker's lists are uploaded: the grid reads pruned as soon as it finishes.
             ContinuePruning();
         }
         if (_lights.Length < LightCount) _lights = new SdfLightGpu[Math.Max(LightCount, _lights.Length * 2)];
@@ -155,8 +157,13 @@ internal sealed class SdfSceneData : IDisposable
         if (!_pruning.IsCompleted) return;
         _pruning.GetAwaiter().GetResult();
         _pruning = null;
-        if (_grid.Pruned) _gridBuffer.Upload(_grid.Data);
+        if (!_grid.Pruned) return;
+        _gridBuffer.Upload(_grid.Data);
+        PrunedListsUploaded = true;
     }
+
+    /// <summary>Whether the frames now read the grid's pruned lists, for tests.</summary>
+    internal bool PrunedListsUploaded { get; private set; }
 
     /// <summary>Stops a pruning in flight, before what it reads is packed again.</summary>
     private void StopPruning()
@@ -373,7 +380,8 @@ internal sealed class SdfSceneData : IDisposable
         }
 
         private BufferHandle Create(int capacity) => _renderer.CreateBuffer(new BufferDesc(
-            _name, (ulong)(Unsafe.SizeOf<T>() * capacity), BufferUsage.Storage | BufferUsage.CopyDst));
+            // CopySrc so that tests can read back what the frame read.
+            _name, (ulong)(Unsafe.SizeOf<T>() * capacity), BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc));
 
         public void Dispose() => _renderer.DestroyBuffer(Handle);
     }

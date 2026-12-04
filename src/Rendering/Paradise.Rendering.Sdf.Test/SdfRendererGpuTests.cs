@@ -234,14 +234,19 @@ public class SdfRendererGpuTests
 
         var whole = TestFrame.Render(backend, renderer, scene);
         await Assert.That(renderer.SceneData.Grid.Pruned).IsFalse();
-        // The lists prune on a worker; the frame after it finishes uploads them.
-        for (var frame = 0; frame < 400 && !renderer.SceneData.Grid.Pruned; frame++)
+        // The lists prune on a worker; the frame after it finishes uploads them and draws from them.
+        var pruned = whole;
+        for (var frame = 0; frame < 400 && !renderer.SceneData.PrunedListsUploaded; frame++)
         {
-            TestFrame.Render(backend, renderer, scene);
+            pruned = TestFrame.Render(backend, renderer, scene);
             Thread.Sleep(5);
         }
-        await Assert.That(renderer.SceneData.Grid.Pruned).IsTrue();
-        var pruned = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(renderer.SceneData.PrunedListsUploaded).IsTrue();
+        // The frame drew from the pruned lists: the buffer it read holds them.
+        var data = renderer.SceneData.Grid.Data.ToArray();
+        var uploaded = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(
+            backend.ReadbackBuffer(renderer.SceneData.GridBuffer, 0, (ulong)data.Length * sizeof(uint))).ToArray();
+        await Assert.That(uploaded.AsSpan().SequenceEqual(data)).IsTrue();
         var largest = 0;
         for (var i = 0; i < whole.Length; i++) largest = Math.Max(largest, Math.Abs(whole[i] - pruned[i]));
         await Assert.That(largest).IsLessThanOrEqualTo(2);
