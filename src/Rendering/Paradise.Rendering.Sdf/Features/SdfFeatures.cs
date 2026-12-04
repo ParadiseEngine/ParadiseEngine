@@ -87,7 +87,8 @@ public static class SdfTargets
     public const string ProbeRays = "SdfProbeRays";
 
     /// <summary>How far each of this frame's probe rays went before it hit, in r, laid out as
-    /// <see cref="ProbeRays"/>; its longest reach where it hit nothing.</summary>
+    /// <see cref="ProbeRays"/>; 6e4 where it hit nothing, which the distance atlas keeps as open
+    /// past every lookup rather than as the ray's reach.</summary>
     public const string ProbeRayDistances = "SdfProbeRayDistances";
 
     /// <summary>The two probe atlases, written in turn so each frame reads the one before it.</summary>

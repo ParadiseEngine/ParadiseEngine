@@ -2,8 +2,8 @@
 // ray returns the light arriving at the probe from its direction, the sky or a surface lit
 // directly and, through last frame's probes, indirectly, so every frame adds a bounce.
 // Alpha is the probe's validity: 0 inside a shape, 1 at a clear distance from every surface.
-// A second target holds in r how far the ray went before it hit, its longest reach if it hit
-// nothing, from which sdfProbeDistances.slang keeps the probe's distances for visibility.
+// A second target holds in r how far the ray went before it hit, or 6e4 if it hit nothing, from
+// which sdfProbeDistances.slang keeps the probe's distances for visibility.
 
 #define SDF_PROBES 1
 #define SDF_PROBE_RAY_DISTANCE 1
@@ -57,7 +57,9 @@ ProbeRay fragmentMain(Varyings input)
     // Bounded so that a moment, three times a mean, still fits the atlas's half floats: a probe
     // that reached infinity would never come back from it.
     output.radiance = float4(min(radiance, float3(1e4, 1e4, 1e4)), validity);
-    // Within half floats too; the blend caps it much nearer.
-    output.distance = float4(min(t < 0.0 ? reach : t, 6e4), 0.0, 0.0, 1.0);
+    // A miss found nothing within the reach and says nothing past it, so it goes in as far as
+    // half floats hold and the blend caps it past every lookup, as if open: stored as the reach,
+    // it would hide the probe from points beyond the reach, which can be nearer than the cap.
+    output.distance = float4(t < 0.0 ? 6e4 : min(t, 6e4), 0.0, 0.0, 1.0);
     return output;
 }

@@ -492,6 +492,49 @@ public class SdfLightingGpuTests
         }
     }
 
+    /// <summary>A probe ray that hits nothing within its reach says nothing about what lies past
+    /// it, so a probe farther from a point than its rays reach still lights it. Stored as the
+    /// reach, such a miss weighed the probe out, and a point that only such probes could see fell
+    /// back to the sky.</summary>
+    [Test]
+    public async Task probes_light_points_farther_than_their_rays_reach()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = TestFrame.LinearScene(GroundCamera());
+        var grey = new Vector3(0.5f);
+        scene.Sky = new SdfSky { Zenith = grey, Horizon = grey, Ground = grey, AmbientIntensity = 1f };
+        scene.Tracing = scene.Tracing with { AmbientOcclusion = 0f };
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
+        // The ground point (0.15, 0.15) lies in the cell of the probes at x, z in {0, 1} and
+        // y = 0.5; those below the ground are inside it. Three of the four above are buried in
+        // small spheres, so only the one at (1, 0.5, 1) counts, 1.24 from the point: farther than
+        // rays reach, one spacing, the least they may. Its rays toward the point, and around that,
+        // reach the ground only past their reach.
+        foreach (var buried in new[] { new Vector3(0f, 0.5f, 0f), new Vector3(1f, 0.5f, 0f), new Vector3(0f, 0.5f, 1f) })
+            scene.Shapes.Add(SdfShape.Sphere(buried, 0.1f) with { Material = Matte(0.5f) });
+        // The probes' light is tripled, so a point that falls back to the sky shows it.
+        scene.Gi = Probes() with { MaxRayDistance = 1f, Intensity = 3f, Hysteresis = 0.9f };
+        var point = GroundPixel(0.15f, 0.15f);
+
+        var weighed = Settle();
+        scene.Gi = scene.Gi with { Visibility = false };
+        var unweighed = Settle();
+        scene.Gi = scene.Gi with { Intensity = 0f };
+        var sky = Settle();
+
+        await Assert.That(At(unweighed, point).R).IsGreaterThan(At(sky, point).R + 30);
+        await Assert.That(TestFrame.Near(At(weighed, point), At(unweighed, point), 3)).IsTrue();
+
+        byte[] Settle()
+        {
+            byte[] pixels = [];
+            for (var i = 0; i < 60; i++) pixels = TestFrame.Render(backend, renderer, scene).ToArray();
+            return pixels;
+        }
+    }
+
     [Test]
     public async Task probes_follow_a_change_over_as_many_frames_as_their_hysteresis_keeps()
     {

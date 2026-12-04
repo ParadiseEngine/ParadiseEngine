@@ -390,7 +390,9 @@ Preserve these contracts:
   folds those into `SdfTargets.ProbeDistances`: per probe a tile of 14x14 octahedral texels
   (`sdfOctEncode`, the G-buffer's normal packing) with a one-texel border, holding the mean
   distance and mean squared distance in probe spacings, capped at 3.5, blended over frames as the
-  light is. `sdfSampleProbes` reads four texels a probe and weighs it by the cubed Chebyshev bound.
+  light is. A ray that hits nothing is stored at the cap, not at its reach: the reach is only
+  clamped to one spacing, and a lookup can ask about points up to 3.5 spacings away, which a
+  stored reach would hide. `sdfSampleProbes` reads four texels a probe and weighs it by the cubed Chebyshev bound.
   `SdfGiMath.OctEncode`, `OctDecode` and `DistanceBorderSource` are the CPU twins. It replaced a
   field sample halfway to each probe, which cost the ambient pass 0.43 ms at 1080p and the probes
   and reflections program 3.5 ms; it reads no field, so the ambient pass declares no selection.
