@@ -64,7 +64,7 @@ public record struct SdfShape
 
     /// <summary>Local-to-world transform; rotation, translation and uniform scale only.</summary>
     /// <remarks>A distance survives only a similarity transform. Shear or non-uniform scale would
-    /// make the marcher overstep, so <see cref="SdfField.Set"/> rejects them.</remarks>
+    /// make the marcher overstep, so <see cref="SdfField.Set(ReadOnlySpan{SdfShape})"/> rejects them.</remarks>
     public Matrix4x4 Transform { get; set; } = Matrix4x4.Identity;
 
     /// <summary>Local dimensions, interpreted by <see cref="Kind"/>.</summary>
@@ -402,4 +402,51 @@ public sealed class SdfScene
 
     /// <summary>At most <see cref="SdfRenderer.MaxLights"/> lights.</summary>
     public List<SdfLight> Lights { get; } = [];
+
+    /// <summary>Shape groups defined once, each in a space of its own, for <see cref="Instances"/>
+    /// to place.</summary>
+    /// <remarks>A group no instance places draws nothing, but is still validated. See
+    /// <see cref="SdfShapeGroup"/> for what a group may hold.</remarks>
+    public List<SdfShapeGroup> Groups { get; } = [];
+
+    /// <summary>Copies of <see cref="Groups"/> placed in the scene, at most
+    /// <see cref="SdfRenderer.MaxInstances"/>.</summary>
+    /// <remarks>
+    /// <para>An instance's shapes fold among themselves in their group's order, in the instance's
+    /// space. The result unions with a hard edge after all of <see cref="Shapes"/> and every other
+    /// instance, so an instance never blends with, and is never carved by, anything outside its
+    /// group: a scene shape's subtraction or smooth union leaves it as it is, and two instances
+    /// that touch meet at a crease.</para>
+    /// <para>An instance's scale scales everything in its group, the blend radii
+    /// (<see cref="SdfShape.Smoothness"/>) included, which stay in the group's units. A copy of the
+    /// same shapes in <see cref="Shapes"/> keeps its radii in world units unless the host scales them.</para>
+    /// <para>A group's shapes are stored once whatever the number of instances, and no instance
+    /// counts toward <see cref="SdfRenderer.MaxShapes"/>. A scene with instances always runs the
+    /// renderer's grid programs, whatever its shape count, and its grid is rebuilt whenever an
+    /// instance or group changes. <see cref="SdfField"/> evaluates instances as the renderer does.</para>
+    /// </remarks>
+    public List<SdfInstance> Instances { get; } = [];
 }
+
+/// <summary>Shapes in a space of their own, which <see cref="SdfInstance"/> places in a scene.</summary>
+/// <remarks>
+/// <para>The shapes fold in list order, as <see cref="SdfScene.Shapes"/> do, and blend and carve
+/// only one another. A group holds at most <see cref="SdfRenderer.MaxGroupShapes"/> shapes, and
+/// no planes, which have no bounds an instance could place; a scene with such a group is refused
+/// with <see cref="ArgumentException"/>. An empty group draws nothing.</para>
+/// <para>A grid cell lists a group's shapes only near their bounds, except an intersection, which
+/// removes everything outside it: a group holding one has all its shapes listed in every cell its
+/// instances reach, so keep intersections to small groups.</para>
+/// </remarks>
+public sealed class SdfShapeGroup
+{
+    /// <summary>The group's shapes in fold order, in the group's own space.</summary>
+    public List<SdfShape> Shapes { get; } = [];
+}
+
+/// <summary>A copy of a <see cref="SdfShapeGroup"/> placed in a scene.</summary>
+/// <param name="Group">An index into <see cref="SdfScene.Groups"/>.</param>
+/// <param name="Transform">From the group's space to the world: a rotation, translation and
+/// uniform scale, like <see cref="SdfShape.Transform"/>; anything else is refused with
+/// <see cref="ArgumentException"/>. The scale applies to the group's blend radii as well.</param>
+public readonly record struct SdfInstance(int Group, Matrix4x4 Transform);

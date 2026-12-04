@@ -29,15 +29,15 @@ if (options.Timestamps)
 
 Console.WriteLine($"{options.Backend}, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
 Console.WriteLine();
-Console.WriteLine("| Scene | Shapes | GPU ms | Scene ms | Probes ms | Ambient ms | Frame ms |");
-Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|");
+Console.WriteLine("| Scene | Shapes | Instances | GPU ms | Scene ms | Probes ms | Ambient ms | Frame ms |");
+Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|");
 foreach (var bench in BenchScenes.All)
 {
     if (options.Only is { } only && !only.Any(o => bench.Name.Equals(o, StringComparison.OrdinalIgnoreCase)
         || (o.EndsWith('*') && bench.Name.StartsWith(o[..^1], StringComparison.OrdinalIgnoreCase)))) continue;
     var result = Measure(options, bench);
     Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-        $"| {bench.Name} | {result.Shapes} | {result.Gpu:0.00} | {result.Scene:0.00} | {result.Probes:0.00} | {result.Ambient:0.00} | {result.Frame:0.00} |"));
+        $"| {bench.Name} | {result.Shapes} | {result.Instances} | {result.Gpu:0.00} | {result.Scene:0.00} | {result.Probes:0.00} | {result.Ambient:0.00} | {result.Frame:0.00} |"));
 }
 return 0;
 
@@ -48,6 +48,7 @@ static Result Measure(Options options, BenchScene bench)
     var scene = bench.Build(sdf.AspectRatio);
     var camera = scene.Camera;
     var placed = scene.Shapes.ToArray();
+    var stood = scene.Instances.ToArray();
     var fence = backend.CreateBuffer(new BufferDesc("SdfBenchFence", 4, BufferUsage.CopySrc | BufferUsage.Storage));
     void Idle() => backend.ReadbackBuffer(fence, 0, 4);
 
@@ -63,7 +64,7 @@ static Result Measure(Options options, BenchScene bench)
         var timed = i >= warmup;
         backend.PassTimingEnabled = timed && options.Timestamps;
         Orbit(scene, camera, options.Orbit, i);
-        if (options.Moving) Nudge(scene, placed, i);
+        if (options.Moving) Nudge(scene, placed, stood, i);
         Idle();
         clock.Restart();
         sdf.RenderFrame(scene);
@@ -100,7 +101,7 @@ static Result Measure(Options options, BenchScene bench)
         PngWriter.Write(png, new Paradise.Rendering.WebGPU.ColorReadback(pixels, width, height), backend.ColorFormat);
     }
     backend.DestroyBuffer(fence);
-    return new Result(scene.Shapes.Count, Median(gpu), Median(scenePass), Median(probePasses), Median(ambientPass), Median(frame));
+    return new Result(scene.Shapes.Count, scene.Instances.Count, Median(gpu), Median(scenePass), Median(probePasses), Median(ambientPass), Median(frame));
 }
 
 // webgpu-* pins Dawn to one native API, so Dawn over Vulkan and the native Vulkan backend can be told apart
@@ -129,15 +130,17 @@ static double Median(List<double> values)
     return values[values.Count / 2];
 }
 
-// Moves every shape a tenth of a millimetre up or back, outside the timed frame, so that the
-// renderer packs the whole scene again as it would for one whose shapes all move.
-static void Nudge(SdfScene scene, SdfShape[] placed, int frame)
+// Moves every shape and instance a tenth of a millimetre up or back, outside the timed frame, so
+// that the renderer packs the whole scene again as it would for one whose shapes all move; an
+// instanced scene moves its instances, and its groups stand as they are.
+static void Nudge(SdfScene scene, SdfShape[] placed, SdfInstance[] stood, int frame)
 {
     var lift = Matrix4x4.CreateTranslation(0f, frame % 2 == 0 ? 1e-4f : 0f, 0f);
     for (var i = 0; i < placed.Length; i++) scene.Shapes[i] = placed[i] with { Transform = placed[i].Transform * lift };
+    for (var i = 0; i < stood.Length; i++) scene.Instances[i] = stood[i] with { Transform = stood[i].Transform * lift };
 }
 
-internal readonly record struct Result(int Shapes, double Gpu, double Scene, double Probes, double Ambient, double Frame);
+internal readonly record struct Result(int Shapes, int Instances, double Gpu, double Scene, double Probes, double Ambient, double Frame);
 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
     string Backend = "webgpu", float Orbit = 0f, bool Moving = false)

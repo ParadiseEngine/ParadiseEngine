@@ -23,6 +23,15 @@ public struct SdfShapeGpu
     public Vector4 Cull;             // x ray-selection margin past the bounds, y 1 = always selected
 }
 
+/// <summary>Mirror of sdfField.slang <c>SdfInstance</c> (96 B, storage-buffer stride 96).</summary>
+[StructLayout(LayoutKind.Sequential, Size = 96)]
+internal struct SdfInstanceGpu
+{
+    public Matrix4x4 WorldToLocal; // world -> the group's space, scale included
+    public Vector4 Bounds;         // xyz world center, w world radius past which no shape or blend of the group reaches
+    public Vector4 Group;          // x first shape in the group shapes, y their count, z uniform scale
+}
+
 /// <summary>Mirror of sdfField.slang <c>SdfLight</c> (64 B, storage-buffer stride 64).</summary>
 [StructLayout(LayoutKind.Sequential, Size = 64)]
 public struct SdfLightGpu

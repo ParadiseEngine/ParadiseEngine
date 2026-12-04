@@ -80,6 +80,20 @@ struct SdfBvhNode
 // reads it, only in the programs that serve scenes of more than SDF_GRID_SHAPES shapes.
 [[vk::binding(9, 0)]] StructuredBuffer<uint> sdfGrid;
 #endif
+
+#ifdef SDF_INSTANCES
+// Groups placed by instances (SdfScene.Instances), read only by the programs of scenes that place
+// some: each instance's shapes fold in its own space and union, hard, after the scene's shapes.
+struct SdfInstance
+{
+    float4x4 worldToLocal; // world -> the group's space, scale included
+    float4 bounds;         // xyz world center, w world radius past which no shape or blend of the group reaches
+    float4 group;          // x first shape in sdfGroupShapes, y their count, z uniform scale
+};
+[[vk::binding(11, 0)]] StructuredBuffer<SdfInstance> sdfInstances;
+[[vk::binding(12, 0)]] StructuredBuffer<SdfShape> sdfGroupShapes;
+static const uint SDF_INSTANCE_BIT = 0x80000000u;
+#endif
 #ifdef SDF_PROBES
 // Irradiance probes, read with Load only. Declared, like everything that reads them, only for
 // the programs that light from probes.
@@ -404,6 +418,49 @@ bool sdfLeftOut(int index, float4 params, float3 p, float accumulated)
     return sdfCanSkip(index, p, accumulated, params.z);
 }
 
+#ifdef SDF_INSTANCES
+// A list entry with SDF_INSTANCE_BIT is one shape of one instance: the instance in the bits above
+// SDF_INSTANCE_SHAPE_BITS, the shape's place in its group below. A cell lists an instance's shapes
+// as it lists the scene's, those whose grown bounds come near it, together and in group order, after
+// every scene shape: a run, which folds in the instance's space and unions hard with the rest.
+static const uint SDF_INSTANCE_SHAPE_BITS = 13u;
+static const uint SDF_INSTANCE_SHAPE_MASK = (1u << SDF_INSTANCE_SHAPE_BITS) - 1u;
+static const uint SDF_NO_INSTANCE = 0xffffffffu;
+
+// The run open in a fold: its instance, the sample in the group's space, the group's first shape and
+// the instance's scale.
+struct SdfRun
+{
+    uint instance;
+    float4x4 toGroup;
+    float3 q;
+    int first;
+    float scale;
+};
+
+SdfRun sdfOpenRun(uint instance, float3 p)
+{
+    SdfRun run;
+    run.instance = instance;
+    run.toGroup = sdfInstances[instance].worldToLocal;
+    run.q = mul(run.toGroup, float4(p, 1.0)).xyz;
+    float4 group = sdfInstances[instance].group;
+    run.first = (int)group.x;
+    run.scale = group.z;
+    return run;
+}
+
+// Whether a run's union shape is too far to change what the run, or the fold it joins, holds:
+// beyond its own blend of the run so far, or farther than the fold outside the run (in the group's
+// units) by its ray margin, the reach of every later sibling's blend that can carry it. Past the
+// fold by its own blend radius alone is not enough: a shape too far to beat the scene can still
+// blend into a later sibling that does (SdfField.RunCanSkip is the twin).
+bool sdfRunSkips(float4 params, float4 bounds, float4 cull, float3 q, float local, float outside)
+{
+    return params.y < 0.5 && length(q - bounds.xyz) - bounds.w >= min(local + params.z, outside + cull.x);
+}
+#endif
+
 // In a grid program the sample folds its cell's list and answers no more than the cell's
 // clearance, within which the list's field is the whole field's: so a step never passes a shape
 // the list leaves out, and a penumbra or an occlusion read from it is never lighter than the field's.
@@ -415,9 +472,36 @@ float sceneDistance(float3 p)
     uint count;
     float clear;
     sdfGridCell(p, start, count, clear);
+#ifdef SDF_INSTANCES
+    SdfRun run;
+    run.instance = SDF_NO_INSTANCE;
+    float local = SDF_FAR;
+#endif
     for (uint n = 0u; n < count; n++)
     {
+#ifdef SDF_INSTANCES
+        uint entry = sdfGrid[start + n];
+        if (entry >= SDF_INSTANCE_BIT)
+        {
+            uint instance = (entry - SDF_INSTANCE_BIT) >> SDF_INSTANCE_SHAPE_BITS;
+            if (instance != run.instance)
+            {
+                if (run.instance != SDF_NO_INSTANCE) accumulated = min(accumulated, local * run.scale);
+                run = sdfOpenRun(instance, p);
+                local = SDF_FAR;
+            }
+            int j = run.first + (int)(entry & SDF_INSTANCE_SHAPE_MASK);
+            float4 shapeParams = sdfGroupShapes[j].params;
+            if (sdfRunSkips(shapeParams, sdfGroupShapes[j].bounds, sdfGroupShapes[j].cull, run.q, local, accumulated / run.scale)) continue;
+            float3 s = mul(sdfGroupShapes[j].worldToLocal, float4(run.q, 1.0)).xyz;
+            float shapeWeight;
+            local = sdfCombine(shapeParams.y, local, sdfPrimitive(shapeParams.x, s, sdfGroupShapes[j].size) * shapeParams.w, shapeParams.z, shapeWeight);
+            continue;
+        }
+        int i = (int)entry;
+#else
         int i = (int)sdfGrid[start + n];
+#endif
 #else
     bool every = gCandidateCount < 0;
     int count = every ? (int)sdfFrame.counts.x : gCandidateCount;
@@ -431,6 +515,9 @@ float sceneDistance(float3 p)
         accumulated = sdfCombine(params.y, accumulated, sdfEvaluate(i, p), params.z, weight);
     }
 #ifdef SDF_GRID
+#ifdef SDF_INSTANCES
+    if (run.instance != SDF_NO_INSTANCE) accumulated = min(accumulated, local * run.scale);
+#endif
     gListDistance = accumulated;
     return min(accumulated, clear);
 #else
@@ -452,9 +539,63 @@ SdfSurface sceneSurfaceNormal(float3 p, out float3 normal)
     uint count;
     float clear;
     sdfGridCell(p, start, count, clear);
+#ifdef SDF_INSTANCES
+    SdfRun run;
+    run.instance = SDF_NO_INSTANCE;
+    float runDistance = SDF_FAR;
+    float3 runGradient = float3(0.0, 1.0, 0.0);
+    float4 runAlbedo = float4(0.0, 0.0, 0.0, 0.0);
+    float4 runEmissive = float4(0.0, 0.0, 0.0, 0.0);
+    for (uint n = 0u; n <= count; n++)
+    {
+        uint entry = n < count ? sdfGrid[start + n] : SDF_NO_INSTANCE;
+        // A run closes where another instance's begins or the list ends: its surface replaces the
+        // fold's where it is the nearer.
+        uint instance = entry >= SDF_INSTANCE_BIT ? (entry - SDF_INSTANCE_BIT) >> SDF_INSTANCE_SHAPE_BITS : SDF_NO_INSTANCE;
+        if (run.instance != SDF_NO_INSTANCE && (instance != run.instance || n == count))
+        {
+            if (runDistance * run.scale < accumulated)
+            {
+                accumulated = runDistance * run.scale;
+                gradient = mul(runGradient, (float3x3)run.toGroup) * run.scale;
+                albedoRoughness = runAlbedo;
+                emissiveMetallic = runEmissive;
+            }
+            run.instance = SDF_NO_INSTANCE;
+        }
+        if (n == count) break;
+        if (entry >= SDF_INSTANCE_BIT)
+        {
+            if (run.instance == SDF_NO_INSTANCE)
+            {
+                run = sdfOpenRun(instance, p);
+                runDistance = SDF_FAR;
+                runGradient = float3(0.0, 1.0, 0.0);
+                runAlbedo = float4(0.0, 0.0, 0.0, 0.0);
+                runEmissive = float4(0.0, 0.0, 0.0, 0.0);
+            }
+            int j = run.first + (int)(entry & SDF_INSTANCE_SHAPE_MASK);
+            float4 shapeParams = sdfGroupShapes[j].params;
+            if (sdfRunSkips(shapeParams, sdfGroupShapes[j].bounds, sdfGroupShapes[j].cull, run.q, runDistance, accumulated / run.scale)) continue;
+            float3 s = mul(sdfGroupShapes[j].worldToLocal, float4(run.q, 1.0)).xyz;
+            float runShape = sdfPrimitive(shapeParams.x, s, sdfGroupShapes[j].size) * shapeParams.w;
+            float3 runShapeGradient = mul(sdfPrimitiveGradient(shapeParams.x, s, sdfGroupShapes[j].size), (float3x3)sdfGroupShapes[j].worldToLocal) * shapeParams.w;
+            float runWeight;
+            float runCombined = sdfCombine(shapeParams.y, runDistance, runShape, shapeParams.z, runWeight);
+            float runToward = sdfGradientWeight(shapeParams.y, runDistance, runShape, shapeParams.z, runWeight);
+            bool runCarves = shapeParams.y > 0.5 && shapeParams.y < 1.5;
+            runGradient = lerp(runGradient, runCarves ? -runShapeGradient : runShapeGradient, runToward);
+            runDistance = runCombined;
+            runAlbedo = runAlbedo * (1.0 - runWeight) + sdfGroupShapes[j].albedoRoughness * runWeight;
+            runEmissive = runEmissive * (1.0 - runWeight) + sdfGroupShapes[j].emissiveMetallic * runWeight;
+            continue;
+        }
+        int i = (int)entry;
+#else
     for (uint n = 0u; n < count; n++)
     {
         int i = (int)sdfGrid[start + n];
+#endif
 #else
     bool every = gCandidateCount < 0;
     int count = every ? (int)sdfFrame.counts.x : gCandidateCount;

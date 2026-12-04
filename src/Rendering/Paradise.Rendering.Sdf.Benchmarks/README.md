@@ -21,14 +21,15 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--out DIR` | | saves each scene's last frame as `.png` and `.raw` |
 | `--timestamps false` | true | times frames by wall clock only |
 | `--orbit D` | 0 | circles the camera D degrees a frame about the vertical axis through the origin, for moving views |
-| `--moving true` | false | moves every shape a little each frame, outside the timing, so the renderer packs the scene again as it would one whose shapes all move; without it a frame whose shapes did not change skips that |
+| `--moving true` | false | moves every shape and instance a little each frame, outside the timing, so the renderer packs the scene again as it would one whose shapes all move; without it a frame whose shapes did not change skips that |
 | `--backend vulkan` | webgpu | renders through the native Vulkan backend instead of Dawn; `webgpu-d3d12`, `webgpu-vulkan` and `webgpu-metal` pin Dawn to one native API |
 | `--diff A B` | | compares the frames two `--out` runs saved, and writes the difference beside B |
 
 Each frame starts and ends with the GPU idle. **Frame ms** is the wall time between, the median
 over the timed frames; **GPU ms** sums the passes' timestamps, **Scene ms** is `Sdf.Scene`
 alone, **Probes ms** the passes that trace and blend the probes (`Sdf.Probe*`) and **Ambient ms**
-the pass that adds their light (`Sdf.Ambient`), all zero without timestamps. `--diff` counts the pixels whose largest channel moved by
+the pass that adds their light (`Sdf.Ambient`), all zero without timestamps. **Shapes** and
+**Instances** count the scene's own shapes and the group copies it places. `--diff` counts the pixels whose largest channel moved by
 more than 2, 8 and 32 levels.
 
 ## Scenes
@@ -39,6 +40,8 @@ more than 2, 8 and 32 levels.
 | `ground16` | a ground plane and 15 hard shapes in a grid, the same lights |
 | `shapes64`, `128`, `256`, `1024`, `4096` | a ground plane and shapes of every kind scattered over a square that grows with the count, a quarter of them blended |
 | `street4096`, `16384`, `65536` | the same field seen from eye height at its edge, looking across it, with the far plane past it: rays pass near many shapes on their way, as through a town |
+| `crowd60`, `512`, `2048`, `3072` | a town square from eye height: that many figures, trees and lamp posts, about 17 shapes each, 2 m apart, their shapes copied into the scene; `crowd60-grid` adds buried spheres that put the 60 on the grid |
+| `crowd60`, `512`, `2048`, `3072`, `16384`, `65536` with `-instanced` | the same squares placed as instances of five groups (`SdfScene.Instances`), which always run the grid programs; the two largest exceed `MaxShapes` copied. An instance scales its group's blend radii and unions hard, so images differ from the copies' where figures stand close |
 | `lamps32`, `128`, `255` | `shapes64` lit by the sun and that many point lamps reaching 4 m each, three of them shadowed, in place of its lamp, spread wider as they grow in number |
 | `thin64` | a ground plane and 63 long, thin capsules and boxes lying across each other: bounding spheres many times wider than the shapes |
 | `late-blend64` | `shapes64` with every shape hard but one widely blended sphere at the end of the list, in a corner |
