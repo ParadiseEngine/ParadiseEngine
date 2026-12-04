@@ -400,8 +400,20 @@ Preserve these contracts:
   the lit comparison tests failed. Planes join a cell's fold where its shapes blend, in place of
   the band. `a_cell_s_list_is_the_whole_field_within_its_clearance_and_never_more_than_it` checks
   the invariant on the CPU; `the_grid_programs_light_a_scene_as_the_others_do` renders each grid
-  program against its twin. `SdfSceneData` skips packing and uploading when the scene's shapes
-  are byte for byte unchanged.
+  program against its twin. `SdfSceneData` skips packing and uploading when the scene's shapes,
+  groups and instances are byte for byte unchanged.
+- A scene with instances (`SdfScene.Instances`) runs a third variant of each field program,
+  `sdf*Instanced.slang`, which defines `SDF_GRID` and `SDF_INSTANCES` and adds the instances
+  (binding 10, `SdfInstanceGpu`) and every group's packed shapes (binding 11) to its `*Grid`
+  twin's bindings; `SdfSceneData.ProgramVariant` picks 0, 1 or 2 for every feature. Each
+  instance's shapes are binned into the grid one by one as `SdfGrid.InstanceEntry`
+  (`InstanceBit | instance << 13 | shape`), after every scene shape in fold order, so a cell's run
+  of one instance's entries folds in its space and unions hard with the rest. The grid and
+  non-instanced programs compile to the WGSL they did before instancing: the instance code merely
+  present slowed the grid programs by 6-8%. `SdfField` folds instances with the same skips (each
+  group in its instance's space, scaled back, hard union), and is the twin to change with
+  `sdfField.slang`'s run fold; `traced_instances_match_the_cpu_field_in_coverage_and_material`
+  holds the two together.
 - Past `SDF_LIST_SHAPES` (64) shapes, `sdfSelectCandidates` walks the bounding hierarchy
   (`SdfHierarchy`, binding 8) instead of the list. It must select exactly what the list would:
   a leaf runs the list's test on its shape's own bounds, an inner sphere holds every shape below

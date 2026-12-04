@@ -42,11 +42,18 @@ internal static class BenchScenes
         new("shapes1024", aspect => Field(aspect, 1024)),
         new("shapes4096", aspect => Field(aspect, 4096)),
         // Under the grid's threshold, then the same crowd on the grid: what the grid changes.
-        new("crowd60", aspect => Crowd(aspect, 60)),
-        new("crowd60-grid", aspect => Buried(Crowd(aspect, 60))),
-        new("crowd512", aspect => Crowd(aspect, 512)),
-        new("crowd2048", aspect => Crowd(aspect, 2048)),
-        new("crowd3072", aspect => Crowd(aspect, 3072)),
+        new("crowd60", aspect => Crowd(aspect, 60, instanced: false)),
+        new("crowd60-grid", aspect => Buried(Crowd(aspect, 60, instanced: false))),
+        // Each crowd also placed as instances of its five groups, which always run the grid programs.
+        new("crowd60-instanced", aspect => Crowd(aspect, 60, instanced: true)),
+        new("crowd512", aspect => Crowd(aspect, 512, instanced: false)),
+        new("crowd512-instanced", aspect => Crowd(aspect, 512, instanced: true)),
+        new("crowd2048", aspect => Crowd(aspect, 2048, instanced: false)),
+        new("crowd2048-instanced", aspect => Crowd(aspect, 2048, instanced: true)),
+        new("crowd3072", aspect => Crowd(aspect, 3072, instanced: false)),
+        new("crowd3072-instanced", aspect => Crowd(aspect, 3072, instanced: true)),
+        new("crowd16384-instanced", aspect => Crowd(aspect, 16384, instanced: true)),
+        new("crowd65536-instanced", aspect => Crowd(aspect, 65536, instanced: true)),
         new("street4096", aspect => Street(aspect, 4096)),
         new("street16384", aspect => Street(aspect, 16384)),
         new("street65536", aspect => Street(aspect, 65536)),
@@ -100,8 +107,9 @@ internal static class BenchScenes
 
     /// <summary>Count instances of three figures, a tree and a lamp post, about 20 shapes each,
     /// scattered over a ground plane two metres apart and seen from eye height at the edge, as a
-    /// town square, each instance's shapes copied into the scene's own list.</summary>
-    private static SdfScene Crowd(float aspect, int count)
+    /// town square. Instanced, the scene places its five groups; otherwise every instance's shapes
+    /// are expanded into the scene's own list, as a host would without instancing.</summary>
+    private static SdfScene Crowd(float aspect, int count, bool instanced)
     {
         var side = MathF.Sqrt(count) * 2f;
         var scene = NewScene(default);
@@ -120,10 +128,20 @@ internal static class BenchScenes
         {
             var at = new Vector3(((float)random.NextDouble() - 0.5f) * side, 0f, ((float)random.NextDouble() - 0.5f) * side);
             var group = i % 7 < 5 ? i % 3 : 3 + i % 2;
-            var place = Matrix4x4.CreateScale(0.85f + 0.3f * (float)random.NextDouble())
+            var scale = 0.85f + 0.3f * (float)random.NextDouble();
+            var place = Matrix4x4.CreateScale(scale)
                 * Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau) * Matrix4x4.CreateTranslation(at);
-            foreach (var shape in groups[group].Shapes) scene.Shapes.Add(shape with { Transform = shape.Transform * place });
+            if (instanced)
+            {
+                scene.Instances.Add(new SdfInstance(group, place));
+            }
+            else
+            {
+                // A copy keeps its blend radii in world units, where an instance scales them.
+                foreach (var shape in groups[group].Shapes) scene.Shapes.Add(shape with { Transform = shape.Transform * place });
+            }
         }
+        if (instanced) scene.Groups.AddRange(groups);
         return scene;
     }
 
@@ -137,11 +155,11 @@ internal static class BenchScenes
         return scene;
     }
 
-    private static BenchGroup[] CrowdGroups()
+    private static SdfShapeGroup[] CrowdGroups()
     {
-        static BenchGroup Figure(Vector3 shirt, bool hat)
+        static SdfShapeGroup Figure(Vector3 shirt, bool hat)
         {
-            var group = new BenchGroup();
+            var group = new SdfShapeGroup();
             var skin = new SdfMaterial(new Vector3(0.85f, 0.65f, 0.5f), 0.6f);
             var cloth = new SdfMaterial(shirt, 0.8f);
             var dark = new SdfMaterial(new Vector3(0.15f, 0.15f, 0.2f), 0.7f);
@@ -171,7 +189,7 @@ internal static class BenchScenes
             }
             return group;
         }
-        var tree = new BenchGroup();
+        var tree = new SdfShapeGroup();
         var bark = new SdfMaterial(new Vector3(0.4f, 0.28f, 0.18f), 0.9f);
         var leaves = new SdfMaterial(new Vector3(0.25f, 0.55f, 0.2f), 0.8f);
         tree.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 1f, 0f), 0.12f, 1f, 0.03f) with { Material = bark });
@@ -181,7 +199,7 @@ internal static class BenchScenes
             var height = 2.1f + 0.08f * b;
             tree.Shapes.Add(SdfShape.Sphere(new Vector3(0.45f * MathF.Cos(angle), height, 0.45f * MathF.Sin(angle)), 0.45f - 0.015f * b) with { Material = leaves, Smoothness = 0.25f });
         }
-        var post = new BenchGroup();
+        var post = new SdfShapeGroup();
         var iron = new SdfMaterial(new Vector3(0.2f, 0.2f, 0.22f), 0.4f, 1f);
         post.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 0.08f, 0f), 0.18f, 0.08f, 0.02f) with { Material = iron });
         post.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 1.5f, 0f), 0.05f, 1.5f) with { Material = iron, Smoothness = 0.05f });
@@ -517,10 +535,4 @@ internal static class BenchScenes
         scene.Shapes.Add(SdfShape.Sphere(new Vector3(-1.2f, 0.4f, 0f), 0.4f) with { Material = s_ivory });
         return scene;
     }
-}
-
-/// <summary>A figure's, a tree's or a lamp post's shapes, which the crowd scenes copy into place.</summary>
-internal sealed class BenchGroup
-{
-    public List<SdfShape> Shapes { get; } = [];
 }

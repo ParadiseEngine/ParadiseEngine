@@ -15,11 +15,12 @@ namespace Paradise.Rendering.Sdf;
 public sealed class SdfGiFeature : IRenderFeature
 {
     private readonly SdfContext _ctx;
-    // The probe trace twice: for the list or hierarchy, and for the grid of a large scene ([1]).
-    private readonly PipelineHandle[] _tracePipeline = new PipelineHandle[2];
+    // The probe trace three times, as SdfSceneData.ProgramVariant picks: for the list or
+    // hierarchy, for the grid of a large scene ([1]), and for the grid of a scene with instances ([2]).
+    private readonly PipelineHandle[] _tracePipeline = new PipelineHandle[3];
     private readonly PipelineHandle _blendPipeline;
-    private readonly BindGroupLayoutDesc[] _traceLayout = new BindGroupLayoutDesc[2];
-    private int _traceGrid;
+    private readonly BindGroupLayoutDesc[] _traceLayout = new BindGroupLayoutDesc[3];
+    private int _traceVariant;
     private readonly BindGroupLayoutDesc _blendLayout;
     private SdfProbeGrid _grid;
     private int _rays;
@@ -31,15 +32,15 @@ public sealed class SdfGiFeature : IRenderFeature
     // frame reads the atlas and rotation the last submitted one left (#451).
     private (int Current, int Frame, bool HasHistory) _next;
     private bool _advancePending;
-    private readonly GraphBinding[] _traceBindings = new GraphBinding[8];
+    private readonly GraphBinding[] _traceBindings = new GraphBinding[12];
 
     internal SdfGiFeature(SdfContext ctx)
     {
         _ctx = ctx;
         var renderer = ctx.Renderer;
-        for (var grid = 0; grid < 2; grid++)
+        for (var grid = 0; grid < 3; grid++)
         {
-            var trace = SdfContext.LoadProgram(grid == 1 ? "Shaders.sdfProbeTraceGrid" : "Shaders.sdfProbeTrace");
+            var trace = SdfContext.LoadProgram("Shaders.sdfProbeTrace" + SdfSceneData.ProgramSuffix(grid));
             SdfUniformLayout.ValidateScene(trace, probes: true);
             _traceLayout[grid] = SdfContext.FindGroup(trace, 0);
             _tracePipeline[grid] = renderer.CreatePipeline(trace, SdfTargets.ProbeFormat);
@@ -58,6 +59,9 @@ public sealed class SdfGiFeature : IRenderFeature
 
     /// <summary>Rays traced by the last frame this feature ran in.</summary>
     public int RaysTraced { get; private set; }
+
+    /// <summary>Whether the last frame this feature traced its probes in folded the scene's instances.</summary>
+    internal bool TracedInstances => RaysTraced > 0 && _traceVariant == 2;
 
     public void Resize(uint width, uint height)
     {
@@ -101,7 +105,7 @@ public sealed class SdfGiFeature : IRenderFeature
 
         var data = _ctx.SceneData;
         data.Upload(_ctx);
-        _traceGrid = data.ShapeCount > SdfGrid.MinShapes ? 1 : 0;
+        _traceVariant = data.ProgramVariant;
         var uniforms = new SdfGiUniformsGpu
         {
             Origin = new Vector4(grid.Origin, grid.Spacing),
@@ -133,7 +137,7 @@ public sealed class SdfGiFeature : IRenderFeature
         // that writes it, and its bounce gain is zero until it holds something.
         graph.AddRasterPass("Sdf.ProbeTrace", RenderPassEvent.GlobalIllumination)
             .Color(0, rayTexture, LoadOp.Clear, clear: black)
-            .BindGroup(0, "SdfProbeTrace", _traceLayout[_traceGrid], SdfContext.Declared(_traceLayout[_traceGrid],
+            .BindGroup(0, "SdfProbeTrace", _traceLayout[_traceVariant], SdfContext.Declared(_traceLayout[_traceVariant],
             [
                 GraphBinding.Buffer(0, data.FrameBuffer, 0, SdfSceneData.FrameBytes),
                 GraphBinding.Buffer(1, data.ShapeBuffer, 0, data.ShapeBytes),
@@ -142,6 +146,8 @@ public sealed class SdfGiFeature : IRenderFeature
                 GraphBinding.Buffer(7, data.LightBuffer, 0, data.LightBytes),
                 GraphBinding.Buffer(8, data.HierarchyBuffer, 0, data.HierarchyBytes),
                 GraphBinding.Buffer(9, data.GridBuffer, 0, data.GridBytes),
+                GraphBinding.Buffer(10, data.InstanceBuffer, 0, data.InstanceBytes),
+                GraphBinding.Buffer(11, data.GroupShapeBuffer, 0, data.GroupShapeBytes),
             ], _traceBindings))
             .ReadsHistory(previous)
             .Record(this, RecordTrace);
@@ -181,7 +187,7 @@ public sealed class SdfGiFeature : IRenderFeature
     private const float ClearanceForValidity = 0.05f;
 
     private static void RecordTrace(SdfGiFeature self, ref PassRecording pass, int _) =>
-        SdfContext.DrawFullscreen(ref pass, self._tracePipeline[self._traceGrid]);
+        SdfContext.DrawFullscreen(ref pass, self._tracePipeline[self._traceVariant]);
 
     private static void RecordBlend(SdfGiFeature self, ref PassRecording pass, int _) =>
         SdfContext.DrawFullscreen(ref pass, self._blendPipeline);

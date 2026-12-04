@@ -143,6 +143,55 @@ than through the hierarchy (8.9 ms), but a ray across them may not exceed 32 sha
 Images through the grid match the hierarchy's but at silhouettes, where a ray can land on one
 shape or its neighbor: 0.08% of `street4096`'s pixels moved more than 32 levels.
 
+### Instances
+
+Repeated content, a crowd's figures or a street's trees, can be defined once and placed many
+times. `SdfScene.Groups` holds shape groups, each in a space of its own, and `SdfScene.Instances`
+places them, each by a group index and a rotation, translation and uniform scale:
+
+```csharp
+var tree = new SdfShapeGroup();
+tree.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 1f, 0f), 0.12f, 1f) with { Material = bark });
+tree.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 2.3f, 0f), 0.8f) with { Smoothness = 0.25f, Material = leaves });
+scene.Groups.Add(tree);
+scene.Instances.Add(new SdfInstance(0, Matrix4x4.CreateScale(1.2f) * Matrix4x4.CreateTranslation(4f, 0f, -3f)));
+```
+
+An instance is not the same as its shapes copied into `Shapes`:
+
+- Its shapes fold among themselves, in their group's order, and the result unions with a hard
+  edge after every scene shape and every other instance. An instance never blends with anything
+  outside its group, and nothing outside its group carves it: a scene subtraction leaves it
+  whole, and two instances that touch meet at a crease.
+- Its scale scales the group's blend radii with everything else. A copy's `Smoothness` stays in
+  world units unless the host scales it.
+
+A group holds at most `SdfRenderer.MaxGroupShapes` (8,192) shapes and no planes, which have no
+bounds to place; a scene places at most `SdfRenderer.MaxInstances` (262,144) instances, which do
+not count toward `MaxShapes`. Every instance's shapes are binned into the grid one by one, so a
+cell lists only the shapes of an instance that come near it. An intersection is the exception:
+it removes everything outside it, so a group that holds one is listed whole in every cell its
+instances reach. A scene with instances always runs the grid programs, whatever its shape count.
+Those programs (`sdf*Instanced`) are separate again: with the instance code merely present, the
+grid programs were 6–8% slower on scenes without instances.
+
+The benchmark's crowds place three figures, a tree and a lamp post, about 17 shapes each, 2 m
+apart, either copied into the scene or as instances (Vulkan backend, RX 6900 XT, 1920×1080):
+
+| Crowd | GPU ms, copied | GPU ms, instanced | ms/frame, all moving, copied | ms/frame, all moving, instanced |
+| --- | --- | --- | --- | --- |
+| 512 | 11.8 | 9.0 | 26 | 23 |
+| 2,048 | 13.4 | 11.2 | 60 | 34 |
+| 3,072 | 13.0 | 11.3 | 81 | 48 |
+| 16,384 | over `MaxShapes` | 14.1 | | 65 |
+| 65,536 | over `MaxShapes` | 25.5 | | 142 |
+
+The GPU time falls because blend margins stop at a group's edge, so cells are smaller and lists
+shorter. A moving instance saves packing its shapes, but the grid is still rebuilt whole each
+frame, which is most of what remains. Images differ from the copied crowds where figures stand
+within a blend radius of each other, and by the scaled blend radii: about 1% of pixels by more
+than 8 levels.
+
 Lights cost little until they light a pixel. A point or spot light whose range ends short of a
 surface, or that faces away from it, is a few instructions there and marches no shadow: 32 lamps
 reaching 4 m each, three of them shadowed, over the 64-shape field cost 5.4 ms, against 4.9 ms
@@ -272,12 +321,12 @@ exposure.
 
 ## CPU queries
 
-`SdfField` packs a list of shapes into the exact data the shader reads and evaluates it on the
-CPU with the same formulas, fold order and stepping rule:
+`SdfField` packs a scene's shapes and instances into the exact data the shader reads and
+evaluates it on the CPU with the same formulas, fold order and stepping rule:
 
 ```csharp
 var field = new SdfField();
-field.Set(CollectionsMarshal.AsSpan(scene.Shapes));
+field.Set(scene);                                  // or Set(shapes) for shapes alone
 
 var distance = field.Distance(point);              // signed, negative inside
 field.Sample(point, out var material);             // blended material at a point
@@ -290,6 +339,10 @@ if (SdfMath.TryScreenPointToRay(mouse, viewport, view * projection, out var orig
     var picked = origin + direction * hit;         // the point the renderer drew under the cursor
 }
 ```
+
+The CPU field has no grid: each sample tests every instance's bounding sphere, and folds the
+group of each instance it comes near, so queries on scenes of many thousands of instances cost
+accordingly.
 
 ## GPU queries
 
@@ -331,7 +384,9 @@ var shapes = renderer.CreateBufferWithData(
 `Sample` and `Normal` return: they fold every shape in list order with the same bounding-sphere
 skip. `SdfFieldGpuTests` holds them to the CPU field at points through and on the surface of
 every primitive and operation. They do no per-ray shape selection: that belongs to marching,
-and `Common/sdfField.slang`, which the renderer's passes include, adds it on top.
+and `Common/sdfField.slang`, which the renderer's passes include, adds it on top. They fold
+`Shapes` only: instances live in the renderer's grid programs, and a shader that should see them
+folds them as `SdfField` does, each group in its instance's space after every shape.
 
 `Common/sdf.slang` and `SdfMath.cs` are twins and must change together. `SdfRendererGpuTests`
 renders every primitive and operation and requires each pixel away from a silhouette to match

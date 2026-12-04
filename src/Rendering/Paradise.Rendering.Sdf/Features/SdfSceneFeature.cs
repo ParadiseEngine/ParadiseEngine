@@ -22,30 +22,31 @@ public sealed class SdfSceneFeature : IRenderFeature
     private readonly GraphBinding[] _ambientBindings = new GraphBinding[16];
 
     private readonly SdfContext _ctx;
-    // Each program twice: for the list or hierarchy, and for the grid of a large scene ([1]).
-    private readonly Variant[] _scene = new Variant[2];
-    private readonly Variant[] _sceneReflections = new Variant[2];
-    private readonly Variant[] _sceneProbesReflections = new Variant[2];
-    private readonly Variant[] _sceneGBuffer = new Variant[2];
-    private readonly Variant[] _ambient = new Variant[2];
-    private int _grid;
+    // Each program three times, as SdfSceneData.ProgramVariant picks: for the list or hierarchy, for the grid of a large scene ([1]), and
+    // for the grid of a scene with instances ([2]).
+    private readonly Variant[] _scene = new Variant[3];
+    private readonly Variant[] _sceneReflections = new Variant[3];
+    private readonly Variant[] _sceneProbesReflections = new Variant[3];
+    private readonly Variant[] _sceneGBuffer = new Variant[3];
+    private readonly Variant[] _ambient = new Variant[3];
+    private int _variant;
 
     internal SdfSceneFeature(SdfContext ctx)
     {
         _ctx = ctx;
         // Every program up front: a broken one fails construction rather than a frame, and the
         // first frame with probes or reflections does not stall on a pipeline build.
-        for (var grid = 0; grid < 2; grid++)
+        for (var variant = 0; variant < 3; variant++)
         {
-            var suffix = grid == 1 ? "Grid" : "";
-            _scene[grid] = CreateScene("Shaders.sdfScene" + suffix, probes: false, ambientTargets: false);
-            _sceneReflections[grid] = CreateScene("Shaders.sdfSceneReflections" + suffix, probes: false, ambientTargets: false);
-            _sceneProbesReflections[grid] = CreateScene("Shaders.sdfSceneProbesReflections" + suffix, probes: true, ambientTargets: false);
-            _sceneGBuffer[grid] = CreateScene("Shaders.sdfSceneGBuffer" + suffix, probes: false, ambientTargets: true);
+            var suffix = SdfSceneData.ProgramSuffix(variant);
+            _scene[variant] = CreateScene("Shaders.sdfScene" + suffix, probes: false, ambientTargets: false);
+            _sceneReflections[variant] = CreateScene("Shaders.sdfSceneReflections" + suffix, probes: false, ambientTargets: false);
+            _sceneProbesReflections[variant] = CreateScene("Shaders.sdfSceneProbesReflections" + suffix, probes: true, ambientTargets: false);
+            _sceneGBuffer[variant] = CreateScene("Shaders.sdfSceneGBuffer" + suffix, probes: false, ambientTargets: true);
             var ambient = SdfContext.LoadProgram("Shaders.sdfAmbient" + suffix);
             SdfUniformLayout.ValidateScene(ambient, probes: true);
             // Adds the difference the probes make to what the scene pass wrote.
-            _ambient[grid] = new Variant(_ctx.Renderer.CreatePipeline(ambient, SdfTargets.HdrFormat, blend: BlendMode.Additive),
+            _ambient[variant] = new Variant(_ctx.Renderer.CreatePipeline(ambient, SdfTargets.HdrFormat, blend: BlendMode.Additive),
                 SdfContext.FindGroup(ambient, 0));
         }
     }
@@ -77,8 +78,11 @@ public sealed class SdfSceneFeature : IRenderFeature
     public bool UsedReflections { get; private set; }
 
     /// <summary>Whether the last frame this feature ran in folded its samples through the scene's
-    /// grid, as a scene of more than <see cref="SdfGrid.MinShapes"/> shapes does.</summary>
+    /// grid, as a scene of more than <see cref="SdfGrid.MinShapes"/> shapes or with instances does.</summary>
     public bool UsedGrid { get; private set; }
+
+    /// <summary>Instances traced by the last frame this feature ran in.</summary>
+    public int InstanceCount { get; private set; }
 
     public void Resize(uint width, uint height)
     {
@@ -89,6 +93,7 @@ public sealed class SdfSceneFeature : IRenderFeature
     public void OnEnabledChanged(bool enabled)
     {
         ShapeCount = 0;
+        InstanceCount = 0;
         LightCount = 0;
         UsedProbes = false;
         UsedReflections = false;
@@ -100,6 +105,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         var data = _ctx.SceneData;
         data.Upload(_ctx);
         ShapeCount = data.ShapeCount;
+        InstanceCount = data.InstanceCount;
         LightCount = data.LightCount;
         UsedProbes = frame.Blackboard.TryGet(SdfResults.Probes, out var probes);
         UsedReflections = _ctx.Scene.Reflections.Enabled;
@@ -112,8 +118,10 @@ public sealed class SdfSceneFeature : IRenderFeature
         var lights = GraphBinding.Buffer(7, data.LightBuffer, 0, data.LightBytes);
         var hierarchy = GraphBinding.Buffer(8, data.HierarchyBuffer, 0, data.HierarchyBytes);
         var grid = GraphBinding.Buffer(9, data.GridBuffer, 0, data.GridBytes);
-        _grid = data.ShapeCount > SdfGrid.MinShapes ? 1 : 0;
-        UsedGrid = _grid == 1;
+        var instances = GraphBinding.Buffer(10, data.InstanceBuffer, 0, data.InstanceBytes);
+        var groupShapes = GraphBinding.Buffer(11, data.GroupShapeBuffer, 0, data.GroupShapeBytes);
+        _variant = data.ProgramVariant;
+        UsedGrid = _variant > 0;
         var program = UsedReflections ? (UsedProbes ? Program.ProbesReflections : Program.Reflections)
             : UsedProbes ? Program.GBuffer : Program.Sky;
         var scenePass = graph.AddRasterPass("Sdf.Scene", RenderPassEvent.Opaque)
@@ -125,8 +133,8 @@ public sealed class SdfSceneFeature : IRenderFeature
         // Without probes there is no atlas to offer: a default binding would claim binding 0.
         var scene = Scene(program);
         scenePass.BindGroup(0, program == Program.ProbesReflections ? "SdfSceneProbes" : "SdfScene", scene.Layout, UsedProbes
-            ? SdfContext.Declared(scene.Layout, [frameUniforms, shapes, probeAtlas, probeUniforms, lights, hierarchy, grid], _sceneBindings)
-            : SdfContext.Declared(scene.Layout, [frameUniforms, shapes, lights, hierarchy, grid], _sceneBindings));
+            ? SdfContext.Declared(scene.Layout, [frameUniforms, shapes, probeAtlas, probeUniforms, lights, hierarchy, grid, instances, groupShapes], _sceneBindings)
+            : SdfContext.Declared(scene.Layout, [frameUniforms, shapes, lights, hierarchy, grid, instances, groupShapes], _sceneBindings));
         scenePass.Record(this, RecordScene, (int)program);
 
         if (program == Program.GBuffer)
@@ -141,11 +149,11 @@ public sealed class SdfSceneFeature : IRenderFeature
                 .Color(2, toSharp, LoadOp.Clear, clear: default);
             graph.AddRasterPass("Sdf.Ambient", RenderPassEvent.Opaque, offset: 1)
                 .Color(0, hdr, LoadOp.Load)
-                .BindGroup(0, "SdfAmbient", _ambient[_grid].Layout, SdfContext.Declared(_ambient[_grid].Layout,
+                .BindGroup(0, "SdfAmbient", _ambient[_variant].Layout, SdfContext.Declared(_ambient[_variant].Layout,
                 [
                     frameUniforms, shapes, probeAtlas, probeUniforms,
                     GraphBinding.Texture(4, depth), GraphBinding.Texture(5, toIrradiance), GraphBinding.Texture(6, toSharp),
-                    lights, hierarchy, grid,
+                    lights, hierarchy, grid, instances, groupShapes,
                 ], _ambientBindings))
                 .Record(this, RecordAmbient);
         }
@@ -162,17 +170,17 @@ public sealed class SdfSceneFeature : IRenderFeature
 
     private Variant Scene(Program program) => program switch
     {
-        Program.Sky => _scene[_grid],
-        Program.Reflections => _sceneReflections[_grid],
-        Program.ProbesReflections => _sceneProbesReflections[_grid],
-        _ => _sceneGBuffer[_grid],
+        Program.Sky => _scene[_variant],
+        Program.Reflections => _sceneReflections[_variant],
+        Program.ProbesReflections => _sceneProbesReflections[_variant],
+        _ => _sceneGBuffer[_variant],
     };
 
     private static void RecordScene(SdfSceneFeature self, ref PassRecording pass, int program) =>
         SdfContext.DrawFullscreen(ref pass, self.Scene((Program)program).Pipeline);
 
     private static void RecordAmbient(SdfSceneFeature self, ref PassRecording pass, int _) =>
-        SdfContext.DrawFullscreen(ref pass, self._ambient[self._grid].Pipeline);
+        SdfContext.DrawFullscreen(ref pass, self._ambient[self._variant].Pipeline);
 
     public void Dispose()
     {

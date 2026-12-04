@@ -20,6 +20,14 @@ public sealed class SdfRenderer : IDisposable
     /// tests are what grows with the count; see the README for measurements.</remarks>
     public const int MaxShapes = 65536;
 
+    /// <summary>The most instances a scene may place (<see cref="SdfScene.Instances"/>).</summary>
+    /// <remarks>A grid entry holds an instance's index in 18 bits beside its shape's place in its
+    /// group (<see cref="MaxGroupShapes"/>).</remarks>
+    public const int MaxInstances = 1 << (31 - SdfGrid.InstanceShapeBits);
+
+    /// <summary>The most shapes a group may hold (<see cref="SdfShapeGroup.Shapes"/>).</summary>
+    public const int MaxGroupShapes = 1 << SdfGrid.InstanceShapeBits;
+
     /// <summary>The most lights a scene may hold.</summary>
     /// <remarks>The light buffer starts at 8 lights and doubles as a scene outgrows it. Every pixel
     /// visits every light, but a point or spot light whose range ends short of the pixel, or that

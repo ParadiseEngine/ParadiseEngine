@@ -48,13 +48,29 @@ internal sealed class SdfGrid
     /// <summary>The guard as a share of the cell.</summary>
     private const float GuardPerCell = 0.5f;
 
+    /// <summary>The bit that marks a list entry as one shape of an instance, not a scene shape: the
+    /// instance in the bits from <see cref="InstanceShapeBits"/> up, the shape's place in its group
+    /// below. They come after every scene shape in fold order, an instance's together.</summary>
+    public const uint InstanceBit = 0x80000000u;
+
+    /// <summary>The bits of an instance entry that hold the shape's place in its group.</summary>
+    public const int InstanceShapeBits = 13;
+
+    /// <summary>The list entry of shape <paramref name="shape"/> of instance <paramref name="instance"/>.</summary>
+    public static uint InstanceEntry(int instance, int shape) => InstanceBit | ((uint)instance << InstanceShapeBits) | (uint)shape;
+
     private uint[] _data = new uint[HeaderUints];
     private int[] _counts = [];
     private int[] _offsets = [];
     private int[] _local = [];
     private int[] _distance = [];
     private readonly List<int> _kept = [];
-    private readonly List<int> _bounded = [];
+    // The bounded items in fold order: shapes, then instances. Their grown spheres, their list
+    // entries, and whether they blend with planes.
+    private Vector4[] _spheres = [];
+    private uint[] _entries = [];
+    private bool[] _blends = [];
+    private int _items;
 
     /// <summary>The buffer the shader reads.</summary>
     public ReadOnlySpan<uint> Data => _data.AsSpan(0, Length);
@@ -86,32 +102,48 @@ internal sealed class SdfGrid
         Build(_copy, shapes.Length);
     }
 
-    /// <summary>Builds the grid over the first <paramref name="count"/> of <paramref name="packed"/>.</summary>
-    /// <remarks>Cells are filled in slabs along z, one a thread: each slab visits every shape in
-    /// list order and writes only its own cells, so every list still comes out in fold order.</remarks>
-    public void Build(SdfShapeGpu[] packed, int count)
+    /// <summary>Builds the grid over the first <paramref name="count"/> of <paramref name="packed"/>
+    /// and the instances' shapes, whose grown world spheres are <paramref name="instanceSpheres"/>
+    /// and list entries <paramref name="instanceEntries"/>, in increasing order.</summary>
+    /// <remarks>Cells are filled in slabs along z, one a thread: each slab visits every item in
+    /// fold order and writes only its own cells, so every list still comes out in fold order.</remarks>
+    public void Build(SdfShapeGpu[] packed, int count, ReadOnlySpan<Vector4> instanceSpheres = default, ReadOnlySpan<uint> instanceEntries = default)
     {
         var shapes = packed.AsSpan(0, count);
         _kept.Clear();
-        _bounded.Clear();
+        var bounded = count + instanceSpheres.Length;
+        if (_spheres.Length < bounded)
+        {
+            _spheres = new Vector4[Math.Max(bounded, _spheres.Length * 2)];
+            _entries = new uint[_spheres.Length];
+            _blends = new bool[_spheres.Length];
+        }
+        _items = 0;
         var radiusSum = 0.0;
         var min = new Vector3(float.PositiveInfinity);
         var max = new Vector3(float.NegativeInfinity);
+        void Add(Vector3 center, float reach, uint entry, bool blends)
+        {
+            _spheres[_items] = new Vector4(center, reach);
+            _entries[_items] = entry;
+            _blends[_items] = blends;
+            _items++;
+            radiusSum += reach;
+            min = Vector3.Min(min, center - new Vector3(reach));
+            max = Vector3.Max(max, center + new Vector3(reach));
+        }
         for (var i = 0; i < shapes.Length; i++)
         {
             if (shapes[i].Cull.Y >= 0.5f || !(shapes[i].Bounds.W < 1e29f))
-            {
                 _kept.Add(i);
-                continue;
-            }
-            _bounded.Add(i);
-            var r = Reach(in shapes[i]);
-            radiusSum += r;
-            min = Vector3.Min(min, Center(in shapes[i]) - new Vector3(r));
-            max = Vector3.Max(max, Center(in shapes[i]) + new Vector3(r));
+            else
+                Add(Center(in shapes[i]), Reach(in shapes[i]), (uint)i, shapes[i].Cull.X > 0f);
         }
+        // An instance unions hard with the scene: no plane blends toward it.
+        for (var k = 0; k < instanceSpheres.Length; k++)
+            Add(new Vector3(instanceSpheres[k].X, instanceSpheres[k].Y, instanceSpheres[k].Z), instanceSpheres[k].W, instanceEntries[k], false);
 
-        if (_bounded.Count == 0)
+        if (_items == 0)
         {
             Ensure(HeaderUints + _kept.Count);
             Header(default, 0f, 0f, (0, 0, 0), HeaderUints);
@@ -120,8 +152,8 @@ internal sealed class SdfGrid
             return;
         }
 
-        // Cells narrower than a shape's grown bounds, so that a cell lists a few shapes.
-        var meanDiameter = (float)(2.0 * radiusSum / _bounded.Count);
+        // Cells narrower than an item's grown bounds, so that a cell lists a few items.
+        var meanDiameter = (float)(2.0 * radiusSum / _items);
         var cell = CellPerDiameter * meanDiameter;
         var guard = cell * GuardPerCell;
         Vector3 origin;
@@ -149,16 +181,16 @@ internal sealed class SdfGrid
         var layer = dims.X * dims.Y;
         var grid = (Origin: origin, Cell: cell, Guard: guard, Dims: dims);
 
-        // Count each cell's shapes, then place them.
-        Parallel.For(0, slabs, slab => Slab(packed, grid, slab, slabs, count: true));
+        // Count each cell's items, then place them.
+        Parallel.For(0, slabs, slab => Slab(grid, slab, slabs, count: true));
         _offsets[0] = 0;
         for (var c = 0; c < cells; c++) _offsets[c + 1] = _offsets[c] + _counts[c];
         var placed = _offsets[cells];
         if (_local.Length < placed) _local = new int[Math.Max(placed, _local.Length * 2)];
         Array.Clear(_counts, 0, cells);
-        Parallel.For(0, slabs, slab => Slab(packed, grid, slab, slabs, count: false));
+        Parallel.For(0, slabs, slab => Slab(grid, slab, slabs, count: false));
 
-        // Where each listed cell's merged list starts: its shapes and the kept ones.
+        // Where each listed cell's merged list starts: its items and the kept shapes.
         var cellsStart = HeaderUints;
         var keptStart = cellsStart + CellUints * cells;
         var poolStart = keptStart + _kept.Count;
@@ -177,22 +209,22 @@ internal sealed class SdfGrid
         {
             var from = slab * dims.Z / slabs * layer;
             var to = (slab + 1) * dims.Z / slabs * layer;
-            for (var c = from; c < to; c++) Record(packed, c, keptStart, cellsStart, cell, guard);
+            for (var c = from; c < to; c++) Record(c, keptStart, cellsStart, cell, guard);
         });
         Length = at;
     }
 
-    /// <summary>Counts or places the shapes of one slab of cells along z.</summary>
-    private void Slab(SdfShapeGpu[] shapes, (Vector3 Origin, float Cell, float Guard, (int X, int Y, int Z) Dims) grid, int slab, int slabs, bool count)
+    /// <summary>Counts or places the items of one slab of cells along z.</summary>
+    private void Slab((Vector3 Origin, float Cell, float Guard, (int X, int Y, int Z) Dims) grid, int slab, int slabs, bool count)
     {
         var zFrom = slab * grid.Dims.Z / slabs;
         var zTo = (slab + 1) * grid.Dims.Z / slabs;
-        foreach (var i in _bounded) Visit(in shapes[i], grid.Origin, grid.Cell, grid.Guard, grid.Dims, i, count, zFrom, zTo);
+        for (var item = 0; item < _items; item++) Visit(item, grid.Origin, grid.Cell, grid.Guard, grid.Dims, count, zFrom, zTo);
     }
 
     /// <summary>Writes cell <paramref name="c"/>'s record and its list merged with the kept shapes,
     /// in fold order.</summary>
-    private void Record(SdfShapeGpu[] shapes, int c, int keptStart, int cellsStart, float cell, float guard)
+    private void Record(int c, int keptStart, int cellsStart, float cell, float guard)
     {
         var record = cellsStart + CellUints * c;
         var length = _counts[c];
@@ -209,10 +241,10 @@ internal sealed class SdfGrid
         int a = _offsets[c], aEnd = a + length, b = 0;
         while (a < aEnd || b < _kept.Count)
         {
-            if (b >= _kept.Count || (a < aEnd && _local[a] < _kept[b]))
+            if (b >= _kept.Count || (a < aEnd && _entries[_local[a]] < (uint)_kept[b]))
             {
-                blends |= shapes[_local[a]].Cull.X > 0f;
-                _data[at++] = (uint)_local[a++];
+                blends |= _blends[_local[a]];
+                _data[at++] = _entries[_local[a++]];
             }
             else
             {
@@ -229,11 +261,12 @@ internal sealed class SdfGrid
 
     private static Vector3 Center(in SdfShapeGpu shape) => new(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z);
 
-    /// <summary>The cells a shape's grown bounds come within the guard of: counted, or placed.</summary>
-    private void Visit(in SdfShapeGpu shape, Vector3 origin, float cell, float guard, (int X, int Y, int Z) dims, int index, bool count, int zFrom, int zTo)
+    /// <summary>The cells an item's grown bounds come within the guard of: counted, or placed.</summary>
+    private void Visit(int item, Vector3 origin, float cell, float guard, (int X, int Y, int Z) dims, bool count, int zFrom, int zTo)
     {
-        var center = Center(in shape);
-        var reach = Reach(in shape) + guard;
+        var sphere = _spheres[item];
+        var center = new Vector3(sphere.X, sphere.Y, sphere.Z);
+        var reach = sphere.W + guard;
         var low = Vector3.Max((center - new Vector3(reach) - origin) / cell, Vector3.Zero);
         var high = (center + new Vector3(reach) - origin) / cell;
         int x0 = (int)low.X, y0 = (int)low.Y, z0 = Math.Max((int)low.Z, zFrom);
@@ -247,7 +280,7 @@ internal sealed class SdfGrid
             var nearest = Vector3.Clamp(center, boxMin, boxMin + new Vector3(cell));
             if (Vector3.DistanceSquared(nearest, center) > reach * reach) continue;
             var c = x + dims.X * (y + dims.Y * z);
-            if (!count) _local[_offsets[c] + _counts[c]] = index;
+            if (!count) _local[_offsets[c] + _counts[c]] = item;
             _counts[c]++;
         }
     }

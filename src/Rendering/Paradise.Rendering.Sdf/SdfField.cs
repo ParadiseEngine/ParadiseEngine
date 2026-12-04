@@ -1,11 +1,13 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace Paradise.Rendering.Sdf;
 
-/// <summary>A scene's shapes validated and packed once, evaluable on the CPU.</summary>
-/// <remarks>The renderer uploads exactly <see cref="Shapes"/>, and <see cref="Distance"/> folds
-/// them like the shader does, so picking, collision probes and tests see the field the GPU traces.
-/// Storage is reused across <see cref="Set"/> calls; instances are not thread-safe.</remarks>
+/// <summary>A scene's shapes and instances validated and packed once, evaluable on the CPU.</summary>
+/// <remarks>The renderer uploads exactly <see cref="Shapes"/> and the packed groups and instances,
+/// and <see cref="Distance"/> folds them like the shader does, so picking, collision probes and
+/// tests see the field the GPU traces. Storage is reused across <c>Set</c> calls; a field is not
+/// thread-safe.</remarks>
 public sealed class SdfField
 {
     /// <summary>How far a transform's axes may differ in length, relative to their scale, before
@@ -31,16 +33,71 @@ public sealed class SdfField
     /// <summary>The array behind <see cref="Shapes"/>, for builds that work on it from several threads.</summary>
     internal SdfShapeGpu[] Packed => _shapes;
 
-    /// <summary>Replaces the field's shapes.</summary>
-    /// <remarks>Packing overwrites the previous shapes in place, so a rejected scene leaves the
-    /// field empty rather than holding half of two scenes.</remarks>
-    /// <exception cref="ArgumentException">A shape's transform is not a finite, invertible
-    /// rotation, translation and uniform scale, or its size is not finite.</exception>
-    public void Set(ReadOnlySpan<SdfShape> shapes)
+    /// <summary>The instances the field places after its shapes.</summary>
+    public int InstanceCount { get; private set; }
+
+    /// <summary>Every group's packed shapes, one group after another, each in its group's own space.</summary>
+    internal ReadOnlySpan<SdfShapeGpu> GroupShapes => _groupShapes.AsSpan(0, GroupShapeCount);
+
+    internal int GroupShapeCount { get; private set; }
+
+    /// <summary>The packed instances, in the layout the shader reads.</summary>
+    internal ReadOnlySpan<SdfInstanceGpu> Instances => _instances.AsSpan(0, InstanceCount);
+
+    // The arrays behind GroupShapes and Instances, and the instances as the scene placed them, for
+    // builds that work on them from several threads.
+    internal SdfShapeGpu[] PackedGroupShapes => _groupShapes;
+    internal SdfInstanceGpu[] PackedInstances => _instances;
+    internal SdfInstance[] PlacedInstances => _placed;
+
+    /// <summary>Whether group <paramref name="group"/> holds an intersection, which reaches
+    /// everywhere its instances do.</summary>
+    internal bool GroupHasIntersection(int group) => _groupHasIntersection[group];
+
+    private readonly List<SdfField> _groupFields = [];
+    private SdfShapeGpu[] _groupShapes = [];
+    private Vector4[] _groupReach = [];
+    private int[] _groupFirst = [];
+    private bool[] _groupHasIntersection = [];
+    private SdfInstanceGpu[] _instances = [];
+    private SdfInstance[] _placed = [];
+
+    /// <summary>Replaces the field's shapes, and places no instances.</summary>
+    /// <inheritdoc cref="Set(ReadOnlySpan{SdfShape}, IReadOnlyList{SdfShapeGroup}, ReadOnlySpan{SdfInstance})"/>
+    public void Set(ReadOnlySpan<SdfShape> shapes) => Set(shapes, [], []);
+
+    /// <summary>Replaces the field's shapes, groups and instances with the scene's.</summary>
+    /// <inheritdoc cref="Set(ReadOnlySpan{SdfShape}, IReadOnlyList{SdfShapeGroup}, ReadOnlySpan{SdfInstance})"/>
+    public void Set(SdfScene scene)
     {
-        if (_shapes.Length < shapes.Length) _shapes = new SdfShapeGpu[Math.Max(shapes.Length, _shapes.Length * 2)];
+        ArgumentNullException.ThrowIfNull(scene);
+        Set(CollectionsMarshal.AsSpan(scene.Shapes), scene.Groups, CollectionsMarshal.AsSpan(scene.Instances));
+    }
+
+    /// <summary>Replaces the field's shapes, groups and instances.</summary>
+    /// <remarks>Instances fold as <see cref="SdfScene.Instances"/> describes: each group in its
+    /// instance's space, unioned hard after every shape. Packing overwrites the previous scene in
+    /// place, so a rejected scene leaves the field empty rather than holding half of two scenes.</remarks>
+    /// <exception cref="ArgumentException">A shape's transform is not a finite, invertible
+    /// rotation, translation and uniform scale, or its size is not finite; a group holds a plane or
+    /// more than <see cref="SdfRenderer.MaxGroupShapes"/> shapes; or an instance names no group or
+    /// places it by anything but a rotation, translation and uniform scale.</exception>
+    public void Set(ReadOnlySpan<SdfShape> shapes, IReadOnlyList<SdfShapeGroup> groups, ReadOnlySpan<SdfInstance> instances)
+    {
+        ArgumentNullException.ThrowIfNull(groups);
         Count = 0;
         HierarchyCount = 0;
+        InstanceCount = 0;
+        GroupShapeCount = 0;
+        PackGroups(groups);
+        PackInstances(groups.Count, instances);
+        SetShapes(shapes);
+        InstanceCount = instances.Length;
+    }
+
+    private void SetShapes(ReadOnlySpan<SdfShape> shapes)
+    {
+        if (_shapes.Length < shapes.Length) _shapes = new SdfShapeGpu[Math.Max(shapes.Length, _shapes.Length * 2)];
         if (shapes.Length < ParallelPacking)
         {
             for (var i = 0; i < shapes.Length; i++) _shapes[i] = Pack(in shapes[i], i);
@@ -68,8 +125,90 @@ public sealed class SdfField
         Count = shapes.Length;
     }
 
+    /// <summary>Packs every group as a field of its own, one after another in
+    /// <see cref="GroupShapes"/>, with the sphere around its shapes' bounds and blend margins.</summary>
+    private void PackGroups(IReadOnlyList<SdfShapeGroup> groups)
+    {
+        while (_groupFields.Count < groups.Count) _groupFields.Add(new SdfField());
+        if (_groupReach.Length < groups.Count)
+        {
+            var capacity = Math.Max(groups.Count, _groupReach.Length * 2);
+            _groupReach = new Vector4[capacity];
+            _groupFirst = new int[capacity];
+            _groupHasIntersection = new bool[capacity];
+        }
+        var total = 0;
+        for (var g = 0; g < groups.Count; g++)
+        {
+            var shapes = CollectionsMarshal.AsSpan(groups[g].Shapes);
+            if (shapes.Length > SdfRenderer.MaxGroupShapes)
+                throw new ArgumentException($"SDF group {g}: a group holds at most {SdfRenderer.MaxGroupShapes} shapes.");
+            var field = _groupFields[g];
+            try
+            {
+                field.Set(shapes);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new ArgumentException($"SDF group {g}: {exception.Message}", exception);
+            }
+            var min = new Vector3(float.PositiveInfinity);
+            var max = new Vector3(float.NegativeInfinity);
+            var intersects = false;
+            foreach (ref readonly var shape in field.Shapes)
+            {
+                if (!(shape.Bounds.W < UnboundedRadius))
+                    throw new ArgumentException($"SDF group {g}: a plane has no bounds an instance could place.");
+                min = Vector3.Min(min, Center(in shape));
+                max = Vector3.Max(max, Center(in shape));
+                intersects |= shape.Cull.Y >= 0.5f;
+            }
+            var center = field.Count > 0 ? (min + max) * 0.5f : Vector3.Zero;
+            var reach = 0f;
+            foreach (ref readonly var shape in field.Shapes)
+                reach = MathF.Max(reach, Vector3.Distance(Center(in shape), center) + shape.Bounds.W + shape.Cull.X);
+            _groupReach[g] = new Vector4(center, reach);
+            _groupFirst[g] = total;
+            _groupHasIntersection[g] = intersects;
+            total += field.Count;
+        }
+        if (_groupShapes.Length < total) _groupShapes = new SdfShapeGpu[Math.Max(total, _groupShapes.Length * 2)];
+        for (var g = 0; g < groups.Count; g++) _groupFields[g].Shapes.CopyTo(_groupShapes.AsSpan(_groupFirst[g]));
+        GroupShapeCount = total;
+    }
+
+    /// <summary>Packs every instance: its inverse transform, its group's shapes and scale, and the
+    /// world sphere outside which neither its group's shapes nor their blends reach.</summary>
+    private void PackInstances(int groups, ReadOnlySpan<SdfInstance> instances)
+    {
+        if (_instances.Length < instances.Length)
+        {
+            _instances = new SdfInstanceGpu[Math.Max(instances.Length, _instances.Length * 2)];
+            _placed = new SdfInstance[_instances.Length];
+        }
+        for (var k = 0; k < instances.Length; k++)
+        {
+            var instance = instances[k];
+            if ((uint)instance.Group >= (uint)groups)
+                throw new ArgumentException($"SDF instance {k}: group {instance.Group} does not exist.");
+            if (!TryInvertSimilarity(instance.Transform, out var inverse, out var scale))
+                throw new ArgumentException($"SDF instance {k}: the transform must be a finite rotation, translation and uniform scale.");
+            var reach = _groupReach[instance.Group];
+            var count = _groupFields[instance.Group].Count;
+            _instances[k] = new SdfInstanceGpu
+            {
+                WorldToLocal = inverse,
+                Bounds = new Vector4(Vector3.Transform(new Vector3(reach.X, reach.Y, reach.Z), instance.Transform), reach.W * scale * 1.001f + 1e-4f),
+                Group = new Vector4(_groupFirst[instance.Group], count, scale, 0f),
+            };
+        }
+        instances.CopyTo(_placed);
+    }
+
+    private static Vector3 Center(in SdfShapeGpu shape) => new(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z);
+
     /// <summary>Builds <see cref="Hierarchy"/> over the current shapes. The renderer needs it only
-    /// for scenes too large to list and too small for its grid, so <see cref="Set"/> leaves it out.</summary>
+    /// for scenes too large to list and too small for its grid, so <c>Set</c> leaves it out.</summary>
     internal void BuildHierarchy()
     {
         if (_nodes.Length < SdfHierarchy.Capacity(Count)) _nodes = new SdfBvhNodeGpu[SdfHierarchy.Capacity(_shapes.Length)];
@@ -247,8 +386,72 @@ public sealed class SdfField
             if (CanSkip(in shape, point, distance, smoothness)) continue;
             distance = SdfMath.Combine((SdfOperation)shape.Params.Y, distance, Evaluate(in shape, point), smoothness, out _);
         }
+        foreach (ref readonly var instance in Instances) distance = UnionInstance(in instance, point, distance);
         return distance;
     }
+
+    // An instance's group folds in the instance's space, skipping as the shader's run does, and the
+    // result, scaled back to world units, unions hard with everything before it.
+
+    private float UnionInstance(in SdfInstanceGpu instance, Vector3 point, float distance)
+    {
+        if (OutOfReach(in instance, point, distance)) return distance;
+        var q = Vector3.Transform(point, instance.WorldToLocal);
+        var scale = instance.Group.Z;
+        var local = SdfMath.Far;
+        foreach (ref readonly var shape in GroupOf(in instance))
+        {
+            var smoothness = shape.Params.Z;
+            if (CanSkip(in shape, q, MathF.Min(local, distance / scale), smoothness)) continue;
+            local = SdfMath.Combine((SdfOperation)shape.Params.Y, local, Evaluate(in shape, q), smoothness, out _);
+        }
+        return MathF.Min(distance, local * scale);
+    }
+
+    private float SampleInstance(in SdfInstanceGpu instance, Vector3 point, float distance, ref Vector4 albedoRoughness, ref Vector4 emissiveMetallic)
+    {
+        if (OutOfReach(in instance, point, distance)) return distance;
+        var q = Vector3.Transform(point, instance.WorldToLocal);
+        var scale = instance.Group.Z;
+        var local = SdfMath.Far;
+        var runAlbedoRoughness = Vector4.Zero;
+        var runEmissiveMetallic = Vector4.Zero;
+        foreach (ref readonly var shape in GroupOf(in instance))
+        {
+            if (CanSkip(in shape, q, MathF.Min(local, distance / scale), shape.Params.Z)) continue;
+            local = CombineMaterial(in shape, q, local, ref runAlbedoRoughness, ref runEmissiveMetallic);
+        }
+        if (!(local * scale < distance)) return distance;
+        albedoRoughness = runAlbedoRoughness;
+        emissiveMetallic = runEmissiveMetallic;
+        return local * scale;
+    }
+
+    private float GradientInstance(in SdfInstanceGpu instance, Vector3 point, float distance, ref Vector3 gradient)
+    {
+        if (OutOfReach(in instance, point, distance)) return distance;
+        var q = Vector3.Transform(point, instance.WorldToLocal);
+        var scale = instance.Group.Z;
+        var local = SdfMath.Far;
+        var runGradient = Vector3.UnitY;
+        foreach (ref readonly var shape in GroupOf(in instance))
+        {
+            if (CanSkip(in shape, q, MathF.Min(local, distance / scale), shape.Params.Z)) continue;
+            local = CombineGradient(in shape, q, local, ref runGradient);
+        }
+        if (!(local * scale < distance)) return distance;
+        gradient = Vector3.TransformNormal(runGradient, Matrix4x4.Transpose(instance.WorldToLocal)) * scale;
+        return local * scale;
+    }
+
+    private ReadOnlySpan<SdfShapeGpu> GroupOf(in SdfInstanceGpu instance) =>
+        _groupShapes.AsSpan((int)instance.Group.X, (int)instance.Group.Y);
+
+    /// <summary>Whether the instance cannot come nearer than <paramref name="distance"/>: its group
+    /// is empty, or the point lies farther from the sphere its shapes and blends reach within.</summary>
+    private static bool OutOfReach(in SdfInstanceGpu instance, Vector3 point, float distance) =>
+        (int)instance.Group.Y == 0
+        || (point - new Vector3(instance.Bounds.X, instance.Bounds.Y, instance.Bounds.Z)).Length() - instance.Bounds.W >= distance;
 
     /// <summary>The signed distance and the blended material at <paramref name="point"/>.</summary>
     public float Sample(Vector3 point, out SdfMaterial material)
@@ -258,12 +461,11 @@ public sealed class SdfField
         var emissiveMetallic = Vector4.Zero;
         foreach (ref readonly var shape in Shapes)
         {
-            var smoothness = shape.Params.Z;
-            if (CanSkip(in shape, point, distance, smoothness)) continue;
-            distance = SdfMath.Combine((SdfOperation)shape.Params.Y, distance, Evaluate(in shape, point), smoothness, out var weight);
-            albedoRoughness = albedoRoughness * (1f - weight) + shape.AlbedoRoughness * weight;
-            emissiveMetallic = emissiveMetallic * (1f - weight) + shape.EmissiveMetallic * weight;
+            if (CanSkip(in shape, point, distance, shape.Params.Z)) continue;
+            distance = CombineMaterial(in shape, point, distance, ref albedoRoughness, ref emissiveMetallic);
         }
+        foreach (ref readonly var instance in Instances)
+            distance = SampleInstance(in instance, point, distance, ref albedoRoughness, ref emissiveMetallic);
         material = new SdfMaterial(
             new Vector3(albedoRoughness.X, albedoRoughness.Y, albedoRoughness.Z), albedoRoughness.W, emissiveMetallic.W,
             new Vector3(emissiveMetallic.X, emissiveMetallic.Y, emissiveMetallic.Z));
@@ -282,22 +484,38 @@ public sealed class SdfField
         var gradient = Vector3.UnitY;
         foreach (ref readonly var shape in Shapes)
         {
-            var smoothness = shape.Params.Z;
-            if (CanSkip(in shape, point, distance, smoothness)) continue;
-            var kind = (SdfShapeKind)shape.Params.X;
-            var operation = (SdfOperation)shape.Params.Y;
-            var local = Vector3.Transform(point, shape.WorldToLocal);
-            var value = SdfMath.Primitive(kind, local, shape.Size) * shape.Params.W;
-            // The transpose of WorldToLocal's linear part turns a local gradient back; it carries
-            // 1 / scale, which the uniform scale undoes.
-            var shapeGradient = Vector3.TransformNormal(SdfMath.PrimitiveGradient(kind, local, shape.Size), Matrix4x4.Transpose(shape.WorldToLocal)) * shape.Params.W;
-            var combined = SdfMath.Combine(operation, distance, value, smoothness, out var weight);
-            var toward = SdfMath.GradientWeight(operation, distance, value, smoothness, weight);
-            gradient = Vector3.Lerp(gradient, operation == SdfOperation.Subtraction ? -shapeGradient : shapeGradient, toward);
-            distance = combined;
+            if (CanSkip(in shape, point, distance, shape.Params.Z)) continue;
+            distance = CombineGradient(in shape, point, distance, ref gradient);
         }
+        foreach (ref readonly var instance in Instances) distance = GradientInstance(in instance, point, distance, ref gradient);
         var length = gradient.Length();
         return length > 0f ? gradient / length : Vector3.UnitY;
+    }
+
+    /// <summary>Folds a shape into the distance and blends its material in.</summary>
+    private static float CombineMaterial(in SdfShapeGpu shape, Vector3 point, float distance, ref Vector4 albedoRoughness, ref Vector4 emissiveMetallic)
+    {
+        var combined = SdfMath.Combine((SdfOperation)shape.Params.Y, distance, Evaluate(in shape, point), shape.Params.Z, out var weight);
+        albedoRoughness = albedoRoughness * (1f - weight) + shape.AlbedoRoughness * weight;
+        emissiveMetallic = emissiveMetallic * (1f - weight) + shape.EmissiveMetallic * weight;
+        return combined;
+    }
+
+    /// <summary>Folds a shape into the distance and mixes its gradient in.</summary>
+    private static float CombineGradient(in SdfShapeGpu shape, Vector3 point, float distance, ref Vector3 gradient)
+    {
+        var smoothness = shape.Params.Z;
+        var kind = (SdfShapeKind)shape.Params.X;
+        var operation = (SdfOperation)shape.Params.Y;
+        var local = Vector3.Transform(point, shape.WorldToLocal);
+        var value = SdfMath.Primitive(kind, local, shape.Size) * shape.Params.W;
+        // The transpose of WorldToLocal's linear part turns a local gradient back; it carries
+        // 1 / scale, which the uniform scale undoes.
+        var shapeGradient = Vector3.TransformNormal(SdfMath.PrimitiveGradient(kind, local, shape.Size), Matrix4x4.Transpose(shape.WorldToLocal)) * shape.Params.W;
+        var combined = SdfMath.Combine(operation, distance, value, smoothness, out var weight);
+        var toward = SdfMath.GradientWeight(operation, distance, value, smoothness, weight);
+        gradient = Vector3.Lerp(gradient, operation == SdfOperation.Subtraction ? -shapeGradient : shapeGradient, toward);
+        return combined;
     }
 
     /// <summary>The field's unit gradient at <paramref name="point"/>, from four tetrahedral taps.</summary>
@@ -354,17 +572,7 @@ public sealed class SdfField
     private static SdfShapeGpu Pack(in SdfShape shape, int index)
     {
         var transform = shape.Transform;
-        var x = new Vector3(transform.M11, transform.M12, transform.M13);
-        var y = new Vector3(transform.M21, transform.M22, transform.M23);
-        var z = new Vector3(transform.M31, transform.M32, transform.M33);
-        var scale = x.Length();
-        var skew = SimilarityTolerance * scale * scale;
-        if (!SdfMath.IsFinite(transform) || transform.M14 != 0f || transform.M24 != 0f || transform.M34 != 0f || transform.M44 != 1f
-            || !(scale > 0f)
-            || MathF.Abs(y.Length() - scale) > SimilarityTolerance * scale
-            || MathF.Abs(z.Length() - scale) > SimilarityTolerance * scale
-            || MathF.Abs(Vector3.Dot(x, y)) > skew || MathF.Abs(Vector3.Dot(y, z)) > skew || MathF.Abs(Vector3.Dot(z, x)) > skew
-            || !Matrix4x4.Invert(transform, out var inverse) || !SdfMath.IsFinite(inverse))
+        if (!TryInvertSimilarity(transform, out var inverse, out var scale))
         {
             throw new ArgumentException(
                 $"SDF shape {index}: the transform must be a finite rotation, translation and uniform scale; " +
@@ -436,6 +644,24 @@ public sealed class SdfField
                 Vector3.Max(Finite(material.Emissive), Vector3.Zero),
                 float.IsFinite(material.Metallic) ? Math.Clamp(material.Metallic, 0f, 1f) : 0f),
         };
+    }
+
+    /// <summary>Inverts a finite rotation, translation and uniform scale, and gives the scale;
+    /// false for any other transform, under which a distance would no longer be one.</summary>
+    internal static bool TryInvertSimilarity(in Matrix4x4 transform, out Matrix4x4 inverse, out float scale)
+    {
+        var x = new Vector3(transform.M11, transform.M12, transform.M13);
+        var y = new Vector3(transform.M21, transform.M22, transform.M23);
+        var z = new Vector3(transform.M31, transform.M32, transform.M33);
+        scale = x.Length();
+        var skew = SimilarityTolerance * scale * scale;
+        inverse = default;
+        return SdfMath.IsFinite(transform) && transform.M14 == 0f && transform.M24 == 0f && transform.M34 == 0f && transform.M44 == 1f
+            && scale > 0f
+            && MathF.Abs(y.Length() - scale) <= SimilarityTolerance * scale
+            && MathF.Abs(z.Length() - scale) <= SimilarityTolerance * scale
+            && MathF.Abs(Vector3.Dot(x, y)) <= skew && MathF.Abs(Vector3.Dot(y, z)) <= skew && MathF.Abs(Vector3.Dot(z, x)) <= skew
+            && Matrix4x4.Invert(transform, out inverse) && SdfMath.IsFinite(inverse);
     }
 
     /// <summary>Blend radii a ray must clear a shape's bounds by before the shape cannot reach it.</summary>

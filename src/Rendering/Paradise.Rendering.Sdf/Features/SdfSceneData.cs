@@ -24,7 +24,19 @@ internal sealed class SdfSceneData : IDisposable
     private readonly GrowingBuffer<SdfLightGpu> _lightBuffer;
     private readonly GrowingBuffer<SdfBvhNodeGpu> _hierarchy;
     private readonly GrowingBuffer<uint> _gridBuffer;
+    private readonly GrowingBuffer<SdfInstanceGpu> _instanceBuffer;
+    private readonly GrowingBuffer<SdfShapeGpu> _groupShapeBuffer;
     private readonly SdfGrid _grid = new();
+    // Every instance's shapes, in instance and then group order: grown world spheres, list entries.
+    private Vector4[] _instanceSpheres = [];
+    private uint[] _instanceEntries = [];
+    private int _instanceShapeCount;
+    private int[] _instanceFirsts = [0];
+    private SdfInstance[] _packedInstances = [];
+    private int _packedInstanceCount = -1;
+    private SdfShape[] _packedGroupShapes = [];
+    private int[] _packedGroupSizes = [];
+    private int _packedGroupCount = -1;
     private SdfLightGpu[] _lights = new SdfLightGpu[InitialLightCapacity];
     private SdfShape[] _packed = [];
     private int _packedCount = -1;
@@ -39,7 +51,27 @@ internal sealed class SdfSceneData : IDisposable
         _lightBuffer = new GrowingBuffer<SdfLightGpu>(renderer, "SdfLights", InitialLightCapacity);
         _hierarchy = new GrowingBuffer<SdfBvhNodeGpu>(renderer, "SdfHierarchy", SdfHierarchy.Capacity(InitialShapeCapacity));
         _gridBuffer = new GrowingBuffer<uint>(renderer, "SdfGrid", 64);
+        _instanceBuffer = new GrowingBuffer<SdfInstanceGpu>(renderer, "SdfInstances", 1);
+        _groupShapeBuffer = new GrowingBuffer<SdfShapeGpu>(renderer, "SdfGroupShapes", 1);
     }
+
+    // The placed instances (binding 10) and every group's packed shapes, one after the other
+    // (binding 11), which only the instanced programs read.
+    public BufferHandle InstanceBuffer => _instanceBuffer.Handle;
+    public ulong InstanceBytes => _instanceBuffer.Bytes;
+    public BufferHandle GroupShapeBuffer => _groupShapeBuffer.Handle;
+    public ulong GroupShapeBytes => _groupShapeBuffer.Bytes;
+    public int InstanceCount { get; private set; }
+
+    /// <summary>Whether the frame folds through the grid: a scene of many shapes, or one with instances.</summary>
+    public bool UsesGrid => ShapeCount > SdfGrid.MinShapes || InstanceCount > 0;
+
+    /// <summary>Which of each field program's variants the scene runs: 0 for the list or hierarchy,
+    /// 1 for the grid, 2 for the grid with instances.</summary>
+    public int ProgramVariant => InstanceCount > 0 ? 2 : UsesGrid ? 1 : 0;
+
+    /// <summary>The name suffix of variant <paramref name="variant"/>'s programs.</summary>
+    public static string ProgramSuffix(int variant) => variant switch { 1 => "Grid", 2 => "Instanced", _ => "" };
 
     public static ulong FrameBytes => (ulong)Unsafe.SizeOf<SdfFrameUniformsGpu>();
 
@@ -84,10 +116,12 @@ internal sealed class SdfSceneData : IDisposable
             throw new ArgumentException($"The SDF scene supports at most {SdfRenderer.MaxShapes} shapes.");
         if (scene.Lights.Count > SdfRenderer.MaxLights)
             throw new ArgumentException($"The SDF scene supports at most {SdfRenderer.MaxLights} lights.");
+        if (scene.Instances.Count > SdfRenderer.MaxInstances)
+            throw new ArgumentException($"The SDF scene supports at most {SdfRenderer.MaxInstances} instances.");
 
         var shapes = CollectionsMarshal.AsSpan(scene.Shapes);
         LightCount = scene.Lights.Count;
-        if (!Unchanged(shapes)) PackShapes(shapes);
+        if (!Unchanged(shapes) || !InstancesUnchanged(scene)) PackShapes(shapes, scene);
         if (_lights.Length < LightCount) _lights = new SdfLightGpu[Math.Max(LightCount, _lights.Length * 2)];
         for (var i = 0; i < LightCount; i++) _lights[i] = Pack(scene.Lights[i]);
         _lightBuffer.Upload(_lights.AsSpan(0, LightCount));
@@ -102,18 +136,110 @@ internal sealed class SdfSceneData : IDisposable
         _packedCount == shapes.Length
         && MemoryMarshal.AsBytes(shapes).SequenceEqual(MemoryMarshal.AsBytes(_packed.AsSpan(0, _packedCount)));
 
-    private void PackShapes(ReadOnlySpan<SdfShape> shapes)
+    /// <summary>Whether the scene's groups and instances are byte for byte those last packed.</summary>
+    private bool InstancesUnchanged(SdfScene scene)
+    {
+        var instances = CollectionsMarshal.AsSpan(scene.Instances);
+        if (_packedInstanceCount != instances.Length
+            || !MemoryMarshal.AsBytes(instances).SequenceEqual(MemoryMarshal.AsBytes(_packedInstances.AsSpan(0, _packedInstanceCount)))
+            || _packedGroupCount != scene.Groups.Count)
+            return false;
+        var at = 0;
+        for (var g = 0; g < scene.Groups.Count; g++)
+        {
+            var shapes = CollectionsMarshal.AsSpan(scene.Groups[g].Shapes);
+            if (_packedGroupSizes[g] != shapes.Length
+                || !MemoryMarshal.AsBytes(shapes).SequenceEqual(MemoryMarshal.AsBytes(_packedGroupShapes.AsSpan(at, shapes.Length))))
+                return false;
+            at += shapes.Length;
+        }
+        return true;
+    }
+
+    /// <summary>Keeps what <see cref="InstancesUnchanged"/> compares the next scene with.</summary>
+    private void RememberInstances(SdfScene scene)
+    {
+        var groups = scene.Groups;
+        var groupShapes = 0;
+        foreach (var group in groups) groupShapes += group.Shapes.Count;
+        if (_packedGroupShapes.Length < groupShapes) _packedGroupShapes = new SdfShape[Math.Max(groupShapes, _packedGroupShapes.Length * 2)];
+        if (_packedGroupSizes.Length < groups.Count) _packedGroupSizes = new int[Math.Max(groups.Count, _packedGroupSizes.Length * 2)];
+        var at = 0;
+        for (var g = 0; g < groups.Count; g++)
+        {
+            CollectionsMarshal.AsSpan(groups[g].Shapes).CopyTo(_packedGroupShapes.AsSpan(at));
+            _packedGroupSizes[g] = groups[g].Shapes.Count;
+            at += groups[g].Shapes.Count;
+        }
+        _packedGroupCount = groups.Count;
+        var instances = CollectionsMarshal.AsSpan(scene.Instances);
+        if (_packedInstances.Length < instances.Length) _packedInstances = new SdfInstance[Math.Max(instances.Length, _packedInstances.Length * 2)];
+        instances.CopyTo(_packedInstances);
+        _packedInstanceCount = instances.Length;
+    }
+
+    /// <summary>Every instance's shapes as the grid bins them, in instance and then group order:
+    /// each shape's bounds grown by its blend margin, placed. A group with an intersection, which
+    /// reaches everywhere, gives each of its shapes the instance's whole sphere.</summary>
+    private void PlaceInstanceShapes()
+    {
+        var count = _field.InstanceCount;
+        var placed = _field.PlacedInstances;
+        var packed = _field.PackedInstances;
+        if (_instanceFirsts.Length < count + 1) _instanceFirsts = new int[Math.Max(count + 1, _instanceFirsts.Length * 2)];
+        var firsts = _instanceFirsts;
+        for (var k = 0; k < count; k++) firsts[k + 1] = firsts[k] + (int)packed[k].Group.Y;
+        var total = firsts[count];
+        if (_instanceSpheres.Length < total)
+        {
+            _instanceSpheres = new Vector4[Math.Max(total, _instanceSpheres.Length * 2)];
+            _instanceEntries = new uint[_instanceSpheres.Length];
+        }
+        var spheres = _instanceSpheres;
+        var entries = _instanceEntries;
+        var shapes = _field.PackedGroupShapes;
+        var field = _field;
+        void Place(int k)
+        {
+            var transform = placed[k].Transform;
+            var whole = field.GroupHasIntersection(placed[k].Group);
+            var (first, shapeCount, scale) = ((int)packed[k].Group.X, (int)packed[k].Group.Y, packed[k].Group.Z);
+            var at = firsts[k];
+            for (var s = 0; s < shapeCount; s++)
+            {
+                ref readonly var shape = ref shapes[first + s];
+                spheres[at + s] = whole
+                    ? packed[k].Bounds
+                    : new Vector4(Vector3.Transform(new Vector3(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z), transform),
+                        (shape.Bounds.W + shape.Cull.X) * scale * 1.001f + 1e-4f);
+                entries[at + s] = SdfGrid.InstanceEntry(k, s);
+            }
+        }
+        if (count > ParallelPlacing) Parallel.For(0, count, Place);
+        else for (var k = 0; k < count; k++) Place(k);
+        _instanceShapeCount = total;
+    }
+
+    /// <summary>Instances from which placing their shapes is split across threads.</summary>
+    private const int ParallelPlacing = 1024;
+
+    private void PackShapes(ReadOnlySpan<SdfShape> shapes, SdfScene scene)
     {
         // Forgotten first, so that a scene Set rejects is packed again next frame, not taken as done.
         _packedCount = -1;
-        _field.Set(shapes);
+        _packedInstanceCount = -1;
+        _field.Set(shapes, scene.Groups, CollectionsMarshal.AsSpan(scene.Instances));
         ShapeCount = _field.Count;
+        InstanceCount = _field.InstanceCount;
         _shapes.Upload(_field.Shapes);
+        _groupShapeBuffer.Upload(_field.GroupShapes);
+        _instanceBuffer.Upload(_field.Instances);
+        PlaceInstanceShapes();
         // The shader reads the list, the hierarchy or the grid by the shape count; the others keep
         // whatever they last held.
-        if (ShapeCount > SdfGrid.MinShapes)
+        if (UsesGrid)
         {
-            _grid.Build(_field.Packed, _field.Count);
+            _grid.Build(_field.Packed, _field.Count, _instanceSpheres.AsSpan(0, _instanceShapeCount), _instanceEntries.AsSpan(0, _instanceShapeCount));
         }
         else
         {
@@ -128,6 +254,7 @@ internal sealed class SdfSceneData : IDisposable
         if (_packed.Length < shapes.Length) _packed = new SdfShape[Math.Max(shapes.Length, _packed.Length * 2)];
         shapes.CopyTo(_packed);
         _packedCount = shapes.Length;
+        RememberInstances(scene);
     }
 
     private void UploadFrame(SdfContext ctx)
@@ -250,5 +377,7 @@ internal sealed class SdfSceneData : IDisposable
         _lightBuffer.Dispose();
         _hierarchy.Dispose();
         _gridBuffer.Dispose();
+        _instanceBuffer.Dispose();
+        _groupShapeBuffer.Dispose();
     }
 }

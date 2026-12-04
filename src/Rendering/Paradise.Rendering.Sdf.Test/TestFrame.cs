@@ -99,6 +99,47 @@ internal static class TestFrame
         return scene;
     }
 
+    /// <summary>Instances of three groups, every operation among them, rotated and scaled, some
+    /// touching each other or within blend reach of a scene shape, each group with its own emission.</summary>
+    public static SdfScene InstancedParityScene()
+    {
+        var scene = LinearScene(Perspective(new Vector3(2.5f, 2.2f, 4.5f), new Vector3(0f, 0.6f, 0f), MathF.PI / 3.5f, 0.5f));
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Emissive(0.2f, 0.2f, 0.2f) });
+        // A blend and a subtraction in the scene, both reaching instances they must leave as they are.
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(-0.2f, 0.5f, 0f), 0.45f) with { Smoothness = 0.4f, Material = Emissive(0.9f, 0.1f, 0.1f) });
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(1.2f, 0.9f, 0.6f), 0.35f) with { Operation = SdfOperation.Subtraction, Smoothness = 0.1f });
+        scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 5f) with { Operation = SdfOperation.Intersection, Material = Emissive(0.5f, 0.5f, 0.1f) });
+
+        var blob = new SdfShapeGroup();
+        blob.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.45f, 0f), 0.35f) with { Material = Emissive(0.1f, 0.8f, 0.1f) });
+        blob.Shapes.Add(SdfShape.Box(Matrix4x4.CreateRotationY(0.4f) * Matrix4x4.CreateTranslation(0.3f, 0.3f, 0f), new Vector3(0.22f), 0.04f) with
+        {
+            Smoothness = 0.2f,
+            Material = Emissive(0.1f, 0.3f, 0.9f),
+        });
+        blob.Shapes.Add(SdfShape.Sphere(new Vector3(0.1f, 0.65f, 0.25f), 0.15f) with { Operation = SdfOperation.Subtraction, Smoothness = 0.05f });
+        blob.Shapes.Add(SdfShape.Torus(Matrix4x4.CreateTranslation(0f, 0.08f, 0f), 0.35f, 0.07f) with { Smoothness = 0.1f, Material = Emissive(0.9f, 0.8f, 0.1f) });
+        // An intersection, which reaches wherever its instances do.
+        var rounded = new SdfShapeGroup();
+        rounded.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 0.3f, 0f), new Vector3(0.3f)) with { Material = Emissive(0.7f, 0.2f, 0.8f) });
+        rounded.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.3f, 0f), 0.38f) with
+        {
+            Operation = SdfOperation.Intersection,
+            Smoothness = 0.05f,
+            Material = Emissive(0.2f, 0.8f, 0.8f),
+        });
+        scene.Groups.AddRange([blob, rounded, new SdfShapeGroup()]);
+
+        scene.Instances.Add(new SdfInstance(0, Matrix4x4.CreateTranslation(0.45f, 0f, 0.1f)));
+        scene.Instances.Add(new SdfInstance(0, Matrix4x4.CreateScale(1.4f) * Matrix4x4.CreateRotationY(2.2f) * Matrix4x4.CreateTranslation(-1.4f, 0f, 0.3f)));
+        scene.Instances.Add(new SdfInstance(0, Matrix4x4.CreateScale(0.6f) * Matrix4x4.CreateRotationZ(0.5f) * Matrix4x4.CreateTranslation(0.6f, 0.9f, 1.6f)));
+        // Touching the first: the two meet at a crease.
+        scene.Instances.Add(new SdfInstance(1, Matrix4x4.CreateRotationY(0.7f) * Matrix4x4.CreateTranslation(1.2f, 0f, 0.5f)));
+        scene.Instances.Add(new SdfInstance(1, Matrix4x4.CreateScale(1.8f) * Matrix4x4.CreateRotationX(0.3f) * Matrix4x4.CreateTranslation(-0.6f, 0.1f, -1.4f)));
+        scene.Instances.Add(new SdfInstance(2, Matrix4x4.CreateTranslation(0f, 0.5f, 1.5f)));
+        return scene;
+    }
+
     /// <summary>Adds small spheres buried in the ground plane every caller's scene stands on, out of
     /// sight and out of reach of every ray the frame casts, until the scene has more shapes than
     /// the grid's threshold: the frame then runs the grid programs and should draw what it drew

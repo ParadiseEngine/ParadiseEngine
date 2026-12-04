@@ -1,5 +1,3 @@
-using System.Runtime.InteropServices;
-
 namespace Paradise.Rendering.Sdf.Test;
 
 /// <summary>Renders through a real WebGPU device and compares pixels with the CPU field and
@@ -41,7 +39,7 @@ public class SdfRendererGpuTests
     private static Agreement CompareWithCpuField(byte[] pixels, SdfScene scene)
     {
         var field = new SdfField();
-        field.Set(CollectionsMarshal.AsSpan(scene.Shapes));
+        field.Set(scene);
         var hits = 0;
         var interior = 0;
         var mismatches = 0;
@@ -98,6 +96,26 @@ public class SdfRendererGpuTests
 
         await Assert.That(renderer.Pipeline.Find<SdfSceneFeature>()!.UsedGrid).IsTrue();
         await Assert.That(agreement.Hits).IsGreaterThan(agreement.Total / 4);
+        await Assert.That(agreement.InteriorMismatches).IsEqualTo(0);
+        await Assert.That(agreement.Mismatches).IsLessThan(agreement.Total / 100);
+    }
+
+    [Test]
+    public async Task traced_instances_match_the_cpu_field_in_coverage_and_material()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = TestFrame.InstancedParityScene();
+
+        var agreement = CompareWithCpuField(TestFrame.Render(backend, renderer, scene), scene);
+
+        // Few scene shapes, yet the instanced grid programs.
+        var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
+        await Assert.That(feature.UsedGrid).IsTrue();
+        await Assert.That(feature.InstanceCount).IsEqualTo(scene.Instances.Count);
+        await Assert.That(agreement.Hits).IsGreaterThan(agreement.Total / 4);
+        await Assert.That(agreement.Interior).IsGreaterThan(agreement.Total * 3 / 4);
         await Assert.That(agreement.InteriorMismatches).IsEqualTo(0);
         await Assert.That(agreement.Mismatches).IsLessThan(agreement.Total / 100);
     }
@@ -724,10 +742,165 @@ public class SdfRendererGpuTests
         var blind = TestFrame.LinearScene(default);
         await Assert.That(() => renderer.RenderFrame(blind)).Throws<ArgumentException>();
 
+        SdfScene Placing(SdfShape shape, SdfInstance instance)
+        {
+            var placing = TestFrame.LinearScene(camera);
+            var group = new SdfShapeGroup();
+            group.Shapes.Add(shape);
+            placing.Groups.Add(group);
+            placing.Instances.Add(instance);
+            return placing;
+        }
+        var sphere = SdfShape.Sphere(Vector3.Zero, 0.5f);
+        await Assert.That(() => renderer.RenderFrame(Placing(sphere, new SdfInstance(1, Matrix4x4.Identity)))).Throws<ArgumentException>();
+        await Assert.That(() => renderer.RenderFrame(Placing(sphere, new SdfInstance(0, Matrix4x4.CreateScale(1f, 2f, 1f))))).Throws<ArgumentException>();
+        await Assert.That(() => renderer.RenderFrame(Placing(SdfShape.Plane(), new SdfInstance(0, Matrix4x4.Identity)))).Throws<ArgumentException>();
+
         var valid = TestFrame.LinearScene(camera);
         valid.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 1f) with { Material = TestFrame.Emissive(0f, 1f, 0f) });
         var pixels = TestFrame.Render(backend, renderer, valid);
         await Assert.That(TestFrame.Pixel(pixels, Size, Center, Center)).IsEqualTo((0, 255, 0));
+    }
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    [Arguments(false, true)]
+    public async Task instances_draw_as_their_shapes_copied_into_place_where_their_groups_stand_apart(bool probes, bool reflections)
+    {
+        // Groups farther apart, from each other and from the ground, than any blend reaches: there a
+        // hard union is the smooth one, and a group's subtraction carves nothing of another, so
+        // instancing should change only where the grid's steps land. (Copied into the scene, a
+        // blob nearer the ground would blend into it; an instance never blends with the scene.)
+        var blob = new SdfShapeGroup();
+        blob.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.6f, 0f), 0.3f) with { Smoothness = 0.15f, Material = new SdfMaterial(new Vector3(0.9f, 0.3f, 0.2f), 0.5f) });
+        blob.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0.25f, 0.45f, 0f), new Vector3(0.15f), 0.02f) with { Smoothness = 0.15f, Material = new SdfMaterial(new Vector3(0.2f, 0.6f, 0.9f), 0.4f) });
+        var post = new SdfShapeGroup();
+        post.Shapes.Add(SdfShape.Capsule(Matrix4x4.CreateTranslation(0f, 0.4f, 0f), 0.12f, 0.3f) with { Material = new SdfMaterial(new Vector3(0.8f), 0.3f, 1f) });
+        post.Shapes.Add(SdfShape.Sphere(new Vector3(0.1f, 0.55f, 0.1f), 0.08f) with { Operation = SdfOperation.Subtraction, Smoothness = 0.03f });
+
+        SdfScene Scene(bool instanced)
+        {
+            var scene = new SdfScene { Camera = TestFrame.Perspective(new Vector3(0f, 2.2f, 4f), new Vector3(0f, 0.3f, 0f)) };
+            scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.7f) });
+            if (instanced) scene.Groups.AddRange([blob, post]);
+            for (var i = 0; i < 12; i++)
+            {
+                var scale = 0.8f + 0.05f * i;
+                var place = Matrix4x4.CreateScale(scale) * Matrix4x4.CreateRotationY(0.7f * i)
+                    * Matrix4x4.CreateTranslation(-1.8f + 1.2f * (i % 4), 0f, -1.5f + 1.2f * (i / 4));
+                if (instanced) scene.Instances.Add(new SdfInstance(i % 2, place));
+                // An instance scales its group's blends with it; a copy's are the scene's own.
+                else foreach (var shape in (i % 2 == 0 ? blob : post).Shapes)
+                    scene.Shapes.Add(shape with { Transform = shape.Transform * place, Smoothness = shape.Smoothness * scale });
+            }
+            scene.Lights.Add(new SdfLight { Direction = new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
+            scene.Gi = new SdfGi { Enabled = probes, BoundsMin = new Vector3(-3f, -0.5f, -3f), BoundsMax = new Vector3(3f, 2.5f, 3f), ProbeSpacing = 1f };
+            scene.Reflections = new SdfReflections { Enabled = reflections };
+            return scene;
+        }
+
+        // Every instanced program against the list program of the copies: scene, reflections,
+        // probes with reflections, the G-buffer and its ambient pass, and the probe trace.
+        byte[] Draw(bool instanced)
+        {
+            using var backend = TestFrame.Backend(Size)!;
+            using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+            var scene = Scene(instanced);
+            byte[] pixels = [];
+            // Long enough for the probes to settle.
+            for (var frame = 0; frame < (probes ? 60 : 1); frame++) pixels = TestFrame.Render(backend, renderer, scene);
+            var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
+            if (feature.UsedGrid != instanced || feature.InstanceCount != (instanced ? 12 : 0) || feature.UsedProbes != probes
+                || renderer.Pipeline.Find<SdfGiFeature>()!.TracedInstances != (instanced && probes))
+                throw new InvalidOperationException("The frame ran the wrong programs.");
+            return pixels;
+        }
+
+        if (TestFrame.Backend(Size) is not { } probe) return;
+        probe.Dispose();
+        var copied = Draw(instanced: false);
+        var placed = Draw(instanced: true);
+        var differing = 0;
+        var largest = 0;
+        for (var y = 0; y < Size; y++)
+        for (var x = 0; x < Size; x++)
+        {
+            var (a, b) = (TestFrame.Pixel(copied, Size, x, y), TestFrame.Pixel(placed, Size, x, y));
+            var difference = Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
+            largest = Math.Max(largest, difference);
+            if (difference > 4) differing++;
+        }
+        // The same allowance as the grid's against the list's.
+        await Assert.That(differing).IsLessThan((int)(Size * Size) / 100);
+        await Assert.That(largest).IsLessThan(48);
+    }
+
+    [Test]
+    public async Task groups_no_instance_places_and_instances_of_an_empty_group_draw_nothing()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
+        SdfScene Scene()
+        {
+            var scene = new SdfScene { Camera = TestFrame.Perspective(new Vector3(0f, 2f, 4f), new Vector3(0f, 0.5f, 0f)) };
+            scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.7f) });
+            scene.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.5f, 0f), 0.5f) with { Material = Matte(0.4f) });
+            scene.Lights.Add(new SdfLight { Direction = new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
+            return scene;
+        }
+        var bare = TestFrame.Render(backend, renderer, Scene());
+
+        // Groups alone change nothing: the same programs, the same pixels.
+        var grouped = Scene();
+        var unplaced = new SdfShapeGroup();
+        unplaced.Shapes.Add(SdfShape.Box(Matrix4x4.Identity, new Vector3(0.6f)) with { Material = Matte(0.9f) });
+        grouped.Groups.AddRange([unplaced, new SdfShapeGroup()]);
+        var groupedPixels = TestFrame.Render(backend, renderer, grouped);
+        await Assert.That(feature.UsedGrid).IsFalse();
+        await Assert.That(groupedPixels.AsSpan().SequenceEqual(bare)).IsTrue();
+
+        // An instance of the empty group runs the instanced programs and adds nothing to them.
+        grouped.Instances.Add(new SdfInstance(1, Matrix4x4.CreateTranslation(0f, 0.5f, 0f)));
+        var empty = TestFrame.Render(backend, renderer, grouped);
+        await Assert.That(feature.UsedGrid).IsTrue();
+        await Assert.That(feature.InstanceCount).IsEqualTo(1);
+        var differing = 0;
+        for (var y = 0; y < Size; y++)
+        for (var x = 0; x < Size; x++)
+        {
+            var (a, b) = (TestFrame.Pixel(bare, Size, x, y), TestFrame.Pixel(empty, Size, x, y));
+            if (!TestFrame.Near(a, b, 4)) differing++;
+        }
+        // Only where the grid's steps land differently.
+        await Assert.That(differing).IsLessThan((int)(Size * Size) / 100);
+    }
+
+    [Test]
+    public async Task the_same_group_shapes_split_differently_are_packed_again()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = TestFrame.LinearScene(TestFrame.Orthographic(new Vector3(0f, 0f, 6f), Vector3.Zero, 6f));
+        var right = SdfShape.Sphere(new Vector3(1f, 0f, 0f), 0.5f) with { Material = TestFrame.Emissive(0f, 1f, 0f) };
+        var placed = new SdfShapeGroup();
+        placed.Shapes.AddRange([SdfShape.Sphere(new Vector3(-1f, 0f, 0f), 0.5f) with { Material = TestFrame.Emissive(1f, 0f, 0f) }, right]);
+        var unplaced = new SdfShapeGroup();
+        scene.Groups.AddRange([placed, unplaced]);
+        scene.Instances.Add(new SdfInstance(0, Matrix4x4.Identity));
+        var both = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(TestFrame.Pixel(both, Size, GroundPixel(1f), Center)).IsEqualTo((0, 255, 0));
+
+        // The groups' shapes, end to end, are those of the frame before.
+        placed.Shapes.Remove(right);
+        unplaced.Shapes.Add(right);
+        var left = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(TestFrame.Pixel(left, Size, GroundPixel(-1f), Center)).IsEqualTo((255, 0, 0));
+        await Assert.That(TestFrame.Pixel(left, Size, GroundPixel(1f), Center)).IsEqualTo((0, 0, 255));
     }
 
     [Test]

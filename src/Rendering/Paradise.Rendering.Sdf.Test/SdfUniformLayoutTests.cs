@@ -72,11 +72,18 @@ public class SdfUniformLayoutTests
     [Arguments("Shaders.sdfSceneGBufferGrid", false, false)]
     [Arguments("Shaders.sdfAmbientGrid", true, true)]
     [Arguments("Shaders.sdfProbeTraceGrid", true, false)]
+    [Arguments("Shaders.sdfSceneInstanced", false, false)]
+    [Arguments("Shaders.sdfSceneReflectionsInstanced", false, false)]
+    [Arguments("Shaders.sdfSceneProbesReflectionsInstanced", true, false)]
+    [Arguments("Shaders.sdfSceneGBufferInstanced", false, false)]
+    [Arguments("Shaders.sdfAmbientInstanced", true, true)]
+    [Arguments("Shaders.sdfProbeTraceInstanced", true, false)]
     public async Task field_programs_bind_the_frame_and_shapes_and_the_probes_only_where_they_light_from_them(
         string name, bool probes, bool gBuffer)
     {
         var program = Load(name);
-        var grid = name.EndsWith("Grid", StringComparison.Ordinal);
+        var instanced = name.EndsWith("Instanced", StringComparison.Ordinal);
+        var grid = instanced || name.EndsWith("Grid", StringComparison.Ordinal);
 
         // The same bindings in every pass that reads the field, so they share the scene's
         // buffers; a program without probes declares nothing of them, only the ambient pass
@@ -87,7 +94,8 @@ public class SdfUniformLayoutTests
         var entries = program.Layout.Groups[0].Entries;
         uint[] expected =
         [
-            0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. gBuffer ? [4u, 5u, 6u] : Array.Empty<uint>(), 7u, grid ? 9u : 8u,
+            0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. gBuffer ? [4u, 5u, 6u] : Array.Empty<uint>(), 7u,
+            grid ? 9u : 8u, .. instanced ? [10u, 11u] : Array.Empty<uint>(),
         ];
         await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(expected)).IsTrue();
         await Assert.That(SdfUniformLayout.DeclaresLights(program)).IsTrue();
