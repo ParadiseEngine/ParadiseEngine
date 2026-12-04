@@ -42,6 +42,9 @@ internal static class BenchScenes
         new("shapes1024", aspect => Field(aspect, 1024)),
         new("shapes4096", aspect => Field(aspect, 4096)),
         new("lamps32", aspect => Lamps(Field(aspect, 64), 32, shadowed: 3)),
+        new("lamps128", aspect => Lamps(Field(aspect, 64), 128, shadowed: 3)),
+        // With the sun, as many lights as a scene may hold.
+        new("lamps255", aspect => Lamps(Field(aspect, 64), 255, shadowed: 3)),
         new("thin64", Thin64),
         new("late-blend64", LateBlend64),
         new("garden", aspect => Garden(aspect, extras: true)),
@@ -297,11 +300,13 @@ internal static class BenchScenes
     }
 
     /// <summary>The scene with its lamp replaced by count point lamps over its ground, each reaching
-    /// 4 m, the first few of them casting shadows: a night scene with lamps along the paths.</summary>
+    /// 4 m, the first few of them casting shadows: a night scene with lamps along the paths. The
+    /// lamps spread over the field, or wider as they grow in number, so that about as many reach a
+    /// point whatever their count.</summary>
     private static SdfScene Lamps(SdfScene scene, int count, int shadowed)
     {
         var random = new Random(3941);
-        var side = 2f * MathF.Max(MathF.Abs(scene.Shapes.Max(shape => shape.Transform.Translation.X)), 4f);
+        var side = MathF.Max(2f * MathF.Max(MathF.Abs(scene.Shapes.Max(shape => shape.Transform.Translation.X)), 4f), 2f * MathF.Sqrt(count));
         scene.Lights.RemoveAll(light => light.Type == SdfLightType.Point);
         for (var i = 0; i < count; i++)
         {
