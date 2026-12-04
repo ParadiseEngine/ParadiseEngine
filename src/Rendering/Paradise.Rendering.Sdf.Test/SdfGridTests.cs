@@ -163,9 +163,57 @@ public class SdfGridTests
         await Assert.That(near).IsGreaterThan(30);
     }
 
+    /// <summary>The scattered field, and three groups of blending, carving and clipping shapes placed
+    /// among its shapes, scaled and turned, close enough to each other and to the field that runs
+    /// overlap, dominate and fall behind.</summary>
+    internal static SdfScene Mixed(out float side)
+    {
+        var scene = new SdfScene();
+        scene.Shapes.AddRange(ScatteredShapes(1500, 3, out side));
+        var random = new Random(493);
+        var blob = new SdfShapeGroup();
+        blob.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.5f, 0f), 0.35f) with { Smoothness = 0.2f });
+        blob.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0.3f, 0.4f, 0f), new Vector3(0.2f), 0.02f) with { Smoothness = 0.2f });
+        blob.Shapes.Add(SdfShape.Sphere(new Vector3(0.1f, 0.7f, 0.2f), 0.12f) with { Operation = SdfOperation.Subtraction, Smoothness = 0.05f });
+        var post = new SdfShapeGroup();
+        post.Shapes.Add(SdfShape.Capsule(Matrix4x4.CreateTranslation(0f, 0.6f, 0f), 0.1f, 0.5f));
+        post.Shapes.Add(SdfShape.Torus(Matrix4x4.CreateTranslation(0f, 0.9f, 0f), 0.2f, 0.05f) with { Smoothness = 0.1f });
+        var clipped = new SdfShapeGroup();
+        clipped.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 0.5f, 0f), new Vector3(0.4f), 0f));
+        clipped.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.5f, 0f), 0.5f) with { Operation = SdfOperation.Intersection, Smoothness = 0.05f });
+        scene.Groups.AddRange([blob, post, clipped]);
+        for (var i = 0; i < 300; i++)
+        {
+            var at = new Vector3(((float)random.NextDouble() - 0.5f) * side, 0f, ((float)random.NextDouble() - 0.5f) * side);
+            scene.Instances.Add(new SdfInstance(i % 3, Matrix4x4.CreateScale(0.6f + 0.8f * (float)random.NextDouble())
+                * Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau) * Matrix4x4.CreateTranslation(at)));
+        }
+        return scene;
+    }
+
+    /// <summary>The field's instance shapes placed as SdfSceneData places them for the grid.</summary>
+    internal static (Vector4[] Spheres, uint[] Entries) Place(SdfField field)
+    {
+        var spheres = new List<Vector4>();
+        var entries = new List<uint>();
+        for (var k = 0; k < field.InstanceCount; k++)
+        {
+            var packed = field.PackedInstances[k];
+            for (var s = 0; s < (int)packed.Group.Y; s++)
+            {
+                ref readonly var shape = ref field.PackedGroupShapes[(int)packed.Group.X + s];
+                spheres.Add(field.GroupHasIntersection(field.PlacedInstances[k].Group) ? packed.Bounds
+                    : new Vector4(Vector3.Transform(new Vector3(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z), field.PlacedInstances[k].Transform),
+                        (shape.Bounds.W + shape.Cull.X) * packed.Group.Z * 1.001f + 1e-4f));
+                entries.Add(SdfGrid.InstanceEntry(k, s));
+            }
+        }
+        return (spheres.ToArray(), entries.ToArray());
+    }
+
     /// <summary>The fold of a list that may hold instance runs, as sdfField.slang folds it: the scene's
     /// entries in order, then each run in its instance's space, unioned hard.</summary>
-    private static float FoldRuns(SdfField field, uint[] data, int start, int count, Vector3 point)
+    internal static float FoldRuns(SdfField field, uint[] data, int start, int count, Vector3 point)
     {
         var distance = SdfMath.Far;
         var shapes = field.Packed;
@@ -199,45 +247,13 @@ public class SdfGridTests
         // The scattered field, and three groups of blending, carving and clipping shapes placed
         // among its shapes, scaled and turned, close enough to each other and to the field that runs
         // overlap, dominate and fall behind.
-        var sceneShapes = ScatteredShapes(1500, 3, out var side);
+        var scene = Mixed(out _);
         var random = new Random(493);
-        var blob = new SdfShapeGroup();
-        blob.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.5f, 0f), 0.35f) with { Smoothness = 0.2f });
-        blob.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0.3f, 0.4f, 0f), new Vector3(0.2f), 0.02f) with { Smoothness = 0.2f });
-        blob.Shapes.Add(SdfShape.Sphere(new Vector3(0.1f, 0.7f, 0.2f), 0.12f) with { Operation = SdfOperation.Subtraction, Smoothness = 0.05f });
-        var post = new SdfShapeGroup();
-        post.Shapes.Add(SdfShape.Capsule(Matrix4x4.CreateTranslation(0f, 0.6f, 0f), 0.1f, 0.5f));
-        post.Shapes.Add(SdfShape.Torus(Matrix4x4.CreateTranslation(0f, 0.9f, 0f), 0.2f, 0.05f) with { Smoothness = 0.1f });
-        var clipped = new SdfShapeGroup();
-        clipped.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 0.5f, 0f), new Vector3(0.4f), 0f));
-        clipped.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.5f, 0f), 0.5f) with { Operation = SdfOperation.Intersection, Smoothness = 0.05f });
-        var instances = new List<SdfInstance>();
-        for (var i = 0; i < 300; i++)
-        {
-            var at = new Vector3(((float)random.NextDouble() - 0.5f) * side, 0f, ((float)random.NextDouble() - 0.5f) * side);
-            instances.Add(new SdfInstance(i % 3, Matrix4x4.CreateScale(0.6f + 0.8f * (float)random.NextDouble())
-                * Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau) * Matrix4x4.CreateTranslation(at)));
-        }
         var field = new SdfField();
-        field.Set(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(sceneShapes), [blob, post, clipped], System.Runtime.InteropServices.CollectionsMarshal.AsSpan(instances));
-
-        // Their shapes placed as SdfSceneData places them.
-        var spheres = new List<Vector4>();
-        var entries = new List<uint>();
-        for (var k = 0; k < field.InstanceCount; k++)
-        {
-            var packed = field.PackedInstances[k];
-            for (var s = 0; s < (int)packed.Group.Y; s++)
-            {
-                ref readonly var shape = ref field.PackedGroupShapes[(int)packed.Group.X + s];
-                spheres.Add(field.GroupHasIntersection(field.PlacedInstances[k].Group) ? packed.Bounds
-                    : new Vector4(Vector3.Transform(new Vector3(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z), field.PlacedInstances[k].Transform),
-                        (shape.Bounds.W + shape.Cull.X) * packed.Group.Z * 1.001f + 1e-4f));
-                entries.Add(SdfGrid.InstanceEntry(k, s));
-            }
-        }
+        field.Set(scene);
+        var (spheres, entries) = Place(field);
         var grid = new SdfGrid();
-        grid.Build(field.Packed, field.Count, spheres.ToArray(), entries.ToArray());
+        grid.Build(field.Packed, field.Count, spheres, entries);
         var whole = grid.Data.ToArray();
         grid.Prune(field.Packed, field.PackedInstances, field.PackedGroupShapes);
         var pruned = grid.Data.ToArray();

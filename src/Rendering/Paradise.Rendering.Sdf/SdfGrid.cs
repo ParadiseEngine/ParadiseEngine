@@ -115,46 +115,10 @@ internal sealed class SdfGrid
     /// fold order and writes only its own cells, so every list still comes out in fold order.</remarks>
     public void Build(SdfShapeGpu[] packed, int count, ReadOnlySpan<Vector4> instanceSpheres = default, ReadOnlySpan<uint> instanceEntries = default)
     {
-        var shapes = packed.AsSpan(0, count);
-        _kept.Clear();
-        var bounded = count + instanceSpheres.Length;
-        if (_spheres.Length < bounded)
-        {
-            _spheres = new Vector4[Math.Max(bounded, _spheres.Length * 2)];
-            _entries = new uint[_spheres.Length];
-            _blends = new bool[_spheres.Length];
-        }
-        _items = 0;
-        var radiusSum = 0.0;
-        var min = new Vector3(float.PositiveInfinity);
-        var max = new Vector3(float.NegativeInfinity);
-        void Add(Vector3 center, float reach, uint entry, bool blends)
-        {
-            _spheres[_items] = new Vector4(center, reach);
-            _entries[_items] = entry;
-            _blends[_items] = blends;
-            _items++;
-            radiusSum += reach;
-            min = Vector3.Min(min, center - new Vector3(reach));
-            max = Vector3.Max(max, center + new Vector3(reach));
-        }
-        for (var i = 0; i < shapes.Length; i++)
-        {
-            if (shapes[i].Cull.Y >= 0.5f || !(shapes[i].Bounds.W < 1e29f))
-                _kept.Add(i);
-            else
-                Add(Center(in shapes[i]), Reach(in shapes[i]), (uint)i, shapes[i].Cull.X > 0f);
-        }
-        // An instance unions hard with the scene: no plane blends toward it.
-        for (var k = 0; k < instanceSpheres.Length; k++)
-            Add(new Vector3(instanceSpheres[k].X, instanceSpheres[k].Y, instanceSpheres[k].Z), instanceSpheres[k].W, instanceEntries[k], false);
-
+        var (min, max, radiusSum) = Collect(packed, count, instanceSpheres, instanceEntries);
         if (_items == 0)
         {
-            Ensure(HeaderUints + _kept.Count);
-            Header(default, 0f, 0f, (0, 0, 0), HeaderUints);
-            for (var k = 0; k < _kept.Count; k++) _data[HeaderUints + k] = (uint)_kept[k];
-            Length = HeaderUints + _kept.Count;
+            Empty();
             return;
         }
 
@@ -230,6 +194,138 @@ internal sealed class SdfGrid
         });
         Length = at;
         Pruned = false;
+    }
+
+    /// <summary>The bounded items in fold order, and the shapes every list keeps; the bounds of
+    /// the items' grown spheres and the sum of their radii.</summary>
+    private (Vector3 Min, Vector3 Max, double RadiusSum) Collect(SdfShapeGpu[] packed, int count, ReadOnlySpan<Vector4> instanceSpheres, ReadOnlySpan<uint> instanceEntries)
+    {
+        var shapes = packed.AsSpan(0, count);
+        _kept.Clear();
+        var bounded = count + instanceSpheres.Length;
+        if (_spheres.Length < bounded)
+        {
+            _spheres = new Vector4[Math.Max(bounded, _spheres.Length * 2)];
+            _entries = new uint[_spheres.Length];
+            _blends = new bool[_spheres.Length];
+        }
+        _items = 0;
+        var radiusSum = 0.0;
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        void Add(Vector3 center, float reach, uint entry, bool blends)
+        {
+            _spheres[_items] = new Vector4(center, reach);
+            _entries[_items] = entry;
+            _blends[_items] = blends;
+            _items++;
+            radiusSum += reach;
+            min = Vector3.Min(min, center - new Vector3(reach));
+            max = Vector3.Max(max, center + new Vector3(reach));
+        }
+        for (var i = 0; i < shapes.Length; i++)
+        {
+            if (shapes[i].Cull.Y >= 0.5f || !(shapes[i].Bounds.W < 1e29f))
+                _kept.Add(i);
+            else
+                Add(Center(in shapes[i]), Reach(in shapes[i]), (uint)i, shapes[i].Cull.X > 0f);
+        }
+        // An instance unions hard with the scene: no plane blends toward it.
+        for (var k = 0; k < instanceSpheres.Length; k++)
+            Add(new Vector3(instanceSpheres[k].X, instanceSpheres[k].Y, instanceSpheres[k].Z), instanceSpheres[k].W, instanceEntries[k], false);
+        return (min, max, radiusSum);
+    }
+
+    /// <summary>A grid of no cells: every sample folds the kept shapes.</summary>
+    private void Empty()
+    {
+        Ensure(HeaderUints + _kept.Count);
+        Header(default, 0f, 0f, (0, 0, 0), HeaderUints);
+        for (var k = 0; k < _kept.Count; k++) _data[HeaderUints + k] = (uint)_kept[k];
+        Length = HeaderUints + _kept.Count;
+        Pruned = true;
+    }
+
+    /// <summary>What the GPU needs to build a grid (Shaders/sdfGridBuild.slang): where its lists
+    /// start, and room for them all.</summary>
+    /// <param name="Capacity">Uints the buffer needs: the header, records and kept list, then a
+    /// list for every cell an item's box of cells covers, each with the kept shapes. The GPU counts
+    /// what each item's sphere really reaches; the box bounds it without a readback.</param>
+    internal readonly record struct GpuPlan(int Items, int Cells, int KeptStart, int PoolStart, int Capacity);
+
+    /// <summary>Chooses the grid as <see cref="Build(SdfShapeGpu[], int, ReadOnlySpan{Vector4}, ReadOnlySpan{uint})"/>
+    /// would, and writes its header and kept list (<see cref="Data"/> up to the lists); the GPU builds
+    /// the rest from the items <see cref="CopyItems"/> hands it.</summary>
+    /// <remarks>The cells widen past <see cref="MaxCells"/>, and while the bounded capacity would
+    /// pass <see cref="MaxUints"/>: on bounds, so a little sooner than the CPU build, which counts.</remarks>
+    internal GpuPlan PlanGpu(SdfShapeGpu[] packed, int count, ReadOnlySpan<Vector4> instanceSpheres, ReadOnlySpan<uint> instanceEntries)
+    {
+        var (min, max, radiusSum) = Collect(packed, count, instanceSpheres, instanceEntries);
+        if (_items == 0)
+        {
+            Empty();
+            return new GpuPlan(0, 0, HeaderUints, Length, Length);
+        }
+        var cell = CellPerDiameter * (float)(2.0 * radiusSum / _items);
+        var guard = cell * GuardPerCell;
+        Vector3 origin;
+        (int X, int Y, int Z) dims;
+        long capacity;
+        while (true)
+        {
+            origin = min - new Vector3(guard);
+            var size = max - min + new Vector3(2f * guard);
+            dims = (Math.Max(1, (int)MathF.Ceiling(size.X / cell)), Math.Max(1, (int)MathF.Ceiling(size.Y / cell)),
+                Math.Max(1, (int)MathF.Ceiling(size.Z / cell)));
+            if ((long)dims.X * dims.Y * dims.Z <= MaxCells)
+            {
+                var cellCount = dims.X * dims.Y * dims.Z;
+                var boxes = BoxCells(origin, cell, guard, dims);
+                capacity = HeaderUints + (long)CellUints * cellCount + _kept.Count + boxes + Math.Min(cellCount, boxes) * (long)_kept.Count;
+                if (capacity <= MaxUints || cellCount == 1) break;
+            }
+            cell *= 1.25f;
+            guard = cell * GuardPerCell;
+        }
+        var cells = dims.X * dims.Y * dims.Z;
+        var keptStart = HeaderUints + CellUints * cells;
+        Ensure(keptStart + _kept.Count);
+        Header(origin, cell, guard, dims, keptStart);
+        for (var k = 0; k < _kept.Count; k++) _data[keptStart + k] = (uint)_kept[k];
+        Length = keptStart + _kept.Count;
+        Pruned = true;
+        return new GpuPlan(_items, cells, keptStart, keptStart + _kept.Count, (int)Math.Min(capacity, MaxUints));
+    }
+
+    /// <summary>The cells of every item's box of cells, as the GPU's count visits them.</summary>
+    private long BoxCells(Vector3 origin, float cell, float guard, (int X, int Y, int Z) dims)
+    {
+        long total = 0;
+        var spheres = _spheres;
+        Parallel.For(0, (_items + 4095) / 4096, () => 0L, (chunk, _, sum) =>
+        {
+            for (int i = chunk * 4096, end = Math.Min(_items, i + 4096); i < end; i++)
+            {
+                var sphere = spheres[i];
+                var center = new Vector3(sphere.X, sphere.Y, sphere.Z);
+                var reach = sphere.W + guard;
+                var low = Vector3.Max((center - new Vector3(reach) - origin) / cell, Vector3.Zero);
+                var high = (center + new Vector3(reach) - origin) / cell;
+                long x = Math.Max(0, Math.Min((int)high.X, dims.X - 1) - (int)low.X + 1);
+                long y = Math.Max(0, Math.Min((int)high.Y, dims.Y - 1) - (int)low.Y + 1);
+                long z = Math.Max(0, Math.Min((int)high.Z, dims.Z - 1) - (int)low.Z + 1);
+                sum += x * y * z;
+            }
+            return sum;
+        }, sum => Interlocked.Add(ref total, sum));
+        return total;
+    }
+
+    /// <summary>The bounded items <see cref="PlanGpu"/> collected, in fold order, for the GPU.</summary>
+    internal void CopyItems(Span<SdfGridItemGpu> items)
+    {
+        for (var i = 0; i < _items; i++)
+            items[i] = new SdfGridItemGpu { Sphere = _spheres[i], Entry = _entries[i], Blends = _blends[i] ? 1u : 0u };
     }
 
     /// <summary>Whether <see cref="Prune"/> has run on the grid since it was last built.</summary>

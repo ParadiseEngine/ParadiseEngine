@@ -123,6 +123,7 @@ public sealed class SdfGiFeature : IRenderFeature
 
         var data = _ctx.SceneData;
         data.Upload(_ctx);
+        data.DeclareGridBuild(frame.Graph);
         _traceVariant = data.ProgramVariant;
         var uniforms = new SdfGiUniformsGpu
         {

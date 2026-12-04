@@ -205,11 +205,75 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task the_gpu_built_grid_folds_as_the_cpu_built_one_everywhere_in_every_cell()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // Scene shapes of every kind and operation, a blending ground, a wall plane and a clipping
+        // intersection, and instances of blending, carving and clipping groups among them.
+        var scene = SdfGridTests.Mixed(out var side);
+        scene.Camera = TestFrame.Perspective(new Vector3(0f, 8f, side * 0.6f), Vector3.Zero, far: 200f);
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
+        TestFrame.Render(backend, renderer, scene);
+        var data = renderer.SceneData;
+        await Assert.That(data.GpuGrid).IsTrue();
+        var gpu = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(data.GridBuffer, 0, data.GridBytes)).ToArray();
+
+        // The CPU's whole lists for the same scene.
+        var field = new SdfField();
+        field.Set(scene);
+        var (spheres, entries) = SdfGridTests.Place(field);
+        var reference = new SdfGrid();
+        reference.Build(field.Packed, field.Count, spheres, entries);
+        var cpu = reference.Data.ToArray();
+        await Assert.That(gpu.AsSpan(0, SdfGrid.HeaderUints).SequenceEqual(cpu.AsSpan(0, SdfGrid.HeaderUints))).IsTrue();
+
+        var dims = reference.Dims;
+        var keptStart = cpu[10];
+        var random = new Random(494);
+        int listed = 0, empty = 0, points = 0;
+        for (var c = 0; c < dims.X * dims.Y * dims.Z; c++)
+        {
+            var record = SdfGrid.HeaderUints + SdfGrid.CellUints * c;
+            if (cpu[record] == keptStart)
+            {
+                // An empty cell: the kept list, and the clearance the CPU counts.
+                empty++;
+                await Assert.That(gpu[record]).IsEqualTo(keptStart);
+                await Assert.That(gpu[record + 1]).IsEqualTo(cpu[record + 1]);
+                await Assert.That(BitConverter.UInt32BitsToSingle(gpu[record + 3])).IsEqualTo(BitConverter.UInt32BitsToSingle(cpu[record + 3])).Within(1e-5f);
+                continue;
+            }
+            listed++;
+            await Assert.That(gpu[record + 2]).IsEqualTo(cpu[record + 2]);
+            await Assert.That(gpu[record + 3]).IsEqualTo(cpu[record + 3]);
+            if (c % 3 != 0) continue;
+            var corner = reference.Origin + new Vector3(c % dims.X, c / dims.X % dims.Y, c / (dims.X * dims.Y)) * reference.Cell;
+            for (var sample = 0; sample < 3; sample++)
+            {
+                // The GPU's list is pruned, so it may be shorter; anywhere in the cell it folds the same.
+                var point = corner + new Vector3((float)random.NextDouble(), (float)random.NextDouble(), (float)random.NextDouble()) * reference.Cell;
+                var whole = SdfGridTests.FoldRuns(field, cpu, (int)cpu[record], (int)cpu[record + 1], point);
+                var built = SdfGridTests.FoldRuns(field, gpu, (int)gpu[record], (int)gpu[record + 1], point);
+                if (MathF.Abs(whole - built) > 1e-4f)
+                    Assert.Fail($"Cell {c} at {point}: the CPU's list folds to {whole}, the GPU's to {built}.");
+                points++;
+            }
+        }
+        await Assert.That(listed).IsGreaterThan(1000);
+        await Assert.That(empty).IsGreaterThan(100);
+        await Assert.That(points).IsGreaterThan(3000);
+    }
+
+    [Test]
     public async Task a_still_scene_draws_with_its_pruned_lists_what_it_drew_with_the_whole_ones()
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
         using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // The CPU's grid, which prunes a still scene on a worker; the GPU's prunes as it builds.
+        renderer.SceneData.GpuGrid = false;
         // The frame path: the lists prune on a worker, upload once, and a change starts over. That the
         // pruning is exact is checked on the CPU (SdfGridTests), at points no 96-pixel frame samples.
         // Columns of blending spheres over the ground, with a carved and a clipped shape, on the

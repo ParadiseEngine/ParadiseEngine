@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Sdf;
 
@@ -27,6 +28,8 @@ internal sealed class SdfSceneData : IDisposable
     private readonly GrowingBuffer<SdfInstanceGpu> _instanceBuffer;
     private readonly GrowingBuffer<SdfShapeGpu> _groupShapeBuffer;
     private readonly SdfGrid _grid = new();
+    private readonly SdfGridGpu _gpuGrid;
+    private bool _gridDeclared;
     // Every instance's shapes, in instance and then group order: grown world spheres, list entries.
     private Vector4[] _instanceSpheres = [];
     private uint[] _instanceEntries = [];
@@ -54,6 +57,22 @@ internal sealed class SdfSceneData : IDisposable
         _gridBuffer = new GrowingBuffer<uint>(renderer, "SdfGrid", 64, BufferUsage.CopySrc);
         _instanceBuffer = new GrowingBuffer<SdfInstanceGpu>(renderer, "SdfInstances", 1);
         _groupShapeBuffer = new GrowingBuffer<SdfShapeGpu>(renderer, "SdfGroupShapes", 1);
+        _gpuGrid = new SdfGridGpu(renderer);
+    }
+
+    /// <summary>Whether a scene's grid is built, and its lists pruned, on the GPU
+    /// (<see cref="SdfGridGpu"/>). Off, the CPU builds it
+    /// (<see cref="SdfGrid.Build(SdfShapeGpu[], int, ReadOnlySpan{Vector4}, ReadOnlySpan{uint})"/>) and
+    /// prunes a still scene's lists on a worker: the reference the tests hold the GPU's grid to.</summary>
+    internal bool GpuGrid { get; set; } = true;
+
+    /// <summary>Adds the pass that builds the grid on the GPU to the frame, once, if the scene
+    /// changed since the last build.</summary>
+    public void DeclareGridBuild(FrameGraph graph)
+    {
+        if (_gridDeclared) return;
+        _gridDeclared = true;
+        _gpuGrid.Declare(graph, _gridBuffer.Handle, _gridBuffer.Bytes, this);
     }
 
     // The placed instances (binding 11) and every group's packed shapes, one after the other
@@ -106,7 +125,11 @@ internal sealed class SdfSceneData : IDisposable
     public int ShapeCount { get; private set; }
     public int LightCount { get; private set; }
 
-    public void BeginFrame() => _uploaded = false;
+    public void BeginFrame()
+    {
+        _uploaded = false;
+        _gridDeclared = false;
+    }
 
     /// <summary>Packs and uploads the frame's scene the first time a feature asks for it.</summary>
     public void Upload(SdfContext ctx)
@@ -309,7 +332,17 @@ internal sealed class SdfSceneData : IDisposable
         PlaceInstanceShapes();
         // The shader reads the list, the hierarchy or the grid by the shape count; the others keep
         // whatever they last held.
-        if (UsesGrid)
+        if (UsesGrid && GpuGrid)
+        {
+            var plan = _grid.PlanGpu(_field.Packed, _field.Count, _instanceSpheres.AsSpan(0, _instanceShapeCount), _instanceEntries.AsSpan(0, _instanceShapeCount));
+            _gridBuffer.Reserve(plan.Capacity);
+            // The header and the kept list; the GPU writes the records and lists between and after.
+            var data = _grid.Data;
+            _renderer.UpdateBuffer(_gridBuffer.Handle, 0, data[..SdfGrid.HeaderUints]);
+            if (data.Length > plan.KeptStart) _renderer.UpdateBuffer(_gridBuffer.Handle, (ulong)plan.KeptStart * sizeof(uint), data[plan.KeptStart..]);
+            _gpuGrid.Prepare(_grid, plan);
+        }
+        else if (UsesGrid)
         {
             _grid.Build(_field.Packed, _field.Count, _instanceSpheres.AsSpan(0, _instanceShapeCount), _instanceEntries.AsSpan(0, _instanceShapeCount));
         }
@@ -322,7 +355,7 @@ internal sealed class SdfSceneData : IDisposable
                 _hierarchy.Upload(_field.Hierarchy);
             }
         }
-        _gridBuffer.Upload(_grid.Data);
+        if (!(UsesGrid && GpuGrid)) _gridBuffer.Upload(_grid.Data);
         if (_packed.Length < shapes.Length) _packed = new SdfShape[Math.Max(shapes.Length, _packed.Length * 2)];
         shapes.CopyTo(_packed);
         _packedCount = shapes.Length;
@@ -367,7 +400,7 @@ internal sealed class SdfSceneData : IDisposable
     /// <summary>A storage buffer that doubles until it holds what it is given. A replaced buffer is
     /// released once the work already submitted with it completes, and the bind groups over it age
     /// out of the cache, since a group over the new buffer has a different key.</summary>
-    private sealed class GrowingBuffer<T> : IDisposable where T : unmanaged
+    internal sealed class GrowingBuffer<T> : IDisposable where T : unmanaged
     {
         private readonly IRenderer _renderer;
         private readonly string _name;
@@ -386,6 +419,19 @@ internal sealed class SdfSceneData : IDisposable
         public BufferHandle Handle { get; private set; }
         public int Capacity { get; private set; }
         public ulong Bytes => (ulong)(Unsafe.SizeOf<T>() * Capacity);
+
+        /// <summary>Grows to hold <paramref name="count"/> items, for a buffer the GPU fills; what it
+        /// held is lost when it grows.</summary>
+        public void Reserve(int count)
+        {
+            if (count <= Capacity) return;
+            var capacity = Capacity;
+            while (capacity < count) capacity *= 2;
+            var replacement = Create(capacity);
+            _renderer.DestroyBuffer(Handle);
+            Handle = replacement;
+            Capacity = capacity;
+        }
 
         public void Upload(ReadOnlySpan<T> items)
         {
@@ -448,6 +494,7 @@ internal sealed class SdfSceneData : IDisposable
     public void Dispose()
     {
         StopPruning();
+        _gpuGrid.Dispose();
         _renderer.DestroyBuffer(FrameBuffer);
         _shapes.Dispose();
         _lightBuffer.Dispose();

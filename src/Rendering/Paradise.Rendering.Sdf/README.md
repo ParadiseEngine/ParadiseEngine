@@ -114,7 +114,7 @@ before skips it, and uploads nothing of them.
 ### Large scenes
 
 Past 1,024 shapes the frame runs programs of their own, whose samples fold the list of their cell
-in a uniform grid of shape lists built on the CPU. A cell lists, in fold order, the shapes whose
+in a uniform grid of shape lists, built on the GPU whenever the scene changes. A cell lists, in fold order, the shapes whose
 bounds and blend margin come within a guard of half a cell of it, with the planes and
 intersections every ray keeps; a cell is half a shape's mean grown diameter wide. A sample
 answers no more than its cell's clearance from every shape it left out, so a step never reaches
@@ -123,23 +123,36 @@ stays within that clearance of its cell, and empty cells count their distance to
 listed one. The grid's code lives only in those programs: present in the others it cost every
 small scene a quarter of its frame.
 
+Each list is then pruned to what its fold needs within the cell (Barbier et al., "Lipschitz
+Pruning", EG 2025, for a fold in list order). Every shape is 1-Lipschitz, so throughout a cell it
+lies within the cell's half-diagonal of its distance at the center, and the blends equal their
+hard operations a blend radius apart: a shape that changes the fold nowhere in the cell is
+dropped, and so is everything before one that is the whole fold throughout it. The result is
+exact, for distance and material; it shortens crowds' lists by about a fifth, and their GPU time
+by 11–14%.
+
+The CPU chooses the grid, writes its header and the planes and intersections every list keeps,
+and uploads each bounded shape's grown sphere and list entry. One compute pass before the frame's
+first trace (`Shaders/sdfGridBuild.slang`) counts the cells each sphere reaches, sums where each
+list starts, writes and sorts the lists (entries number the fold order), counts the empty cells'
+clearance, and prunes; it runs only on frames whose scene changed.
+
 The benchmark's `street` scenes look across fields of 4,096 to 65,536 shapes from eye height;
 through the hierarchy the first took 1,946 ms a frame, since 8% of its rays passed more than 32
-shapes, and the larger ones lost the device. Through the grid (Dawn, 1920×1080; GPU time from
-the Vulkan backend's timestamps):
+shapes, and the larger ones lost the device. Through the grid (Vulkan backend, RX 6900 XT,
+1920×1080):
 
 | Scene | GPU ms | ms/frame, still | ms/frame, every shape moving |
 | --- | --- | --- | --- |
-| `street4096` | 4.9 | 6.4 | 9.9 |
-| `street16384` | 5.2 | 6.7 | 20 |
-| `street65536` | 6.5 | 8.9 | 66 |
-| `shapes4096` (from above) | 3.9 | 5.3 | 12.5 |
+| `street4096` | 4.7 | 5.2 | 6.1 |
+| `street16384` | 5.1 | 5.7 | 8.4 |
+| `street65536` | 6.4 | 7.5 | 19.3 |
+| `shapes4096` (from above) | 3.8 | 4.4 | 6.0 |
 
-GPU time hardly grows with the count. Rebuilding the grid when shapes move is CPU work, split
-across threads: 26 ms for 65,536 shapes, plus 8 ms packing them and the upload of the lists
-(29 MiB). A scene that moves all its shapes each frame pays it every frame; one whose shapes
-stand still pays it once. From above, 4,096 moving shapes cost more through the grid (12.5 ms)
-than through the hierarchy (8.9 ms), but a ray across them may not exceed 32 shapes there.
+GPU time hardly grows with the count. A scene that moves all its shapes each frame rebuilds its
+grid every frame: 1.3 ms of GPU time for 65,536 shapes, where the CPU took 26 ms; what remains of
+the moving frame is packing the shapes on the CPU and uploading them. One whose shapes stand still
+builds it once.
 Images through the grid match the hierarchy's but at silhouettes, where a ray can land on one
 shape or its neighbor: 0.08% of `street4096`'s pixels moved more than 32 levels.
 
@@ -180,15 +193,15 @@ apart, either copied into the scene or as instances (Vulkan backend, RX 6900 XT,
 
 | Crowd | GPU ms, copied | GPU ms, instanced | ms/frame, all moving, copied | ms/frame, all moving, instanced |
 | --- | --- | --- | --- | --- |
-| 512 | 11.7 | 9.2 | 26 | 24 |
-| 2,048 | 13.4 | 11.5 | 60 | 34 |
-| 3,072 | 12.9 | 11.6 | 84 | 46 |
-| 16,384 | over `MaxShapes` | 14.3 | | 64 |
-| 65,536 | over `MaxShapes` | 26.0 | | 151 |
+| 512 | 10.3 | 8.5 | 17 | 10 |
+| 2,048 | 11.6 | 10.7 | 35 | 14 |
+| 3,072 | 11.6 | 11.0 | 47 | 15 |
+| 16,384 | over `MaxShapes` | 13.8 | | 23 |
+| 65,536 | over `MaxShapes` | 25.0 | | 57 |
 
 The GPU time falls because blend margins stop at a group's edge, so cells are smaller and lists
-shorter. A moving instance saves packing its shapes, but the grid is still rebuilt whole each
-frame, which is most of what remains. Images differ from the copied crowds where figures stand
+shorter. A moving instance saves packing its shapes, and the GPU rebuilds the grid: 1.5 ms for
+3,072 instances and 8 ms for 65,536, about 1.1 million listed shapes. Images differ from the copied crowds where figures stand
 within a blend radius of each other, and by the scaled blend radii: about 1% of pixels by more
 than 8 levels.
 
