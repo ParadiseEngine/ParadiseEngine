@@ -309,9 +309,15 @@ public sealed record SdfGi
     /// <summary>World distance a probe ray travels before it reads the sky.</summary>
     public float MaxRayDistance { get; init; } = 40f;
 
-    /// <summary>Weigh each probe by whether the field is clear between it and the surface, which
-    /// stops light leaking through walls thinner than the spacing at eight more field samples
-    /// per pixel.</summary>
+    /// <summary>Weigh each probe by whether it sees the surface, from how far its rays went toward
+    /// it (Majercik et al. 2019), which stops most light leaking through walls thinner than the
+    /// spacing.</summary>
+    /// <remarks>Each probe keeps the mean distance its rays travel and the mean of its square per
+    /// direction, in an atlas of <see cref="SdfGiMath.DistanceTexels"/> squared texels a probe, and
+    /// a lookup weighs a probe by the Chebyshev bound on its seeing a point that far: four texel
+    /// reads a probe. The test is statistical: a wall thinner than the lookup's normal bias, a fifth
+    /// of the spacing, seen from a probe at a grazing angle, can still pass some light, as can a
+    /// wall a probe's rays have not yet found after it moved. Switching it on starts the probes over.</remarks>
     public bool Visibility { get; init; } = true;
 }
 

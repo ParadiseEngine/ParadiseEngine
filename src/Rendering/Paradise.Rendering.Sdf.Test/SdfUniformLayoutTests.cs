@@ -18,6 +18,7 @@ public class SdfUniformLayoutTests
         var ambient = Load("Shaders.sdfAmbient");
         var probeTrace = Load("Shaders.sdfProbeTrace");
         var probeBlend = Load("Shaders.sdfProbeBlend");
+        var probeDistances = Load("Shaders.sdfProbeDistances");
         var bloom = Load("Shaders.sdfBloom");
         var composite = Load("Shaders.sdfComposite");
         var fxaa = Load("Shaders.sdfFxaa");
@@ -29,6 +30,7 @@ public class SdfUniformLayoutTests
         SdfUniformLayout.ValidateScene(ambient, probes: true);
         SdfUniformLayout.ValidateScene(probeTrace, probes: true);
         SdfUniformLayout.ValidateGi(probeBlend);
+        SdfUniformLayout.ValidateGi(probeDistances);
         SdfUniformLayout.ValidateBloom(bloom);
         SdfUniformLayout.ValidateComposite(composite);
         SdfUniformLayout.ValidateFxaa(fxaa);
@@ -41,6 +43,7 @@ public class SdfUniformLayoutTests
         await Assert.That(ambient.UniformBlocks.Length).IsEqualTo(2);
         await Assert.That(probeTrace.UniformBlocks.Length).IsEqualTo(2);
         await Assert.That(probeBlend.UniformBlocks.Length).IsEqualTo(1);
+        await Assert.That(probeDistances.UniformBlocks.Length).IsEqualTo(1);
         await Assert.That(bloom.UniformBlocks.Length).IsEqualTo(1);
         await Assert.That(composite.UniformBlocks.Length).IsEqualTo(1);
         await Assert.That(fxaa.UniformBlocks.Length).IsEqualTo(1);
@@ -89,13 +92,15 @@ public class SdfUniformLayoutTests
         // buffers; a program without probes declares nothing of them, only the ambient pass
         // reads back the scene's depth and the targets the scene pass wrote beside it, and every
         // one of them binds the lights at 7. A program selects shapes through their hierarchy at
-        // 8, or, in a grid program, folds the grid at 9, never both.
+        // 8, or, in a grid program, folds the grid at 9, never both. A program with probes reads
+        // their distances at 10. An instanced program adds the instances and their groups' shapes
+        // at 11 and 12 to its grid twin's bindings.
         await Assert.That(program.Layout.Groups.Length).IsEqualTo(1);
         var entries = program.Layout.Groups[0].Entries;
         uint[] expected =
         [
-            0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. gBuffer ? [4u, 5u, 6u] : Array.Empty<uint>(), 7u,
-            grid ? 9u : 8u, .. instanced ? [10u, 11u] : Array.Empty<uint>(),
+            0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. gBuffer ? [4u, 5u, 6u] : Array.Empty<uint>(), 7u, grid ? 9u : 8u,
+            .. probes ? [10u] : Array.Empty<uint>(), .. instanced ? [11u, 12u] : Array.Empty<uint>(),
         ];
         await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(expected)).IsTrue();
         await Assert.That(SdfUniformLayout.DeclaresLights(program)).IsTrue();
@@ -105,8 +110,11 @@ public class SdfUniformLayoutTests
         await Assert.That(TypeAt(0)).IsEqualTo(BindingResourceType.UniformBuffer);
         await Assert.That(TypeAt(1)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
         if (probes) await Assert.That(TypeAt(3)).IsEqualTo(BindingResourceType.UniformBuffer);
+        if (probes) await Assert.That(TypeAt(10)).IsEqualTo(BindingResourceType.SampledTexture);
         if (lights) await Assert.That(TypeAt(7)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
         await Assert.That(TypeAt(grid ? 9u : 8u)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
+        if (instanced) await Assert.That(TypeAt(11)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
+        if (instanced) await Assert.That(TypeAt(12)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
         if (gBuffer)
         {
             await Assert.That(TypeAt(4)).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);

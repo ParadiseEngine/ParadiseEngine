@@ -90,8 +90,8 @@ struct SdfInstance
     float4 bounds;         // xyz world center, w world radius past which no shape or blend of the group reaches
     float4 group;          // x first shape in sdfGroupShapes, y their count, z uniform scale
 };
-[[vk::binding(10, 0)]] StructuredBuffer<SdfInstance> sdfInstances;
-[[vk::binding(11, 0)]] StructuredBuffer<SdfShape> sdfGroupShapes;
+[[vk::binding(11, 0)]] StructuredBuffer<SdfInstance> sdfInstances;
+[[vk::binding(12, 0)]] StructuredBuffer<SdfShape> sdfGroupShapes;
 static const uint SDF_INSTANCE_BIT = 0x80000000u;
 #endif
 #ifdef SDF_PROBES
@@ -99,6 +99,8 @@ static const uint SDF_INSTANCE_BIT = 0x80000000u;
 // the programs that light from probes.
 [[vk::binding(2, 0)]] Texture2D<float4> sdfProbes;
 [[vk::binding(3, 0)]] ConstantBuffer<SdfGiUniforms> sdfGi;
+// Each probe's distances to the surfaces around it (sdfGi.slang), for visibility.
+[[vk::binding(10, 0)]] Texture2D<float4> sdfProbeDistances;
 #endif
 
 // The current ray's selection, in list order because the fold is ordered. Module scope rather
@@ -849,12 +851,28 @@ float3 sdfProbeIrradiance(SdfProbeLight light, float3 normal)
     return sdfProbeRadiance(light, normal * (2.0 / 3.0));
 }
 
+// A probe's mean distance to the nearest surface toward a direction, and the mean of its square,
+// read bilinearly from the four texels of its tile around the direction.
+float2 sdfProbeDistanceMoments(int probe, int perRow, float3 direction)
+{
+    // Interior texel i (from 1) covers [i, i + 1) of the tile; less a half for texel centers.
+    float2 at = (sdfOctEncode(direction) * 0.5 + 0.5) * (float)SDF_PROBE_DISTANCE_TEXELS + 0.5;
+    float2 corner = floor(at);
+    float2 f = at - corner;
+    int2 texel = sdfProbeDistanceTile(probe, perRow) + int2(corner);
+    float2 m00 = sdfProbeDistances.Load(int3(texel, 0)).rg;
+    float2 m10 = sdfProbeDistances.Load(int3(texel + int2(1, 0), 0)).rg;
+    float2 m01 = sdfProbeDistances.Load(int3(texel + int2(0, 1), 0)).rg;
+    float2 m11 = sdfProbeDistances.Load(int3(texel + int2(1, 1), 0)).rg;
+    return lerp(lerp(m00, m10, f.x), lerp(m01, m11, f.x), f.y);
+}
+
 // Blends the eight probes around a surface point. They are weighed trilinearly, by how far they
-// sit in front of the surface, by their validity, and with visibility by the field halfway to
-// them. A segment of length d is certainly clear when the field at its middle exceeds d / 2; the
-// weight rises from 0 where the middle is inside a shape to 1 already at 0.3 d, so a surface
-// grazing the segment dims the probe without hiding it, while a probe behind a wall weighs
-// nothing and its light does not leak through. Visibility replaces the ray selection.
+// sit in front of the surface, by their validity, and with visibility by what each probe's rays
+// found toward the point (Majercik et al. 2019): with mean distance m and variance s^2 there, a
+// point at d > m is seen with probability at most s^2 / (s^2 + (d - m)^2) (Chebyshev), weighed
+// cubed. A probe behind a wall it traced weighs almost nothing, so its light does not leak
+// through; a wall thinner than the normal bias, seen at a grazing angle, can still let some by.
 SdfProbeLight sdfSampleProbes(float3 p, float3 normal, bool visibility)
 {
     SdfProbeLight light;
@@ -875,14 +893,6 @@ SdfProbeLight sdfSampleProbes(float3 p, float3 normal, bool visibility)
     float3 outside = max(max(-grid, grid - (counts - 1.0)), float3(0.0, 0.0, 0.0));
     float inside = saturate(1.0 - max(outside.x, max(outside.y, outside.z)));
     if (inside <= 0.0) return light;
-    if (visibility)
-    {
-        // A midpoint lies half the way to its probe and reads the field up to 0.3 of the way
-        // around it, where the weight saturates.
-        float3 farthest = max(abs(grid - base), abs(grid - base - 1.0));
-        sdfSelectCandidates(biased, normal, 0.0, 0.8 * length(farthest) * spacing + 1e-3, 0.0, 0.0, 0.0);
-        gPlanesFrom = 0.0;
-    }
 
     float total = 0.0;
     for (int corner = 0; corner < 8; corner++)
@@ -898,7 +908,18 @@ SdfProbeLight sdfSampleProbes(float3 p, float3 normal, bool visibility)
             * sdfProbes.Load(int3(sdfProbeTexel(probe, 4, perRow), 0)).r;
         if (weight <= 0.0) continue;
         if (visibility)
-            weight *= saturate(sceneDistance(biased + toProbe * 0.5) / max(0.3 * distance_, 1e-4));
+        {
+            // The atlas holds distances in probe spacings.
+            float2 moments = sdfProbeDistanceMoments(probe, perRow, -toProbe / max(distance_, 1e-4));
+            float cells = distance_ / spacing;
+            if (cells > moments.x)
+            {
+                float variance = abs(moments.y - moments.x * moments.x);
+                float beyond = cells - moments.x;
+                float seen = variance / max(variance + beyond * beyond, 1e-8);
+                weight *= seen * seen * seen;
+            }
+        }
         light.mean += weight * sdfProbes.Load(int3(sdfProbeTexel(probe, 0, perRow), 0)).rgb;
         light.momentX += weight * sdfProbes.Load(int3(sdfProbeTexel(probe, 1, perRow), 0)).rgb;
         light.momentY += weight * sdfProbes.Load(int3(sdfProbeTexel(probe, 2, perRow), 0)).rgb;
@@ -919,7 +940,7 @@ SdfProbeLight sdfSampleProbes(float3 p, float3 normal, bool visibility)
 
 // Ambient irradiance over pi at a surface point: the sky's, or inside the probe volume the
 // probes' scaled by gain, which carry the sky as geometry occludes it and the light surfaces
-// bounce. A gain of zero reads no probe. Reading probes replaces the ray selection.
+// bounce. A gain of zero reads no probe.
 float3 sdfAmbientIrradiance(float3 p, float3 normal, float gain)
 {
     float3 irradiance = skyIrradiance(normal) * sdfFrame.trace.w;
@@ -953,12 +974,21 @@ float sdfTraceRay(float3 origin, float3 direction, float reach, int steps)
     return -1.0;
 }
 
+#ifdef SDF_PROBE_RAY_DISTANCE
+// The probe trace defines SDF_PROBE_RAY_DISTANCE to learn how far its ray went: what
+// sdfTraceRay returned for the last secondary ray. No other program carries it.
+static float gSecondaryT = -1.0;
+#endif
+
 // The light arriving along a secondary ray: the sky, or the surface it reaches, lit as a matte
 // reflector. With ambient the surface also returns the ambient light it receives, the probes'
 // scaled by probeGain. Replaces the ray selection.
 float3 sdfSecondaryRadiance(float3 origin, float3 direction, float reach, int steps, bool shadows, bool ambient, float probeGain)
 {
     float t = sdfTraceRay(origin, direction, reach, steps);
+#ifdef SDF_PROBE_RAY_DISTANCE
+    gSecondaryT = t;
+#endif
     if (t < 0.0) return skyColor(direction) * sdfFrame.trace.w;
 
     // Samples around the hit point belong to no march: every selected plane takes part.
@@ -1017,25 +1047,6 @@ float3 sdfApplyFog(float3 color, float3 origin, float3 direction, float t)
     return lerp(color, sdfFrame.fogColor.rgb, sdfFogOpacity(origin, direction, t));
 }
 
-// A unit vector as a point of the octahedron |x| + |y| + |z| = 1 unfolded onto [-1, 1]^2, the
-// lower half folded over the corners, so two channels of a target hold a normal. Up maps to the
-// origin, where half floats are finest, so level ground keeps its normal exactly.
-float2 sdfOctEncode(float3 n)
-{
-    n /= abs(n.x) + abs(n.y) + abs(n.z);
-    float2 e = n.xz;
-    if (n.y < 0.0)
-        e = (1.0 - abs(e.yx)) * float2(e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0);
-    return e;
-}
-
-float3 sdfOctDecode(float2 e)
-{
-    float3 n = float3(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
-    float fold = saturate(-n.y);
-    n.x += n.x >= 0.0 ? -fold : fold;
-    n.z += n.z >= 0.0 ? -fold : fold;
-    return normalize(n);
-}
+// sdfOctEncode and sdfOctDecode, which pack the G-buffer's normals, are in sdfGi.slang.
 
 #endif // PARADISE_SDF_FIELD_SLANG

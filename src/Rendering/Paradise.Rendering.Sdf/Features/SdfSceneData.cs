@@ -55,8 +55,8 @@ internal sealed class SdfSceneData : IDisposable
         _groupShapeBuffer = new GrowingBuffer<SdfShapeGpu>(renderer, "SdfGroupShapes", 1);
     }
 
-    // The placed instances (binding 10) and every group's packed shapes, one after the other
-    // (binding 11), which only the instanced programs read.
+    // The placed instances (binding 11) and every group's packed shapes, one after the other
+    // (binding 12), which only the instanced programs read.
     public BufferHandle InstanceBuffer => _instanceBuffer.Handle;
     public ulong InstanceBytes => _instanceBuffer.Bytes;
     public BufferHandle GroupShapeBuffer => _groupShapeBuffer.Handle;
