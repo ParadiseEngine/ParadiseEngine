@@ -23,7 +23,7 @@ public struct SdfShapeGpu
     public Vector4 Cull;             // x ray-selection margin past the bounds, y 1 = always selected
 }
 
-/// <summary>Mirror of sdfField.slang <c>SdfLight</c> (64 B, array stride 64).</summary>
+/// <summary>Mirror of sdfField.slang <c>SdfLight</c> (64 B, storage-buffer stride 64).</summary>
 [StructLayout(LayoutKind.Sequential, Size = 64)]
 public struct SdfLightGpu
 {
@@ -33,13 +33,8 @@ public struct SdfLightGpu
     public Vector4 Spot;           // x cosine of the outer cone angle, y of the inner
 }
 
-[InlineArray(SdfRenderer.MaxLights)]
-public struct SdfLightArray
-{
-    private SdfLightGpu _element0;
-}
-
-/// <summary>Mirror of sdfField.slang <c>SdfFrameUniforms</c> (800 B).</summary>
+/// <summary>Mirror of sdfField.slang <c>SdfFrameUniforms</c> (288 B).</summary>
+/// <remarks>The lights are not part of it: they are the <c>sdfLights</c> storage buffer.</remarks>
 [StructLayout(LayoutKind.Sequential)]
 public struct SdfFrameUniformsGpu
 {
@@ -55,7 +50,6 @@ public struct SdfFrameUniformsGpu
     public Vector4 Reflections;   // x roughest surface that traces its reflection (negative = none), y steps, z longest ray, w 1 = shadowed
     public Vector4 CameraPosition; // xyz the eye, or a point on an orthographic camera's plane
     public Vector4 Occlusion;     // x how far ambient occlusion reaches from a surface, 0 where it does not run
-    public SdfLightArray Lights;
 }
 
 /// <summary>Mirror of sdfGi.slang <c>SdfGiUniforms</c> (128 B).</summary>
@@ -126,11 +120,33 @@ public static class SdfUniformLayout
             .Field("reflections", ref frame.Reflections)
             .Field("cameraPosition", ref frame.CameraPosition)
             .Field("occlusion", ref frame.Occlusion)
-            .Field("lights", ref frame.Lights)
             .End();
 
         ValidateShapes(program);
+        if (DeclaresLights(program)) ValidateLights(program);
         if (probes) ValidateGi(program);
+    }
+
+    /// <summary>Whether a program reads the <c>sdfLights</c> buffer. Programs that light no surface
+    /// leave it out of their layout, and the passes that run them bind no lights.</summary>
+    public static bool DeclaresLights(ShaderProgramDesc program)
+    {
+        foreach (var block in program.StorageBlocks)
+            if (block.Name == "sdfLights") return true;
+        return false;
+    }
+
+    /// <summary>Checks the <c>sdfLights</c> buffer of a program that lights surfaces.</summary>
+    /// <inheritdoc cref="ValidateScene"/>
+    public static void ValidateLights(ShaderProgramDesc program)
+    {
+        var light = default(SdfLightGpu);
+        ShaderMirror.Storage(program, "sdfLights", ref light)
+            .Field("positionType", ref light.PositionType)
+            .Field("directionRange", ref light.DirectionRange)
+            .Field("colorShadow", ref light.ColorShadow)
+            .Field("spot", ref light.Spot)
+            .End();
     }
 
     /// <summary>Checks the <c>sdfShapes</c> buffer of a program that includes <c>Common/sdfShapes.slang</c>.</summary>

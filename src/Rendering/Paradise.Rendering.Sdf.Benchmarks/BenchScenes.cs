@@ -39,6 +39,9 @@ internal static class BenchScenes
         new("shapes64", aspect => Field(aspect, 64)),
         new("shapes128", aspect => Field(aspect, 128)),
         new("shapes256", aspect => Field(aspect, 256)),
+        new("shapes1024", aspect => Field(aspect, 1024)),
+        new("shapes4096", aspect => Field(aspect, 4096)),
+        new("lamps32", aspect => Lamps(Field(aspect, 64), 32, shadowed: 3)),
         new("thin64", Thin64),
         new("late-blend64", LateBlend64),
         new("garden", aspect => Garden(aspect, extras: true)),
@@ -289,6 +292,28 @@ internal static class BenchScenes
             var position = new Vector3(((float)random.NextDouble() - 0.5f) * side, 0f, ((float)random.NextDouble() - 0.5f) * side);
             var shape = Primitive(i, position, size, (float)random.NextDouble() * MathF.Tau);
             scene.Shapes.Add(i % 4 == 0 ? shape with { Smoothness = 0.2f } : shape);
+        }
+        return scene;
+    }
+
+    /// <summary>The scene with its lamp replaced by count point lamps over its ground, each reaching
+    /// 4 m, the first few of them casting shadows: a night scene with lamps along the paths.</summary>
+    private static SdfScene Lamps(SdfScene scene, int count, int shadowed)
+    {
+        var random = new Random(3941);
+        var side = 2f * MathF.Max(MathF.Abs(scene.Shapes.Max(shape => shape.Transform.Translation.X)), 4f);
+        scene.Lights.RemoveAll(light => light.Type == SdfLightType.Point);
+        for (var i = 0; i < count; i++)
+        {
+            scene.Lights.Add(new SdfLight
+            {
+                Type = SdfLightType.Point,
+                Position = new Vector3(((float)random.NextDouble() - 0.5f) * side, 1.2f, ((float)random.NextDouble() - 0.5f) * side),
+                Color = s_blobColors[i % s_blobColors.Length],
+                Intensity = 3f,
+                Range = 4f,
+                CastsShadows = i < shadowed,
+            });
         }
         return scene;
     }

@@ -13,13 +13,18 @@ namespace Paradise.Rendering.Sdf;
 /// frame through <see cref="Pipeline"/> and read <see cref="SdfTargets"/> by name.</remarks>
 public sealed class SdfRenderer : IDisposable
 {
-    /// <summary>Capacity of the shape storage buffer.</summary>
-    /// <remarks>Each ray tests every shape's bounds once and then samples only the shapes it can
-    /// come near, so cost grows slowly with the count; see the README for measurements.</remarks>
-    public const int MaxShapes = 256;
+    /// <summary>The most shapes a scene may hold.</summary>
+    /// <remarks>The shape buffer starts at 256 shapes and doubles as a scene outgrows it, up to
+    /// this bound (10 MiB, well inside WebGPU's default 128 MiB storage binding). Each ray tests
+    /// every shape's bounds once and then samples only the shapes it can come near, so the bounds
+    /// tests are what grows with the count; see the README for measurements.</remarks>
+    public const int MaxShapes = 65536;
 
-    /// <summary>Capacity of the light array in the frame uniforms.</summary>
-    public const int MaxLights = 8;
+    /// <summary>The most lights a scene may hold.</summary>
+    /// <remarks>The light buffer starts at 8 lights and doubles as a scene outgrows it. Every pixel
+    /// visits every light, but a point or spot light whose range ends short of the pixel, or that
+    /// faces away, costs it a few instructions and no shadow march; see the README.</remarks>
+    public const int MaxLights = 256;
 
     private readonly IRenderer _renderer;
     private readonly SdfContext _ctx;

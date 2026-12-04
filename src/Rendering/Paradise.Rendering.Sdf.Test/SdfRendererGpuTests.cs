@@ -87,6 +87,42 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task a_scene_that_outgrows_the_shape_buffer_is_traced_whole_and_the_next_one_still_matches()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var camera = TestFrame.Orthographic(new Vector3(0f, 0f, 6f), Vector3.Zero, 6f);
+
+        // 306 boxes facing the camera, each its own color: one the buffer dropped would leave its
+        // square showing the sky, and one read from the wrong place would show another's color.
+        var crowded = TestFrame.LinearScene(camera);
+        const int Columns = 18, Rows = 17;
+        for (var row = 0; row < Rows; row++)
+        for (var column = 0; column < Columns; column++)
+        {
+            var index = row * Columns + column;
+            var center = new Vector3((column - (Columns - 1) * 0.5f) * 0.33f, (row - (Rows - 1) * 0.5f) * 0.33f, 0f);
+            crowded.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(center), new Vector3(0.14f)) with
+            {
+                Material = TestFrame.Emissive((index % 7) / 6f, (index / 7 % 7) / 6f, (index / 49) / 6f),
+            });
+        }
+        await Assert.That(crowded.Shapes.Count).IsGreaterThan(256);
+
+        var agreement = CompareWithCpuField(TestFrame.Render(backend, renderer, crowded), crowded);
+        await Assert.That(agreement.Hits).IsGreaterThan(agreement.Total / 3);
+        await Assert.That(agreement.InteriorMismatches).IsEqualTo(0);
+        await Assert.That(renderer.Pipeline.Find<SdfSceneFeature>()!.ShapeCount).IsEqualTo(crowded.Shapes.Count);
+
+        // The grown buffer serves a small scene as well.
+        var small = TestFrame.ParityScene();
+        agreement = CompareWithCpuField(TestFrame.Render(backend, renderer, small), small);
+        await Assert.That(agreement.InteriorMismatches).IsEqualTo(0);
+        await Assert.That(agreement.Mismatches).IsLessThan(agreement.Total / 100);
+    }
+
+    [Test]
     public async Task rays_land_on_planes_they_never_marched_toward()
     {
         using var backend = TestFrame.Backend(Size);
@@ -273,6 +309,32 @@ public class SdfRendererGpuTests
         await Assert.That(center.R - limb.R).IsGreaterThan(40);
         await Assert.That(TestFrame.Pixel(full, Size, 2, 2)).IsEqualTo(TestFrame.Encode(TestFrame.SkyBlue));
         await Assert.That(renderer.Pipeline.Find<SdfSceneFeature>()!.LightCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task scenes_with_more_lights_than_the_buffer_first_holds_light_with_every_one()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = TestFrame.LinearScene(TestFrame.Perspective(new Vector3(0f, 0f, 5f), Vector3.Zero));
+        scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 1f) with { Material = Matte(0.5f) });
+        const int Count = 24;
+        for (var i = 0; i < Count; i++)
+            scene.Lights.Add(new SdfLight { Direction = Vector3.UnitZ, CastsShadows = false, Intensity = 0f });
+
+        // Only the last light shines: a buffer that kept the first eight would leave the sphere dark.
+        scene.Lights[^1].Intensity = 1f;
+        var last = TestFrame.Render(backend, renderer, scene).ToArray();
+        // Every light shines a share: they add up to one light at full strength.
+        foreach (var light in scene.Lights) light.Intensity = 1f / Count;
+        var shared = TestFrame.Render(backend, renderer, scene).ToArray();
+
+        // As a_lit_sphere_follows_the_engine_light_units works out: albedo plus the rough lobe at F = 0.04.
+        var head = TestFrame.Encode(new Vector3(0.5f + 0.01f));
+        await Assert.That(TestFrame.Near(TestFrame.Pixel(last, Size, Center, Center), head, 3)).IsTrue();
+        await Assert.That(TestFrame.Near(TestFrame.Pixel(shared, Size, Center, Center), head, 3)).IsTrue();
+        await Assert.That(renderer.Pipeline.Find<SdfSceneFeature>()!.LightCount).IsEqualTo(Count);
     }
 
     [Test]

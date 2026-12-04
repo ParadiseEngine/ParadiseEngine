@@ -379,9 +379,14 @@ Preserve these contracts:
   optional field code behind a define and a program of its own, or a pass of its own, not behind
   a branch, and keep the plain program free of it.
 - The probe bindings (`sdfProbes`, `sdfGi`) exist only in programs that define `SDF_PROBES`, so
-  the plain programs keep the two-entry group; the ambient pass adds the scene's depth at
+  the plain programs keep the frame, shapes and lights; the ambient pass adds the scene's depth at
   binding 4 (`sdfDepthTexture`, read as unfilterable float) and the two targets at 5 and 6.
   `ValidateScene` is told which kind it checks.
+- Shapes (binding 1) and lights (binding 7, `sdfLights`) are storage buffers that start at 256
+  and 8 elements and double when a scene outgrows them. A pass reads `SdfSceneData.ShapeBuffer`,
+  `LightBuffer` and their sizes after `Upload`, every frame, since a grown buffer is a new
+  handle. A program binds the lights only where it reflects them (`DeclaresLights`). Moving the
+  lights out of the frame uniforms changed no image and no frame time on Dozen.
 - A new `SdfShapeKind` needs a distance and a gradient twin (`Common/sdf.slang`, `SdfMath`), a
   conservative bounding radius in `SdfField.Pack`, a never-overestimates test and a place in
   `TestFrame.ParityScene`, which the GPU parity tests fold. Kinds past the plane (5) are not planes:

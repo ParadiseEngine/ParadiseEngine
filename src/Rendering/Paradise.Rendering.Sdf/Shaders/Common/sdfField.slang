@@ -16,7 +16,6 @@
 #include "sdfShapes.slang"
 #include "sdfGi.slang"
 
-static const int SDF_MAX_LIGHTS = 8;
 static const int SDF_SHADOW_STEPS = 64;
 static const int SDF_PROBE_STEPS = 64;
 static const float SDF_PI = 3.14159265358979;
@@ -50,10 +49,12 @@ struct SdfFrameUniforms
     float4 reflections;   // x roughest surface that traces its reflection (negative = none), y steps, z longest ray, w 1 = shadowed
     float4 cameraPosition; // xyz the eye, or a point on an orthographic camera's plane
     float4 occlusion;      // x how far ambient occlusion reaches from a surface, 0 where it does not run
-    SdfLight lights[SDF_MAX_LIGHTS];
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SdfFrameUniforms> sdfFrame;
+// The scene's lights, counts.y of them, in a buffer that grows with the scene. Programs that
+// light no surface leave it out of their layout.
+[[vk::binding(7, 0)]] StructuredBuffer<SdfLight> sdfLights;
 #ifdef SDF_PROBES
 // Irradiance probes, read with Load only. Declared, like everything that reads them, only for
 // the programs that light from probes.
@@ -407,7 +408,7 @@ float3 sdfLighting(float3 p, float3 normal, float3 view, SdfSurface surface, flo
     int lightCount = (int)sdfFrame.counts.y;
     for (int i = 0; i < lightCount; i++)
     {
-        SdfLight light = sdfFrame.lights[i];
+        SdfLight light = sdfLights[i];
         float3 axis = normalize(light.directionRange.xyz);
         float3 toLight = axis;
         float attenuation = 1.0;

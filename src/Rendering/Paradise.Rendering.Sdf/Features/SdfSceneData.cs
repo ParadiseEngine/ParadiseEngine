@@ -8,8 +8,16 @@ namespace Paradise.Rendering.Sdf;
 /// uploaded once a frame for every pass that traces the field.</summary>
 internal sealed class SdfSceneData : IDisposable
 {
+    /// <summary>Shapes the buffer holds before it first has to grow: the scenes of the package's
+    /// README and samples fit, so they never reallocate.</summary>
+    internal const int InitialShapeCapacity = 256;
+
+    /// <summary>Lights the light buffer holds before it first has to grow.</summary>
+    internal const int InitialLightCapacity = 8;
+
     private readonly IRenderer _renderer;
     private readonly SdfField _field = new();
+    private SdfLightGpu[] _lights = new SdfLightGpu[InitialLightCapacity];
     private bool _uploaded;
 
     public SdfSceneData(IRenderer renderer)
@@ -17,15 +25,34 @@ internal sealed class SdfSceneData : IDisposable
         _renderer = renderer;
         FrameBuffer = renderer.CreateBuffer(new BufferDesc(
             "SdfFrameUniforms", FrameBytes, BufferUsage.Uniform | BufferUsage.CopyDst));
-        ShapeBuffer = renderer.CreateBuffer(new BufferDesc(
-            "SdfShapes", ShapeBytes, BufferUsage.Storage | BufferUsage.CopyDst));
+        ShapeCapacity = InitialShapeCapacity;
+        ShapeBuffer = CreateShapeBuffer(ShapeCapacity);
+        LightCapacity = InitialLightCapacity;
+        LightBuffer = CreateLightBuffer(LightCapacity);
     }
 
     public static ulong FrameBytes => (ulong)Unsafe.SizeOf<SdfFrameUniformsGpu>();
-    public static ulong ShapeBytes => (ulong)(Unsafe.SizeOf<SdfShapeGpu>() * SdfRenderer.MaxShapes);
+
+    /// <summary>The size of <see cref="ShapeBuffer"/>, which passes bind whole.</summary>
+    public ulong ShapeBytes => (ulong)(Unsafe.SizeOf<SdfShapeGpu>() * ShapeCapacity);
 
     public BufferHandle FrameBuffer { get; }
-    public BufferHandle ShapeBuffer { get; }
+
+    /// <summary>The packed shapes. Replaced by a larger buffer when a scene outgrows it, so a pass
+    /// reads it after <see cref="Upload"/>, each frame.</summary>
+    public BufferHandle ShapeBuffer { get; private set; }
+
+    /// <summary>Shapes <see cref="ShapeBuffer"/> holds; it only grows.</summary>
+    public int ShapeCapacity { get; private set; }
+
+    /// <summary>The packed lights, replaced like <see cref="ShapeBuffer"/> when a scene outgrows it.</summary>
+    public BufferHandle LightBuffer { get; private set; }
+
+    /// <summary>Lights <see cref="LightBuffer"/> holds; it only grows.</summary>
+    public int LightCapacity { get; private set; }
+
+    /// <summary>The size of <see cref="LightBuffer"/>, which passes bind whole.</summary>
+    public ulong LightBytes => (ulong)(Unsafe.SizeOf<SdfLightGpu>() * LightCapacity);
     public int ShapeCount { get; private set; }
     public int LightCount { get; private set; }
 
@@ -44,7 +71,11 @@ internal sealed class SdfSceneData : IDisposable
         _field.Set(CollectionsMarshal.AsSpan(scene.Shapes));
         ShapeCount = _field.Count;
         LightCount = scene.Lights.Count;
+        EnsureShapeCapacity(ShapeCount);
         if (ShapeCount > 0) _renderer.UpdateBuffer(ShapeBuffer, 0, _field.Shapes);
+        EnsureLightCapacity(LightCount);
+        for (var i = 0; i < LightCount; i++) _lights[i] = Pack(scene.Lights[i]);
+        if (LightCount > 0) _renderer.UpdateBuffer<SdfLightGpu>(LightBuffer, 0, _lights.AsSpan(0, LightCount));
 
         var tracing = scene.Tracing;
         var sky = scene.Sky;
@@ -75,10 +106,42 @@ internal sealed class SdfSceneData : IDisposable
             CameraPosition = new Vector4(Finite(ctx.CameraPosition), 1f),
             Occlusion = OcclusionReach(tracing),
         };
-        for (var i = 0; i < LightCount; i++) uniforms.Lights[i] = Pack(scene.Lights[i]);
         _renderer.UpdateBuffer<SdfFrameUniformsGpu>(FrameBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
         _uploaded = true;
     }
+
+    /// <summary>Doubles the shape buffer until it holds <paramref name="count"/> shapes. The old
+    /// buffer is released once the work already submitted with it completes, and the bind groups
+    /// over it age out of the cache, since a group over the new buffer has a different key.</summary>
+    private void EnsureShapeCapacity(int count)
+    {
+        if (count <= ShapeCapacity) return;
+        var capacity = ShapeCapacity;
+        while (capacity < count) capacity *= 2;
+        var buffer = CreateShapeBuffer(capacity);
+        _renderer.DestroyBuffer(ShapeBuffer);
+        ShapeBuffer = buffer;
+        ShapeCapacity = capacity;
+    }
+
+    private BufferHandle CreateShapeBuffer(int capacity) => _renderer.CreateBuffer(new BufferDesc(
+        "SdfShapes", (ulong)(Unsafe.SizeOf<SdfShapeGpu>() * capacity), BufferUsage.Storage | BufferUsage.CopyDst));
+
+    /// <summary>Doubles the light buffer, and its CPU staging, until it holds <paramref name="count"/> lights.</summary>
+    private void EnsureLightCapacity(int count)
+    {
+        if (count <= LightCapacity) return;
+        var capacity = LightCapacity;
+        while (capacity < count) capacity *= 2;
+        var buffer = CreateLightBuffer(capacity);
+        _renderer.DestroyBuffer(LightBuffer);
+        LightBuffer = buffer;
+        LightCapacity = capacity;
+        _lights = new SdfLightGpu[capacity];
+    }
+
+    private BufferHandle CreateLightBuffer(int capacity) => _renderer.CreateBuffer(new BufferDesc(
+        "SdfLights", (ulong)(Unsafe.SizeOf<SdfLightGpu>() * capacity), BufferUsage.Storage | BufferUsage.CopyDst));
 
     internal static SdfLightGpu Pack(SdfLight light)
     {
@@ -122,5 +185,6 @@ internal sealed class SdfSceneData : IDisposable
     {
         _renderer.DestroyBuffer(FrameBuffer);
         _renderer.DestroyBuffer(ShapeBuffer);
+        _renderer.DestroyBuffer(LightBuffer);
     }
 }

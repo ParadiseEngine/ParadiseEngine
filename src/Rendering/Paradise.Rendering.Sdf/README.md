@@ -46,8 +46,10 @@ A transform may rotate, translate and scale uniformly. Shear and non-uniform sca
 with `ArgumentException`: a distance survives only a similarity transform, and anything else makes
 the marcher step through surfaces. Stretch a shape through its `Size` instead.
 
-The scene holds at most `SdfRenderer.MaxShapes` (256) shapes and `SdfRenderer.MaxLights` (8)
-lights.
+The scene holds at most `SdfRenderer.MaxShapes` (65,536) shapes and `SdfRenderer.MaxLights`
+(256) lights. Their buffers start at 256 shapes and 8 lights and double when a scene outgrows them,
+so a scene within those sizes never reallocates. How cost grows past a few hundred shapes is under
+Cost below.
 
 ## Cost
 
@@ -88,6 +90,22 @@ Direct light and sky ambient only, none of the optional lighting below:
 Cost is linear in pixels: the first scene takes 2.2 ms at 1280×720 and 14.7 ms at 3840×2160.
 Shadows are about half of a frame. Selecting per ray is what keeps the larger scenes affordable;
 with every sample walking the list, 256 shapes took 151 ms.
+
+The bounds tests themselves walk the whole list, once per ray, so past a few hundred shapes they
+are most of a frame. Through the engine's Dawn backend on the same GPU (the benchmark's
+`shapes64` to `shapes4096`, 1920×1080):
+
+| Shapes | ms/frame |
+| --- | --- |
+| 64 | 5.4 |
+| 256 | 9.9 |
+| 1,024 | 30.5 |
+| 4,096 | 133 |
+
+Lights cost little until they light a pixel. A point or spot light whose range ends short of a
+surface, or that faces away from it, is a few instructions there and marches no shadow: 32 lamps
+reaching 4 m each, three of them shadowed, over the 64-shape field cost 5.42 ms in the run above,
+against 5.36 ms for the field with its two lights (`lamps32`).
 
 The optional lighting, measured the same way on the sample garden (16 shapes, three shadowed
 lights, 4.9 ms without any of it):
