@@ -529,11 +529,6 @@ float softShadow(float3 origin, float3 direction, float maxDistance, float sharp
     // samples takes no sample of its own: it combines the clearances of the two around it.
     sdfSelectCandidates(origin, direction, maxDistance, 0.001, 1.0 / sharpness, 0.001, 1.0 / sharpness);
     if (gCandidateCount == 0) return 1.0;
-#ifdef SDF_GRID
-    // A shadow ray steps no farther than its samples answer: the estimate between two samples
-    // needs their spheres to meet, and a step to a cell's edge would part them.
-    gRayDirection = float3(0.0, 0.0, 0.0);
-#endif
 
     float visibility = 1.0;
     float t = 0.02;
@@ -547,6 +542,15 @@ float softShadow(float3 origin, float3 direction, float maxDistance, float sharp
         gRayT = t;
         float clearance = sceneDistance(origin + direction * t);
         if (clearance < 0.0005) return 0.0;
+#ifdef SDF_GRID
+        float field = clearance;
+        // The penumbra reads the field of the sample's own list. The cell's clearance bounds a
+        // step, and read as a distance it darkened every shadow ray that ran far through narrow
+        // cells (a crowd's, in dark blocks). A step goes no farther than the list's field, so two
+        // samples' spheres still meet; only a shape the ray never comes within a cell's guard of
+        // goes unread, at the far edge of its penumbra.
+        clearance = min(gListDistance, SDF_FAR * 0.5);
+#endif
         // The two spheres' circle of intersection lies back from t along the ray and gap from it.
         // It means something only between the two samples. Spheres that do not meet in a circle
         // there leave only this sample's own estimate: a minimum step longer than both
@@ -560,7 +564,11 @@ float softShadow(float3 origin, float3 direction, float maxDistance, float sharp
         }
         float gap = sqrt(clearance * clearance - back * back);
         visibility = min(visibility, sharpness * gap / max(t - back, 1e-4));
+#ifdef SDF_GRID
+        float next = sdfAdvance(t, max(field, 0.01));
+#else
         float next = sdfAdvance(t, max(clearance, 0.01));
+#endif
         bool joins = (t < gBandFrom && next >= gBandFrom) || (t < gPlanesFrom && next >= gPlanesFrom);
         previous = joins ? SDF_FAR : clearance;
         stepped = next - t;

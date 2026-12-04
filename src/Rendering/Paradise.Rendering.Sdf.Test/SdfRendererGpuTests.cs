@@ -103,10 +103,11 @@ public class SdfRendererGpuTests
     }
 
     [Test]
-    [Arguments(false, false)]
-    [Arguments(true, false)]
-    [Arguments(true, true)]
-    public async Task the_grid_programs_light_a_scene_as_the_others_do(bool probes, bool reflections)
+    [Arguments(false, false, false)]
+    [Arguments(true, false, false)]
+    [Arguments(true, true, false)]
+    [Arguments(false, false, true)]
+    public async Task the_grid_programs_light_a_scene_as_the_others_do(bool probes, bool reflections, bool crowded)
     {
         // The same lit scene twice, once with shapes far out of every ray's reach that put it on
         // the grid: every grid program (scene, ambient, probe trace) against its twin.
@@ -129,7 +130,24 @@ public class SdfRendererGpuTests
             {
                 Material = new SdfMaterial(new Vector3(0.2f, 0.5f, 0.9f), 0.4f),
             });
-            scene.Lights.Add(new SdfLight { Direction = new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
+            if (crowded)
+            {
+                // Columns of small blending spheres, as a crowd's figures are: narrow cells up to
+                // head height, through which a low sun's shadow rays run for metres. Read from the
+                // cells' clearance, those shadows came out in dark blocks.
+                var random = new Random(472);
+                for (var column = 0; column < 90; column++)
+                {
+                    var at = new Vector3((float)random.NextDouble() * 6f - 3f, 0f, (float)random.NextDouble() * 6f - 3.5f);
+                    for (var level = 0; level < 7; level++)
+                        scene.Shapes.Add(SdfShape.Sphere(at + new Vector3(0f, 0.07f + 0.13f * level, 0f), 0.06f) with
+                        {
+                            Smoothness = 0.05f,
+                            Material = Matte(0.4f),
+                        });
+                }
+            }
+            scene.Lights.Add(new SdfLight { Direction = crowded ? new Vector3(0.85f, 0.42f, 0.3f) : new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
             scene.Lights.Add(new SdfLight { Type = SdfLightType.Point, Position = new Vector3(-0.5f, 1.5f, 1f), Intensity = 3f, Range = 5f });
             scene.Gi = new SdfGi { Enabled = probes, BoundsMin = new Vector3(-3f, -0.5f, -3f), BoundsMax = new Vector3(3f, 2.5f, 3f), ProbeSpacing = 1f };
             scene.Reflections = new SdfReflections { Enabled = reflections };
@@ -147,6 +165,7 @@ public class SdfRendererGpuTests
         var gridded = Draw(far: true);
 
         var differing = 0;
+        var darker = 0;
         var largest = 0;
         for (var y = 0; y < Size; y++)
         for (var x = 0; x < Size; x++)
@@ -155,11 +174,16 @@ public class SdfRendererGpuTests
             var difference = Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
             largest = Math.Max(largest, difference);
             if (difference > 4) differing++;
+            if (difference > 4 && b.R + b.G + b.B < a.R + a.G + a.B) darker++;
         }
         // The grid's steps end at cell clearances, so a hit can land a little elsewhere within
-        // the threshold and a penumbra read a little darker; nothing more.
-        await Assert.That(differing).IsLessThan((int)(Size * Size) / 100);
-        await Assert.That(largest).IsLessThan(48);
+        // the threshold and a penumbra read a little darker; nothing more. Among the columns a
+        // shadow ray passes no shape it never comes within a cell's guard of, so a penumbra's far
+        // edge can come out lighter there, but never darker. (Read from the cells' clearance,
+        // the crowded scene's shadows came out darker over 538 of these 9,216 pixels.)
+        await Assert.That(darker).IsLessThan((int)(Size * Size) / 100);
+        await Assert.That(differing).IsLessThan((int)(Size * Size) / (crowded ? 25 : 100));
+        if (!crowded) await Assert.That(largest).IsLessThan(48);
     }
 
     [Test]
