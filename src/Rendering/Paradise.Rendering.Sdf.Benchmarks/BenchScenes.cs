@@ -438,12 +438,14 @@ internal static class BenchScenes
 
     /// <summary>The scene with its lamp replaced by count point lamps over its ground, each reaching
     /// 4 m, the first few of them casting shadows: a night scene with lamps along the paths. The
-    /// lamps spread over the field, or wider as they grow in number, so that about as many reach a
-    /// point whatever their count.</summary>
+    /// lamps spread over the field, or past 32 of them wider as they grow in number, so that about
+    /// as many reach a point whatever their count. (Up to 32 they keep the layout lamps32 was first
+    /// measured with.)</summary>
     private static SdfScene Lamps(SdfScene scene, int count, int shadowed)
     {
         var random = new Random(3941);
-        var side = MathF.Max(2f * MathF.Max(MathF.Abs(scene.Shapes.Max(shape => shape.Transform.Translation.X)), 4f), 2f * MathF.Sqrt(count));
+        var side = MathF.Max(2f * MathF.Max(MathF.Abs(scene.Shapes.Max(shape => shape.Transform.Translation.X)), 4f),
+            count > 32 ? 2f * MathF.Sqrt(count) : 0f);
         scene.Lights.RemoveAll(light => light.Type == SdfLightType.Point);
         for (var i = 0; i < count; i++)
         {

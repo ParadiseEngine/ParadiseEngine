@@ -276,6 +276,9 @@ public sealed class SdfField
         private float _cell;
         private (int X, int Y, int Z) _dims;
         private float _unbounded;
+        // The largest reach among the bounded blends binned so far, which every unbounded shape
+        // before them is within.
+        private float _largestBounded;
         private bool _any;
 
         public void Begin(SdfShapeGpu[] shapes, int count)
@@ -294,6 +297,9 @@ public sealed class SdfField
             }
             _any = smoothest > 0f;
             _unbounded = 0f;
+            _largestBounded = 0f;
+            // Nothing bounded to bin: no cells, so that nothing reads the last field's.
+            _dims = (0, 0, 0);
             if (!_any || !(min.X <= max.X)) return;
             // A dense array of cells over the bounded shapes' centers, widened until it holds no
             // more cells than a few per shape: wider cells still hold every blend that can reach.
@@ -318,7 +324,7 @@ public sealed class SdfField
             ref readonly var shape = ref shapes[index];
             var reach = MathF.Max(shape.Params.Z, _unbounded);
             if (!_any) return reach;
-            if (!(shape.Bounds.W < UnboundedRadius)) return MathF.Max(reach, LargestBounded(reaches));
+            if (!(shape.Bounds.W < UnboundedRadius)) return MathF.Max(reach, _largestBounded);
             var center = Center(in shape);
             var (x, y, z) = Cell(center);
             for (var cz = Math.Max(z - 1, 0); cz <= Math.Min(z + 1, _dims.Z - 1); cz++)
@@ -352,17 +358,7 @@ public sealed class SdfField
             var cell = x + _dims.X * (y + _dims.Y * z);
             _next[index] = _heads[cell];
             _heads[cell] = index;
-        }
-
-        /// <summary>An unbounded shape is within reach of every later blend: the largest of them.</summary>
-        private float LargestBounded(float[] reaches)
-        {
-            var largest = 0f;
-            var cells = _dims.X * _dims.Y * _dims.Z;
-            for (var cell = 0; cell < cells; cell++)
-                for (var later = _heads[cell]; later >= 0; later = _next[later])
-                    largest = MathF.Max(largest, reaches[later]);
-            return largest;
+            _largestBounded = MathF.Max(_largestBounded, reach);
         }
 
         // Clamped into the array: a bounded center lies inside it, and the clamp keeps rounding at
@@ -670,7 +666,7 @@ public sealed class SdfField
     /// too far for one later shape to bridge the gap. Longer chains of blends can still carry a
     /// trace of it: under a thousandth of k in the stress test that guards this constant, where
     /// half this margin moves surfaces by a hundredth.</remarks>
-    private const float RayMarginPerBlend = 2.5f;
+    internal const float RayMarginPerBlend = 2.5f;
 
     /// <summary>Large enough that a plane is never skipped, small enough to stay finite in the shader.</summary>
     private const float UnboundedRadius = 1e30f;
