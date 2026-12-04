@@ -155,6 +155,26 @@ public class SdfFieldTests
     }
 
     [Test]
+    public async Task a_field_set_again_packs_as_a_new_one_does()
+    {
+        // A field of widely blending shapes, then ground planes that blend only with each other: the
+        // second has nothing bounded to bin, and must not take margins from the first's shapes.
+        var blobs = Enumerable.Range(0, 200).Select(i => SdfShape.Sphere(new Vector3(i % 20, 0.5f, i / 20), 0.4f) with { Smoothness = 1.5f }).ToArray();
+        var grounds = new[] { SdfShape.Plane() with { Smoothness = 0.1f }, SdfShape.Plane(0.5f) with { Smoothness = 0.2f } };
+        var reused = new SdfField();
+        reused.Set(blobs);
+        reused.Set(grounds);
+        var fresh = Field(grounds);
+        await Assert.That(reused.Count).IsEqualTo(2);
+        for (var i = 0; i < 2; i++) await Assert.That(reused.Shapes[i].Cull).IsEqualTo(fresh.Shapes[i].Cull);
+        await Assert.That(reused.Shapes[0].Cull.X).IsEqualTo(SdfField.RayMarginPerBlend * 0.2f).Within(1e-6f);
+
+        // And a blending plane before bounded blends still reaches the widest of them.
+        var mixed = Field(SdfShape.Plane() with { Smoothness = 0.1f }, blobs[0] with { Smoothness = 0.3f }, blobs[150] with { Smoothness = 0.7f }, blobs[3] with { Smoothness = 0f });
+        await Assert.That(mixed.Shapes[0].Cull.X).IsEqualTo(SdfField.RayMarginPerBlend * 0.7f).Within(1e-6f);
+    }
+
+    [Test]
     public async Task the_folded_gradient_matches_the_tapped_normal_on_every_primitive_and_operation()
     {
         // Every kind, turned and scaled, under every operation, blended and then hard. Where the
