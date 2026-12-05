@@ -129,13 +129,17 @@ lies within the cell's half-diagonal of its distance at the center, and the blen
 hard operations a blend radius apart: a shape that changes the fold nowhere in the cell is
 dropped, and so is everything before one that is the whole fold throughout it. The result is
 exact, for distance and material; it shortens crowds' lists by about a fifth, and their GPU time
-by 11–14%.
+by 11–14%. Where the fold at a cell's center lies outside its shapes and more than twice the
+half-diagonal from their surface, every point of the cell is at least that less the half-diagonal
+from them: the cell answers that bound for its listed shapes instead of folding them (the paper's
+far field), 2–4% more on crowds.
 
 The CPU chooses the grid, writes its header and the planes and intersections every list keeps,
-and uploads each bounded shape's grown sphere and list entry. One compute pass before the frame's
-first trace (`Shaders/sdfGridBuild.slang`) counts the cells each sphere reaches, sums where each
-list starts, writes and sorts the lists (entries number the fold order), counts the empty cells'
-clearance, and prunes; it runs only on frames whose scene changed.
+and uploads each bounded scene shape's grown sphere and list entry. One compute pass before the
+frame's first trace (`Shaders/sdfGridBuild.slang`) places every instance's shapes, counts the cells
+each sphere reaches, sums where each list starts, writes and sorts the lists (entries number the
+fold order), counts the empty cells' clearance, and prunes; it runs only on frames whose scene
+changed.
 
 The benchmark's `street` scenes look across fields of 4,096 to 65,536 shapes from eye height;
 through the hierarchy the first took 1,946 ms a frame, since 8% of its rays passed more than 32
@@ -144,15 +148,16 @@ shapes, and the larger ones lost the device. Through the grid (Vulkan backend, R
 
 | Scene | GPU ms | ms/frame, still | ms/frame, every shape moving |
 | --- | --- | --- | --- |
-| `street4096` | 4.7 | 5.2 | 6.1 |
-| `street16384` | 5.1 | 5.7 | 8.4 |
-| `street65536` | 6.4 | 7.5 | 19.3 |
-| `shapes4096` (from above) | 3.8 | 4.4 | 6.0 |
+| `street4096` | 4.7 | 5.3 | 6.0 |
+| `street16384` | 5.1 | 5.9 | 8.3 |
+| `street65536` | 6.4 | 7.6 | 18.3 |
+| `shapes4096` (from above) | 3.8 | 4.3 | 6.0 |
 
 GPU time hardly grows with the count. A scene that moves all its shapes each frame rebuilds its
 grid every frame: 1.3 ms of GPU time for 65,536 shapes, where the CPU took 26 ms; what remains of
-the moving frame is packing the shapes on the CPU and uploading them. One whose shapes stand still
-builds it once.
+the moving frame is packing the shapes on the CPU and uploading them, most of it finding each
+shape's blend margin, which follows the list from its end. One whose shapes stand still builds it
+once.
 Images through the grid match the hierarchy's but at silhouettes, where a ray can land on one
 shape or its neighbor: 0.08% of `street4096`'s pixels moved more than 32 levels.
 
@@ -193,15 +198,15 @@ apart, either copied into the scene or as instances (Vulkan backend, RX 6900 XT,
 
 | Crowd | GPU ms, copied | GPU ms, instanced | ms/frame, all moving, copied | ms/frame, all moving, instanced |
 | --- | --- | --- | --- | --- |
-| 512 | 10.3 | 8.5 | 17 | 10 |
-| 2,048 | 11.6 | 10.7 | 35 | 14 |
-| 3,072 | 11.6 | 11.0 | 47 | 15 |
-| 16,384 | over `MaxShapes` | 13.8 | | 23 |
-| 65,536 | over `MaxShapes` | 25.0 | | 57 |
+| 512 | 10.0 | 8.2 | 14 | 10 |
+| 2,048 | 11.1 | 10.3 | 24 | 13 |
+| 3,072 | 11.4 | 10.8 | 30 | 14 |
+| 16,384 | over `MaxShapes` | 13.8 | | 26 |
+| 65,536 | over `MaxShapes` | 25.1 | | 59 |
 
 The GPU time falls because blend margins stop at a group's edge, so cells are smaller and lists
-shorter. A moving instance saves packing its shapes, and the GPU rebuilds the grid: 1.5 ms for
-3,072 instances and 8 ms for 65,536, about 1.1 million listed shapes. Images differ from the copied crowds where figures stand
+shorter. A moving instance saves packing its shapes, and the GPU places them and rebuilds the
+grid: 1.5 ms for 3,072 instances and 8 ms for 65,536, about 1.1 million listed shapes. Images differ from the copied crowds where figures stand
 within a blend radius of each other, and by the scaled blend radii: about 1% of pixels by more
 than 8 levels.
 
