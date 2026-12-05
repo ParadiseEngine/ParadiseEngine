@@ -282,9 +282,9 @@ internal sealed class SdfGrid
     /// from them and the scene's items, which <see cref="CopyItems"/> hands it.</summary>
     /// <remarks>
     /// <para>As <see cref="Build(SdfShapeGpu[], int, ReadOnlySpan{Vector4}, ReadOnlySpan{uint})"/>
-    /// chooses it, but from each instance's sphere rather than its shapes' (which hold them), and with
-    /// the instances' radii summed a chunk of instances at a time, so a cell may differ from the CPU
-    /// build's in its last bits. Never the CPU places a million instance shapes.</para>
+    /// chooses it, to the bit: the instances' shapes are placed as the CPU build places them, on the
+    /// fly, for their bounds and boxes of cells, and their radii summed in list order. None of them is
+    /// stored or uploaded; the GPU places them again for its build.</para>
     /// <para>The cells widen past <see cref="MaxCells"/>, and while the bounded capacity would pass
     /// <see cref="MaxUints"/>: on bounds, so a little sooner than the CPU build, which counts.</para>
     /// </remarks>
