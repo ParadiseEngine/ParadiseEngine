@@ -288,6 +288,52 @@ public class SdfGridTests
     }
 
     [Test]
+    public async Task a_plan_after_a_change_in_part_is_the_plan_of_the_whole_scene()
+    {
+        var scene = Mixed(out var side);
+        var field = new SdfField();
+        var grid = new SdfGrid();
+        static SdfGrid.GpuPlan Plan(SdfField f, SdfGrid g, bool changed) => g.PlanGpu(f.Packed, f.Count, f.PlacedInstances, f.PackedInstances, f.InstanceCount,
+            f.PackedGroupShapes, changed, f.ChangedShapes, f.ChangedInstances);
+        field.Set(scene);
+        Plan(field, grid, false);
+        var random = new Random(9);
+        var followed = 0;
+        for (var round = 0; round < 24; round++)
+        {
+            // A few shapes and instances nudged, or one carried to the field's edge, which moves its
+            // bounds; now and then an instance scaled, which changes the radii's sum.
+            for (var m = 0; m < 6; m++)
+            {
+                var i = 1 + random.Next(scene.Shapes.Count - 1);
+                var step = round % 5 == 4 ? side : 0.3f;
+                scene.Shapes[i] = scene.Shapes[i] with { Transform = scene.Shapes[i].Transform * Matrix4x4.CreateTranslation(step * (random.NextSingle() - 0.5f), 0f, step * (random.NextSingle() - 0.5f)) };
+                var k = random.Next(scene.Instances.Count);
+                var move = round % 7 == 6 && m == 0 ? Matrix4x4.CreateScale(1.1f) : Matrix4x4.CreateTranslation(0.2f, 0f, -0.1f);
+                scene.Instances[k] = scene.Instances[k] with { Transform = scene.Instances[k].Transform * move };
+            }
+            field.Set(scene);
+            var plan = Plan(field, grid, field.Incremental);
+            if (grid.Followed) followed++;
+
+            var freshField = new SdfField();
+            freshField.Set(scene);
+            var fresh = new SdfGrid();
+            var expected = Plan(freshField, fresh, false);
+            await Assert.That(plan).IsEqualTo(expected);
+            // The header and the kept list, which the CPU writes; the GPU writes the records between.
+            await Assert.That(grid.Data[..SdfGrid.HeaderUints].SequenceEqual(fresh.Data[..SdfGrid.HeaderUints])).IsTrue();
+            await Assert.That(grid.Data[plan.KeptStart..].SequenceEqual(fresh.Data[plan.KeptStart..])).IsTrue();
+            var (items, freshItems) = (new SdfGridItemGpu[plan.SceneItems], new SdfGridItemGpu[plan.SceneItems]);
+            grid.CopyItems(items);
+            fresh.CopyItems(freshItems);
+            await Assert.That(System.Runtime.InteropServices.MemoryMarshal.AsBytes(items.AsSpan())
+                .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(freshItems.AsSpan()))).IsTrue();
+        }
+        await Assert.That(followed).IsGreaterThan(18);
+    }
+
+    [Test]
     public async Task a_field_with_nothing_bounded_lists_only_what_every_ray_keeps()
     {
         var field = new SdfField();

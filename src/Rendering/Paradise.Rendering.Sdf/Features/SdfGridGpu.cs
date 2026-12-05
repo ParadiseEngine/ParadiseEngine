@@ -44,6 +44,9 @@ internal sealed class SdfGridGpu : IDisposable
     public bool Pending { get; private set; }
 
     private uint[] _firsts = [];
+    private int _stagedItems = -1;
+    private int _firstsAt = -1;
+    private int _firstsCount = -1;
 
     /// <summary>Stages a build of the grid <paramref name="grid"/> planned, over the scene's items and
     /// the shapes of the first <paramref name="instanceCount"/> of <paramref name="instances"/>, which
@@ -55,18 +58,35 @@ internal sealed class SdfGridGpu : IDisposable
             Pending = false;
             return;
         }
-        if (_staged.Length < plan.SceneItems) _staged = new SdfGridItemGpu[Math.Max(plan.SceneItems, _staged.Length * 2)];
-        grid.CopyItems(_staged);
+        var items = _items.Handle;
         _items.Reserve(plan.Items);
-        _items.Upload(_staged.AsSpan(0, plan.SceneItems));
+        // The GPU writes the instances' items after the scene's, which stay as uploaded: after a plan
+        // that followed the last, only the moved ones are uploaded again.
+        if (grid.Followed && _items.Handle == items && _stagedItems == plan.SceneItems)
+        {
+            foreach (var i in grid.MovedItems) _staged[i] = grid.Item(i);
+            _items.Upload(_staged.AsSpan(0, plan.SceneItems), grid.MovedItems);
+        }
+        else
+        {
+            if (_staged.Length < plan.SceneItems) _staged = new SdfGridItemGpu[Math.Max(plan.SceneItems, _staged.Length * 2)];
+            grid.CopyItems(_staged);
+            _items.Upload(_staged.AsSpan(0, plan.SceneItems));
+            _stagedItems = plan.SceneItems;
+        }
         _atomics.Reserve(3 * plan.Cells);
         // The lists' starts, two distance arrays and the block sums, then where each instance's
-        // shapes start among the placed items.
+        // shapes start among the placed items, which change only with the instances' groups.
         var firstsAt = 3 * plan.Cells + 1024;
+        var scratch = _scratch.Handle;
         _scratch.Reserve(firstsAt + instanceCount + 1);
-        if (_firsts.Length < instanceCount + 1) _firsts = new uint[Math.Max(instanceCount + 1, _firsts.Length * 2)];
-        for (var k = 0; k < instanceCount; k++) _firsts[k + 1] = _firsts[k] + (uint)instances[k].Group.Y;
-        if (instanceCount > 0) _renderer.UpdateBuffer(_scratch.Handle, (ulong)firstsAt * sizeof(uint), _firsts.AsSpan(0, instanceCount));
+        if (!(grid.KeptGroups && _scratch.Handle == scratch && _firstsAt == firstsAt && _firstsCount == instanceCount))
+        {
+            if (_firsts.Length < instanceCount + 1) _firsts = new uint[Math.Max(instanceCount + 1, _firsts.Length * 2)];
+            for (var k = 0; k < instanceCount; k++) _firsts[k + 1] = _firsts[k] + (uint)instances[k].Group.Y;
+            if (instanceCount > 0) _renderer.UpdateBuffer(_scratch.Handle, (ulong)firstsAt * sizeof(uint), _firsts.AsSpan(0, instanceCount));
+            (_firstsAt, _firstsCount) = (firstsAt, instanceCount);
+        }
         var (dims, origin) = (grid.Dims, grid.Origin);
         _current = new SdfGridBuildParamsGpu
         {
