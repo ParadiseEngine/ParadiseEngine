@@ -24,6 +24,7 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--moving true` | false | moves every shape and instance a little each frame, outside the timing, so the renderer packs the scene again as it would one whose shapes all move; without it a frame whose shapes did not change skips that |
 | `--moving-share F` | 1 | with `--moving true`, moves only every (1/F)th shape and instance, for scenes that move in part |
 | `--shadows false`, `--ao F` | the scene's | override `Tracing.Shadows` and `Tracing.AmbientOcclusion`, for what shadows and AO cost |
+| `--stand-in-pixels P` | the scene's | sets `SdfStandIn.Pixels` of every group's stand-in; 0 draws every instance as its own group |
 | `--backend vulkan` | webgpu | renders through the native Vulkan backend instead of Dawn; `webgpu-d3d12`, `webgpu-vulkan` and `webgpu-metal` pin Dawn to one native API |
 | `--features LIST` | | switches features for the run, as `FeatureOverrides.Parse` reads them: `-rendering.sdfCone` marches every eye ray from the eye |
 | `--diff A B` | | compares the frames two `--out` runs saved, and writes the difference beside B |
@@ -32,7 +33,7 @@ Each frame starts and ends with the GPU idle. **Frame ms** is the wall time betw
 over the timed frames; **GPU ms** sums the passes' timestamps, **Scene ms** is `Sdf.Scene`
 alone, **Probes ms** the passes that trace and blend the probes (`Sdf.Probe*`) and **Ambient ms**
 the pass that adds their light (`Sdf.Ambient`), all zero without timestamps. **Shapes** and
-**Instances** count the scene's own shapes and the group copies it places. `--diff` counts the pixels whose largest channel moved by
+**Instances** count the scene's own shapes and the group copies it places, and **Stand-ins** how many of those the last timed frame drew as their groups' stand-ins. `--diff` counts the pixels whose largest channel moved by
 more than 2, 8 and 32 levels.
 
 ## Scenes
@@ -55,7 +56,8 @@ more than 2, 8 and 32 levels.
 | `primitives-475` | round cones and revolved rectangles: a tapered post, a limb blended into a sphere, a ring, a disc and a washer |
 | `aa-torus`, `aa-capsules` (and `-fxaa`, `-temporal`) | a torus whose tube is about half a pixel across, and rows of thin capsules running into the distance, for comparing anti-aliasing |
 | `street*-clipped`, `crowd*-clipped` | the scene with `MaxDistance` cut where the last ray leaves the field's box: what ending sky rays there could save (#493) |
-| `crowd*-instanced-proxyD`, `crowd*-instanced-aerial[-proxyD]` | instances farther than D m from the eye placed as one- or two-shape stand-ins, from eye height or from 0.2 × the side above: what group LOD could save (#493 item 7) |
+| `crowd16384-instanced-aerial`, `crowd65536-instanced-aerial` | the instanced squares seen from 0.2 × the side above, where the far crowd fills the frame |
+| `crowd*-instanced[-aerial]-standins` | the same with a stand-in of 3 to 6 shapes for each group, drawn below 16 pixels (`SdfShapeGroup.StandIn`, #493 item 7) |
 | `*-unshadowed` | the scene without marched shadows |
 | `shadow-s4`, `-s16`, `-s64` | a box and a thin capsule casting onto the ground at that `ShadowSharpness` |
 | `shadow-low-sun` | a post and a ball under a sun 7° above the horizon |

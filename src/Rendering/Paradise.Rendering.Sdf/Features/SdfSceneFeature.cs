@@ -112,6 +112,10 @@ public sealed class SdfSceneFeature : IRenderFeature
     /// <summary>Instances traced by the last frame this feature ran in.</summary>
     public int InstanceCount { get; private set; }
 
+    /// <summary>How many of <see cref="InstanceCount"/> the last frame this feature ran in drew as
+    /// their groups' stand-ins (<see cref="SdfShapeGroup.StandIn"/>).</summary>
+    public int StandInCount { get; private set; }
+
     /// <summary>Whether the last frame this feature ran in read its shadows and occlusion from the
     /// shadow mask (<see cref="SdfShadowMaskFeature"/>).</summary>
     public bool UsedShadowMask { get; private set; }
@@ -130,6 +134,7 @@ public sealed class SdfSceneFeature : IRenderFeature
     {
         ShapeCount = 0;
         InstanceCount = 0;
+        StandInCount = 0;
         LightCount = 0;
         UsedProbes = false;
         UsedReflections = false;
@@ -145,6 +150,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         data.DeclareGridBuild(frame.Graph);
         ShapeCount = data.ShapeCount;
         InstanceCount = data.InstanceCount;
+        StandInCount = data.StandInCount;
         LightCount = data.LightCount;
         UsedProbes = frame.Blackboard.TryGet(SdfResults.Probes, out var probes);
         UsedReflections = _ctx.Scene.Reflections.Enabled;

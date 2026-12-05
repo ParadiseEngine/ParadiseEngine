@@ -261,6 +261,61 @@ grid: 1.5 ms for 3,072 instances and 8 ms for 65,536, about 1.1 million listed s
 within a blend radius of each other, and by the scaled blend radii: about 1% of pixels by more
 than 8 levels.
 
+A grid that would pass `MaxCells` widens its cells to about the narrowest that keep within it.
+Widened in steps of a quarter, as they were, the cells of the larger crowds came out up to 16%
+wider than that. At the narrowest, `crowd2048-instanced` takes 8.7 GPU ms instead of 9.9,
+`crowd16384-instanced` 11.8 instead of 12.9 and `crowd65536-instanced` 20.2 instead of 22.7;
+`crowd3072-instanced` takes 10.1 instead of 10.0 (#493).
+
+#### Stand-ins
+
+A group may name a simpler group to draw in its place where an instance of it looks small:
+
+```csharp
+var figure = new SdfShapeGroup { StandIn = new SdfStandIn(Group: 5, Pixels: 16f) };
+```
+
+Each frame, an instance whose bounding sphere spans fewer than `Pixels` pixels of the frame's
+height is drawn as an instance of the stand-in, with the same transform, and a stand-in may have
+one of its own for still smaller sizes. Shadows, occlusion, reflections and probes see what is
+drawn; `SdfField` folds the groups the instances name, for the host's queries. The stand-in is the
+host's to make, and how close it comes to the group decides what the swap shows: a few shapes in
+the group's colors, covering what it covers.
+
+- An instance that changes group is packed again and the grid rebuilt, as for one that moved.
+  The renderer keeps its choice until the eye has moved a tenth of the distance at which the
+  nearest instance would change, so a moving camera rebuilds the grid every few metres rather
+  than every frame: an instance may change up to about a tenth past its size. A camera that
+  only turns changes nothing.
+- Grid cells are sized leaving out instances of any group that stands in for another. A
+  stand-in's shapes are larger, and counted they widened the cells the detailed shapes near the
+  eye are listed in: with one-shape stand-ins past 30 m, a crowd at eye height took 12% more GPU
+  time than without them.
+
+The benchmark's crowds with stand-ins (`*-standins`) give each of their groups one of 3 to 6
+shapes in the same colors: a figure's legs, body, arms, head and hat; a tree's trunk and three
+crowns; a lamp post's pole, lamp and cap. GPU ms on the Vulkan backend, RX 6900 XT, 1920×1080,
+with the stand-ins' `Pixels` set by `--stand-in-pixels` (none: 0):
+
+| Scene | none | 8 | 16 | 32 |
+| --- | --- | --- | --- | --- |
+| `crowd3072-instanced-standins` | 10.2 | 10.1 | 10.1 | 10.0 |
+| `crowd65536-instanced-standins` | 20.3 | 20.2 | 20.4 | 20.0 |
+| `crowd16384-instanced-aerial-standins` | 22.1 | 21.8 | 18.9 (−14%) | 13.6 (−38%) |
+| `crowd65536-instanced-aerial-standins` | 36.4 | 31.8 (−13%) | 20.3 (−44%) | 16.8 (−54%) |
+
+From eye height they save nothing: near figures hide the far crowd, whose figures cover a few
+pixels of the horizon. From above (`-aerial`, the eye at a fifth of the square's side) the far
+crowd fills the frame. There, circling the square by 0.2° a frame (about 0.9 m), 65,536 instances
+took 23.0 ms a frame with stand-ins at 16 pixels and 38.2 without, rebuilding the grid about once
+every 14 frames; at eye height the rebuilds cost 6% a frame on the median.
+
+At these sizes the crowd's figures and posts are a few pixels across, and an image with one ray a
+pixel moves wherever anything about the march changes: the narrower cells above alone move 9% of
+`crowd65536-instanced-aerial`'s pixels by more than 8 levels, and 5.7% of its 4×4 blocks. Stand-ins
+at 16 pixels move 15% of its blocks by as much, and at 8 pixels 8%. In side-by-side crops at 16
+pixels the figures are hard to tell from their stand-ins, and the trees' crowns come out rounder.
+
 Lights cost little until they light a pixel. A point or spot light whose range ends short of a
 surface, or that faces away from it, is a few instructions there and marches no shadow: 32 lamps
 reaching 4 m each, three of them shadowed, over the 64-shape field cost 5.4 ms, against 4.9 ms
