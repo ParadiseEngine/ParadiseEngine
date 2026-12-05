@@ -161,6 +161,37 @@ once.
 Images through the grid match the hierarchy's but at silhouettes, where a ray can land on one
 shape or its neighbor: 0.08% of `street4096`'s pixels moved more than 32 levels.
 
+### Where eye rays start
+
+In a grid scene, rays that look far take many samples: 30 to 38 on average in the `street`
+scenes, and 41 to 49 for the sky, which a ray reaches only by walking the grid's empty cells
+(#493). Before the scene pass, `SdfConeFeature` (`rendering.sdfCone`, on by default) marches
+one beam for each 8×8 tile of pixels: the tile's centre ray, widened to hold every eye ray of
+the tile and a pixel around it, jitter included. The beam steps only as far as every point of it
+stays a hit threshold clear of the field, by the field's Lipschitz bound for the cell's shapes
+and by the cell's clearance for the rest, at most 32 samples. Each pixel of the tile starts its
+ray where its beam stopped, and a tile whose beam reached the far end is sky without a sample.
+No ray starts past a surface it would have hit. The scene pass runs programs of their own in
+those frames (`*Cone`), so a frame without the prepass runs exactly what it always did.
+
+Eye-ray samples per pixel fall to 6–9 in the `street` scenes and the crowds, and GPU time with
+them (Vulkan backend, RX 6900 XT, 1920×1080, the prepass included):
+
+| Scene | GPU ms, `rendering.sdfCone` off | on | prepass |
+| --- | --- | --- | --- |
+| `street4096` | 4.70 | 3.88 (−17%) | 0.15 |
+| `street65536` | 6.34 | 5.16 (−19%) | 0.19 |
+| `shapes4096` | 3.79 | 3.71 (−2%) | 0.13 |
+| `crowd3072` | 11.34 | 10.73 (−5%) | 0.35 |
+| `crowd65536-instanced` | 24.95 | 22.76 (−9%) | 0.60 |
+
+What it changes in the image: a ray that starts beside a surface converges to a point elsewhere
+within its hit threshold than one that marched from the eye, which moves the shading of
+silhouette and edge pixels, 1–2.4% of them by more than 2 levels; and rays that ran out of
+`SdfTracing.MaxSteps` near the horizon, and showed sky, now reach the distant shapes there (up
+to 0.25% of pixels). Turn `rendering.sdfCone` off for the march from the eye. Scenes the grid
+does not serve never run it: their rays select their own shapes, and take few samples.
+
 ### Instances
 
 Repeated content, a crowd's figures or a street's trees, can be defined once and placed many
@@ -421,11 +452,12 @@ directly and by way of the ground.
 
 ## Extending the frame
 
-The frame is a `RenderPipeline` of five features, in this order:
+The frame is a `RenderPipeline` of seven features, in this order:
 
 | Feature | Switch | Passes |
 | --- | --- | --- |
 | `SdfGiFeature` | `rendering.sdfGi` | `Sdf.ProbeTrace`, `Sdf.ProbeBlend` |
+| `SdfConeFeature` | `rendering.sdfCone` | `Sdf.Cone`, in grid scenes |
 | `SdfSceneFeature` | `rendering.sdfScene` | `Sdf.Scene`, and `Sdf.Ambient` with probes and no reflections |
 | `SdfTemporalFeature` | `rendering.sdfTemporal` | `Sdf.Temporal` |
 | `SdfBloomFeature` | `rendering.sdfBloom` | `Sdf.Bloom.Bright`, `.Down`, `.Up` |

@@ -60,6 +60,7 @@ public sealed class SdfRenderer : IDisposable
         Pipeline = new RenderPipeline(_ctx.Width, _ctx.Height, switches);
         Pipeline
             .Add(new SdfGiFeature(_ctx), SdfFeatureOrder.Gi)
+            .Add(new SdfConeFeature(_ctx), SdfFeatureOrder.Cone)
             .Add(new SdfSceneFeature(_ctx), SdfFeatureOrder.Scene)
             .Add(new SdfTemporalFeature(_ctx), SdfFeatureOrder.Temporal)
             .Add(new SdfBloomFeature(_ctx), SdfFeatureOrder.Bloom)

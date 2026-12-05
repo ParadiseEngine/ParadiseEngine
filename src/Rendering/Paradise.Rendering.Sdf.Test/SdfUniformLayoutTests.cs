@@ -34,6 +34,25 @@ public class SdfUniformLayoutTests
         SdfUniformLayout.ValidateBloom(bloom);
         SdfUniformLayout.ValidateComposite(composite);
         SdfUniformLayout.ValidateFxaa(fxaa);
+        // The cone prepass, and the scene programs that read its starts.
+        foreach (var name in (string[])["Shaders.sdfConeGrid", "Shaders.sdfConeInstanced"])
+        {
+            var cone = Load(name);
+            SdfUniformLayout.ValidateShapes(cone);
+            SdfUniformLayout.ValidateCone(cone);
+            await Assert.That(cone.UniformBlocks.Length).IsEqualTo(2);
+        }
+        foreach (var kind in (string[])["sdfScene", "sdfSceneReflections", "sdfSceneProbesReflections", "sdfSceneGBuffer"])
+        {
+            foreach (var variant in (string[])["GridCone", "InstancedCone"])
+            {
+                var program = Load("Shaders." + kind + variant);
+                var probes = kind == "sdfSceneProbesReflections";
+                SdfUniformLayout.ValidateScene(program, probes);
+                SdfUniformLayout.ValidateCone(program);
+                await Assert.That(program.UniformBlocks.Length).IsEqualTo(probes ? 3 : 2);
+            }
+        }
         // The frame, and the probes where the program lights from them; every other pass has
         // one block of its own.
         await Assert.That(scene.UniformBlocks.Length).IsEqualTo(1);
@@ -60,6 +79,7 @@ public class SdfUniformLayoutTests
         await Assert.That(Unsafe.SizeOf<SdfBloomUniformsGpu>()).IsEqualTo(16);
         await Assert.That(Unsafe.SizeOf<SdfCompositeUniformsGpu>()).IsEqualTo(16);
         await Assert.That(Unsafe.SizeOf<SdfFxaaUniformsGpu>()).IsEqualTo(32);
+        await Assert.That(Unsafe.SizeOf<SdfConeUniformsGpu>()).IsEqualTo(16);
     }
 
     [Test]
@@ -81,12 +101,22 @@ public class SdfUniformLayoutTests
     [Arguments("Shaders.sdfSceneGBufferInstanced", false, false)]
     [Arguments("Shaders.sdfAmbientInstanced", true, true)]
     [Arguments("Shaders.sdfProbeTraceInstanced", true, false)]
+    [Arguments("Shaders.sdfSceneGridCone", false, false)]
+    [Arguments("Shaders.sdfSceneReflectionsGridCone", false, false)]
+    [Arguments("Shaders.sdfSceneProbesReflectionsGridCone", true, false)]
+    [Arguments("Shaders.sdfSceneGBufferGridCone", false, false)]
+    [Arguments("Shaders.sdfSceneInstancedCone", false, false)]
+    [Arguments("Shaders.sdfSceneReflectionsInstancedCone", false, false)]
+    [Arguments("Shaders.sdfSceneProbesReflectionsInstancedCone", true, false)]
+    [Arguments("Shaders.sdfSceneGBufferInstancedCone", false, false)]
     public async Task field_programs_bind_the_frame_and_shapes_and_the_probes_only_where_they_light_from_them(
         string name, bool probes, bool gBuffer)
     {
         var program = Load(name);
-        var instanced = name.EndsWith("Instanced", StringComparison.Ordinal);
-        var grid = instanced || name.EndsWith("Grid", StringComparison.Ordinal);
+        var cone = name.EndsWith("Cone", StringComparison.Ordinal);
+        var variant = cone ? name[..^"Cone".Length] : name;
+        var instanced = variant.EndsWith("Instanced", StringComparison.Ordinal);
+        var grid = instanced || variant.EndsWith("Grid", StringComparison.Ordinal);
 
         // The same bindings in every pass that reads the field, so they share the scene's
         // buffers; a program without probes declares nothing of them, only the ambient pass
@@ -94,13 +124,14 @@ public class SdfUniformLayoutTests
         // one of them binds the lights at 7. A program selects shapes through their hierarchy at
         // 8, or, in a grid program, folds the grid at 9, never both. A program with probes reads
         // their distances at 10. An instanced program adds the instances and their groups' shapes
-        // at 11 and 12 to its grid twin's bindings.
+        // at 11 and 12 to its grid twin's bindings. A cone program adds the cone prepass's starts and
+        // its uniforms at 13 and 14 to its twin's.
         await Assert.That(program.Layout.Groups.Length).IsEqualTo(1);
         var entries = program.Layout.Groups[0].Entries;
         uint[] expected =
         [
             0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. gBuffer ? [4u, 5u, 6u] : Array.Empty<uint>(), 7u, grid ? 9u : 8u,
-            .. probes ? [10u] : Array.Empty<uint>(), .. instanced ? [11u, 12u] : Array.Empty<uint>(),
+            .. probes ? [10u] : Array.Empty<uint>(), .. instanced ? [11u, 12u] : Array.Empty<uint>(), .. cone ? [13u, 14u] : Array.Empty<uint>(),
         ];
         await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(expected)).IsTrue();
         await Assert.That(SdfUniformLayout.DeclaresLights(program)).IsTrue();
@@ -115,12 +146,33 @@ public class SdfUniformLayoutTests
         await Assert.That(TypeAt(grid ? 9u : 8u)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
         if (instanced) await Assert.That(TypeAt(11)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
         if (instanced) await Assert.That(TypeAt(12)).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
+        // R32Float, which WebGPU does not filter: only an unfilterable layout accepts it.
+        if (cone) await Assert.That(TypeAt(13)).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);
+        if (cone) await Assert.That(TypeAt(14)).IsEqualTo(BindingResourceType.UniformBuffer);
         if (gBuffer)
         {
             await Assert.That(TypeAt(4)).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);
             await Assert.That(TypeAt(5)).IsEqualTo(BindingResourceType.SampledTexture);
             await Assert.That(TypeAt(6)).IsEqualTo(BindingResourceType.SampledTexture);
         }
+    }
+
+    [Test]
+    [Arguments("Shaders.sdfConeGrid", false)]
+    [Arguments("Shaders.sdfConeInstanced", true)]
+    public async Task the_cone_prepass_folds_the_grid_and_writes_its_starts(string name, bool instanced)
+    {
+        var program = Load(name);
+        // The field's bindings as the scene's grid programs number them, the lights among them
+        // (declared by the field it includes, never read, yet WebGPU binds every entry of a
+        // layout, so SdfConeFeature offers them), then its starts and its uniforms.
+        var entries = program.Layout.Groups[0].Entries;
+        uint[] expected = [0u, 1u, 7u, 9u, .. instanced ? [11u, 12u] : Array.Empty<uint>(), 13u, 14u];
+        await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(expected)).IsTrue();
+        var starts = entries.First(entry => entry.Binding == 13);
+        await Assert.That(starts.Type).IsEqualTo(BindingResourceType.StorageTexture);
+        await Assert.That(starts.StorageFormat).IsEqualTo(SdfTargets.ConeFormat);
+        await Assert.That(entries.First(entry => entry.Binding == 14).Type).IsEqualTo(BindingResourceType.UniformBuffer);
     }
 
     [Test]

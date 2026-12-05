@@ -11,6 +11,10 @@ public static class SdfFeatures
         "rendering.sdfGi", true,
         "Light the SDF scene's ambient term from irradiance probes traced through the field, where the scene enables them. Off, ambient light is the sky's alone.");
 
+    public static FeatureDefinition Cone { get; } = new(
+        "rendering.sdfCone", true,
+        "Start the eye rays of a grid scene (many shapes, or instances) where a coarse pass, one beam per 8x8 pixels, proves the field clear. Faster where rays travel far; no surface is skipped, but hit points land elsewhere within the hit threshold, which shifts a few silhouette pixels, and rays reach farther within their step budget. Off, every ray marches from the eye.");
+
     public static FeatureDefinition Scene { get; } = new(
         "rendering.sdfScene", true,
         "Sphere-trace the SDF scene into HDR color and depth. Off, nothing is traced and the frame is black.");
@@ -32,7 +36,7 @@ public static class SdfFeatures
         "Anti-alias the tonemapped SDF frame, where the scene enables it.");
 
     /// <summary>All of them, in frame order, for a listing that constructs no renderer.</summary>
-    public static IReadOnlyList<FeatureDefinition> All { get; } = [Gi, Scene, Temporal, Bloom, Composite, Fxaa];
+    public static IReadOnlyList<FeatureDefinition> All { get; } = [Gi, Cone, Scene, Temporal, Bloom, Composite, Fxaa];
 
     /// <summary>Declares every built-in into <paramref name="switches"/>.</summary>
     public static void DeclareAll(FeatureSwitches switches)
@@ -48,6 +52,7 @@ public static class SdfFeatures
 public static class SdfFeatureOrder
 {
     public const int Gi = 50;
+    public const int Cone = 90;
     public const int Scene = 100;
     public const int Temporal = 600;
     public const int Bloom = 700;
@@ -68,6 +73,12 @@ public static class SdfTargets
     /// <remarks>A host raster pass that loads this as its depth attachment composes geometry
     /// with the traced scene.</remarks>
     public const string Depth = "SdfDepth";
+
+    public const TextureFormat ConeFormat = TextureFormat.R32Float;
+
+    /// <summary>How far along its eye ray each pixel of an 8x8 tile may start, a texel per tile.
+    /// Declared only in frames the cone prepass runs in.</summary>
+    public const string ConeStarts = "SdfConeStarts";
 
     public const TextureFormat AmbientFormat = TextureFormat.Rgba16Float;
 
@@ -122,6 +133,10 @@ public static class SdfResults
 {
     /// <summary>The current linear HDR stage, advanced by host effects before tonemapping.</summary>
     public const string SceneColor = "Sdf.SceneColor";
+
+    /// <summary>Where this frame's eye rays may start (<see cref="SdfTargets.ConeStarts"/>), published
+    /// by the cone prepass in the frames it runs, which the scene pass then reads.</summary>
+    public const string ConeStarts = "Sdf.ConeStarts";
 
     /// <summary>The probe atlas this frame updated, for passes that light from it.</summary>
     public const string Probes = "Sdf.Probes";

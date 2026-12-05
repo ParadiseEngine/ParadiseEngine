@@ -95,6 +95,17 @@ public struct SdfGiUniformsGpu
     public Matrix4x4 RayRotation; // this frame's rotation of the ray set
 }
 
+/// <summary>Mirror of sdfCone.slang <c>SdfConeUniforms</c> (16 B): the frame and its tiles, for the
+/// cone prepass and the scene programs that read its starts.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct SdfConeUniformsGpu
+{
+    public uint Width;
+    public uint Height;
+    public uint TilesX;
+    public uint TilesY;
+}
+
 /// <summary>Mirror of sdfBloom.slang <c>SdfBloomUniforms</c> (16 B).</summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct SdfBloomUniformsGpu
@@ -226,6 +237,19 @@ public static class SdfUniformLayout
             .Field("params", ref gi.Params)
             .Field("update", ref gi.Update)
             .Field("rayRotation", ref gi.RayRotation)
+            .End();
+    }
+
+    /// <summary>Checks the cone uniforms of the cone prepass and of a scene program that reads its starts.</summary>
+    /// <inheritdoc cref="ValidateScene"/>
+    public static void ValidateCone(ShaderProgramDesc program)
+    {
+        var cone = default(SdfConeUniformsGpu);
+        ShaderMirror.Uniform(program, "sdfCone", ref cone)
+            .Field("width", ref cone.Width)
+            .Field("height", ref cone.Height)
+            .Field("tilesX", ref cone.TilesX)
+            .Field("tilesY", ref cone.TilesY)
             .End();
     }
 

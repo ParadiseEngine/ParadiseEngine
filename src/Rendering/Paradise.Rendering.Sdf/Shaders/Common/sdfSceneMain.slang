@@ -12,6 +12,15 @@
 
 #include "sdfField.slang"
 
+#ifdef SDF_CONE
+// Where the eye rays of each 8x8 tile may start (sdfConeMain.slang): a program of the grid scenes
+// that the cone prepass ran for, a program of its own (the *Cone entry files) so that a frame
+// without the prepass runs the programs it always did.
+#include "sdfCone.slang"
+[[vk::binding(13, 0)]] Texture2D<float> sdfConeStarts;
+[[vk::binding(14, 0)]] ConstantBuffer<SdfConeUniforms> sdfCone;
+#endif
+
 struct Varyings
 {
     float4 position : SV_Position;
@@ -129,6 +138,12 @@ SceneOutput fragmentMain(Varyings input)
     // in as few steps as near ones.
     int maxSteps = (int)sdfFrame.counts.z;
     float t = 0.0;
+#ifdef SDF_CONE
+    // The tile's beam stayed clear of every surface this far along every ray of the tile. One that
+    // reached the far end leaves the ray sky without a sample.
+    t = sdfConeStarts.Load(int3(int2(sdfConeTile(input.ndc, float2((float)sdfCone.width, (float)sdfCone.height))), 0));
+    if (t > maxDistance) maxSteps = 0;
+#endif
     bool hit = false;
     for (int i = 0; i < maxSteps; i++)
     {
