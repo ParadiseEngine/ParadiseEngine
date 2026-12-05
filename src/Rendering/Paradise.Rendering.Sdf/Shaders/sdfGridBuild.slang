@@ -403,11 +403,13 @@ void emptyClearance(uint3 id : SV_DispatchThreadID)
 
 // Whether a fold whose value within the cell lies in [low, high] needs the shape, and the fold's
 // interval after it; restarts when the shape is the whole fold throughout the cell. SdfGrid.Keeps.
-bool sdfPruneKeeps(SdfShape shape, float3 center, float radius, inout float low, inout float high, out bool restarts)
+bool sdfPruneKeeps(SdfShape shape, float3 center, float radius, inout float low, inout float high, out bool restarts, inout float atCenter)
 {
     restarts = false;
     float3 q = mul(shape.worldToLocal, float4(center, 1.0)).xyz;
     float d = sdfPrimitive(shape.params.x, q, shape.size) * shape.params.w;
+    float centerWeight;
+    atCenter = sdfCombine(shape.params.y, atCenter, d, shape.params.z, centerWeight);
     float l = d - radius;
     float u = d + radius;
     float k = shape.params.z;
@@ -454,6 +456,8 @@ void pruneCells(uint3 id : SV_DispatchThreadID)
     float radius = cell * 0.8660254 * 1.0001 + 1e-5;
     float low = SDF_FAR;
     float high = SDF_FAR;
+    // The whole list's fold at the center: a shape pruned changes it nowhere in the cell.
+    float atCenter = SDF_FAR;
     uint kept = 0u;
     uint n = 0u;
     while (n < length)
@@ -463,7 +467,7 @@ void pruneCells(uint3 id : SV_DispatchThreadID)
         if (entry < SDF_GRID_INSTANCE_BIT)
         {
             n++;
-            if (sdfPruneKeeps(sdfShapes[entry], center, radius, low, high, restarts))
+            if (sdfPruneKeeps(sdfShapes[entry], center, radius, low, high, restarts, atCenter))
             {
                 if (restarts) kept = 0u;
                 gridOut[start + kept] = entry;
@@ -481,19 +485,21 @@ void pruneCells(uint3 id : SV_DispatchThreadID)
         float localRadius = radius / scale;
         float runLow = SDF_FAR;
         float runHigh = SDF_FAR;
+        float runAtCenter = SDF_FAR;
         uint runStart = kept;
         for (; n < length; n++)
         {
             uint member = gridOut[start + n];
             if (member < SDF_GRID_INSTANCE_BIT || ((member - SDF_GRID_INSTANCE_BIT) >> SDF_GRID_INSTANCE_SHAPE_BITS) != instance) break;
             SdfShape shape = gridGroupShapes[first + (member & ((1u << SDF_GRID_INSTANCE_SHAPE_BITS) - 1u))];
-            if (sdfPruneKeeps(shape, local, localRadius, runLow, runHigh, restarts))
+            if (sdfPruneKeeps(shape, local, localRadius, runLow, runHigh, restarts, runAtCenter))
             {
                 if (restarts) kept = runStart;
                 gridOut[start + kept] = member;
                 kept++;
             }
         }
+        if (runAtCenter < SDF_FAR) atCenter = min(atCenter, runAtCenter * scale);
         if (kept == runStart || runLow >= SDF_FAR)
         {
             kept = runStart;
@@ -515,4 +521,12 @@ void pruneCells(uint3 id : SV_DispatchThreadID)
         high = min(high, worldHigh);
     }
     gridOut[record + 1u] = kept;
+    // Far field (Barbier et al. 2025, C = 2): outside every listed shape and more than 2R from their
+    // surface at the center, they all lie at least atCenter - R from any point of the cell. The cell
+    // answers that for them instead of folding them; its clearance stays the guard.
+    if (atCenter < SDF_FAR && atCenter > 2.0 * radius)
+    {
+        gridOut[record + 2u] |= 2u;
+        gridOut[record + 3u] = asuint(atCenter - radius);
+    }
 }

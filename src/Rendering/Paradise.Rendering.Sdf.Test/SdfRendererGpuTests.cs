@@ -233,7 +233,7 @@ public class SdfRendererGpuTests
         var dims = reference.Dims;
         var keptStart = cpu[10];
         var random = new Random(494);
-        int listed = 0, empty = 0, points = 0;
+        int listed = 0, empty = 0, points = 0, farCells = 0;
         for (var c = 0; c < dims.X * dims.Y * dims.Z; c++)
         {
             var record = SdfGrid.HeaderUints + SdfGrid.CellUints * c;
@@ -247,8 +247,12 @@ public class SdfRendererGpuTests
                 continue;
             }
             listed++;
-            await Assert.That(gpu[record + 2]).IsEqualTo(cpu[record + 2]);
-            await Assert.That(gpu[record + 3]).IsEqualTo(cpu[record + 3]);
+            // Bit 0 says the cell's shapes blend; bit 1 that it is far from them, its clearance slot
+            // then holding how far.
+            var far = (gpu[record + 2] & 2u) != 0;
+            await Assert.That(gpu[record + 2] & 1u).IsEqualTo(cpu[record + 2]);
+            if (far) farCells++;
+            else await Assert.That(gpu[record + 3]).IsEqualTo(cpu[record + 3]);
             if (c % 3 != 0) continue;
             var corner = reference.Origin + new Vector3(c % dims.X, c / dims.X % dims.Y, c / (dims.X * dims.Y)) * reference.Cell;
             for (var sample = 0; sample < 3; sample++)
@@ -256,6 +260,15 @@ public class SdfRendererGpuTests
                 // The GPU's list is pruned, so it may be shorter; anywhere in the cell it folds the same.
                 var point = corner + new Vector3((float)random.NextDouble(), (float)random.NextDouble(), (float)random.NextDouble()) * reference.Cell;
                 var whole = SdfGridTests.FoldRuns(field, cpu, (int)cpu[record], (int)cpu[record + 1], point);
+                if (far)
+                {
+                    // Far from its shapes: no more than their fold anywhere in it, and well clear.
+                    var bound = BitConverter.UInt32BitsToSingle(gpu[record + 3]);
+                    if (bound > whole + 1e-4f || !(bound > 0f))
+                        Assert.Fail($"Cell {c} at {point}: its far bound {bound} passes the list's fold {whole}.");
+                    points++;
+                    continue;
+                }
                 var built = SdfGridTests.FoldRuns(field, gpu, (int)gpu[record], (int)gpu[record + 1], point);
                 if (MathF.Abs(whole - built) > 1e-4f)
                     Assert.Fail($"Cell {c} at {point}: the CPU's list folds to {whole}, the GPU's to {built}.");
@@ -265,6 +278,7 @@ public class SdfRendererGpuTests
         await Assert.That(listed).IsGreaterThan(1000);
         await Assert.That(empty).IsGreaterThan(100);
         await Assert.That(points).IsGreaterThan(3000);
+        await Assert.That(farCells).IsGreaterThan(listed / 20);
     }
 
     [Test]
