@@ -104,6 +104,7 @@ public sealed class SdfSceneFeature : IRenderFeature
     {
         var data = _ctx.SceneData;
         data.Upload(_ctx);
+        data.DeclareGridBuild(frame.Graph);
         ShapeCount = data.ShapeCount;
         InstanceCount = data.InstanceCount;
         LightCount = data.LightCount;

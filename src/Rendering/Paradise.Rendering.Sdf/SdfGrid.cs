@@ -115,46 +115,10 @@ internal sealed class SdfGrid
     /// fold order and writes only its own cells, so every list still comes out in fold order.</remarks>
     public void Build(SdfShapeGpu[] packed, int count, ReadOnlySpan<Vector4> instanceSpheres = default, ReadOnlySpan<uint> instanceEntries = default)
     {
-        var shapes = packed.AsSpan(0, count);
-        _kept.Clear();
-        var bounded = count + instanceSpheres.Length;
-        if (_spheres.Length < bounded)
-        {
-            _spheres = new Vector4[Math.Max(bounded, _spheres.Length * 2)];
-            _entries = new uint[_spheres.Length];
-            _blends = new bool[_spheres.Length];
-        }
-        _items = 0;
-        var radiusSum = 0.0;
-        var min = new Vector3(float.PositiveInfinity);
-        var max = new Vector3(float.NegativeInfinity);
-        void Add(Vector3 center, float reach, uint entry, bool blends)
-        {
-            _spheres[_items] = new Vector4(center, reach);
-            _entries[_items] = entry;
-            _blends[_items] = blends;
-            _items++;
-            radiusSum += reach;
-            min = Vector3.Min(min, center - new Vector3(reach));
-            max = Vector3.Max(max, center + new Vector3(reach));
-        }
-        for (var i = 0; i < shapes.Length; i++)
-        {
-            if (shapes[i].Cull.Y >= 0.5f || !(shapes[i].Bounds.W < 1e29f))
-                _kept.Add(i);
-            else
-                Add(Center(in shapes[i]), Reach(in shapes[i]), (uint)i, shapes[i].Cull.X > 0f);
-        }
-        // An instance unions hard with the scene: no plane blends toward it.
-        for (var k = 0; k < instanceSpheres.Length; k++)
-            Add(new Vector3(instanceSpheres[k].X, instanceSpheres[k].Y, instanceSpheres[k].Z), instanceSpheres[k].W, instanceEntries[k], false);
-
+        var (min, max, radiusSum) = Collect(packed, count, instanceSpheres, instanceEntries);
         if (_items == 0)
         {
-            Ensure(HeaderUints + _kept.Count);
-            Header(default, 0f, 0f, (0, 0, 0), HeaderUints);
-            for (var k = 0; k < _kept.Count; k++) _data[HeaderUints + k] = (uint)_kept[k];
-            Length = HeaderUints + _kept.Count;
+            Empty();
             return;
         }
 
@@ -174,6 +138,11 @@ internal sealed class SdfGrid
                 var size = max - min + new Vector3(2f * guard);
                 dims = (Math.Max(1, (int)MathF.Ceiling(size.X / cell)), Math.Max(1, (int)MathF.Ceiling(size.Y / cell)),
                     Math.Max(1, (int)MathF.Ceiling(size.Z / cell)));
+                if (_forced is { } forced)
+                {
+                    (origin, cell, guard, dims) = forced;
+                    break;
+                }
                 if ((long)dims.X * dims.Y * dims.Z <= MaxCells) break;
                 cell *= 1.25f;
                 guard = cell * GuardPerCell;
@@ -194,7 +163,7 @@ internal sealed class SdfGrid
             var counting = grid;
             var countingSlabs = slabs;
             Parallel.For(0, slabs, slab => Slab(counting, slab, countingSlabs, count: true));
-            if (Fits(cells) || cells == 1) break;
+            if (_forced is not null || Fits(cells) || cells == 1) break;
             cell *= 1.25f;
             guard = cell * GuardPerCell;
         }
@@ -229,6 +198,397 @@ internal sealed class SdfGrid
             for (var c = from; c < to; c++) Record(c, keptStart, cellsStart, cell, guard);
         });
         Length = at;
+        Pruned = false;
+    }
+
+    private (Vector3 Origin, float Cell, float Guard, (int X, int Y, int Z) Dims)? _forced;
+
+    /// <summary>Builds the lists on the CPU on <paramref name="other"/>'s grid: a reference for the
+    /// lists the GPU builds on a grid it planned.</summary>
+    internal void BuildOnGridOf(SdfGrid other, SdfShapeGpu[] packed, int count, ReadOnlySpan<Vector4> instanceSpheres, ReadOnlySpan<uint> instanceEntries)
+    {
+        _forced = (other.Origin, other.Cell, other.Guard, other.Dims);
+        try
+        {
+            Build(packed, count, instanceSpheres, instanceEntries);
+        }
+        finally
+        {
+            _forced = null;
+        }
+    }
+
+    /// <summary>The bounded items in fold order, and the shapes every list keeps; the bounds of
+    /// the items' grown spheres and the sum of their radii.</summary>
+    private (Vector3 Min, Vector3 Max, double RadiusSum) Collect(SdfShapeGpu[] packed, int count, ReadOnlySpan<Vector4> instanceSpheres, ReadOnlySpan<uint> instanceEntries)
+    {
+        var shapes = packed.AsSpan(0, count);
+        _kept.Clear();
+        var bounded = count + instanceSpheres.Length;
+        if (_spheres.Length < bounded)
+        {
+            _spheres = new Vector4[Math.Max(bounded, _spheres.Length * 2)];
+            _entries = new uint[_spheres.Length];
+            _blends = new bool[_spheres.Length];
+        }
+        _items = 0;
+        var radiusSum = 0.0;
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        void Add(Vector3 center, float reach, uint entry, bool blends)
+        {
+            _spheres[_items] = new Vector4(center, reach);
+            _entries[_items] = entry;
+            _blends[_items] = blends;
+            _items++;
+            radiusSum += reach;
+            min = Vector3.Min(min, center - new Vector3(reach));
+            max = Vector3.Max(max, center + new Vector3(reach));
+        }
+        for (var i = 0; i < shapes.Length; i++)
+        {
+            if (shapes[i].Cull.Y >= 0.5f || !(shapes[i].Bounds.W < 1e29f))
+                _kept.Add(i);
+            else
+                Add(Center(in shapes[i]), Reach(in shapes[i]), (uint)i, shapes[i].Cull.X > 0f);
+        }
+        // An instance unions hard with the scene: no plane blends toward it.
+        for (var k = 0; k < instanceSpheres.Length; k++)
+            Add(new Vector3(instanceSpheres[k].X, instanceSpheres[k].Y, instanceSpheres[k].Z), instanceSpheres[k].W, instanceEntries[k], false);
+        return (min, max, radiusSum);
+    }
+
+    /// <summary>A grid of no cells: every sample folds the kept shapes.</summary>
+    private void Empty()
+    {
+        Ensure(HeaderUints + _kept.Count);
+        Header(default, 0f, 0f, (0, 0, 0), HeaderUints);
+        for (var k = 0; k < _kept.Count; k++) _data[HeaderUints + k] = (uint)_kept[k];
+        Length = HeaderUints + _kept.Count;
+        Pruned = true;
+    }
+
+    /// <summary>What the GPU needs to build a grid (Shaders/sdfGridBuild.slang): how many items it
+    /// bins, of which the first <paramref name="SceneItems"/> the CPU hands it and the rest it places
+    /// from the instances, where its lists start, and room for them all.</summary>
+    /// <param name="Capacity">Uints the buffer needs: the header, records and kept list, then a
+    /// list for every cell an item's box of cells covers, each with the kept shapes. The GPU counts
+    /// what each item's sphere really reaches; the box bounds it without a readback.</param>
+    internal readonly record struct GpuPlan(int Items, int SceneItems, int Cells, int KeptStart, int PoolStart, int Capacity);
+
+    /// <summary>Chooses a grid for the first <paramref name="count"/> of <paramref name="packed"/> and
+    /// the shapes of <paramref name="instanceCount"/> instances, and writes its header and kept list
+    /// (<see cref="Data"/> up to the lists); the GPU places the instances' shapes and builds the rest
+    /// from them and the scene's items, which <see cref="CopyItems"/> hands it.</summary>
+    /// <remarks>
+    /// <para>As <see cref="Build(SdfShapeGpu[], int, ReadOnlySpan{Vector4}, ReadOnlySpan{uint})"/>
+    /// chooses it, to the bit: the instances' shapes are placed as the CPU build places them, on the
+    /// fly, for their bounds and boxes of cells, and their radii summed in list order. None of them is
+    /// stored or uploaded; the GPU places them again for its build.</para>
+    /// <para>The cells widen past <see cref="MaxCells"/>, and while the bounded capacity would pass
+    /// <see cref="MaxUints"/>: on bounds, so a little sooner than the CPU build, which counts.</para>
+    /// </remarks>
+    internal GpuPlan PlanGpu(SdfShapeGpu[] packed, int count, SdfInstance[] placed, SdfInstanceGpu[] instances, int instanceCount, SdfShapeGpu[] groupShapes)
+    {
+        var (min, max, radiusSum) = Collect(packed, count, default, default);
+        var sceneItems = _items;
+
+        // The instances' shapes as the CPU build places them, never stored: their bounds, a chunk of
+        // instances a thread, and their radii summed in list order, as Collect sums them, so that the
+        // grid is the one the CPU build would choose, to the bit.
+        var chunks = (instanceCount + 1023) / 1024;
+        var parts = new (Vector3 Min, Vector3 Max)[chunks];
+        Parallel.For(0, chunks, chunk =>
+        {
+            var part = (Min: new Vector3(float.PositiveInfinity), Max: new Vector3(float.NegativeInfinity));
+            for (int k = chunk * 1024, end = Math.Min(instanceCount, k + 1024); k < end; k++)
+            {
+                ref readonly var instance = ref instances[k];
+                var (first, shapes) = ((int)instance.Group.X, (int)instance.Group.Y);
+                for (var s = 0; s < shapes; s++)
+                {
+                    var sphere = PlacedShape(in groupShapes[first + s], in placed[k], in instance);
+                    var center = new Vector3(sphere.X, sphere.Y, sphere.Z);
+                    part.Min = Vector3.Min(part.Min, center - new Vector3(sphere.W));
+                    part.Max = Vector3.Max(part.Max, center + new Vector3(sphere.W));
+                }
+            }
+            parts[chunk] = part;
+        });
+        foreach (var part in parts)
+        {
+            min = Vector3.Min(min, part.Min);
+            max = Vector3.Max(max, part.Max);
+        }
+        long instanceItems = 0;
+        for (var k = 0; k < instanceCount; k++)
+        {
+            ref readonly var instance = ref instances[k];
+            var (first, shapes, scale, whole) = ((int)instance.Group.X, (int)instance.Group.Y, instance.Group.Z, instance.Group.W > 0.5f);
+            for (var s = 0; s < shapes; s++) radiusSum += InstanceShapeRadius(in groupShapes[first + s], in instance, scale, whole);
+            instanceItems += shapes;
+        }
+        var items = sceneItems + instanceItems;
+        if (items == 0)
+        {
+            Empty();
+            return new GpuPlan(0, 0, 0, HeaderUints, Length, Length);
+        }
+        var cell = CellPerDiameter * (float)(2.0 * radiusSum / items);
+        var guard = cell * GuardPerCell;
+        Vector3 origin;
+        (int X, int Y, int Z) dims;
+        long capacity;
+        while (true)
+        {
+            origin = min - new Vector3(guard);
+            var size = max - min + new Vector3(2f * guard);
+            dims = (Math.Max(1, (int)MathF.Ceiling(size.X / cell)), Math.Max(1, (int)MathF.Ceiling(size.Y / cell)),
+                Math.Max(1, (int)MathF.Ceiling(size.Z / cell)));
+            if ((long)dims.X * dims.Y * dims.Z <= MaxCells)
+            {
+                var cellCount = dims.X * dims.Y * dims.Z;
+                var boxes = BoxCells(origin, cell, guard, dims) + InstanceBoxCells(placed, instances, instanceCount, groupShapes, origin, cell, guard, dims);
+                capacity = HeaderUints + (long)CellUints * cellCount + _kept.Count + boxes + Math.Min(cellCount, boxes) * (long)_kept.Count;
+                if (capacity <= MaxUints || cellCount == 1) break;
+            }
+            cell *= 1.25f;
+            guard = cell * GuardPerCell;
+        }
+        var cells = dims.X * dims.Y * dims.Z;
+        var keptStart = HeaderUints + CellUints * cells;
+        Ensure(keptStart + _kept.Count);
+        Header(origin, cell, guard, dims, keptStart);
+        for (var k = 0; k < _kept.Count; k++) _data[keptStart + k] = (uint)_kept[k];
+        Length = keptStart + _kept.Count;
+        Pruned = true;
+        return new GpuPlan((int)items, sceneItems, cells, keptStart, keptStart + _kept.Count, (int)Math.Min(capacity, MaxUints));
+    }
+
+    /// <summary>The grown radius of an instance's shape, as the GPU places it (sdfGridBuild.slang's
+    /// placeInstances) and SdfSceneData places it for the CPU build: the shape's bounds and blend
+    /// margin scaled, or the instance's whole sphere for a group with an intersection.</summary>
+    internal static float InstanceShapeRadius(in SdfShapeGpu shape, in SdfInstanceGpu instance, float scale, bool whole) =>
+        whole ? instance.Bounds.W : (shape.Bounds.W + shape.Cull.X) * scale * 1.001f + 1e-4f;
+
+    /// <summary>An instance's shape placed as SdfSceneData places it for the CPU build: its center
+    /// carried into the world, and <see cref="InstanceShapeRadius"/>.</summary>
+    internal static Vector4 PlacedShape(in SdfShapeGpu shape, in SdfInstance placed, in SdfInstanceGpu instance)
+    {
+        var (scale, whole) = (instance.Group.Z, instance.Group.W > 0.5f);
+        return whole
+            ? instance.Bounds
+            : new Vector4(Vector3.Transform(new Vector3(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z), placed.Transform),
+                InstanceShapeRadius(in shape, in instance, scale, whole));
+    }
+
+    /// <summary>The cells of every instance shape's box of cells, as the GPU's count visits them. The
+    /// GPU carries each center into the world its own way, a rounding apart: the reach here is a
+    /// little wider, so the bound holds whichever way it rounds.</summary>
+    private static long InstanceBoxCells(SdfInstance[] placed, SdfInstanceGpu[] instances, int instanceCount, SdfShapeGpu[] groupShapes,
+        Vector3 origin, float cell, float guard, (int X, int Y, int Z) dims)
+    {
+        long total = 0;
+        Parallel.For(0, (instanceCount + 1023) / 1024, () => 0L, (chunk, _, sum) =>
+        {
+            for (int k = chunk * 1024, end = Math.Min(instanceCount, k + 1024); k < end; k++)
+            {
+                ref readonly var instance = ref instances[k];
+                var (first, shapes) = ((int)instance.Group.X, (int)instance.Group.Y);
+                for (var s = 0; s < shapes; s++)
+                {
+                    var sphere = PlacedShape(in groupShapes[first + s], in placed[k], in instance);
+                    var center = new Vector3(sphere.X, sphere.Y, sphere.Z);
+                    var reach = (sphere.W + guard) * 1.0001f + 1e-4f;
+                    var low = Vector3.Max((center - new Vector3(reach) - origin) / cell, Vector3.Zero);
+                    var high = (center + new Vector3(reach) - origin) / cell;
+                    long x = Math.Max(0, Math.Min((int)high.X, dims.X - 1) - (int)low.X + 1);
+                    long y = Math.Max(0, Math.Min((int)high.Y, dims.Y - 1) - (int)low.Y + 1);
+                    long z = Math.Max(0, Math.Min((int)high.Z, dims.Z - 1) - (int)low.Z + 1);
+                    sum += x * y * z;
+                }
+            }
+            return sum;
+        }, sum => Interlocked.Add(ref total, sum));
+        return total;
+    }
+
+    /// <summary>The cells of every item's box of cells, as the GPU's count visits them.</summary>
+    private long BoxCells(Vector3 origin, float cell, float guard, (int X, int Y, int Z) dims)
+    {
+        long total = 0;
+        var spheres = _spheres;
+        Parallel.For(0, (_items + 4095) / 4096, () => 0L, (chunk, _, sum) =>
+        {
+            for (int i = chunk * 4096, end = Math.Min(_items, i + 4096); i < end; i++)
+            {
+                var sphere = spheres[i];
+                var center = new Vector3(sphere.X, sphere.Y, sphere.Z);
+                var reach = sphere.W + guard;
+                var low = Vector3.Max((center - new Vector3(reach) - origin) / cell, Vector3.Zero);
+                var high = (center + new Vector3(reach) - origin) / cell;
+                long x = Math.Max(0, Math.Min((int)high.X, dims.X - 1) - (int)low.X + 1);
+                long y = Math.Max(0, Math.Min((int)high.Y, dims.Y - 1) - (int)low.Y + 1);
+                long z = Math.Max(0, Math.Min((int)high.Z, dims.Z - 1) - (int)low.Z + 1);
+                sum += x * y * z;
+            }
+            return sum;
+        }, sum => Interlocked.Add(ref total, sum));
+        return total;
+    }
+
+    /// <summary>The bounded items <see cref="PlanGpu"/> collected, in fold order, for the GPU.</summary>
+    internal void CopyItems(Span<SdfGridItemGpu> items)
+    {
+        for (var i = 0; i < _items; i++)
+            items[i] = new SdfGridItemGpu { Sphere = _spheres[i], Entry = _entries[i], Blends = _blends[i] ? 1u : 0u };
+    }
+
+    /// <summary>Whether <see cref="Prune"/> has run on the grid since it was last built.</summary>
+    public bool Pruned { get; private set; } = true;
+
+    /// <summary>Shortens every listed cell's list in place to what its fold needs within the cell
+    /// (Barbier et al., "Lipschitz Pruning", EG 2025, for a fold in list order). The fold is unchanged
+    /// everywhere in the cell, for distance and material alike, so the renderer runs it on a scene
+    /// that has stood still for a frame: a scene that moves every frame never pays for it.</summary>
+    /// <remarks>
+    /// <para>Every shape is 1-Lipschitz, so within a cell it lies within R of its distance at the
+    /// center, R the cell's half-diagonal. The polynomial blends equal their hard operations once
+    /// their operands are a blend radius apart. Walking the list with an interval for the fold so
+    /// far, a union shape a blend radius above the fold's upper bound changes it nowhere and is
+    /// dropped; one a blend radius below its lower bound is the whole fold, so everything before it
+    /// is dropped; a subtraction that never comes within a blend radius of carving, and an
+    /// intersection the cell lies deep inside, are dropped.</para>
+    /// <para>An instance's run folds the same way in the instance's space, where the radius is R over
+    /// its scale, and unions hard after the scene: a run never below the fold is dropped whole, and
+    /// one below it throughout the cell drops everything before it.</para>
+    /// <para>Cells keep their records' clearance and blend flag, which still hold for the shorter lists.</para>
+    /// </remarks>
+    /// <param name="cancel">Stops the pruning between slabs of cells; a stopped grid is left partly
+    /// pruned, every list still exact, and <see cref="Pruned"/> false.</param>
+    public void Prune(SdfShapeGpu[] shapes, SdfInstanceGpu[] instances, SdfShapeGpu[] groupShapes, CancellationToken cancel = default)
+    {
+        if (Pruned) return;
+        var dims = Dims;
+        if (dims.X == 0)
+        {
+            Pruned = true;
+            return;
+        }
+        var keptStart = _data[10];
+        var radius = Cell * 0.8660254f * 1.0001f + 1e-5f;
+        var (origin, cell, data) = (Origin, Cell, _data);
+        Parallel.For(0, dims.Z, (z, loop) =>
+        {
+            if (cancel.IsCancellationRequested)
+            {
+                loop.Stop();
+                return;
+            }
+            for (var y = 0; y < dims.Y; y++)
+            for (var x = 0; x < dims.X; x++)
+            {
+                var record = HeaderUints + CellUints * (x + dims.X * (y + dims.Y * z));
+                var start = (int)data[record];
+                // Empty cells share the kept list, which every ray outside the grid folds too.
+                if ((uint)start == keptStart) continue;
+                var center = origin + (new Vector3(x, y, z) + new Vector3(0.5f)) * cell;
+                data[record + 1] = (uint)PruneList(data, start, (int)data[record + 1], center, radius, shapes, instances, groupShapes);
+            }
+        });
+        Pruned = !cancel.IsCancellationRequested;
+    }
+
+    /// <summary>Tolerance on the pruning's comparisons, for the rounding of the evaluations at the center.</summary>
+    private const float PruneSlack = 1e-5f;
+
+    private static int PruneList(uint[] data, int start, int length, Vector3 center, float radius,
+        SdfShapeGpu[] shapes, SdfInstanceGpu[] instances, SdfShapeGpu[] groupShapes)
+    {
+        float low = SdfMath.Far, high = SdfMath.Far;
+        var kept = 0;
+        var n = 0;
+        while (n < length)
+        {
+            var entry = data[start + n];
+            if (entry < InstanceBit)
+            {
+                n++;
+                if (Keeps(in shapes[(int)entry], center, radius, ref low, ref high, out var restarts))
+                {
+                    if (restarts) kept = 0;
+                    data[start + kept++] = entry;
+                }
+                continue;
+            }
+
+            // A run: one instance's shapes, folded in its space and unioned hard after the rest.
+            var instance = (int)((entry - InstanceBit) >> InstanceShapeBits);
+            ref readonly var placed = ref instances[instance];
+            var (first, scale) = ((int)placed.Group.X, placed.Group.Z);
+            var local = Vector3.Transform(center, placed.WorldToLocal);
+            var localRadius = radius / scale;
+            float runLow = SdfMath.Far, runHigh = SdfMath.Far;
+            var runStart = kept;
+            for (; n < length; n++)
+            {
+                var member = data[start + n];
+                if (member < InstanceBit || (int)((member - InstanceBit) >> InstanceShapeBits) != instance) break;
+                if (Keeps(in groupShapes[first + (int)(member & ((1u << InstanceShapeBits) - 1u))], local, localRadius, ref runLow, ref runHigh, out var restarts))
+                {
+                    if (restarts) kept = runStart;
+                    data[start + kept++] = member;
+                }
+            }
+            if (kept == runStart || runLow >= SdfMath.Far)
+            {
+                kept = runStart;
+                continue;
+            }
+            float worldLow = runLow * scale, worldHigh = runHigh * scale;
+            if (high < SdfMath.Far && worldLow >= high + PruneSlack)
+            {
+                kept = runStart;
+                continue;
+            }
+            if (low < SdfMath.Far && worldHigh <= low - PruneSlack && runStart > 0)
+            {
+                Array.Copy(data, start + runStart, data, start, kept - runStart);
+                kept -= runStart;
+            }
+            low = MathF.Min(low, worldLow);
+            high = MathF.Min(high, worldHigh);
+        }
+        return kept;
+    }
+
+    /// <summary>Whether a fold whose value within the cell lies in [low, high] needs
+    /// <paramref name="shape"/>, and the fold's interval after it; <paramref name="restarts"/> when the
+    /// shape is the whole fold throughout the cell, so that nothing before it is needed.</summary>
+    private static bool Keeps(in SdfShapeGpu shape, Vector3 center, float radius, ref float low, ref float high, out bool restarts)
+    {
+        restarts = false;
+        var d = SdfMath.Primitive((SdfShapeKind)shape.Params.X, Vector3.Transform(center, shape.WorldToLocal), shape.Size) * shape.Params.W;
+        float l = d - radius, u = d + radius, k = shape.Params.Z;
+        var operation = (SdfOperation)shape.Params.Y;
+        switch (operation)
+        {
+            case SdfOperation.Subtraction:
+                // Nothing to carve yet, or -d stays a blend radius below the fold: max(F, -d) is F.
+                if (low >= SdfMath.Far || -l <= low - k - PruneSlack) return false;
+                (low, high) = (SdfMath.Combine(operation, low, u, k, out _), SdfMath.Combine(operation, high, l, k, out _));
+                return true;
+            case SdfOperation.Intersection:
+                // Nothing to clip yet, or the cell lies a blend radius inside: max(F, d) is F.
+                if (low >= SdfMath.Far || u <= low - k - PruneSlack) return false;
+                (low, high) = (SdfMath.Combine(operation, low, l, k, out _), SdfMath.Combine(operation, high, u, k, out _));
+                return true;
+            default:
+                if (high < SdfMath.Far && l >= high + k + PruneSlack) return false;
+                restarts = low >= SdfMath.Far || u <= low - k - PruneSlack;
+                (low, high) = (SdfMath.Combine(operation, low, l, k, out _), SdfMath.Combine(operation, high, u, k, out _));
+                return true;
+        }
     }
 
     /// <summary>Whether the counted cells' records and lists, each listed cell's merged with the

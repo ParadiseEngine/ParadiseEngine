@@ -123,6 +123,14 @@ static float gStepLimit = 0.0;
 // Whether the current grid cell's shapes blend, so that union planes take part there as beside
 // a selected blending shape. Always false outside the grid.
 static bool gCellBlends = false;
+#ifdef SDF_GRID
+// Whether the last sample's cell is far from every surface its list holds (sdfGridBuild.slang's
+// pruneCells): its listed shapes then lie at least gFarValue from any point of it, which the sample
+// answers instead of folding them. Shapes the list leaves out lie past the guard, still the cell's
+// clearance.
+static bool gFarCell = false;
+static float gFarValue = 0.0;
+#endif
 
 // The list a sample at p folds in a grid scene, and how far p is from every shape the list leaves
 // out: no farther than that does the list's field answer for the whole field.
@@ -138,6 +146,7 @@ void sdfGridCell(float3 p, out uint start, out uint count, out float clear)
         start = sdfGrid[10];
         count = sdfGrid[3];
         gCellBlends = false;
+        gFarCell = false;
         float3 outside = max(max(origin - p, p - (origin + float3(dims) * cell)), float3(0.0, 0.0, 0.0));
         clear = dims.x == 0u ? SDF_FAR : asfloat(sdfGrid[8]) + length(outside);
         gStepLimit = clear;
@@ -147,8 +156,16 @@ void sdfGridCell(float3 p, out uint start, out uint count, out float clear)
     uint record = 16u + 4u * (index.x + dims.x * (index.y + dims.y * index.z));
     start = sdfGrid[record];
     count = sdfGrid[record + 1u];
-    gCellBlends = sdfGrid[record + 2u] != 0u;
+    uint flags = sdfGrid[record + 2u];
+    gCellBlends = (flags & 1u) != 0u;
     clear = asfloat(sdfGrid[record + 3u]);
+    gFarCell = (flags & 2u) != 0u;
+    if (gFarCell)
+    {
+        gFarValue = clear;
+        clear = asfloat(sdfGrid[8]);
+        count = 0u;
+    }
     // Every shape the list leaves out is farther than clear from the cell, so a ray is safe to
     // where it leaves the cell and clear beyond it. A direction of zero leaves only clear.
     float3 boxMin = origin + float3(index) * cell;
@@ -518,6 +535,7 @@ float sceneDistance(float3 p)
 #ifdef SDF_INSTANCES
     if (run.instance != SDF_NO_INSTANCE) accumulated = min(accumulated, local * run.scale);
 #endif
+    if (gFarCell) accumulated = gFarValue;
     gListDistance = accumulated;
     return min(accumulated, clear);
 #else

@@ -23,6 +23,29 @@ public struct SdfShapeGpu
     public Vector4 Cull;             // x ray-selection margin past the bounds, y 1 = always selected
 }
 
+/// <summary>Mirror of sdfGridBuild.slang <c>SdfGridItem</c> (32 B, storage-buffer stride 32): one
+/// bounded item the GPU bins into the grid.</summary>
+[StructLayout(LayoutKind.Sequential, Size = 32)]
+internal struct SdfGridItemGpu
+{
+    public Vector4 Sphere; // xyz center, w grown radius
+    public uint Entry;     // its list entry
+    public uint Blends;    // 1 where planes blend toward it
+    public uint Pad0;
+    public uint Pad1;
+}
+
+/// <summary>Mirror of sdfGridBuild.slang <c>SdfGridBuildParams</c> (80 B uniform block).</summary>
+[StructLayout(LayoutKind.Sequential, Size = 80)]
+internal struct SdfGridBuildParamsGpu
+{
+    public uint DimsX, DimsY, DimsZ, Cells;
+    public Vector4 Origin; // xyz corner, w cell size
+    public Vector4 Sizes;  // x guard
+    public uint Items, Kept, KeptStart, PoolStart;
+    public uint Instances, SceneItems, FirstsAt, Pad;
+}
+
 /// <summary>Mirror of sdfField.slang <c>SdfInstance</c> (96 B, storage-buffer stride 96).</summary>
 [StructLayout(LayoutKind.Sequential, Size = 96)]
 internal struct SdfInstanceGpu

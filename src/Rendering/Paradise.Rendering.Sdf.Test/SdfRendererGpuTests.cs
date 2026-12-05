@@ -205,6 +205,138 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task the_gpu_built_grid_folds_as_the_cpu_built_one_everywhere_in_every_cell()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // Scene shapes of every kind and operation, a blending ground, a wall plane and a clipping
+        // intersection, and instances of blending, carving and clipping groups among them.
+        var scene = SdfGridTests.Mixed(out var side);
+        scene.Camera = TestFrame.Perspective(new Vector3(0f, 8f, side * 0.6f), Vector3.Zero, far: 200f);
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
+        TestFrame.Render(backend, renderer, scene);
+        var data = renderer.SceneData;
+        await Assert.That(data.GpuGrid).IsTrue();
+        var gpu = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(data.GridBuffer, 0, data.GridBytes)).ToArray();
+
+        // The CPU's whole lists for the same scene, on the grid the GPU's was planned on: the GPU
+        // places the instances' shapes, and the plan sums their radii by instance.
+        var field = new SdfField();
+        field.Set(scene);
+        var (spheres, entries) = SdfGridTests.Place(field);
+        var reference = new SdfGrid();
+        reference.BuildOnGridOf(data.Grid, field.Packed, field.Count, spheres, entries);
+        var cpu = reference.Data.ToArray();
+        await Assert.That(gpu.AsSpan(0, SdfGrid.HeaderUints).SequenceEqual(cpu.AsSpan(0, SdfGrid.HeaderUints))).IsTrue();
+
+        var dims = reference.Dims;
+        var keptStart = cpu[10];
+        var random = new Random(494);
+        int listed = 0, empty = 0, points = 0, farCells = 0;
+        for (var c = 0; c < dims.X * dims.Y * dims.Z; c++)
+        {
+            var record = SdfGrid.HeaderUints + SdfGrid.CellUints * c;
+            if (cpu[record] == keptStart)
+            {
+                // An empty cell: the kept list, and the clearance the CPU counts.
+                empty++;
+                await Assert.That(gpu[record]).IsEqualTo(keptStart);
+                await Assert.That(gpu[record + 1]).IsEqualTo(cpu[record + 1]);
+                await Assert.That(BitConverter.UInt32BitsToSingle(gpu[record + 3])).IsEqualTo(BitConverter.UInt32BitsToSingle(cpu[record + 3])).Within(1e-5f);
+                continue;
+            }
+            listed++;
+            // Bit 0 says the cell's shapes blend; bit 1 that it is far from them, its clearance slot
+            // then holding how far.
+            var far = (gpu[record + 2] & 2u) != 0;
+            await Assert.That(gpu[record + 2] & 1u).IsEqualTo(cpu[record + 2]);
+            if (far) farCells++;
+            else await Assert.That(gpu[record + 3]).IsEqualTo(cpu[record + 3]);
+            if (c % 3 != 0) continue;
+            var corner = reference.Origin + new Vector3(c % dims.X, c / dims.X % dims.Y, c / (dims.X * dims.Y)) * reference.Cell;
+            for (var sample = 0; sample < 3; sample++)
+            {
+                // The GPU's list is pruned, so it may be shorter; anywhere in the cell it folds the same.
+                var point = corner + new Vector3((float)random.NextDouble(), (float)random.NextDouble(), (float)random.NextDouble()) * reference.Cell;
+                var whole = SdfGridTests.FoldRuns(field, cpu, (int)cpu[record], (int)cpu[record + 1], point);
+                if (far)
+                {
+                    // Far from its shapes: no more than their fold anywhere in it, and well clear.
+                    var bound = BitConverter.UInt32BitsToSingle(gpu[record + 3]);
+                    if (bound > whole + 1e-4f || !(bound > 0f))
+                        Assert.Fail($"Cell {c} at {point}: its far bound {bound} passes the list's fold {whole}.");
+                    points++;
+                    continue;
+                }
+                var built = SdfGridTests.FoldRuns(field, gpu, (int)gpu[record], (int)gpu[record + 1], point);
+                if (MathF.Abs(whole - built) > 1e-4f)
+                    Assert.Fail($"Cell {c} at {point}: the CPU's list folds to {whole}, the GPU's to {built}.");
+                points++;
+            }
+        }
+        await Assert.That(listed).IsGreaterThan(1000);
+        await Assert.That(empty).IsGreaterThan(100);
+        await Assert.That(points).IsGreaterThan(3000);
+        await Assert.That(farCells).IsGreaterThan(listed / 20);
+    }
+
+    [Test]
+    public async Task a_still_scene_draws_with_its_pruned_lists_what_it_drew_with_the_whole_ones()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // The CPU's grid, which prunes a still scene on a worker; the GPU's prunes as it builds.
+        renderer.SceneData.GpuGrid = false;
+        // The frame path: the lists prune on a worker, upload once, and a change starts over. That the
+        // pruning is exact is checked on the CPU (SdfGridTests), at points no 96-pixel frame samples.
+        // Columns of blending spheres over the ground, with a carved and a clipped shape, on the
+        // grid: lists the pruning shortens.
+        var scene = new SdfScene { Camera = TestFrame.Perspective(new Vector3(3f, 2.5f, 4.5f), new Vector3(0f, 0.5f, 0f)) };
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.7f), Smoothness = 0.05f });
+        var random = new Random(493);
+        for (var column = 0; column < 90; column++)
+        {
+            var at = new Vector3((float)random.NextDouble() * 6f - 3f, 0f, (float)random.NextDouble() * 6f - 3.5f);
+            for (var level = 0; level < 7; level++)
+                scene.Shapes.Add(SdfShape.Sphere(at + new Vector3(0f, 0.07f + 0.13f * level, 0f), 0.06f) with
+                {
+                    Smoothness = 0.05f,
+                    Material = new SdfMaterial(new Vector3(0.3f + 0.1f * (level % 3), 0.5f, 0.6f), 0.5f),
+                });
+        }
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 0.4f, 0f), 0.5f) with { Operation = SdfOperation.Subtraction, Smoothness = 0.1f });
+        scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 6f) with { Operation = SdfOperation.Intersection });
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(0.85f, 0.42f, 0.3f), Intensity = 2f });
+        TestFrame.WithFarShapes(scene);
+
+        var whole = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(renderer.SceneData.Grid.Pruned).IsFalse();
+        // The lists prune on a worker; the frame after it finishes uploads them and draws from them.
+        var pruned = whole;
+        for (var frame = 0; frame < 400 && !renderer.SceneData.PrunedListsUploaded; frame++)
+        {
+            pruned = TestFrame.Render(backend, renderer, scene);
+            Thread.Sleep(5);
+        }
+        await Assert.That(renderer.SceneData.PrunedListsUploaded).IsTrue();
+        // The frame drew from the pruned lists: the buffer it read holds them.
+        var data = renderer.SceneData.Grid.Data.ToArray();
+        var uploaded = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(
+            backend.ReadbackBuffer(renderer.SceneData.GridBuffer, 0, (ulong)data.Length * sizeof(uint))).ToArray();
+        await Assert.That(uploaded.AsSpan().SequenceEqual(data)).IsTrue();
+        var largest = 0;
+        for (var i = 0; i < whole.Length; i++) largest = Math.Max(largest, Math.Abs(whole[i] - pruned[i]));
+        await Assert.That(largest).IsLessThanOrEqualTo(2);
+
+        // A change rebuilds the whole lists, and the next still frames prune them again.
+        scene.Shapes[1] = scene.Shapes[1] with { Transform = Matrix4x4.CreateTranslation(0.1f, 0f, 0f) * scene.Shapes[1].Transform };
+        TestFrame.Render(backend, renderer, scene);
+        await Assert.That(renderer.SceneData.Grid.Pruned).IsFalse();
+    }
+
+    [Test]
     public async Task a_scene_that_outgrows_the_shape_buffer_is_traced_whole_and_the_next_one_still_matches()
     {
         using var backend = TestFrame.Backend(Size);

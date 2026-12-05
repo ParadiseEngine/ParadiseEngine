@@ -36,6 +36,9 @@ public sealed class SdfRenderer : IDisposable
 
     private readonly IRenderer _renderer;
     private readonly SdfContext _ctx;
+
+    /// <summary>The packed scene, for tests.</summary>
+    internal SdfSceneData SceneData => _ctx.SceneData;
     private readonly FrameGraph _graph;
     private readonly ArrayBufferWriter<RenderCommand> _commandWriter = new(64);
     private bool _disposed;

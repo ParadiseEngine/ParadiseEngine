@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Sdf;
 
@@ -27,6 +28,8 @@ internal sealed class SdfSceneData : IDisposable
     private readonly GrowingBuffer<SdfInstanceGpu> _instanceBuffer;
     private readonly GrowingBuffer<SdfShapeGpu> _groupShapeBuffer;
     private readonly SdfGrid _grid = new();
+    private readonly SdfGridGpu _gpuGrid;
+    private bool _gridDeclared;
     // Every instance's shapes, in instance and then group order: grown world spheres, list entries.
     private Vector4[] _instanceSpheres = [];
     private uint[] _instanceEntries = [];
@@ -50,9 +53,26 @@ internal sealed class SdfSceneData : IDisposable
         _shapes = new GrowingBuffer<SdfShapeGpu>(renderer, "SdfShapes", InitialShapeCapacity);
         _lightBuffer = new GrowingBuffer<SdfLightGpu>(renderer, "SdfLights", InitialLightCapacity);
         _hierarchy = new GrowingBuffer<SdfBvhNodeGpu>(renderer, "SdfHierarchy", SdfHierarchy.Capacity(InitialShapeCapacity));
-        _gridBuffer = new GrowingBuffer<uint>(renderer, "SdfGrid", 64);
+        // CopySrc so that tests can read back the lists a frame drew from.
+        _gridBuffer = new GrowingBuffer<uint>(renderer, "SdfGrid", 64, BufferUsage.CopySrc);
         _instanceBuffer = new GrowingBuffer<SdfInstanceGpu>(renderer, "SdfInstances", 1);
         _groupShapeBuffer = new GrowingBuffer<SdfShapeGpu>(renderer, "SdfGroupShapes", 1);
+        _gpuGrid = new SdfGridGpu(renderer);
+    }
+
+    /// <summary>Whether a scene's grid is built, and its lists pruned, on the GPU
+    /// (<see cref="SdfGridGpu"/>). Off, the CPU builds it
+    /// (<see cref="SdfGrid.Build(SdfShapeGpu[], int, ReadOnlySpan{Vector4}, ReadOnlySpan{uint})"/>) and
+    /// prunes a still scene's lists on a worker: the reference the tests hold the GPU's grid to.</summary>
+    internal bool GpuGrid { get; set; } = true;
+
+    /// <summary>Adds the pass that builds the grid on the GPU to the frame, once, if the scene
+    /// changed since the last build.</summary>
+    public void DeclareGridBuild(FrameGraph graph)
+    {
+        if (_gridDeclared) return;
+        _gridDeclared = true;
+        _gpuGrid.Declare(graph, _gridBuffer.Handle, _gridBuffer.Bytes, this);
     }
 
     // The placed instances (binding 11) and every group's packed shapes, one after the other
@@ -105,7 +125,11 @@ internal sealed class SdfSceneData : IDisposable
     public int ShapeCount { get; private set; }
     public int LightCount { get; private set; }
 
-    public void BeginFrame() => _uploaded = false;
+    public void BeginFrame()
+    {
+        _uploaded = false;
+        _gridDeclared = false;
+    }
 
     /// <summary>Packs and uploads the frame's scene the first time a feature asks for it.</summary>
     public void Upload(SdfContext ctx)
@@ -121,12 +145,83 @@ internal sealed class SdfSceneData : IDisposable
 
         var shapes = CollectionsMarshal.AsSpan(scene.Shapes);
         LightCount = scene.Lights.Count;
-        if (!Unchanged(shapes) || !InstancesUnchanged(scene)) PackShapes(shapes, scene);
+        if (!Unchanged(shapes) || !InstancesUnchanged(scene))
+        {
+            StopPruning();
+            PrunedListsUploaded = false;
+            _pruneFailed = false;
+            PackShapes(shapes, scene);
+        }
+        else if (UsesGrid && !_pruneFailed && (!_grid.Pruned || _pruning is not null))
+        {
+            // Until the worker's lists are uploaded: the grid reads pruned as soon as it finishes.
+            ContinuePruning();
+        }
         if (_lights.Length < LightCount) _lights = new SdfLightGpu[Math.Max(LightCount, _lights.Length * 2)];
         for (var i = 0; i < LightCount; i++) _lights[i] = Pack(scene.Lights[i]);
         _lightBuffer.Upload(_lights.AsSpan(0, LightCount));
         UploadFrame(ctx);
         _uploaded = true;
+    }
+
+    private Task? _pruning;
+    private CancellationTokenSource? _stopPruning;
+
+    /// <summary>Shortens a still scene's grid lists (<see cref="SdfGrid.Prune"/>) on a worker, and
+    /// uploads them the first frame after it finishes: until then frames fold the whole lists, which
+    /// draw the same image. A scene that moves every frame rebuilds its grid instead and never prunes.</summary>
+    private void ContinuePruning()
+    {
+        if (_pruning is null)
+        {
+            _stopPruning = new CancellationTokenSource();
+            var (grid, field, stop) = (_grid, _field, _stopPruning.Token);
+            _pruning = Task.Run(() => grid.Prune(field.Packed, field.PackedInstances, field.PackedGroupShapes, stop));
+            return;
+        }
+        if (!_pruning.IsCompleted) return;
+        try
+        {
+            _pruning.GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // Reported once; the scene keeps its whole lists, and prunes again only once it changes.
+            _pruneFailed = true;
+            throw;
+        }
+        finally
+        {
+            _pruning = null;
+            _stopPruning!.Dispose();
+            _stopPruning = null;
+        }
+        // The worker wrote Pruned; GetResult on its completed task orders that write before this read.
+        if (!_grid.Pruned) return;
+        _gridBuffer.Upload(_grid.Data);
+        PrunedListsUploaded = true;
+    }
+
+    private bool _pruneFailed;
+
+    /// <summary>Whether the frames now read the grid's pruned lists, for tests.</summary>
+    internal bool PrunedListsUploaded { get; private set; }
+
+    /// <summary>Stops a pruning in flight, before what it reads is packed again.</summary>
+    private void StopPruning()
+    {
+        if (_pruning is null) return;
+        _stopPruning!.Cancel();
+        try
+        {
+            _pruning.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            _pruning = null;
+            _stopPruning.Dispose();
+            _stopPruning = null;
+        }
     }
 
     /// <summary>Whether the scene holds the shapes it held when they were last packed, byte for
@@ -234,10 +329,21 @@ internal sealed class SdfSceneData : IDisposable
         _shapes.Upload(_field.Shapes);
         _groupShapeBuffer.Upload(_field.GroupShapes);
         _instanceBuffer.Upload(_field.Instances);
-        PlaceInstanceShapes();
+        // The GPU places the instances' shapes for its own build; the CPU's places them here.
+        if (!(UsesGrid && GpuGrid)) PlaceInstanceShapes();
         // The shader reads the list, the hierarchy or the grid by the shape count; the others keep
         // whatever they last held.
-        if (UsesGrid)
+        if (UsesGrid && GpuGrid)
+        {
+            var plan = _grid.PlanGpu(_field.Packed, _field.Count, _field.PlacedInstances, _field.PackedInstances, _field.InstanceCount, _field.PackedGroupShapes);
+            _gridBuffer.Reserve(plan.Capacity);
+            // The header and the kept list; the GPU writes the records and lists between and after.
+            var data = _grid.Data;
+            _renderer.UpdateBuffer(_gridBuffer.Handle, 0, data[..SdfGrid.HeaderUints]);
+            if (data.Length > plan.KeptStart) _renderer.UpdateBuffer(_gridBuffer.Handle, (ulong)plan.KeptStart * sizeof(uint), data[plan.KeptStart..]);
+            _gpuGrid.Prepare(_grid, plan, _field.PackedInstances, _field.InstanceCount);
+        }
+        else if (UsesGrid)
         {
             _grid.Build(_field.Packed, _field.Count, _instanceSpheres.AsSpan(0, _instanceShapeCount), _instanceEntries.AsSpan(0, _instanceShapeCount));
         }
@@ -250,7 +356,7 @@ internal sealed class SdfSceneData : IDisposable
                 _hierarchy.Upload(_field.Hierarchy);
             }
         }
-        _gridBuffer.Upload(_grid.Data);
+        if (!(UsesGrid && GpuGrid)) _gridBuffer.Upload(_grid.Data);
         if (_packed.Length < shapes.Length) _packed = new SdfShape[Math.Max(shapes.Length, _packed.Length * 2)];
         shapes.CopyTo(_packed);
         _packedCount = shapes.Length;
@@ -295,15 +401,18 @@ internal sealed class SdfSceneData : IDisposable
     /// <summary>A storage buffer that doubles until it holds what it is given. A replaced buffer is
     /// released once the work already submitted with it completes, and the bind groups over it age
     /// out of the cache, since a group over the new buffer has a different key.</summary>
-    private sealed class GrowingBuffer<T> : IDisposable where T : unmanaged
+    internal sealed class GrowingBuffer<T> : IDisposable where T : unmanaged
     {
         private readonly IRenderer _renderer;
         private readonly string _name;
 
-        public GrowingBuffer(IRenderer renderer, string name, int capacity)
+        private readonly BufferUsage _extraUsage;
+
+        public GrowingBuffer(IRenderer renderer, string name, int capacity, BufferUsage extraUsage = default)
         {
             _renderer = renderer;
             _name = name;
+            _extraUsage = extraUsage;
             Capacity = capacity;
             Handle = Create(capacity);
         }
@@ -311,6 +420,19 @@ internal sealed class SdfSceneData : IDisposable
         public BufferHandle Handle { get; private set; }
         public int Capacity { get; private set; }
         public ulong Bytes => (ulong)(Unsafe.SizeOf<T>() * Capacity);
+
+        /// <summary>Grows to hold <paramref name="count"/> items, for a buffer the GPU fills; what it
+        /// held is lost when it grows.</summary>
+        public void Reserve(int count)
+        {
+            if (count <= Capacity) return;
+            var capacity = Capacity;
+            while (capacity < count) capacity *= 2;
+            var replacement = Create(capacity);
+            _renderer.DestroyBuffer(Handle);
+            Handle = replacement;
+            Capacity = capacity;
+        }
 
         public void Upload(ReadOnlySpan<T> items)
         {
@@ -327,7 +449,7 @@ internal sealed class SdfSceneData : IDisposable
         }
 
         private BufferHandle Create(int capacity) => _renderer.CreateBuffer(new BufferDesc(
-            _name, (ulong)(Unsafe.SizeOf<T>() * capacity), BufferUsage.Storage | BufferUsage.CopyDst));
+            _name, (ulong)(Unsafe.SizeOf<T>() * capacity), BufferUsage.Storage | BufferUsage.CopyDst | _extraUsage));
 
         public void Dispose() => _renderer.DestroyBuffer(Handle);
     }
@@ -372,6 +494,8 @@ internal sealed class SdfSceneData : IDisposable
 
     public void Dispose()
     {
+        StopPruning();
+        _gpuGrid.Dispose();
         _renderer.DestroyBuffer(FrameBuffer);
         _shapes.Dispose();
         _lightBuffer.Dispose();
