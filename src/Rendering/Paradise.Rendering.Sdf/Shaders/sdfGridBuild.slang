@@ -3,6 +3,7 @@
 // writes the header and the kept list, and uploads the bounded items: each one's grown sphere, its
 // list entry and whether it blends. The passes below write every cell's record and list:
 //
+//   placeInstances each instance writes its group's shapes, placed, into the items after the scene's
 //   clearCells    zero each cell's count, scatter cursor and blend flag
 //   countItems    each item counts the cells its grown sphere comes within the guard of
 //   scanLocal     each cell's list length (its items and the kept shapes, if it has items), summed
@@ -36,6 +37,7 @@ struct SdfGridBuildParams
     float4 origin; // xyz the grid's corner, w the cell size
     float4 sizes;  // x the guard
     uint4 counts;  // x items, y kept shapes, z where the kept list starts, w where the lists start
+    uint4 placing; // x instances, y the scene's items (the instances' follow), z where each instance's first item sits in gridScratch
 };
 
 struct SdfGridItem
@@ -48,7 +50,7 @@ struct SdfGridItem
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SdfGridBuildParams> gridBuild;
-[[vk::binding(1, 0)]] StructuredBuffer<SdfGridItem> gridItems;
+[[vk::binding(1, 0)]] RWStructuredBuffer<SdfGridItem> gridItems;
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> gridOut;
 // Per cell, in thirds: counts, scatter cursors, blend flags.
 [[vk::binding(3, 0)]] RWStructuredBuffer<Atomic<uint>> gridAtomics;
@@ -103,6 +105,40 @@ bool sdfItemReaches(SdfGridItem item, int3 at)
     float3 nearest = clamp(item.sphere.xyz, boxMin, boxMin + cell);
     float3 away = nearest - item.sphere.xyz;
     return dot(away, away) <= reach * reach;
+}
+
+// An instance's shapes, placed as SdfSceneData places them for the CPU build: each one's bounds and
+// blend margin carried into the world and scaled, or the instance's whole sphere for a group with an
+// intersection. worldToLocal is a similarity: its linear part times the scale squared, transposed,
+// undoes it.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void placeInstances(uint3 id : SV_DispatchThreadID)
+{
+    uint k = id.x;
+    if (k >= gridBuild.placing.x) return;
+    SdfGridInstance placed = gridInstances[k];
+    uint first = gridBuild.placing.y + gridScratch[gridBuild.placing.z + k];
+    uint groupFirst = (uint)placed.group.x;
+    uint count = (uint)placed.group.y;
+    float scale = placed.group.z;
+    bool whole = placed.group.w > 0.5;
+    float4x4 m = placed.worldToLocal;
+    float3x3 linear = (float3x3)m;
+    float3 offset = float3(m[0][3], m[1][3], m[2][3]);
+    for (uint s = 0u; s < count; s++)
+    {
+        SdfShape shape = gridGroupShapes[groupFirst + s];
+        SdfGridItem item;
+        item.sphere = whole
+            ? placed.bounds
+            : float4(scale * scale * mul(transpose(linear), shape.bounds.xyz - offset), (shape.bounds.w + shape.cull.x) * scale * 1.001 + 1e-4);
+        item.entry = SDF_GRID_INSTANCE_BIT | (k << SDF_GRID_INSTANCE_SHAPE_BITS) | s;
+        item.blends = 0u;
+        item.pad0 = 0u;
+        item.pad1 = 0u;
+        gridItems[first + s] = item;
+    }
 }
 
 [shader("compute")]

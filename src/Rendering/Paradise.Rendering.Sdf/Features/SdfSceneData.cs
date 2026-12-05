@@ -329,18 +329,19 @@ internal sealed class SdfSceneData : IDisposable
         _shapes.Upload(_field.Shapes);
         _groupShapeBuffer.Upload(_field.GroupShapes);
         _instanceBuffer.Upload(_field.Instances);
-        PlaceInstanceShapes();
+        // The GPU places the instances' shapes for its own build; the CPU's places them here.
+        if (!(UsesGrid && GpuGrid)) PlaceInstanceShapes();
         // The shader reads the list, the hierarchy or the grid by the shape count; the others keep
         // whatever they last held.
         if (UsesGrid && GpuGrid)
         {
-            var plan = _grid.PlanGpu(_field.Packed, _field.Count, _instanceSpheres.AsSpan(0, _instanceShapeCount), _instanceEntries.AsSpan(0, _instanceShapeCount));
+            var plan = _grid.PlanGpu(_field.Packed, _field.Count, _field.PlacedInstances, _field.PackedInstances, _field.InstanceCount, _field.PackedGroupShapes);
             _gridBuffer.Reserve(plan.Capacity);
             // The header and the kept list; the GPU writes the records and lists between and after.
             var data = _grid.Data;
             _renderer.UpdateBuffer(_gridBuffer.Handle, 0, data[..SdfGrid.HeaderUints]);
             if (data.Length > plan.KeptStart) _renderer.UpdateBuffer(_gridBuffer.Handle, (ulong)plan.KeptStart * sizeof(uint), data[plan.KeptStart..]);
-            _gpuGrid.Prepare(_grid, plan);
+            _gpuGrid.Prepare(_grid, plan, _field.PackedInstances, _field.InstanceCount);
         }
         else if (UsesGrid)
         {

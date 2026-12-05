@@ -220,12 +220,13 @@ public class SdfRendererGpuTests
         await Assert.That(data.GpuGrid).IsTrue();
         var gpu = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(data.GridBuffer, 0, data.GridBytes)).ToArray();
 
-        // The CPU's whole lists for the same scene.
+        // The CPU's whole lists for the same scene, on the grid the GPU's was planned on: the GPU
+        // places the instances' shapes, and the plan sums their radii by instance.
         var field = new SdfField();
         field.Set(scene);
         var (spheres, entries) = SdfGridTests.Place(field);
         var reference = new SdfGrid();
-        reference.Build(field.Packed, field.Count, spheres, entries);
+        reference.BuildOnGridOf(data.Grid, field.Packed, field.Count, spheres, entries);
         var cpu = reference.Data.ToArray();
         await Assert.That(gpu.AsSpan(0, SdfGrid.HeaderUints).SequenceEqual(cpu.AsSpan(0, SdfGrid.HeaderUints))).IsTrue();
 

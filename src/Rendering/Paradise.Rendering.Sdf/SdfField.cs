@@ -189,23 +189,49 @@ public sealed class SdfField
             _instances = new SdfInstanceGpu[Math.Max(instances.Length, _instances.Length * 2)];
             _placed = new SdfInstance[_instances.Length];
         }
-        for (var k = 0; k < instances.Length; k++)
-        {
-            var instance = instances[k];
-            if ((uint)instance.Group >= (uint)groups)
-                throw new ArgumentException($"SDF instance {k}: group {instance.Group} does not exist.");
-            if (!TryInvertSimilarity(instance.Transform, out var inverse, out var scale))
-                throw new ArgumentException($"SDF instance {k}: the transform must be a finite rotation, translation and uniform scale.");
-            var reach = _groupReach[instance.Group];
-            var count = _groupFields[instance.Group].Count;
-            _instances[k] = new SdfInstanceGpu
-            {
-                WorldToLocal = inverse,
-                Bounds = new Vector4(Vector3.Transform(new Vector3(reach.X, reach.Y, reach.Z), instance.Transform), reach.W * scale * 1.001f + 1e-4f),
-                Group = new Vector4(_groupFirst[instance.Group], count, scale, 0f),
-            };
-        }
         instances.CopyTo(_placed);
+        // Each instance packs on its own; a rejected one is reported as a sequential pack would:
+        // the first in the list.
+        var count = instances.Length;
+        var chunks = count < ParallelPacking ? 1 : Math.Min(Environment.ProcessorCount * 4, (count + 255) / 256);
+        var rejected = int.MaxValue;
+        string? rejection = null;
+        void PackChunk(int chunk)
+        {
+            for (int k = chunk * count / chunks, end = (chunk + 1) * count / chunks; k < end; k++)
+            {
+                var problem = PackInstance(groups, k);
+                if (problem is null) continue;
+                lock (_placed)
+                {
+                    if (k < rejected) (rejected, rejection) = (k, problem);
+                }
+                return;
+            }
+        }
+        if (chunks == 1) PackChunk(0);
+        else Parallel.For(0, chunks, PackChunk);
+        if (rejection is not null) throw new ArgumentException(rejection);
+    }
+
+    /// <summary>Packs instance <paramref name="k"/>, or says why it cannot be.</summary>
+    private string? PackInstance(int groups, int k)
+    {
+        var instance = _placed[k];
+        if ((uint)instance.Group >= (uint)groups)
+            return $"SDF instance {k}: group {instance.Group} does not exist.";
+        if (!TryInvertSimilarity(instance.Transform, out var inverse, out var scale))
+            return $"SDF instance {k}: the transform must be a finite rotation, translation and uniform scale.";
+        var reach = _groupReach[instance.Group];
+        var count = _groupFields[instance.Group].Count;
+        _instances[k] = new SdfInstanceGpu
+        {
+            WorldToLocal = inverse,
+            Bounds = new Vector4(Vector3.Transform(new Vector3(reach.X, reach.Y, reach.Z), instance.Transform), reach.W * scale * 1.001f + 1e-4f),
+            // w: 1 where the group holds an intersection, which reaches everywhere its instance does.
+            Group = new Vector4(_groupFirst[instance.Group], count, scale, _groupHasIntersection[instance.Group] ? 1f : 0f),
+        };
+        return null;
     }
 
     private static Vector3 Center(in SdfShapeGpu shape) => new(shape.Bounds.X, shape.Bounds.Y, shape.Bounds.Z);

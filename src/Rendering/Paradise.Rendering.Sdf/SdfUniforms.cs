@@ -35,14 +35,15 @@ internal struct SdfGridItemGpu
     public uint Pad1;
 }
 
-/// <summary>Mirror of sdfGridBuild.slang <c>SdfGridBuildParams</c> (64 B uniform block).</summary>
-[StructLayout(LayoutKind.Sequential, Size = 64)]
+/// <summary>Mirror of sdfGridBuild.slang <c>SdfGridBuildParams</c> (80 B uniform block).</summary>
+[StructLayout(LayoutKind.Sequential, Size = 80)]
 internal struct SdfGridBuildParamsGpu
 {
     public uint DimsX, DimsY, DimsZ, Cells;
     public Vector4 Origin; // xyz corner, w cell size
     public Vector4 Sizes;  // x guard
     public uint Items, Kept, KeptStart, PoolStart;
+    public uint Instances, SceneItems, FirstsAt, Pad;
 }
 
 /// <summary>Mirror of sdfField.slang <c>SdfInstance</c> (96 B, storage-buffer stride 96).</summary>

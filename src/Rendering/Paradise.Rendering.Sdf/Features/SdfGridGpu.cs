@@ -11,7 +11,7 @@ internal sealed class SdfGridGpu : IDisposable
 {
     private static readonly string[] s_entries =
     [
-        "clearCells", "countItems", "scanLocal", "scanBlocks", "scanAdd", "scatterItems", "finishCells",
+        "placeInstances", "clearCells", "countItems", "scanLocal", "scanBlocks", "scanAdd", "scatterItems", "finishCells",
         "distanceX", "distanceY", "distanceZ", "emptyClearance", "pruneCells",
     ];
 
@@ -43,19 +43,30 @@ internal sealed class SdfGridGpu : IDisposable
     /// cleared once a frame records the pass, so a frame that never records it leaves it for the next.</summary>
     public bool Pending { get; private set; }
 
-    /// <summary>Stages a build of the grid <paramref name="grid"/> planned.</summary>
-    public void Prepare(SdfGrid grid, in SdfGrid.GpuPlan plan)
+    private uint[] _firsts = [];
+
+    /// <summary>Stages a build of the grid <paramref name="grid"/> planned, over the scene's items and
+    /// the shapes of the first <paramref name="instanceCount"/> of <paramref name="instances"/>, which
+    /// the GPU places.</summary>
+    public void Prepare(SdfGrid grid, in SdfGrid.GpuPlan plan, SdfInstanceGpu[] instances, int instanceCount)
     {
         if (plan.Items == 0 || plan.Cells == 0)
         {
             Pending = false;
             return;
         }
-        if (_staged.Length < plan.Items) _staged = new SdfGridItemGpu[Math.Max(plan.Items, _staged.Length * 2)];
+        if (_staged.Length < plan.SceneItems) _staged = new SdfGridItemGpu[Math.Max(plan.SceneItems, _staged.Length * 2)];
         grid.CopyItems(_staged);
-        _items.Upload(_staged.AsSpan(0, plan.Items));
+        _items.Reserve(plan.Items);
+        _items.Upload(_staged.AsSpan(0, plan.SceneItems));
         _atomics.Reserve(3 * plan.Cells);
-        _scratch.Reserve(3 * plan.Cells + 1024);
+        // The lists' starts, two distance arrays and the block sums, then where each instance's
+        // shapes start among the placed items.
+        var firstsAt = 3 * plan.Cells + 1024;
+        _scratch.Reserve(firstsAt + instanceCount + 1);
+        if (_firsts.Length < instanceCount + 1) _firsts = new uint[Math.Max(instanceCount + 1, _firsts.Length * 2)];
+        for (var k = 0; k < instanceCount; k++) _firsts[k + 1] = _firsts[k] + (uint)instances[k].Group.Y;
+        if (instanceCount > 0) _renderer.UpdateBuffer(_scratch.Handle, (ulong)firstsAt * sizeof(uint), _firsts.AsSpan(0, instanceCount));
         var (dims, origin) = (grid.Dims, grid.Origin);
         _current = new SdfGridBuildParamsGpu
         {
@@ -69,6 +80,9 @@ internal sealed class SdfGridGpu : IDisposable
             Kept = (uint)(plan.PoolStart - plan.KeptStart),
             KeptStart = (uint)plan.KeptStart,
             PoolStart = (uint)plan.PoolStart,
+            Instances = (uint)instanceCount,
+            SceneItems = (uint)plan.SceneItems,
+            FirstsAt = (uint)firstsAt,
         };
         _renderer.UpdateBuffer(_params, 0, System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref _current, 1));
         Pending = true;
@@ -105,7 +119,7 @@ internal sealed class SdfGridGpu : IDisposable
         var items = Groups(p.Items, 256u);
         ReadOnlySpan<uint> groups =
         [
-            cells, items, Groups(p.Cells, 1024u), 1u, cells, items, cells,
+            Groups(p.Instances, 64u), cells, items, Groups(p.Cells, 1024u), 1u, cells, items, cells,
             cells, cells, cells, cells, cells,
         ];
         for (var i = 0; i < self._pipelines.Length; i++)
