@@ -135,6 +135,9 @@ public class SdfHierarchyTests
     [Arguments(40, false)]
     [Arguments(1500, false)]
     [Arguments(600, true)]
+    // Past SdfField's parallel packing: the reaches found in rounds on every thread.
+    [Arguments(3000, false)]
+    [Arguments(2500, true)]
     public async Task margins_found_through_the_grid_are_those_the_whole_list_gives(int count, bool withGiant)
     {
         var random = new Random(count);
