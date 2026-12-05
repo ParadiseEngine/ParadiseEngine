@@ -15,6 +15,10 @@ public static class SdfFeatures
         "rendering.sdfCone", true,
         "Start the eye rays of a grid scene (many shapes, or instances) where a coarse pass, one beam per 8x8 pixels, proves the field clear. Faster where rays travel far; no surface is skipped, but hit points land elsewhere within the hit threshold, which shifts a few silhouette pixels, and rays reach farther within their step budget. Off, every ray marches from the eye.");
 
+    public static FeatureDefinition ShadowMask { get; } = new(
+        "rendering.sdfShadowMask", true,
+        "March the SDF scene's soft shadows and ambient occlusion at half resolution, and blend them up for every pixel whose surface agrees with the texels around it; elsewhere, at silhouettes and creases, a pixel marches its own. Runs for scenes the grid does not serve, of at least 8 shapes and one to three shadowed lights, where it is faster; penumbrae and occlusion come out a little softer. Off, every pixel marches its own.");
+
     public static FeatureDefinition Scene { get; } = new(
         "rendering.sdfScene", true,
         "Sphere-trace the SDF scene into HDR color and depth. Off, nothing is traced and the frame is black.");
@@ -36,7 +40,7 @@ public static class SdfFeatures
         "Anti-alias the tonemapped SDF frame, where the scene enables it.");
 
     /// <summary>All of them, in frame order, for a listing that constructs no renderer.</summary>
-    public static IReadOnlyList<FeatureDefinition> All { get; } = [Gi, Cone, Scene, Temporal, Bloom, Composite, Fxaa];
+    public static IReadOnlyList<FeatureDefinition> All { get; } = [Gi, Cone, ShadowMask, Scene, Temporal, Bloom, Composite, Fxaa];
 
     /// <summary>Declares every built-in into <paramref name="switches"/>.</summary>
     public static void DeclareAll(FeatureSwitches switches)
@@ -53,6 +57,7 @@ public static class SdfFeatureOrder
 {
     public const int Gi = 50;
     public const int Cone = 90;
+    public const int ShadowMask = 95;
     public const int Scene = 100;
     public const int Temporal = 600;
     public const int Bloom = 700;
@@ -79,6 +84,23 @@ public static class SdfTargets
     /// <summary>How far along its eye ray each pixel of an 8x8 tile may start, a texel per tile.
     /// Declared only in frames the cone prepass runs in.</summary>
     public const string ConeStarts = "SdfConeStarts";
+
+    public const TextureFormat MaskTermsFormat = TextureFormat.Rgba16Float;
+    public const TextureFormat MaskPointsFormat = TextureFormat.Rgba16Float;
+    public const TextureFormat MaskNormalsFormat = TextureFormat.Rgba16Float;
+
+    /// <summary>The shadow mask, at half the frame's resolution: the shadows of the first three
+    /// shadowed lights in rgb and the ambient occlusion in alpha, negative where the texel's surface
+    /// needs none. Declared only in frames the shadow mask pass runs in, as are
+    /// <see cref="MaskPoints"/> and <see cref="MaskNormals"/>.</summary>
+    public const string MaskTerms = "SdfMaskTerms";
+
+    /// <summary>Where each texel of the shadow mask's surface lies in rgb, from the camera, and 1 in
+    /// alpha; 0 where its ray reached the sky.</summary>
+    public const string MaskPoints = "SdfMaskPoints";
+
+    /// <summary>The normal of each texel of the shadow mask's surface, octahedrally packed in rg.</summary>
+    public const string MaskNormals = "SdfMaskNormals";
 
     public const TextureFormat AmbientFormat = TextureFormat.Rgba16Float;
 
@@ -137,6 +159,17 @@ public static class SdfResults
     /// <summary>Where this frame's eye rays may start (<see cref="SdfTargets.ConeStarts"/>), published
     /// by the cone prepass in the frames it runs, which the scene pass then reads.</summary>
     public const string ConeStarts = "Sdf.ConeStarts";
+
+    /// <summary>The shadow mask (<see cref="SdfTargets.MaskTerms"/>), published by the shadow mask
+    /// pass in the frames it runs, which the scene pass then reads with
+    /// <see cref="MaskPoints"/> and <see cref="MaskNormals"/>.</summary>
+    public const string MaskTerms = "Sdf.MaskTerms";
+
+    /// <summary>The shadow mask's surface points (<see cref="SdfTargets.MaskPoints"/>).</summary>
+    public const string MaskPoints = "Sdf.MaskPoints";
+
+    /// <summary>The shadow mask's surface normals (<see cref="SdfTargets.MaskNormals"/>).</summary>
+    public const string MaskNormals = "Sdf.MaskNormals";
 
     /// <summary>The probe atlas this frame updated, for passes that light from it.</summary>
     public const string Probes = "Sdf.Probes";

@@ -63,6 +63,11 @@ public class SdfRendererGpuTests
         return new Agreement((int)(Size * Size), hits, interior, mismatches, interiorMismatches);
     }
 
+    /// <summary>Switches under which every pixel marches its own shadows, as the grid's programs
+    /// always do: for comparing scenes the grid serves with those it does not, which the shadow
+    /// mask (SdfShadowMaskFeature) would otherwise shade from half-resolution texels.</summary>
+    private static FeatureSwitches OwnShadows() => new(FeatureOverrides.Parse("-" + SdfFeatures.ShadowMask.Id));
+
     [Test]
     public async Task traced_pixels_match_the_cpu_field_in_coverage_and_material()
     {
@@ -244,7 +249,7 @@ public class SdfRendererGpuTests
         byte[] Draw(bool far)
         {
             using var backend = TestFrame.Backend(Size)!;
-            using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+            using var renderer = new SdfRenderer(backend, OwnShadows(), Size, Size);
             var scene = new SdfScene { Camera = TestFrame.Perspective(new Vector3(3f, 2.5f, 4.5f), new Vector3(0f, 0.5f, 0f)) };
             scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.7f) });
             scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(-0.8f, 0.6f, -0.5f), new Vector3(0.6f, 0.6f, 0.2f), 0.05f) with
@@ -678,7 +683,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = new SdfRenderer(backend, OwnShadows(), Size, Size);
         var scene = TestFrame.LinearScene(GroundCamera());
         scene.Sky = new SdfSky { Zenith = Vector3.One, Horizon = Vector3.One, Ground = Vector3.One, AmbientIntensity = 0.3f };
         scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
@@ -785,6 +790,74 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task the_shadow_mask_shades_as_each_pixel_s_own_shadows_and_runs_only_where_it_holds_them_all()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        var switches = new FeatureSwitches();
+        using var renderer = new SdfRenderer(backend, switches, Size, Size);
+        var mask = renderer.Pipeline.Find<SdfShadowMaskFeature>()!;
+        var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
+        // Ground, a sphere, a box, a blended pair and three capsules lying down, under a shadowed
+        // sun and a shadowed lamp, with occlusion: penumbrae, contact shadows and creases.
+        var scene = TestFrame.LinearScene(GroundCamera());
+        scene.Sky = scene.Sky with { AmbientIntensity = 0.3f };
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.6f) });
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 1.2f, 0f), 0.5f) with { Material = Matte(0.8f) });
+        scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateRotationY(0.5f) * Matrix4x4.CreateTranslation(-1.6f, 0.4f, 0.5f), new Vector3(0.4f)) with { Material = Matte(0.7f) });
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(1.5f, 0.3f, -0.4f), 0.3f) with { Material = Matte(0.7f) });
+        scene.Shapes.Add(SdfShape.Sphere(new Vector3(1.8f, 0.5f, -0.4f), 0.25f) with { Material = Matte(0.7f), Smoothness = 0.2f });
+        for (var i = 0; i < 3; i++)
+            scene.Shapes.Add(SdfShape.Capsule(Matrix4x4.CreateRotationZ(1.2f) * Matrix4x4.CreateTranslation(-0.5f + 0.5f * i, 0.15f, 1.4f), 0.1f, 0.3f) with { Material = Matte(0.5f) });
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(0.3f, 1f, 0.2f), Intensity = 0.8f });
+        scene.Lights.Add(new SdfLight { Type = SdfLightType.Point, Position = new Vector3(1f, 2f, 1f), Intensity = 4f, Range = 6f });
+
+        var masked = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsTrue();
+        await Assert.That(feature.UsedShadowMask).IsTrue();
+        await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.ShadowMask", "Sdf.Scene", "Sdf.Composite"])).IsTrue();
+        switches.Set(SdfFeatures.ShadowMask.Id, false);
+        var own = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsFalse();
+        await Assert.That(feature.UsedShadowMask).IsFalse();
+
+        // The mask's shadows are those of the texels around a pixel: softer by a texel, no more. At
+        // 96 pixels a texel spans a capsule's width, so edges move more than in a full-size frame:
+        // 2.3% of these pixels by more than 16 levels, 1.5 levels on average.
+        var (differing, total) = (0, 0L);
+        for (var y = 0; y < Size; y++)
+        for (var x = 0; x < Size; x++)
+        {
+            var (a, b) = (TestFrame.Pixel(own, Size, x, y), TestFrame.Pixel(masked, Size, x, y));
+            var difference = Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
+            total += difference;
+            if (difference > 16) differing++;
+        }
+        if (differing >= (int)(Size * Size) / 25 || total >= 2.5 * Size * Size)
+            Assert.Fail($"{differing} pixels differ by more than 16 levels, {(double)total / (Size * Size):0.00} on average.");
+
+        // Off for a scene with more shadowed lights than it holds, for one the grid serves, and for
+        // one of fewer shapes than pay for it.
+        switches.Set(SdfFeatures.ShadowMask.Id, true);
+        for (var i = 0; i < SdfShadowMaskFeature.MaskedLights; i++)
+            scene.Lights.Add(new SdfLight { Type = SdfLightType.Point, Position = new Vector3(i, 1f, -1f), Intensity = 1f, Range = 2f });
+        TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsFalse();
+        scene.Lights.RemoveRange(2, SdfShadowMaskFeature.MaskedLights);
+        var shapes = scene.Shapes.ToList();
+        TestFrame.Render(backend, renderer, TestFrame.WithFarShapes(scene));
+        await Assert.That(mask.Ran).IsFalse();
+        await Assert.That(feature.UsedShadowMask).IsFalse();
+        scene.Shapes.Clear();
+        scene.Shapes.AddRange(shapes.Take(SdfShadowMaskFeature.MinShapes - 1));
+        TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsFalse();
+        scene.Shapes.Add(shapes[SdfShadowMaskFeature.MinShapes - 1]);
+        TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsTrue();
+    }
+
+    [Test]
     public async Task a_low_sun_throws_a_shadow_far_from_its_caster()
     {
         using var backend = TestFrame.Backend(Size);
@@ -870,7 +943,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = new SdfRenderer(backend, OwnShadows(), Size, Size);
         // A soft light: each shadow ray selects shapes by a wide cone, and the penumbra, which is
         // estimated between samples rather than at them, spans many pixels.
         var scene = TestFrame.LinearScene(GroundCamera());
@@ -1107,7 +1180,7 @@ public class SdfRendererGpuTests
         byte[] Draw(bool instanced)
         {
             using var backend = TestFrame.Backend(Size)!;
-            using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+            using var renderer = new SdfRenderer(backend, OwnShadows(), Size, Size);
             var scene = Scene(instanced);
             byte[] pixels = [];
             // Long enough for the probes to settle.

@@ -320,6 +320,46 @@ Shadows, ambient occlusion and ambient light all read the field itself:
 - `SdfSky` is a zenith/horizon/ground gradient used as background, ambient light and reflection.
   It is not cosine-convolved.
 
+Shadows and occlusion are most of a small scene's frame. `SdfShadowMaskFeature`
+(`rendering.sdfShadowMask`, on by default) marches them at half resolution (#493):
+
+- Before the scene pass, one texel for each 2x2 pixels traces the eye ray through their middle.
+  At the surface it hits, it marches the shadows of the first three shadowed lights and the
+  occlusion, and keeps where that surface lies and how it faces.
+- Each pixel takes those terms from the four texels around it, bilinearly weighted. It uses only
+  texels whose surface lies on its own surface's tangent plane and faces its way, and for each
+  shadow only the texels that marched it.
+- A term none of them gives, at a silhouette, a crease or the edge of a light's range, the pixel
+  marches itself. So does a reflection, for everything it lights.
+
+Penumbrae and occlusion come out a texel softer, and a shadow's edge can move by a pixel:
+0.1–0.2% of the garden's pixels change by more than 8 levels, 1–1.6% on the fields of thin or
+many shapes.
+
+The mask runs only for scenes the grid does not serve, with at least 8 shapes and one to three
+shadowed lights. Elsewhere it cost more than it saved:
+
+- Marching a grid scene's eye rays again, even at half resolution, cost more than the shadows it
+  spared (`crowd3072` +16%, `street65536` +21%, in a version that ran it there).
+- With more shadowed lights than the mask holds, the scene pass still marches the rest at every
+  pixel (`lamps128` +13%).
+- In scenes of a few shapes the pass's own 0.15–0.2 ms is more than their shadows (`aa-torus` +30%).
+
+GPU ms, Vulkan backend, RX 6900 XT, `rendering.sdfShadowMask` off → on:
+
+| Scene | 1920×1080 | 3840×2160 |
+| --- | --- | --- |
+| `blended12` | 3.43 → 3.28 (−4%) | 11.81 → 10.52 (−11%) |
+| `shapes64` | 3.44 → 3.18 (−8%) | 11.78 → 10.13 (−14%) |
+| `garden` | 4.14 → 3.82 (−8%) | 14.44 → 12.35 (−15%) |
+| `garden-reflections` | 6.66 → 6.01 (−10%) | 22.42 → 18.15 (−19%) |
+| `garden-gi` | 5.44 → 4.89 (−10%) | |
+| `garden-all` | 7.53 → 6.85 (−9%) | |
+| `ground16` | 1.30 → 1.33 (+2%) | |
+
+The scene pass runs programs of their own in the frames the mask runs in (`*Masked`), so a frame
+without it runs exactly the programs it always did.
+
 Everything below is off until the scene enables it.
 
 ### Global illumination
@@ -472,12 +512,13 @@ directly and by way of the ground.
 
 ## Extending the frame
 
-The frame is a `RenderPipeline` of seven features, in this order:
+The frame is a `RenderPipeline` of eight features, in this order:
 
 | Feature | Switch | Passes |
 | --- | --- | --- |
 | `SdfGiFeature` | `rendering.sdfGi` | `Sdf.ProbeTrace`, `Sdf.ProbeBlend` |
 | `SdfConeFeature` | `rendering.sdfCone` | `Sdf.Cone`, in grid scenes |
+| `SdfShadowMaskFeature` | `rendering.sdfShadowMask` | `Sdf.ShadowMask`, in scenes the grid does not serve, with 8 shapes or more and one to three shadowed lights |
 | `SdfSceneFeature` | `rendering.sdfScene` | `Sdf.Scene`, and `Sdf.Ambient` with probes and no reflections |
 | `SdfTemporalFeature` | `rendering.sdfTemporal` | `Sdf.Temporal` |
 | `SdfBloomFeature` | `rendering.sdfBloom` | `Sdf.Bloom.Bright`, `.Down`, `.Up` |

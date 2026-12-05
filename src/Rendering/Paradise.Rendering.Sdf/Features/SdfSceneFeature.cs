@@ -29,9 +29,14 @@ public sealed class SdfSceneFeature : IRenderFeature
     private readonly Variant[] _sceneReflections = new Variant[5];
     private readonly Variant[] _sceneProbesReflections = new Variant[5];
     private readonly Variant[] _sceneGBuffer = new Variant[5];
+    // Each scene program of the scenes the grid does not serve again, for the frames the shadow mask
+    // pass ran in (SdfShadowMaskFeature), built the first frame that runs it.
+    private readonly Variant?[] _masked = new Variant?[4];
+    private readonly GraphBinding[] _offered = new GraphBinding[16];
     private readonly Variant[] _ambient = new Variant[3];
     private int _variant;
     private int _sceneVariant;
+    private bool _usesMask;
 
     // The scene programs' name suffix for each of their variants.
     private static string SceneSuffix(int variant) =>
@@ -64,6 +69,14 @@ public sealed class SdfSceneFeature : IRenderFeature
             _sceneGBuffer[variant] = CreateScene("Shaders.sdfSceneGBuffer" + suffix, probes: false, ambientTargets: true, cone: true);
         }
     }
+
+    private Variant Masked(Program program) => _masked[(int)program] ??= program switch
+    {
+        Program.Sky => CreateScene("Shaders.sdfSceneMasked", probes: false, ambientTargets: false),
+        Program.Reflections => CreateScene("Shaders.sdfSceneReflectionsMasked", probes: false, ambientTargets: false),
+        Program.ProbesReflections => CreateScene("Shaders.sdfSceneProbesReflectionsMasked", probes: true, ambientTargets: false),
+        _ => CreateScene("Shaders.sdfSceneGBufferMasked", probes: false, ambientTargets: true),
+    };
 
     private Variant CreateScene(string name, bool probes, bool ambientTargets, bool cone = false)
     {
@@ -99,6 +112,10 @@ public sealed class SdfSceneFeature : IRenderFeature
     /// <summary>Instances traced by the last frame this feature ran in.</summary>
     public int InstanceCount { get; private set; }
 
+    /// <summary>Whether the last frame this feature ran in read its shadows and occlusion from the
+    /// shadow mask (<see cref="SdfShadowMaskFeature"/>).</summary>
+    public bool UsedShadowMask { get; private set; }
+
     /// <summary>Whether the last frame this feature ran in started its eye rays where the cone
     /// prepass (<see cref="SdfConeFeature"/>) let them.</summary>
     public bool UsedCone { get; private set; }
@@ -118,6 +135,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         UsedReflections = false;
         UsedGrid = false;
         UsedCone = false;
+        UsedShadowMask = false;
     }
 
     public void Setup(in FrameContext frame)
@@ -152,6 +170,12 @@ public sealed class SdfSceneFeature : IRenderFeature
             UsedCone = true;
         }
         _sceneVariant = UsedCone ? _variant + 2 : _variant;
+        // Published in the frames the shadow mask pass ran in: a scene the grid does not serve.
+        _usesMask = !UsedGrid
+            & frame.Blackboard.TryGet(SdfResults.MaskTerms, out var maskTerms)
+            & frame.Blackboard.TryGet(SdfResults.MaskPoints, out var maskPoints)
+            & frame.Blackboard.TryGet(SdfResults.MaskNormals, out var maskNormals);
+        UsedShadowMask = _usesMask;
         var coneUniforms = GraphBinding.Buffer(14, _ctx.ConeUniforms, 0, SdfContext.ConeBytes);
         var program = UsedReflections ? (UsedProbes ? Program.ProbesReflections : Program.Reflections)
             : UsedProbes ? Program.GBuffer : Program.Sky;
@@ -167,17 +191,34 @@ public sealed class SdfSceneFeature : IRenderFeature
         // Without probes there is no atlas to offer: a default binding would claim binding 0. So
         // too the cone's starts, which only the cone programs declare.
         var scene = Scene(program);
-        var name = (program == Program.ProbesReflections ? "SdfSceneProbes" : "SdfScene") + (UsedCone ? "Cone" : "");
-        scenePass.BindGroup(0, name, scene.Layout, (UsedProbes, UsedCone) switch
+        var name = (program == Program.ProbesReflections ? "SdfSceneProbes" : "SdfScene") + (UsedCone ? "Cone" : "") + (_usesMask ? "Masked" : "");
+        var offered = _offered;
+        var count = 0;
+        offered[count++] = frameUniforms;
+        offered[count++] = shapes;
+        if (UsedProbes)
         {
-            (true, true) => SdfContext.Declared(scene.Layout,
-                [frameUniforms, shapes, probeAtlas, probeUniforms, lights, hierarchy, grid, probeDistances, instances, groupShapes, cone, coneUniforms], _sceneBindings),
-            (true, false) => SdfContext.Declared(scene.Layout,
-                [frameUniforms, shapes, probeAtlas, probeUniforms, lights, hierarchy, grid, probeDistances, instances, groupShapes], _sceneBindings),
-            (false, true) => SdfContext.Declared(scene.Layout,
-                [frameUniforms, shapes, lights, hierarchy, grid, instances, groupShapes, cone, coneUniforms], _sceneBindings),
-            _ => SdfContext.Declared(scene.Layout, [frameUniforms, shapes, lights, hierarchy, grid, instances, groupShapes], _sceneBindings),
-        });
+            offered[count++] = probeAtlas;
+            offered[count++] = probeUniforms;
+            offered[count++] = probeDistances;
+        }
+        offered[count++] = lights;
+        offered[count++] = hierarchy;
+        offered[count++] = grid;
+        offered[count++] = instances;
+        offered[count++] = groupShapes;
+        if (UsedCone)
+        {
+            offered[count++] = cone;
+            offered[count++] = coneUniforms;
+        }
+        if (_usesMask)
+        {
+            offered[count++] = GraphBinding.Texture(15, maskTerms);
+            offered[count++] = GraphBinding.Texture(16, maskPoints);
+            offered[count++] = GraphBinding.Texture(17, maskNormals);
+        }
+        scenePass.BindGroup(0, name, scene.Layout, SdfContext.Declared(scene.Layout, offered.AsSpan(0, count), _sceneBindings));
         scenePass.Record(this, RecordScene, (int)program);
 
         if (program == Program.GBuffer)
@@ -211,7 +252,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         GBuffer,
     }
 
-    private Variant Scene(Program program) => program switch
+    private Variant Scene(Program program) => _usesMask ? Masked(program) : program switch
     {
         Program.Sky => _scene[_sceneVariant],
         Program.Reflections => _sceneReflections[_sceneVariant],
@@ -227,7 +268,8 @@ public sealed class SdfSceneFeature : IRenderFeature
 
     public void Dispose()
     {
-        foreach (var variants in (Variant[][])[_scene, _sceneReflections, _sceneProbesReflections, _sceneGBuffer, _ambient])
+        foreach (var variants in (Variant?[][])[_scene, _sceneReflections, _sceneProbesReflections, _sceneGBuffer,
+            _masked, _ambient])
             foreach (var variant in variants)
                 if (variant is not null) _ctx.Renderer.DestroyPipeline(variant.Pipeline);
     }
