@@ -70,13 +70,16 @@ public sealed class SdfShadowMaskFeature : IRenderFeature
     /// mask's pass, about 0.15 ms at 1920x1080 (<c>shadow-s16</c>, <c>aa-torus</c>, frames under 1 ms).</summary>
     public const int MinShapes = 8;
 
-    /// <summary>Whether the mask pays for <paramref name="scene"/>: it holds every shadow the scene
-    /// marches, of one to <see cref="MaskedLights"/> shadowed lights, and the scene has at least
-    /// <see cref="MinShapes"/> shapes. With more shadowed lights the scene pass marched the rest at
-    /// every pixel anyway, and the mask cost more than it saved (<c>lamps32</c>, <c>lamps128</c>).</summary>
-    private static bool Pays(SdfScene scene)
+    /// <summary>Whether the mask pays for <paramref name="scene"/>, packed in <paramref name="data"/>:
+    /// the grid does not serve it, it has at least <see cref="MinShapes"/> packed shapes, the counts
+    /// the grid's own choice reads, and the mask holds every shadow it marches, of one to
+    /// <see cref="MaskedLights"/> shadowed lights. With more shadowed lights the scene pass marched
+    /// the rest at every pixel anyway, and the mask cost more than it saved (<c>lamps32</c>,
+    /// <c>lamps128</c>).</summary>
+    private static bool Pays(SdfScene scene, SdfSceneData data)
     {
-        if (!scene.Tracing.Shadows || !(scene.Tracing.ShadowSharpness > 0f) || scene.Shapes.Count < MinShapes) return false;
+        if (data.UsesGrid || data.ShapeCount < MinShapes) return false;
+        if (!scene.Tracing.Shadows || !(scene.Tracing.ShadowSharpness > 0f)) return false;
         var shadowed = 0;
         foreach (var light in scene.Lights)
             if (light.CastsShadows) shadowed++;
@@ -86,10 +89,9 @@ public sealed class SdfShadowMaskFeature : IRenderFeature
     public void Setup(in FrameContext frame)
     {
         Ran = false;
-        if (!Pays(_ctx.Scene)) return;
         var data = _ctx.SceneData;
         data.Upload(_ctx);
-        if (data.UsesGrid) return;
+        if (!Pays(_ctx.Scene, data)) return;
 
         var graph = frame.Graph;
         var terms = graph.Texture(SdfTargets.MaskTerms);
