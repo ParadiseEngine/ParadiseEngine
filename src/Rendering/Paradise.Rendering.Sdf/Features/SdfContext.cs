@@ -20,9 +20,16 @@ internal sealed class SdfContext : IDisposable
             SamplerFilterMode.Linear, SamplerFilterMode.Linear, SamplerFilterMode.Nearest));
         SceneData = new SdfSceneData(renderer);
         GiUniforms = renderer.CreateBuffer(new BufferDesc("SdfGiUniforms", GiBytes, BufferUsage.Uniform | BufferUsage.CopyDst));
+        ConeUniforms = renderer.CreateBuffer(new BufferDesc("SdfConeUniforms", ConeBytes, BufferUsage.Uniform | BufferUsage.CopyDst));
     }
 
     public static ulong GiBytes => (ulong)Unsafe.SizeOf<SdfGiUniformsGpu>();
+
+    public static ulong ConeBytes => (ulong)Unsafe.SizeOf<SdfConeUniformsGpu>();
+
+    /// <summary>The cone uniforms the cone feature writes in the frames it runs, which the scene
+    /// pass's cone programs read with its starts.</summary>
+    public BufferHandle ConeUniforms { get; }
 
     public IRenderer Renderer { get; }
     public GraphTextureRegistry Targets { get; }
@@ -132,6 +139,7 @@ internal sealed class SdfContext : IDisposable
     public void Dispose()
     {
         Renderer.DestroyBuffer(GiUniforms);
+        Renderer.DestroyBuffer(ConeUniforms);
         SceneData.Dispose();
         Renderer.DestroySampler(LinearClampSampler);
         BindGroups.Dispose();

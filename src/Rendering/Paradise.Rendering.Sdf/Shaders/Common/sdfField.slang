@@ -131,6 +131,11 @@ static bool gCellBlends = false;
 static bool gFarCell = false;
 static float gFarValue = 0.0;
 #endif
+#ifdef SDF_CONE_PASS
+// The cone prepass's (sdfConeMain.slang): how far every shape the last sample's list leaves out
+// lies from its cell, which sceneDistance folds into what it answers.
+static float gCellClear = 0.0;
+#endif
 
 // The list a sample at p folds in a grid scene, and how far p is from every shape the list leaves
 // out: no farther than that does the list's field answer for the whole field.
@@ -150,6 +155,9 @@ void sdfGridCell(float3 p, out uint start, out uint count, out float clear)
         float3 outside = max(max(origin - p, p - (origin + float3(dims) * cell)), float3(0.0, 0.0, 0.0));
         clear = dims.x == 0u ? SDF_FAR : asfloat(sdfGrid[8]) + length(outside);
         gStepLimit = clear;
+#ifdef SDF_CONE_PASS
+        gCellClear = clear;
+#endif
         return;
     }
     uint3 index = uint3(at);
@@ -175,6 +183,9 @@ void sdfGridCell(float3 p, out uint start, out uint count, out float clear)
         gRayDirection.z > 0.0 ? (boxMin.z + cell - p.z) / gRayDirection.z : gRayDirection.z < 0.0 ? (boxMin.z - p.z) / gRayDirection.z : SDF_FAR);
     float exit = max(min(exits.x, min(exits.y, exits.z)), 0.0);
     gStepLimit = clear + (exit < SDF_FAR ? exit : 0.0);
+#ifdef SDF_CONE_PASS
+    gCellClear = clear;
+#endif
 }
 #endif
 

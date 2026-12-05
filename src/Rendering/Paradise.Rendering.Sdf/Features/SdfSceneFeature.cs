@@ -23,13 +23,19 @@ public sealed class SdfSceneFeature : IRenderFeature
 
     private readonly SdfContext _ctx;
     // Each program three times, as SdfSceneData.ProgramVariant picks: for the list or hierarchy, for the grid of a large scene ([1]), and
-    // for the grid of a scene with instances ([2]).
-    private readonly Variant[] _scene = new Variant[3];
-    private readonly Variant[] _sceneReflections = new Variant[3];
-    private readonly Variant[] _sceneProbesReflections = new Variant[3];
-    private readonly Variant[] _sceneGBuffer = new Variant[3];
+    // for the grid of a scene with instances ([2]). The scene programs twice more, for the frames whose eye rays start where the
+    // cone prepass let them: the grid's ([3]) and the instanced grid's ([4]).
+    private readonly Variant[] _scene = new Variant[5];
+    private readonly Variant[] _sceneReflections = new Variant[5];
+    private readonly Variant[] _sceneProbesReflections = new Variant[5];
+    private readonly Variant[] _sceneGBuffer = new Variant[5];
     private readonly Variant[] _ambient = new Variant[3];
     private int _variant;
+    private int _sceneVariant;
+
+    // The scene programs' name suffix for each of their variants.
+    private static string SceneSuffix(int variant) =>
+        variant < 3 ? SdfSceneData.ProgramSuffix(variant) : SdfSceneData.ProgramSuffix(variant - 2) + "Cone";
 
     internal SdfSceneFeature(SdfContext ctx)
     {
@@ -49,12 +55,21 @@ public sealed class SdfSceneFeature : IRenderFeature
             _ambient[variant] = new Variant(_ctx.Renderer.CreatePipeline(ambient, SdfTargets.HdrFormat, blend: BlendMode.Additive),
                 SdfContext.FindGroup(ambient, 0));
         }
+        for (var variant = 3; variant < 5; variant++)
+        {
+            var suffix = SceneSuffix(variant);
+            _scene[variant] = CreateScene("Shaders.sdfScene" + suffix, probes: false, ambientTargets: false, cone: true);
+            _sceneReflections[variant] = CreateScene("Shaders.sdfSceneReflections" + suffix, probes: false, ambientTargets: false, cone: true);
+            _sceneProbesReflections[variant] = CreateScene("Shaders.sdfSceneProbesReflections" + suffix, probes: true, ambientTargets: false, cone: true);
+            _sceneGBuffer[variant] = CreateScene("Shaders.sdfSceneGBuffer" + suffix, probes: false, ambientTargets: true, cone: true);
+        }
     }
 
-    private Variant CreateScene(string name, bool probes, bool ambientTargets)
+    private Variant CreateScene(string name, bool probes, bool ambientTargets, bool cone = false)
     {
         var program = SdfContext.LoadProgram(name);
         SdfUniformLayout.ValidateScene(program, probes);
+        if (cone) SdfUniformLayout.ValidateCone(program);
         // Every fragment writes its own depth, including 1 for the sky, so nothing may be rejected.
         var pipeline = _ctx.Renderer.CreatePipeline(program, SdfTargets.HdrFormat,
             depthStencilFormat: SdfTargets.DepthFormat, depthWriteEnabled: true, depthCompare: CompareFunction.Always,
@@ -84,6 +99,10 @@ public sealed class SdfSceneFeature : IRenderFeature
     /// <summary>Instances traced by the last frame this feature ran in.</summary>
     public int InstanceCount { get; private set; }
 
+    /// <summary>Whether the last frame this feature ran in started its eye rays where the cone
+    /// prepass (<see cref="SdfConeFeature"/>) let them.</summary>
+    public bool UsedCone { get; private set; }
+
     public void Resize(uint width, uint height)
     {
         _ctx.Targets.Ensure(SdfTargets.Hdr, _ctx.FrameTarget(SdfTargets.HdrFormat));
@@ -98,6 +117,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         UsedProbes = false;
         UsedReflections = false;
         UsedGrid = false;
+        UsedCone = false;
     }
 
     public void Setup(in FrameContext frame)
@@ -123,6 +143,16 @@ public sealed class SdfSceneFeature : IRenderFeature
         var groupShapes = GraphBinding.Buffer(12, data.GroupShapeBuffer, 0, data.GroupShapeBytes);
         _variant = data.ProgramVariant;
         UsedGrid = _variant > 0;
+        // Published only for a grid scene, in a frame the cone feature runs in.
+        var cone = default(GraphBinding);
+        UsedCone = false;
+        if (UsedGrid && frame.Blackboard.TryGet(SdfResults.ConeStarts, out var coneStarts))
+        {
+            cone = GraphBinding.Texture(13, coneStarts);
+            UsedCone = true;
+        }
+        _sceneVariant = UsedCone ? _variant + 2 : _variant;
+        var coneUniforms = GraphBinding.Buffer(14, _ctx.ConeUniforms, 0, SdfContext.ConeBytes);
         var program = UsedReflections ? (UsedProbes ? Program.ProbesReflections : Program.Reflections)
             : UsedProbes ? Program.GBuffer : Program.Sky;
         var scenePass = graph.AddRasterPass("Sdf.Scene", RenderPassEvent.Opaque)
@@ -134,11 +164,20 @@ public sealed class SdfSceneFeature : IRenderFeature
         var probeDistances = GraphBinding.Texture(10,
             frame.Blackboard.TryGet(SdfResults.ProbeDistances, out var distances) ? distances : frame.Black);
         // Only the program with probes declares their bindings, and only a frame with probes runs it.
-        // Without probes there is no atlas to offer: a default binding would claim binding 0.
+        // Without probes there is no atlas to offer: a default binding would claim binding 0. So
+        // too the cone's starts, which only the cone programs declare.
         var scene = Scene(program);
-        scenePass.BindGroup(0, program == Program.ProbesReflections ? "SdfSceneProbes" : "SdfScene", scene.Layout, UsedProbes
-            ? SdfContext.Declared(scene.Layout, [frameUniforms, shapes, probeAtlas, probeUniforms, lights, hierarchy, grid, probeDistances, instances, groupShapes], _sceneBindings)
-            : SdfContext.Declared(scene.Layout, [frameUniforms, shapes, lights, hierarchy, grid, instances, groupShapes], _sceneBindings));
+        var name = (program == Program.ProbesReflections ? "SdfSceneProbes" : "SdfScene") + (UsedCone ? "Cone" : "");
+        scenePass.BindGroup(0, name, scene.Layout, (UsedProbes, UsedCone) switch
+        {
+            (true, true) => SdfContext.Declared(scene.Layout,
+                [frameUniforms, shapes, probeAtlas, probeUniforms, lights, hierarchy, grid, probeDistances, instances, groupShapes, cone, coneUniforms], _sceneBindings),
+            (true, false) => SdfContext.Declared(scene.Layout,
+                [frameUniforms, shapes, probeAtlas, probeUniforms, lights, hierarchy, grid, probeDistances, instances, groupShapes], _sceneBindings),
+            (false, true) => SdfContext.Declared(scene.Layout,
+                [frameUniforms, shapes, lights, hierarchy, grid, instances, groupShapes, cone, coneUniforms], _sceneBindings),
+            _ => SdfContext.Declared(scene.Layout, [frameUniforms, shapes, lights, hierarchy, grid, instances, groupShapes], _sceneBindings),
+        });
         scenePass.Record(this, RecordScene, (int)program);
 
         if (program == Program.GBuffer)
@@ -174,10 +213,10 @@ public sealed class SdfSceneFeature : IRenderFeature
 
     private Variant Scene(Program program) => program switch
     {
-        Program.Sky => _scene[_variant],
-        Program.Reflections => _sceneReflections[_variant],
-        Program.ProbesReflections => _sceneProbesReflections[_variant],
-        _ => _sceneGBuffer[_variant],
+        Program.Sky => _scene[_sceneVariant],
+        Program.Reflections => _sceneReflections[_sceneVariant],
+        Program.ProbesReflections => _sceneProbesReflections[_sceneVariant],
+        _ => _sceneGBuffer[_sceneVariant],
     };
 
     private static void RecordScene(SdfSceneFeature self, ref PassRecording pass, int program) =>

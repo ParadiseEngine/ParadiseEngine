@@ -101,6 +101,118 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task the_cone_prepass_runs_for_grid_scenes_and_its_switch_turns_it_off()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        var switches = new FeatureSwitches();
+        using var renderer = new SdfRenderer(backend, switches, Size, Size);
+        var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
+        var cone = renderer.Pipeline.Find<SdfConeFeature>()!;
+
+        // A scene its rays' selections serve: the beams have nothing to fold.
+        TestFrame.Render(backend, renderer, TestFrame.ParityScene());
+        await Assert.That(renderer.LastPassNames.Contains("Sdf.Cone")).IsFalse();
+        await Assert.That(cone.Ran).IsFalse();
+        await Assert.That(feature.UsedCone).IsFalse();
+
+        var scene = TestFrame.WithFarShapes(TestFrame.ParityScene());
+        // The first frame builds the grid; the beams fold it after, before the scene pass.
+        var on = TestFrame.Render(backend, renderer, scene).ToArray();
+        await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.GridBuild", "Sdf.Cone", "Sdf.Scene", "Sdf.Composite"])).IsTrue();
+        on = TestFrame.Render(backend, renderer, scene).ToArray();
+        await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.Cone", "Sdf.Scene", "Sdf.Composite"])).IsTrue();
+        await Assert.That(cone.Ran).IsTrue();
+        await Assert.That(feature.UsedCone).IsTrue();
+        var started = CompareWithCpuField(on, scene);
+
+        // Off, the frame runs the grid programs it always did, from the eye.
+        switches.Set(SdfFeatures.Cone.Id, false);
+        var off = TestFrame.Render(backend, renderer, scene).ToArray();
+        await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.Scene", "Sdf.Composite"])).IsTrue();
+        await Assert.That(cone.Ran).IsFalse();
+        await Assert.That(feature.UsedGrid).IsTrue();
+        await Assert.That(feature.UsedCone).IsFalse();
+        var marched = CompareWithCpuField(off, scene);
+
+        // Either way the field's own pixels, and the same frame again once it is back on.
+        await Assert.That(started.InteriorMismatches).IsEqualTo(0);
+        await Assert.That(marched.InteriorMismatches).IsEqualTo(0);
+        await Assert.That(started.Mismatches).IsLessThan(started.Total / 100);
+        switches.Set(SdfFeatures.Cone.Id, true);
+        await Assert.That(TestFrame.Render(backend, renderer, scene).AsSpan().SequenceEqual(on)).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task through_the_cone_prepass_shapes_thinner_than_a_tile_are_still_hit(bool orthographic)
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        // Down a street: poles and wires two or three pixels wide, far and near, each in its own
+        // color, against the ground and the sky. A beam a tile wide passes beside them; if one
+        // stepped past them, its tile's rays would start beyond them.
+        var scene = TestFrame.LinearScene(orthographic
+            ? TestFrame.Orthographic(new Vector3(0f, 1.2f, 6f), new Vector3(0f, 0.9f, -10f), 6f)
+            : TestFrame.Perspective(new Vector3(0f, 1.2f, 6f), new Vector3(0f, 0.9f, -10f)));
+        scene.Shapes.Add(SdfShape.Plane() with { Material = TestFrame.Emissive(0.2f, 0.2f, 0.2f) });
+        var poles = new List<SdfMaterial>();
+        for (var i = 0; i < 6; i++)
+        {
+            var z = 4f - 4f * i;
+            // About one and a half pixels across, at the pole's distance.
+            var radius = orthographic ? 0.09f : 0.018f * (6f - z);
+            var material = TestFrame.Emissive(0.2f + 0.15f * i, 0.9f - 0.12f * i, 0.4f);
+            poles.Add(material);
+            scene.Shapes.Add(SdfShape.Capsule(Matrix4x4.CreateTranslation((i % 2 == 0 ? -1f : 1f) * (0.4f + 0.3f * i), 1f, z), radius, 1f) with
+            {
+                Material = material,
+            });
+            // A wire across the street, in the sky above the horizon.
+            scene.Shapes.Add(SdfShape.Capsule(Matrix4x4.CreateRotationZ(MathF.PI / 2f) * Matrix4x4.CreateTranslation(0f, 2.2f + 0.1f * i, z - 2f), radius, 3f) with
+            {
+                Material = material,
+            });
+        }
+        TestFrame.WithFarShapes(scene);
+
+        var pixels = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(renderer.Pipeline.Find<SdfSceneFeature>()!.UsedCone).IsTrue();
+        // The same scene marched from the eye.
+        var switches = new FeatureSwitches();
+        switches.Set(SdfFeatures.Cone.Id, false);
+        using var marching = new SdfRenderer(backend, switches, Size, Size);
+        var marched = TestFrame.Render(backend, marching, scene);
+        await Assert.That(marching.Pipeline.Find<SdfSceneFeature>()!.UsedCone).IsFalse();
+
+        // Started from the beams, the rays draw what they draw from the eye, but for the odd
+        // silhouette pixel whose hit lands elsewhere in its threshold.
+        var differing = 0;
+        for (var y = 0; y < Size; y++)
+            for (var x = 0; x < Size; x++)
+                if (!TestFrame.Near(TestFrame.Pixel(pixels, Size, x, y), TestFrame.Pixel(marched, Size, x, y), 12)) differing++;
+        await Assert.That(differing).IsLessThan((int)(Size * Size) / 200);
+        // And they disagree with the CPU field nowhere the march from the eye does not. (At this
+        // orthographic camera's far grazing ground both do, alike.)
+        var started = CompareWithCpuField(pixels, scene);
+        var fromEye = CompareWithCpuField(marched, scene);
+        await Assert.That(started.InteriorMismatches).IsLessThanOrEqualTo(fromEye.InteriorMismatches);
+        if (!orthographic) await Assert.That(started.InteriorMismatches).IsEqualTo(0);
+        // Every pole and wire shows.
+        foreach (var material in poles)
+        {
+            var color = TestFrame.Encode(material.Emissive);
+            var shown = 0;
+            for (var y = 0; y < Size; y++)
+                for (var x = 0; x < Size; x++)
+                    if (TestFrame.Near(TestFrame.Pixel(pixels, Size, x, y), color, 12)) shown++;
+            await Assert.That(shown).IsGreaterThan(4);
+        }
+    }
+
+    [Test]
     public async Task traced_instances_match_the_cpu_field_in_coverage_and_material()
     {
         using var backend = TestFrame.Backend(Size);

@@ -44,7 +44,7 @@ return 0;
 static Result Measure(Options options, BenchScene bench)
 {
     using var backend = CreateBackend(options.Backend, options.Width, options.Height);
-    using var sdf = new SdfRenderer(backend, new FeatureSwitches(), options.Width, options.Height);
+    using var sdf = new SdfRenderer(backend, new FeatureSwitches(FeatureOverrides.Parse(options.Features)), options.Width, options.Height);
     var scene = bench.Build(sdf.AspectRatio);
     var camera = scene.Camera;
     var placed = scene.Shapes.ToArray();
@@ -143,7 +143,7 @@ static void Nudge(SdfScene scene, SdfShape[] placed, SdfInstance[] stood, int fr
 internal readonly record struct Result(int Shapes, int Instances, double Gpu, double Scene, double Probes, double Ambient, double Frame);
 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
-    string Backend = "webgpu", float Orbit = 0f, bool Moving = false)
+    string Backend = "webgpu", float Orbit = 0f, bool Moving = false, string? Features = null)
 {
     public static Options Parse(string[] args)
     {
@@ -162,6 +162,7 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--timestamps" => options with { Timestamps = bool.Parse(value) },
                 "--orbit" => options with { Orbit = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--moving" => options with { Moving = bool.Parse(value) },
+                "--features" => options with { Features = value },
                 "--backend" => options with
                 {
                     Backend = value.ToLowerInvariant() is "webgpu" or "webgpu-d3d12" or "webgpu-vulkan" or "webgpu-metal" or "vulkan"
