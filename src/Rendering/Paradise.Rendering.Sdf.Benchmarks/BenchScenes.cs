@@ -57,6 +57,30 @@ internal static class BenchScenes
         new("street4096", aspect => Street(aspect, 4096)),
         new("street16384", aspect => Street(aspect, 16384)),
         new("street65536", aspect => Street(aspect, 65536)),
+        // #493: tracing distance cut where the last ray leaves the field's box: the ceiling of ending sky rays there.
+        new("street4096-clipped", aspect => Street(aspect, 4096, clipped: true)),
+        new("street16384-clipped", aspect => Street(aspect, 16384, clipped: true)),
+        new("street65536-clipped", aspect => Street(aspect, 65536, clipped: true)),
+        new("crowd512-clipped", aspect => Crowd(aspect, 512, instanced: false, clipped: true)),
+        new("crowd3072-clipped", aspect => Crowd(aspect, 3072, instanced: false, clipped: true)),
+        new("crowd3072-instanced-clipped", aspect => Crowd(aspect, 3072, instanced: true, clipped: true)),
+        new("crowd65536-instanced-clipped", aspect => Crowd(aspect, 65536, instanced: true, clipped: true)),
+        // #493 item 7: instances past a distance from the eye placed as one- or two-shape stand-ins.
+        new("crowd3072-instanced-proxy30", aspect => Crowd(aspect, 3072, instanced: true, proxyBeyond: 30f)),
+        new("crowd3072-instanced-proxyunused", aspect => Crowd(aspect, 3072, instanced: true, proxyBeyond: 1e6f)),
+        new("crowd3072-instanced-proxy60", aspect => Crowd(aspect, 3072, instanced: true, proxyBeyond: 60f)),
+        new("crowd3072-instanced-proxy15", aspect => Crowd(aspect, 3072, instanced: true, proxyBeyond: 15f)),
+        new("crowd3072-instanced-proxy0", aspect => Crowd(aspect, 3072, instanced: true, proxyBeyond: 0f)),
+        new("crowd16384-instanced-aerial", aspect => Crowd(aspect, 16384, instanced: true, aerial: true)),
+        new("crowd16384-instanced-aerial-proxy60", aspect => Crowd(aspect, 16384, instanced: true, proxyBeyond: 60f, aerial: true)),
+        new("crowd16384-instanced-aerial-proxy0", aspect => Crowd(aspect, 16384, instanced: true, proxyBeyond: 0f, aerial: true)),
+        new("crowd65536-instanced-aerial", aspect => Crowd(aspect, 65536, instanced: true, aerial: true)),
+        new("crowd65536-instanced-aerial-proxy60", aspect => Crowd(aspect, 65536, instanced: true, proxyBeyond: 60f, aerial: true)),
+        new("crowd65536-instanced-aerial-proxy0", aspect => Crowd(aspect, 65536, instanced: true, proxyBeyond: 0f, aerial: true)),
+        new("crowd16384-instanced-proxy30", aspect => Crowd(aspect, 16384, instanced: true, proxyBeyond: 30f)),
+        new("crowd16384-instanced-proxy0", aspect => Crowd(aspect, 16384, instanced: true, proxyBeyond: 0f)),
+        new("crowd65536-instanced-proxy30", aspect => Crowd(aspect, 65536, instanced: true, proxyBeyond: 30f)),
+        new("crowd65536-instanced-proxy0", aspect => Crowd(aspect, 65536, instanced: true, proxyBeyond: 0f)),
         new("lamps32", aspect => Lamps(Field(aspect, 64), 32, shadowed: 3)),
         new("lamps128", aspect => Lamps(Field(aspect, 64), 128, shadowed: 3)),
         // With the sun, as many lights as a scene may hold.
@@ -109,20 +133,21 @@ internal static class BenchScenes
     /// scattered over a ground plane two metres apart and seen from eye height at the edge, as a
     /// town square. Instanced, the scene places its five groups; otherwise every instance's shapes
     /// are expanded into the scene's own list, as a host would without instancing.</summary>
-    private static SdfScene Crowd(float aspect, int count, bool instanced)
+    private static SdfScene Crowd(float aspect, int count, bool instanced, bool clipped = false, float proxyBeyond = float.PositiveInfinity, bool aerial = false)
     {
         var side = MathF.Sqrt(count) * 2f;
         var scene = NewScene(default);
-        var eye = new Vector3(-0.1f * side, 1.7f, 0.5f * side + 2f);
+        var eye = aerial ? new Vector3(-0.1f * side, 0.2f * side, 0.5f * side + 2f) : new Vector3(-0.1f * side, 1.7f, 0.5f * side + 2f);
         scene.Camera = new SdfCamera
         {
-            View = Matrix4x4.CreateLookAt(eye, new Vector3(0.1f * side, 0.8f, -0.5f * side), Vector3.UnitY),
+            View = Matrix4x4.CreateLookAt(eye, aerial ? Vector3.Zero : new Vector3(0.1f * side, 0.8f, -0.5f * side), Vector3.UnitY),
             Projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3f, aspect, 0.1f, 1.6f * side + 10f),
         };
-        scene.Tracing = scene.Tracing with { MaxDistance = 1.6f * side + 10f };
+        scene.Tracing = scene.Tracing with { MaxDistance = clipped ? Leaving(eye, 0.5f * side + 1.2f, 4.2f) : 1.6f * side + 10f };
         scene.Lights.Add(Sun());
         scene.Shapes.Add(SdfShape.Plane() with { Material = s_ground });
         var groups = CrowdGroups();
+        if (!float.IsPositiveInfinity(proxyBeyond)) groups = [.. groups, .. StandIns()];
         var random = new Random(394);
         for (var i = 0; i < count; i++)
         {
@@ -131,6 +156,7 @@ internal static class BenchScenes
             var scale = 0.85f + 0.3f * (float)random.NextDouble();
             var place = Matrix4x4.CreateScale(scale)
                 * Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau) * Matrix4x4.CreateTranslation(at);
+            if (Vector2.Distance(new Vector2(at.X, at.Z), new Vector2(eye.X, eye.Z)) > proxyBeyond) group += 5;
             if (instanced)
             {
                 scene.Instances.Add(new SdfInstance(group, place));
@@ -153,6 +179,38 @@ internal static class BenchScenes
         for (var i = 0; scene.Shapes.Count <= 1100; i++)
             scene.Shapes.Add(SdfShape.Sphere(new Vector3((i % 30) * 0.4f - 6f, -1f - (i / 900) * 0.4f, (i / 30 % 30) * 0.4f - 6f), 0.12f));
         return scene;
+    }
+
+    /// <summary>The farthest a ray from the eye travels before it leaves the box over a square field
+    /// of that half side and height for good: past it no ray can hit a shape of the field.</summary>
+    private static float Leaving(Vector3 eye, float halfSide, float top)
+    {
+        var farthest = 0f;
+        foreach (var x in (ReadOnlySpan<float>)[-halfSide, halfSide])
+        foreach (var y in (ReadOnlySpan<float>)[0f, top])
+        foreach (var z in (ReadOnlySpan<float>)[-halfSide, halfSide])
+            farthest = MathF.Max(farthest, Vector3.Distance(eye, new Vector3(x, y, z)));
+        return farthest + 0.5f;
+    }
+
+    /// <summary>Stand-ins for the crowd's five groups, in the same order: a figure as one capsule in
+    /// its shirt's color, a tree as its trunk and one crown, a lamp post as a pole and its lamp.</summary>
+    private static SdfShapeGroup[] StandIns()
+    {
+        static SdfShapeGroup Figure(Vector3 shirt)
+        {
+            var group = new SdfShapeGroup();
+            group.Shapes.Add(SdfShape.Capsule(Matrix4x4.CreateTranslation(0f, 0.9f, 0f), 0.2f, 0.6f) with { Material = new SdfMaterial(shirt, 0.8f) });
+            return group;
+        }
+        var tree = new SdfShapeGroup();
+        tree.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 1f, 0f), 0.12f, 1f, 0.03f) with { Material = new SdfMaterial(new Vector3(0.4f, 0.28f, 0.18f), 0.9f) });
+        tree.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 2.55f, 0f), 0.8f) with { Material = new SdfMaterial(new Vector3(0.25f, 0.55f, 0.2f), 0.8f), Smoothness = 0.25f });
+        var post = new SdfShapeGroup();
+        var iron = new SdfMaterial(new Vector3(0.2f, 0.2f, 0.22f), 0.4f, 1f);
+        post.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 1.5f, 0f), 0.06f, 1.5f) with { Material = iron });
+        post.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 3.1f, 0f), new Vector3(0.14f, 0.18f, 0.14f), 0.02f) with { Material = new SdfMaterial(Vector3.One, 0.3f, 0f, new Vector3(4f, 3.4f, 2.4f)) });
+        return [Figure(new Vector3(0.8f, 0.25f, 0.2f)), Figure(new Vector3(0.2f, 0.4f, 0.8f)), Figure(new Vector3(0.9f, 0.8f, 0.3f)), tree, post];
     }
 
     private static SdfShapeGroup[] CrowdGroups()
@@ -212,7 +270,7 @@ internal static class BenchScenes
     /// <summary>The field of count shapes seen from eye height at its edge, looking across it to
     /// the far side, with the far plane and the tracing distance past the field: rays pass near
     /// many shapes on their way, as through a town.</summary>
-    private static SdfScene Street(float aspect, int count)
+    private static SdfScene Street(float aspect, int count, bool clipped = false)
     {
         var scene = Field(aspect, count);
         var side = MathF.Sqrt(count - 1) * 1.3f;
@@ -222,7 +280,7 @@ internal static class BenchScenes
             View = Matrix4x4.CreateLookAt(eye, new Vector3(0.1f * side, 0.6f, -0.5f * side), Vector3.UnitY),
             Projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3f, aspect, 0.1f, 1.5f * side),
         };
-        scene.Tracing = scene.Tracing with { MaxDistance = 1.5f * side };
+        scene.Tracing = scene.Tracing with { MaxDistance = clipped ? MathF.Min(1.5f * side, Leaving(eye, 0.5f * side + 1f, 1.7f)) : 1.5f * side };
         return scene;
     }
 
