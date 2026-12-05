@@ -21,6 +21,51 @@
 [[vk::binding(14, 0)]] ConstantBuffer<SdfConeUniforms> sdfCone;
 #endif
 
+#ifdef SDF_SHADOW_MASK
+// The shadows and occlusion the mask pass marched at half resolution (sdfShadowMaskMain.slang),
+// and where each of its texels' surfaces lies and faces: the *Masked programs, which the frames
+// the mask pass runs in run (SdfShadowMaskFeature).
+[[vk::binding(15, 0)]] Texture2D<float4> sdfMaskTerms;
+[[vk::binding(16, 0)]] Texture2D<float4> sdfMaskPoints;
+[[vk::binding(17, 0)]] Texture2D<float4> sdfMaskNormals;
+
+// The mask's shadows and occlusion at the pixel whose center is at pixel, whose surface p faces
+// normal: of the four texels around the pixel, bilinearly weighted, those whose surface lies on
+// this one's tangent plane and faces its way, and of those for each term the texels that marched
+// it. A term none of them gives is marched here, as the programs without the mask march it: at
+// silhouettes, creases and the edges of what a light reaches.
+void sdfReadShadowMask(float2 pixel, float3 p, float3 normal, float threshold)
+{
+    uint width;
+    uint height;
+    sdfMaskTerms.GetDimensions(width, height);
+    float2 at = pixel * 0.5 - 0.5;
+    int2 base = int2(floor(at));
+    float2 fraction = at - float2(base);
+    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+    float4 weight = float4(0.0, 0.0, 0.0, 0.0);
+    for (int k = 0; k < 4; k++)
+    {
+        int2 offset = int2(k & 1, k >> 1);
+        int3 texel = int3(clamp(base + offset, int2(0, 0), int2((int)width - 1, (int)height - 1)), 0);
+        float4 there = sdfMaskPoints.Load(texel);
+        // A texel whose ray reached the sky.
+        if (there.w <= 0.0) continue;
+        float3 toThere = there.xyz - (p - sdfFrame.cameraPosition.xyz);
+        if (abs(dot(toThere, normal)) > 4.0 * threshold + 0.05 * length(toThere)) continue;
+        if (dot(sdfOctDecode(sdfMaskNormals.Load(texel).xy), normal) < 0.9) continue;
+        float2 bilinear = lerp(1.0 - fraction, fraction, float2(offset));
+        float4 terms = sdfMaskTerms.Load(texel);
+        // Negative where the texel marched no such term: a light that does not reach it.
+        float4 marched = step(float4(0.0, 0.0, 0.0, 0.0), terms);
+        sum += terms * marched * (bilinear.x * bilinear.y);
+        weight += marched * (bilinear.x * bilinear.y);
+    }
+    gMask = sum / max(weight, float4(1e-6, 1e-6, 1e-6, 1e-6));
+    gMaskValid = (weight.x > 0.0 ? 1u : 0u) | (weight.y > 0.0 ? 2u : 0u) | (weight.z > 0.0 ? 4u : 0u) | (weight.w > 0.0 ? 8u : 0u);
+}
+#endif
+
 struct Varyings
 {
     float4 position : SV_Position;
@@ -81,9 +126,17 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
     // replaces. The ambient pass recomputes it by the same rule.
     float occlusion = 1.0;
     if (ambient && sdfFrame.trace.z > 0.0)
+#ifdef SDF_SHADOW_MASK
+        occlusion = lerp(1.0, (gMaskValid & 8u) != 0u ? gMask.w : ambientOcclusion(p, normal), sdfFrame.trace.z);
+#else
         occlusion = lerp(1.0, ambientOcclusion(p, normal), sdfFrame.trace.z);
+#endif
 
     float3 color = surface.emissive + sdfLighting(p, normal, view, surface, bias, true, false);
+#ifdef SDF_SHADOW_MASK
+    // The mask is the eye ray's surface's: a reflection's marches its own.
+    gMaskValid = 0u;
+#endif
     if (!ambient && !traced) return color;
 
     // Smooth surfaces show what lies in the mirror direction: the scene where it is traced,
@@ -178,6 +231,9 @@ SceneOutput fragmentMain(Varyings input)
     float threshold = epsilon * (1.0 + t);
     float3 normal;
     SdfSurface surface = sceneSurfaceNormal(p, normal);
+#ifdef SDF_SHADOW_MASK
+    sdfReadShadowMask(input.position.xy, p, normal, threshold);
+#endif
     // Lifted past the hit threshold so shadow and occlusion rays do not start inside it.
     float3 color = shadeSurface(p, normal, -direction, surface, 2.0 * threshold + 1e-3);
 

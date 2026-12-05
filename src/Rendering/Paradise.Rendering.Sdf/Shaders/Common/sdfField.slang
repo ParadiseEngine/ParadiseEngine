@@ -749,6 +749,28 @@ float softShadow(float3 origin, float3 direction, float maxDistance, float sharp
     return saturate(visibility);
 }
 
+#if defined(SDF_SHADOW_MASK) || defined(SDF_SHADOW_MASK_PASS)
+// The shadowed lights whose shadows the half-resolution mask holds (SdfShadowMaskFeature), the
+// first of the frame's in light order; its alpha holds the ambient occlusion.
+static const int SDF_MASK_LIGHTS = 3;
+#endif
+
+#ifdef SDF_SHADOW_MASK
+// The eye ray's surface's shadows and occlusion as the mask gives them, and which of them it gives
+// (a bit each, occlusion the fourth), set by sdfSceneMain.slang for the eye ray's surface alone:
+// everything else lit, a reflection's surface say, marches its own.
+static float4 gMask = float4(0.0, 0.0, 0.0, 0.0);
+static uint gMaskValid = 0u;
+
+// The shadow of the index-th shadowed light, from the mask where it gives it, marched otherwise.
+float sdfMaskedShadow(int index, float3 origin, float3 direction, float maxDistance, float sharpness)
+{
+    if (index < SDF_MASK_LIGHTS && (gMaskValid & (1u << (uint)index)) != 0u)
+        return index == 0 ? gMask.x : index == 1 ? gMask.y : gMask.z;
+    return softShadow(origin, direction, maxDistance, sharpness);
+}
+#endif
+
 // Compares the field along the normal with the free-space distance it would have there, at five
 // heights up to the frame's reach. It reads occluders as far again.
 float ambientOcclusion(float3 p, float3 normal)
@@ -788,9 +810,17 @@ float3 sdfLighting(float3 p, float3 normal, float3 view, SdfSurface surface, flo
 
     float3 color = float3(0.0, 0.0, 0.0);
     int lightCount = (int)sdfFrame.counts.y;
+#ifdef SDF_SHADOW_MASK
+    int shadowed = 0;
+#endif
     for (int i = 0; i < lightCount; i++)
     {
         SdfLight light = sdfLights[i];
+#ifdef SDF_SHADOW_MASK
+        // Counted before any light is passed over, as the mask pass counts them.
+        int maskIndex = shadowed;
+        if (light.colorShadow.w > 0.5) shadowed++;
+#endif
         float3 axis = normalize(light.directionRange.xyz);
         float3 toLight = axis;
         float attenuation = 1.0;
@@ -817,7 +847,11 @@ float3 sdfLighting(float3 p, float3 normal, float3 view, SdfSurface surface, flo
         if (nDotL <= 0.0 || attenuation <= 0.0) continue;
         float shadow = 1.0;
         if (shadows && sharpness > 0.0 && light.colorShadow.w > 0.5)
+#ifdef SDF_SHADOW_MASK
+            shadow = sdfMaskedShadow(maskIndex, shadowOrigin, toLight, lightDistance, sharpness);
+#else
             shadow = softShadow(shadowOrigin, toLight, lightDistance, sharpness);
+#endif
         if (shadow <= 0.0) continue;
 
         float3 lobe = diffuseColor;
