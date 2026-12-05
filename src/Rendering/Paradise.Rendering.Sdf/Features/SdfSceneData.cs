@@ -35,14 +35,7 @@ internal sealed class SdfSceneData : IDisposable
     private uint[] _instanceEntries = [];
     private int _instanceShapeCount;
     private int[] _instanceFirsts = [0];
-    private SdfInstance[] _packedInstances = [];
-    private int _packedInstanceCount = -1;
-    private SdfShape[] _packedGroupShapes = [];
-    private int[] _packedGroupSizes = [];
-    private int _packedGroupCount = -1;
     private SdfLightGpu[] _lights = new SdfLightGpu[InitialLightCapacity];
-    private SdfShape[] _packed = [];
-    private int _packedCount = -1;
     private bool _uploaded;
 
     public SdfSceneData(IRenderer renderer)
@@ -145,7 +138,7 @@ internal sealed class SdfSceneData : IDisposable
 
         var shapes = CollectionsMarshal.AsSpan(scene.Shapes);
         LightCount = scene.Lights.Count;
-        if (!Unchanged(shapes) || !InstancesUnchanged(scene))
+        if (!_field.Holds(shapes, scene.Groups, CollectionsMarshal.AsSpan(scene.Instances)))
         {
             StopPruning();
             PrunedListsUploaded = false;
@@ -204,6 +197,9 @@ internal sealed class SdfSceneData : IDisposable
 
     private bool _pruneFailed;
 
+    /// <summary>Whether the last change to the scene was packed and uploaded in part, for tests.</summary>
+    internal bool PackedInPart => _field.Incremental;
+
     /// <summary>Whether the frames now read the grid's pruned lists, for tests.</summary>
     internal bool PrunedListsUploaded { get; private set; }
 
@@ -222,55 +218,6 @@ internal sealed class SdfSceneData : IDisposable
             _stopPruning.Dispose();
             _stopPruning = null;
         }
-    }
-
-    /// <summary>Whether the scene holds the shapes it held when they were last packed, byte for
-    /// byte: then the packed shapes, their hierarchy or grid and their buffers stand as they are,
-    /// and a still scene pays for none of it.</summary>
-    private bool Unchanged(ReadOnlySpan<SdfShape> shapes) =>
-        _packedCount == shapes.Length
-        && MemoryMarshal.AsBytes(shapes).SequenceEqual(MemoryMarshal.AsBytes(_packed.AsSpan(0, _packedCount)));
-
-    /// <summary>Whether the scene's groups and instances are byte for byte those last packed.</summary>
-    private bool InstancesUnchanged(SdfScene scene)
-    {
-        var instances = CollectionsMarshal.AsSpan(scene.Instances);
-        if (_packedInstanceCount != instances.Length
-            || !MemoryMarshal.AsBytes(instances).SequenceEqual(MemoryMarshal.AsBytes(_packedInstances.AsSpan(0, _packedInstanceCount)))
-            || _packedGroupCount != scene.Groups.Count)
-            return false;
-        var at = 0;
-        for (var g = 0; g < scene.Groups.Count; g++)
-        {
-            var shapes = CollectionsMarshal.AsSpan(scene.Groups[g].Shapes);
-            if (_packedGroupSizes[g] != shapes.Length
-                || !MemoryMarshal.AsBytes(shapes).SequenceEqual(MemoryMarshal.AsBytes(_packedGroupShapes.AsSpan(at, shapes.Length))))
-                return false;
-            at += shapes.Length;
-        }
-        return true;
-    }
-
-    /// <summary>Keeps what <see cref="InstancesUnchanged"/> compares the next scene with.</summary>
-    private void RememberInstances(SdfScene scene)
-    {
-        var groups = scene.Groups;
-        var groupShapes = 0;
-        foreach (var group in groups) groupShapes += group.Shapes.Count;
-        if (_packedGroupShapes.Length < groupShapes) _packedGroupShapes = new SdfShape[Math.Max(groupShapes, _packedGroupShapes.Length * 2)];
-        if (_packedGroupSizes.Length < groups.Count) _packedGroupSizes = new int[Math.Max(groups.Count, _packedGroupSizes.Length * 2)];
-        var at = 0;
-        for (var g = 0; g < groups.Count; g++)
-        {
-            CollectionsMarshal.AsSpan(groups[g].Shapes).CopyTo(_packedGroupShapes.AsSpan(at));
-            _packedGroupSizes[g] = groups[g].Shapes.Count;
-            at += groups[g].Shapes.Count;
-        }
-        _packedGroupCount = groups.Count;
-        var instances = CollectionsMarshal.AsSpan(scene.Instances);
-        if (_packedInstances.Length < instances.Length) _packedInstances = new SdfInstance[Math.Max(instances.Length, _packedInstances.Length * 2)];
-        instances.CopyTo(_packedInstances);
-        _packedInstanceCount = instances.Length;
     }
 
     /// <summary>Every instance's shapes as the grid bins them, in instance and then group order:
@@ -320,22 +267,29 @@ internal sealed class SdfSceneData : IDisposable
 
     private void PackShapes(ReadOnlySpan<SdfShape> shapes, SdfScene scene)
     {
-        // Forgotten first, so that a scene Set rejects is packed again next frame, not taken as done.
-        _packedCount = -1;
-        _packedInstanceCount = -1;
         _field.Set(shapes, scene.Groups, CollectionsMarshal.AsSpan(scene.Instances));
         ShapeCount = _field.Count;
         InstanceCount = _field.InstanceCount;
-        _shapes.Upload(_field.Shapes);
-        _groupShapeBuffer.Upload(_field.GroupShapes);
-        _instanceBuffer.Upload(_field.Instances);
+        if (_field.Incremental)
+        {
+            // The groups are those already uploaded.
+            _shapes.Upload(_field.Shapes, _field.ChangedShapes);
+            _instanceBuffer.Upload(_field.Instances, _field.ChangedInstances);
+        }
+        else
+        {
+            _shapes.Upload(_field.Shapes);
+            _groupShapeBuffer.Upload(_field.GroupShapes);
+            _instanceBuffer.Upload(_field.Instances);
+        }
         // The GPU places the instances' shapes for its own build; the CPU's places them here.
         if (!(UsesGrid && GpuGrid)) PlaceInstanceShapes();
         // The shader reads the list, the hierarchy or the grid by the shape count; the others keep
         // whatever they last held.
         if (UsesGrid && GpuGrid)
         {
-            var plan = _grid.PlanGpu(_field.Packed, _field.Count, _field.PlacedInstances, _field.PackedInstances, _field.InstanceCount, _field.PackedGroupShapes);
+            var plan = _grid.PlanGpu(_field.Packed, _field.Count, _field.PlacedInstances, _field.PackedInstances, _field.InstanceCount, _field.PackedGroupShapes,
+                _field.Incremental, _field.ChangedShapes, _field.ChangedInstances);
             _gridBuffer.Reserve(plan.Capacity);
             // The header and the kept list; the GPU writes the records and lists between and after.
             var data = _grid.Data;
@@ -357,10 +311,6 @@ internal sealed class SdfSceneData : IDisposable
             }
         }
         if (!(UsesGrid && GpuGrid)) _gridBuffer.Upload(_grid.Data);
-        if (_packed.Length < shapes.Length) _packed = new SdfShape[Math.Max(shapes.Length, _packed.Length * 2)];
-        shapes.CopyTo(_packed);
-        _packedCount = shapes.Length;
-        RememberInstances(scene);
     }
 
     private void UploadFrame(SdfContext ctx)
@@ -446,6 +396,42 @@ internal sealed class SdfSceneData : IDisposable
                 Capacity = capacity;
             }
             if (items.Length > 0) _renderer.UpdateBuffer(Handle, 0, items);
+        }
+
+        /// <summary>Uploads only the items at <paramref name="changed"/>, ascending, of a buffer that
+        /// already holds the rest: runs of them, joined across short gaps.</summary>
+        public void Upload(ReadOnlySpan<T> items, ReadOnlySpan<int> changed)
+        {
+            if (items.Length > Capacity)
+            {
+                Upload(items);
+                return;
+            }
+            // Each update has a cost of its own: past a few hundred, one spanning them all is cheaper.
+            const int Gap = 16;
+            const int MostRuns = 2048;
+            var runs = 0;
+            for (var c = 0; c < changed.Length;)
+            {
+                var end = c + 1;
+                while (end < changed.Length && changed[end] - changed[end - 1] <= Gap) end++;
+                c = end;
+                runs++;
+            }
+            if (runs > MostRuns)
+            {
+                var (first, last) = (changed[0], changed[^1]);
+                _renderer.UpdateBuffer(Handle, (ulong)(Unsafe.SizeOf<T>() * first), items[first..(last + 1)]);
+                return;
+            }
+            for (var c = 0; c < changed.Length;)
+            {
+                var end = c + 1;
+                while (end < changed.Length && changed[end] - changed[end - 1] <= Gap) end++;
+                var (first, last) = (changed[c], changed[end - 1]);
+                _renderer.UpdateBuffer(Handle, (ulong)(Unsafe.SizeOf<T>() * first), items[first..(last + 1)]);
+                c = end;
+            }
         }
 
         private BufferHandle Create(int capacity) => _renderer.CreateBuffer(new BufferDesc(

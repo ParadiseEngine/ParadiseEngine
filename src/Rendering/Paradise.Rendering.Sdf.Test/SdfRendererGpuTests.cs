@@ -394,6 +394,63 @@ public class SdfRendererGpuTests
     }
 
     [Test]
+    public async Task a_scene_moved_in_part_uploads_and_builds_what_a_new_renderer_does()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        var scene = SdfGridTests.Mixed(out var side);
+        scene.Camera = TestFrame.Perspective(new Vector3(0f, 8f, side * 0.6f), Vector3.Zero, far: 200f);
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
+        using var moving = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        TestFrame.Render(backend, moving, scene);
+
+        // A few frames, each moving a few shapes and instances: blends whose margins reach their
+        // neighbors, and some carried far across the field.
+        var random = new Random(9);
+        byte[] drawn = [];
+        for (var frame = 0; frame < 4; frame++)
+        {
+            for (var m = 0; m < 12; m++)
+            {
+                var i = 1 + random.Next(scene.Shapes.Count - 1);
+                var step = m % 4 == 0 ? side * 0.3f : 0.4f;
+                scene.Shapes[i] = scene.Shapes[i] with { Transform = scene.Shapes[i].Transform * Matrix4x4.CreateTranslation(step * (random.NextSingle() - 0.5f), 0f, step * (random.NextSingle() - 0.5f)) };
+            }
+            for (var m = 0; m < 3; m++)
+            {
+                var k = random.Next(scene.Instances.Count);
+                scene.Instances[k] = scene.Instances[k] with { Transform = scene.Instances[k].Transform * Matrix4x4.CreateTranslation(0.5f, 0.1f, -0.3f) };
+            }
+            drawn = TestFrame.Render(backend, moving, scene);
+            await Assert.That(moving.SceneData.PackedInPart).IsTrue();
+        }
+
+        using var fresh = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var redrawn = TestFrame.Render(backend, fresh, scene);
+        await Assert.That(fresh.SceneData.PackedInPart).IsFalse();
+        var (a, b) = (moving.SceneData, fresh.SceneData);
+        var shapeBytes = (ulong)(a.ShapeCount * System.Runtime.CompilerServices.Unsafe.SizeOf<SdfShapeGpu>());
+        var instanceBytes = (ulong)(a.InstanceCount * System.Runtime.CompilerServices.Unsafe.SizeOf<SdfInstanceGpu>());
+        await Assert.That(backend.ReadbackBuffer(a.ShapeBuffer, 0, shapeBytes).SequenceEqual(backend.ReadbackBuffer(b.ShapeBuffer, 0, shapeBytes))).IsTrue();
+        await Assert.That(backend.ReadbackBuffer(a.InstanceBuffer, 0, instanceBytes).SequenceEqual(backend.ReadbackBuffer(b.InstanceBuffer, 0, instanceBytes))).IsTrue();
+
+        // The same grid: header and records, and every listed cell's list. Past them, a grown buffer
+        // holds what earlier frames left.
+        uint[] Grid(SdfSceneData data) => System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(data.GridBuffer, 0, data.GridBytes)).ToArray();
+        var (gridA, gridB) = (Grid(a), Grid(b));
+        var cells = (int)(gridB[0] * gridB[1] * gridB[2]);
+        var records = SdfGrid.HeaderUints + SdfGrid.CellUints * cells;
+        await Assert.That(gridA.AsSpan(0, records).SequenceEqual(gridB.AsSpan(0, records))).IsTrue();
+        for (var c = 0; c < cells; c++)
+        {
+            var record = SdfGrid.HeaderUints + SdfGrid.CellUints * c;
+            var (start, length) = ((int)gridB[record], (int)gridB[record + 1]);
+            if (!gridA.AsSpan(start, length).SequenceEqual(gridB.AsSpan(start, length))) Assert.Fail($"Cell {c}: the lists differ.");
+        }
+        await Assert.That(drawn.SequenceEqual(redrawn)).IsTrue();
+    }
+
+    [Test]
     public async Task a_still_scene_draws_with_its_pruned_lists_what_it_drew_with_the_whole_ones()
     {
         using var backend = TestFrame.Backend(Size);

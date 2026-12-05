@@ -85,47 +85,370 @@ public sealed class SdfField
     public void Set(ReadOnlySpan<SdfShape> shapes, IReadOnlyList<SdfShapeGroup> groups, ReadOnlySpan<SdfInstance> instances)
     {
         ArgumentNullException.ThrowIfNull(groups);
+        var follows = _holds && Count == shapes.Length && InstanceCount == instances.Length && GroupsMatch(groups);
+        var groupShapes = GroupShapeCount;
+        _holds = false;
+        Incremental = false;
+        _changedShapes.Clear();
+        _changedInstances.Clear();
         Count = 0;
         HierarchyCount = 0;
         InstanceCount = 0;
         GroupShapeCount = 0;
-        PackGroups(groups);
-        PackInstances(groups.Count, instances);
-        SetShapes(shapes);
+        if (follows)
+        {
+            GroupShapeCount = groupShapes;
+            Incremental = TryPackChangedInstances(groups.Count, instances) && TrySetChangedShapes(shapes);
+        }
+        if (!Incremental)
+        {
+            _changedShapes.Clear();
+            _changedInstances.Clear();
+            GroupShapeCount = 0;
+            PackGroups(groups);
+            RememberGroups(groups);
+            PackInstances(groups.Count, instances);
+            SetShapes(shapes);
+        }
+        Count = shapes.Length;
         InstanceCount = instances.Length;
+        _holds = true;
     }
+
+    /// <summary>Whether the last <c>Set</c> repacked only what changed since the one before, as
+    /// <see cref="ChangedShapes"/> and <see cref="ChangedInstances"/> list; otherwise it packed everything.</summary>
+    internal bool Incremental { get; private set; }
+
+    /// <summary>After an incremental <c>Set</c>, the packed shapes it rewrote, in ascending order:
+    /// those the scene changed and those whose margin changed with them.</summary>
+    internal ReadOnlySpan<int> ChangedShapes => CollectionsMarshal.AsSpan(_changedShapes);
+
+    /// <summary>After an incremental <c>Set</c>, the instances it packed again, in ascending order.</summary>
+    internal ReadOnlySpan<int> ChangedInstances => CollectionsMarshal.AsSpan(_changedInstances);
+
+    /// <summary>Whether the field holds exactly this scene, byte for byte, as the last <c>Set</c> was given it.</summary>
+    internal bool Holds(ReadOnlySpan<SdfShape> shapes, IReadOnlyList<SdfShapeGroup> groups, ReadOnlySpan<SdfInstance> instances) =>
+        _holds && Count == shapes.Length && InstanceCount == instances.Length
+        && MemoryMarshal.AsBytes(shapes).SequenceEqual(MemoryMarshal.AsBytes(_input.AsSpan(0, Count)))
+        && MemoryMarshal.AsBytes(instances).SequenceEqual(MemoryMarshal.AsBytes(_placed.AsSpan(0, InstanceCount)))
+        && GroupsMatch(groups);
+
+    // Whether the field holds the scene the last Set was given: the scene a next Set compares with.
+    private bool _holds;
+    private readonly List<int> _changedShapes = [];
+    private readonly List<int> _changedInstances = [];
+    private SdfShape[] _previousGroupShapes = [];
+    private int[] _previousGroupSizes = [];
+    private int _previousGroupCount = -1;
+
+    private bool GroupsMatch(IReadOnlyList<SdfShapeGroup> groups)
+    {
+        if (_previousGroupCount != groups.Count) return false;
+        var at = 0;
+        for (var g = 0; g < groups.Count; g++)
+        {
+            var shapes = CollectionsMarshal.AsSpan(groups[g].Shapes);
+            if (_previousGroupSizes[g] != shapes.Length
+                || !MemoryMarshal.AsBytes(shapes).SequenceEqual(MemoryMarshal.AsBytes(_previousGroupShapes.AsSpan(at, shapes.Length))))
+                return false;
+            at += shapes.Length;
+        }
+        return true;
+    }
+
+    private void RememberGroups(IReadOnlyList<SdfShapeGroup> groups)
+    {
+        var total = 0;
+        foreach (var group in groups) total += group.Shapes.Count;
+        if (_previousGroupShapes.Length < total) _previousGroupShapes = new SdfShape[Math.Max(total, _previousGroupShapes.Length * 2)];
+        if (_previousGroupSizes.Length < groups.Count) _previousGroupSizes = new int[Math.Max(groups.Count, _previousGroupSizes.Length * 2)];
+        var at = 0;
+        for (var g = 0; g < groups.Count; g++)
+        {
+            CollectionsMarshal.AsSpan(groups[g].Shapes).CopyTo(_previousGroupShapes.AsSpan(at));
+            _previousGroupSizes[g] = groups[g].Shapes.Count;
+            at += groups[g].Shapes.Count;
+        }
+        _previousGroupCount = groups.Count;
+    }
+
+    /// <summary>Lists in <paramref name="changed"/> the items that differ byte for byte, in
+    /// ascending order; false, part way, once there are more than <paramref name="most"/>.</summary>
+    private static unsafe bool FindChanged<T>(ReadOnlySpan<T> now, ReadOnlySpan<T> before, List<int> changed, int most) where T : unmanaged
+    {
+        var count = now.Length;
+        if (count < ParallelPacking * 8) return FindChanged(now, before, 0, count, changed, most);
+        // A part a thread, each listing its own; a part stops once the parts together list too many.
+        var parts = Environment.ProcessorCount;
+        var found = new List<int>[parts];
+        var listed = 0;
+        fixed (T* nowAt = now, beforeAt = before)
+        {
+            var (nowAddress, beforeAddress) = ((nint)nowAt, (nint)beforeAt);
+            Parallel.For(0, parts, part =>
+            {
+                var (from, to) = (part * count / parts, (part + 1) * count / parts);
+                var mine = found[part] = [];
+                var a = new ReadOnlySpan<T>((void*)nowAddress, count);
+                var b = new ReadOnlySpan<T>((void*)beforeAddress, count);
+                for (var start = from; start < to && Volatile.Read(ref listed) <= most; start += 4096)
+                {
+                    var had = mine.Count;
+                    FindChanged(a, b, start, Math.Min(to, start + 4096), mine, int.MaxValue);
+                    Interlocked.Add(ref listed, mine.Count - had);
+                }
+            });
+        }
+        if (listed > most) return false;
+        foreach (var part in found) changed.AddRange(part);
+        return true;
+    }
+
+    private static bool FindChanged<T>(ReadOnlySpan<T> now, ReadOnlySpan<T> before, int from, int to, List<int> changed, int most) where T : unmanaged
+    {
+        const int Run = 64;
+        for (var start = from; start < to; start += Run)
+        {
+            var length = Math.Min(Run, to - start);
+            if (MemoryMarshal.AsBytes(now.Slice(start, length)).SequenceEqual(MemoryMarshal.AsBytes(before.Slice(start, length)))) continue;
+            for (var i = start; i < start + length; i++)
+            {
+                if (MemoryMarshal.AsBytes(now.Slice(i, 1)).SequenceEqual(MemoryMarshal.AsBytes(before.Slice(i, 1)))) continue;
+                if (changed.Count == most) return false;
+                changed.Add(i);
+            }
+        }
+        return true;
+    }
+
+    /// <summary>Past this share of a scene changed, packing all of it again is as quick.</summary>
+    private const int ChangedShare = 8;
+
+    /// <summary>Packs again only the instances that changed, of the same groups as before.</summary>
+    private bool TryPackChangedInstances(int groups, ReadOnlySpan<SdfInstance> instances)
+    {
+        if (!FindChanged(instances, _placed.AsSpan(0, instances.Length), _changedInstances, instances.Length / ChangedShare)) return false;
+        foreach (var k in _changedInstances)
+        {
+            _placed[k] = instances[k];
+            if (PackInstance(groups, k) is { } problem) throw new ArgumentException(problem);
+        }
+        return true;
+    }
+
+    /// <summary>Packs again only the shapes that changed, and the margins their change reaches,
+    /// when no blend radius or bound changed: false, for everything to be packed again, otherwise.</summary>
+    private bool TrySetChangedShapes(ReadOnlySpan<SdfShape> shapes)
+    {
+        var changed = _changedShapes;
+        if (!FindChanged(shapes, _input.AsSpan(0, shapes.Length), changed, shapes.Length / ChangedShare)) return false;
+        if (changed.Count == 0) return true;
+        if (_repacked.Length < changed.Count) _repacked = new SdfShapeGpu[Math.Max(changed.Count, _repacked.Length * 2)];
+        for (var c = 0; c < changed.Count; c++)
+        {
+            var i = changed[c];
+            var packed = Pack(in shapes[i], i);
+            // Margins follow from the shapes' blend radii, bounds and centers in list order: a radius or
+            // a bound that changes can move the grids that find them, so everything is packed again.
+            if (packed.Params != _shapes[i].Params || packed.Bounds.W != _shapes[i].Bounds.W) return false;
+            _repacked[c] = packed;
+        }
+        if (!MoveMargins(shapes.Length)) return false;
+        foreach (var i in changed) _input[i] = shapes[i];
+        return true;
+    }
+
+    private SdfShapeGpu[] _repacked = [];
 
     private void SetShapes(ReadOnlySpan<SdfShape> shapes)
     {
         if (_shapes.Length < shapes.Length) _shapes = new SdfShapeGpu[Math.Max(shapes.Length, _shapes.Length * 2)];
+        if (_input.Length < shapes.Length) _input = new SdfShape[_shapes.Length];
+        shapes.CopyTo(_input);
         if (shapes.Length < ParallelPacking)
         {
-            for (var i = 0; i < shapes.Length; i++) _shapes[i] = Pack(in shapes[i], i);
+            for (var i = 0; i < shapes.Length; i++) _shapes[i] = Pack(in _input[i], i);
         }
         else
         {
-            PackInParallel(shapes);
+            PackInParallel(shapes.Length);
         }
 
         // A shape's blend, or a later shape's, can carry its influence past its bounds; the margin
         // is how far a ray must stay away before the renderer may leave the shape out of it.
         if (_reach.Length < shapes.Length) _reach = new float[_shapes.Length];
         _blends.Begin(_shapes, shapes.Length);
+        _hardReady = false;
+        _planeBlends.Clear();
         for (var i = shapes.Length - 1; i >= 0; i--)
         {
             var reach = _blends.Reach(_shapes, _reach, i);
             _reach[i] = reach;
             _blends.Add(_shapes, reach, i);
+            if (!(_shapes[i].Bounds.W < UnboundedRadius) && _shapes[i].Params.Z > 0f)
+                _planeBlends.Add((i, _planeBlends.Count > 0 ? MathF.Max(reach, _planeBlends[^1].Reach) : reach));
         }
-        for (var i = 0; i < shapes.Length; i++)
+        for (var i = 0; i < shapes.Length; i++) _shapes[i].Cull = Cull(in _shapes[i], _reach[i]);
+    }
+
+    private static Vector4 Cull(in SdfShapeGpu shape, float reach) =>
+        // An intersection removes everything outside it, so no ray is beyond its reach.
+        new(RayMarginPerBlend * reach, (SdfOperation)shape.Params.Y == SdfOperation.Intersection ? 1f : 0f, 0f, 0f);
+
+    // The blending planes, last first, each with the largest reach of it and the blending planes
+    // after it: what every shape before it starts its reach from.
+    private readonly List<(int Index, float Reach)> _planeBlends = [];
+
+    /// <summary>The largest reach of a blending plane after shape <paramref name="index"/>.</summary>
+    private float PlaneReachAfter(int index)
+    {
+        var reach = 0f;
+        foreach (var (plane, after) in _planeBlends)
         {
-            ref var shape = ref _shapes[i];
-            // An intersection removes everything outside it, so no ray is beyond its reach.
-            var always = (SdfOperation)shape.Params.Y == SdfOperation.Intersection;
-            shape.Cull = new Vector4(RayMarginPerBlend * _reach[i], always ? 1f : 0f, 0f, 0f);
+            if (plane <= index) break;
+            reach = after;
+        }
+        return reach;
+    }
+
+    // The bounded shapes that do not blend, binned as the blends are, for the moves of later blends
+    // to find: built the first time a scene moves after it was packed whole.
+    private readonly BlendGrid _hard = new();
+    private bool _hardReady;
+    private readonly PriorityQueue<int, int> _pending = new();
+    private bool[] _queued = [];
+    private bool[] _moved = [];
+    private readonly List<int> _remarked = [];
+
+    /// <summary>Puts the changed shapes, packed in <see cref="_repacked"/>, in place, and finds the
+    /// margins that change with them: a shape's margin depends only on the later blends that reach
+    /// it, so only shapes before a moved blend, near where it was or where it is, can change, and
+    /// through them the shapes before them that they carry a margin to. False where a blending
+    /// plane's margin changes, which reaches every shape before it: then everything is packed again.</summary>
+    /// <remarks>The shapes are visited last first, as the whole pass visits them, so a shape's
+    /// margin is found once every later one is final; it is found as the whole pass finds it, from
+    /// the same later blends, and comes out the same to the bit.</remarks>
+    private bool MoveMargins(int count)
+    {
+        var changed = _changedShapes;
+        if (!_blends.HasCells)
+        {
+            // No bounded shape blends: no margin depends on where a shape is.
+            for (var c = 0; c < changed.Count; c++)
+            {
+                _repacked[c].Cull = _shapes[changed[c]].Cull;
+                _shapes[changed[c]] = _repacked[c];
+            }
+            return true;
+        }
+        if (!_hardReady)
+        {
+            _hard.Begin(_shapes, count, hard: true);
+            for (var i = 0; i < count; i++)
+                if (_hard.Bins(in _shapes[i])) _hard.Insert(_shapes, i, Center(in _shapes[i]), 0f);
+            _hardReady = true;
+        }
+        if (_queued.Length < count)
+        {
+            _queued = new bool[_shapes.Length];
+            _moved = new bool[_shapes.Length];
         }
 
-        Count = shapes.Length;
+        // The shapes a moved blend may have carried a margin to from where it was.
+        foreach (var i in changed)
+        {
+            ref readonly var shape = ref _shapes[i];
+            if (!(shape.Bounds.W < UnboundedRadius)) continue;
+            _moved[i] = true;
+            Queue(i);
+            if (shape.Params.Z > 0f) Remark(i, Center(in shape), _reach[i]);
+        }
+        for (var c = 0; c < changed.Count; c++)
+        {
+            var i = changed[c];
+            var (from, to) = (Center(in _shapes[i]), Center(in _repacked[c]));
+            _repacked[c].Cull = _shapes[i].Cull;
+            _shapes[i] = _repacked[c];
+            if (!_moved[i]) continue;
+            if (_shapes[i].Params.Z > 0f) _blends.Move(_shapes, i, from, to, _reach[i]);
+            else _hard.Move(_shapes, i, from, to, 0f);
+        }
+
+        _remarked.Clear();
+        while (_pending.TryDequeue(out var k, out _))
+        {
+            _queued[k] = false;
+            ref readonly var shape = ref _shapes[k];
+            var before = _reach[k];
+            var reach = _blends.Reach(_shapes, _reach, k, PlaneReachAfter(k));
+            if (reach != before)
+            {
+                _reach[k] = reach;
+                _remarked.Add(k);
+                if (shape.Params.Z > 0f) _blends.Raise(_shapes, k, Center(in shape), reach);
+            }
+            // From where it is now, to the shapes it may carry a margin to or may have before.
+            if (shape.Params.Z > 0f && (_moved[k] || reach != before))
+                Remark(k, Center(in shape), _moved[k] ? reach : MathF.Max(reach, before));
+        }
+        foreach (var i in changed) _moved[i] = false;
+        if (_remarked.Count > 0 && !RemarkPlanes(count)) return false;
+
+        foreach (var i in _remarked) _shapes[i].Cull = Cull(in _shapes[i], _reach[i]);
+        if (_remarked.Count > 0)
+        {
+            changed.AddRange(_remarked);
+            changed.Sort();
+            var kept = 1;
+            for (var c = 1; c < changed.Count; c++)
+                if (changed[c] != changed[kept - 1]) changed[kept++] = changed[c];
+            changed.RemoveRange(kept, changed.Count - kept);
+        }
+        return true;
+    }
+
+    /// <summary>Queues the bounded shapes before <paramref name="index"/> that a blend at
+    /// <paramref name="center"/> carrying <paramref name="reach"/> reaches, as
+    /// <see cref="BlendGrid.Reach(SdfShapeGpu[], float[], int, float)"/> tests it.</summary>
+    private void Remark(int index, Vector3 center, float reach)
+    {
+        _blends.Within(this, _shapes, index, center, reach);
+        _hard.Within(this, _shapes, index, center, reach);
+    }
+
+    private void Queue(int index)
+    {
+        if (_queued[index]) return;
+        _queued[index] = true;
+        _pending.Enqueue(index, -index);
+    }
+
+    /// <summary>The planes' margins again, as the whole pass finds them: the largest reach of the
+    /// blends after them. False where a blending plane's changes.</summary>
+    private bool RemarkPlanes(int count)
+    {
+        var planes = 0f;
+        var bounded = 0f;
+        for (var i = count - 1; i >= 0; i--)
+        {
+            ref readonly var shape = ref _shapes[i];
+            var blends = shape.Params.Z > 0f;
+            if (shape.Bounds.W < UnboundedRadius)
+            {
+                if (blends) bounded = MathF.Max(bounded, _reach[i]);
+                continue;
+            }
+            var reach = MathF.Max(MathF.Max(shape.Params.Z, planes), bounded);
+            if (reach != _reach[i])
+            {
+                if (blends) return false;
+                _reach[i] = reach;
+                _shapes[i].Cull = Cull(in _shapes[i], reach);
+                _remarked.Add(i);
+            }
+            if (blends) planes = MathF.Max(planes, reach);
+        }
+        return true;
     }
 
     /// <summary>Packs every group as a field of its own, one after another in
@@ -247,19 +570,17 @@ public sealed class SdfField
 
     private readonly BlendGrid _blends = new();
 
-
     /// <summary>Shapes from which packing is split across threads.</summary>
     private const int ParallelPacking = 2048;
 
+    // The shapes the last Set was given, as given.
     private SdfShape[] _input = [];
 
-    /// <summary>Packs each shape on whichever thread is free; every shape packs on its own. A
-    /// rejected shape is reported as a sequential pack would: the first one in the list.</summary>
-    private void PackInParallel(ReadOnlySpan<SdfShape> shapes)
+    /// <summary>Packs each of the first <paramref name="count"/> shapes of <see cref="_input"/> on
+    /// whichever thread is free; every shape packs on its own. A rejected shape is reported as a
+    /// sequential pack would: the first one in the list.</summary>
+    private void PackInParallel(int count)
     {
-        if (_input.Length < shapes.Length) _input = new SdfShape[_shapes.Length];
-        shapes.CopyTo(_input);
-        var count = shapes.Length;
         var chunks = Math.Min(Environment.ProcessorCount * 4, (count + 255) / 256);
         var rejected = int.MaxValue;
         ArgumentException? rejection = null;
@@ -301,10 +622,13 @@ public sealed class SdfField
     /// largest blend reach, so the many small shapes of a scene look through small cells however wide
     /// its few largest. A cell whose largest reach cannot raise a shape's is passed by. The answer is
     /// the same maximum the whole list gives.</para>
+    /// <para>Begun <c>hard</c>, it bins the bounded shapes that do not blend instead, in cells sized
+    /// the same way by their own widths, for <see cref="Within"/> to find.</para>
     /// </remarks>
     private sealed class BlendGrid
     {
         private const int Grids = 2;
+        private bool _hard;
 
         private int[] _heads = [];
         private int[] _next = [];
@@ -324,15 +648,23 @@ public sealed class SdfField
         private float _largestBounded;
         private bool _any;
 
-        public void Begin(SdfShapeGpu[] shapes, int count)
+        /// <summary>Whether the grid bins <paramref name="shape"/>: a bounded one that blends, or begun
+        /// <c>hard</c>, one that does not.</summary>
+        public bool Bins(in SdfShapeGpu shape) => shape.Bounds.W < UnboundedRadius && (shape.Params.Z > 0f) != _hard;
+
+        /// <summary>Whether the grid has cells: some bounded shape blends.</summary>
+        public bool HasCells => _dims[0].X > 0 || _dims[1].X > 0;
+
+        public void Begin(SdfShapeGpu[] shapes, int count, bool hard = false)
         {
+            _hard = hard;
             var smoothest = 0f;
             var smallest = float.PositiveInfinity;
             var largest = 0f;
             for (var i = 0; i < count; i++)
             {
                 smoothest = MathF.Max(smoothest, shapes[i].Params.Z);
-                if (!(shapes[i].Params.Z > 0f) || !(shapes[i].Bounds.W < UnboundedRadius)) continue;
+                if (!Bins(in shapes[i])) continue;
                 smallest = MathF.Min(smallest, shapes[i].Bounds.W);
                 largest = MathF.Max(largest, shapes[i].Bounds.W);
             }
@@ -352,7 +684,7 @@ public sealed class SdfField
             var blending = 0;
             for (var i = 0; i < count; i++)
             {
-                if (!(shapes[i].Params.Z > 0f) || !(shapes[i].Bounds.W < UnboundedRadius)) continue;
+                if (!Bins(in shapes[i])) continue;
                 histogram[Octave(shapes[i].Bounds.W, floor)]++;
                 blending++;
             }
@@ -374,7 +706,7 @@ public sealed class SdfField
             Array.Clear(_widest);
             for (var i = 0; i < count; i++)
             {
-                if (!(shapes[i].Params.Z > 0f) || !(shapes[i].Bounds.W < UnboundedRadius)) continue;
+                if (!Bins(in shapes[i])) continue;
                 var g = GridOf(shapes[i].Bounds.W);
                 members[g]++;
                 _widest[g] = MathF.Max(_widest[g], shapes[i].Bounds.W);
@@ -418,10 +750,15 @@ public sealed class SdfField
 
         private int GridOf(float radius) => radius <= _narrow ? 0 : 1;
 
-        public float Reach(SdfShapeGpu[] shapes, float[] reaches, int index)
+        /// <summary>The reach of shape <paramref name="index"/>, from the blends binned so far.</summary>
+        public float Reach(SdfShapeGpu[] shapes, float[] reaches, int index) => Reach(shapes, reaches, index, _unbounded);
+
+        /// <summary>The reach of shape <paramref name="index"/>, from the binned blends after it and
+        /// <paramref name="planes"/>, the largest reach of a blending plane after it.</summary>
+        public float Reach(SdfShapeGpu[] shapes, float[] reaches, int index, float planes)
         {
             ref readonly var shape = ref shapes[index];
-            var reach = MathF.Max(shape.Params.Z, _unbounded);
+            var reach = MathF.Max(shape.Params.Z, planes);
             if (!_any) return reach;
             if (!(shape.Bounds.W < UnboundedRadius)) return MathF.Max(reach, _largestBounded);
             // Every reach is some shape's blend radius: none is larger than the largest.
@@ -431,19 +768,21 @@ public sealed class SdfField
             {
                 var dims = _dims[g];
                 if (dims.X == 0) continue;
-                // As far as a blend from this grid can reach this shape: within one cell for a shape
-                // no wider than the grid's widest, since a cell spans the largest blend reach and
-                // twice that; farther for a wider one.
-                var span = shape.Bounds.W <= _widest[g] ? 1 : (int)((RayMarginPerBlend * _smoothest + shape.Bounds.W + _widest[g]) / _cell[g]) + 1;
-                var (x, y, z) = Cell(g, center);
-                for (var cz = Math.Max(z - span, 0); cz <= Math.Min(z + span, dims.Z - 1); cz++)
-                for (var cy = Math.Max(y - span, 0); cy <= Math.Min(y + span, dims.Y - 1); cy++)
-                for (var cx = Math.Max(x - span, 0); cx <= Math.Min(x + span, dims.X - 1); cx++)
+                // The cells as far as a blend from this grid can reach this shape: within a cell of
+                // it for a shape no wider than the grid's widest, since a cell spans the largest
+                // blend reach and twice that; farther for a wider one.
+                var far = new Vector3(Padded(RayMarginPerBlend * _smoothest + shape.Bounds.W + _widest[g]));
+                var (lx, ly, lz) = Cell(g, center - far);
+                var (hx, hy, hz) = Cell(g, center + far);
+                for (var cz = lz; cz <= hz; cz++)
+                for (var cy = ly; cy <= hy; cy++)
+                for (var cx = lx; cx <= hx; cx++)
                 {
                     var cell = _first[g] + cx + dims.X * (cy + dims.Y * cz);
                     if (_cellLargest[cell] <= reach) continue;
                     for (var later = _heads[cell]; later >= 0; later = _next[later])
                     {
+                        if (later <= index) continue;
                         var carried = reaches[later];
                         if (carried <= reach) continue;
                         ref readonly var other = ref shapes[later];
@@ -466,13 +805,75 @@ public sealed class SdfField
                 _unbounded = MathF.Max(_unbounded, reach);
                 return;
             }
-            var g = GridOf(shapes[index].Bounds.W);
-            var (x, y, z) = Cell(g, Center(in shapes[index]));
-            var cell = _first[g] + x + _dims[g].X * (y + _dims[g].Y * z);
+            Insert(shapes, index, Center(in shapes[index]), reach);
+            _largestBounded = MathF.Max(_largestBounded, reach);
+        }
+
+        /// <summary>Bins shape <paramref name="index"/>, one the grid bins, at <paramref name="center"/>.</summary>
+        public void Insert(SdfShapeGpu[] shapes, int index, Vector3 center, float reach)
+        {
+            var cell = CellIndex(shapes[index].Bounds.W, center);
             _next[index] = _heads[cell];
             _heads[cell] = index;
             _cellLargest[cell] = MathF.Max(_cellLargest[cell], reach);
-            _largestBounded = MathF.Max(_largestBounded, reach);
+        }
+
+        /// <summary>Moves binned shape <paramref name="index"/> from the cell of <paramref name="from"/>
+        /// to that of <paramref name="to"/>.</summary>
+        public void Move(SdfShapeGpu[] shapes, int index, Vector3 from, Vector3 to, float reach)
+        {
+            ref var link = ref _heads[CellIndex(shapes[index].Bounds.W, from)];
+            while (link != index) link = ref _next[link];
+            link = _next[index];
+            Insert(shapes, index, to, reach);
+        }
+
+        /// <summary>Raises the largest reach of the cell binned shape <paramref name="index"/> lies in;
+        /// a cell's largest stays an upper bound as shapes leave it or lower their reach.</summary>
+        public void Raise(SdfShapeGpu[] shapes, int index, Vector3 center, float reach)
+        {
+            var cell = CellIndex(shapes[index].Bounds.W, center);
+            _cellLargest[cell] = MathF.Max(_cellLargest[cell], reach);
+        }
+
+        /// <summary>Queues on <paramref name="field"/> every binned shape before
+        /// <paramref name="index"/> that shape <paramref name="index"/>, at <paramref name="center"/>
+        /// and carrying <paramref name="reach"/>, reaches: the test <see cref="Reach(SdfShapeGpu[], float[], int, float)"/>
+        /// makes, the other way round.</summary>
+        public void Within(SdfField field, SdfShapeGpu[] shapes, int index, Vector3 center, float reach)
+        {
+            var radius = shapes[index].Bounds.W;
+            for (var g = 0; g < Grids; g++)
+            {
+                var dims = _dims[g];
+                if (dims.X == 0) continue;
+                var far = new Vector3(Padded(RayMarginPerBlend * reach + radius + _widest[g]));
+                var (lx, ly, lz) = Cell(g, center - far);
+                var (hx, hy, hz) = Cell(g, center + far);
+                for (var cz = lz; cz <= hz; cz++)
+                for (var cy = ly; cy <= hy; cy++)
+                for (var cx = lx; cx <= hx; cx++)
+                {
+                    for (var before = _heads[_first[g] + cx + dims.X * (cy + dims.Y * cz)]; before >= 0; before = _next[before])
+                    {
+                        if (before >= index) continue;
+                        ref readonly var shape = ref shapes[before];
+                        // As Reach computes it, operand for operand, so that it finds no fewer.
+                        var within = RayMarginPerBlend * reach + shape.Bounds.W + radius;
+                        if ((center - Center(in shape)).LengthSquared() <= within * within) field.Queue(before);
+                    }
+                }
+            }
+        }
+
+        // A little past a distance, so that rounding in the distance tests never finds a shape past the cells looked through.
+        private static float Padded(float distance) => distance * 1.001f + 1e-5f;
+
+        private int CellIndex(float radius, Vector3 center)
+        {
+            var g = GridOf(radius);
+            var (x, y, z) = Cell(g, center);
+            return _first[g] + x + _dims[g].X * (y + _dims[g].Y * z);
         }
 
         // Clamped into the grid's array: its members' centers lie inside it, other shapes' may lie

@@ -46,6 +46,8 @@ static Result Measure(Options options, BenchScene bench)
     using var backend = CreateBackend(options.Backend, options.Width, options.Height);
     using var sdf = new SdfRenderer(backend, new FeatureSwitches(FeatureOverrides.Parse(options.Features)), options.Width, options.Height);
     var scene = bench.Build(sdf.AspectRatio);
+    if (options.Shadows is { } shadows) scene.Tracing = scene.Tracing with { Shadows = shadows };
+    if (options.AmbientOcclusion is { } occlusion) scene.Tracing = scene.Tracing with { AmbientOcclusion = occlusion };
     var camera = scene.Camera;
     var placed = scene.Shapes.ToArray();
     var stood = scene.Instances.ToArray();
@@ -64,7 +66,7 @@ static Result Measure(Options options, BenchScene bench)
         var timed = i >= warmup;
         backend.PassTimingEnabled = timed && options.Timestamps;
         Orbit(scene, camera, options.Orbit, i);
-        if (options.Moving) Nudge(scene, placed, stood, i);
+        if (options.Moving) Nudge(scene, placed, stood, i, options.MovingStride);
         Idle();
         clock.Restart();
         sdf.RenderFrame(scene);
@@ -133,17 +135,19 @@ static double Median(List<double> values)
 // Moves every shape and instance a tenth of a millimetre up or back, outside the timed frame, so
 // that the renderer packs the whole scene again as it would for one whose shapes all move; an
 // instanced scene moves its instances, and its groups stand as they are.
-static void Nudge(SdfScene scene, SdfShape[] placed, SdfInstance[] stood, int frame)
+// With --moving-share, only every stride-th shape and instance moves.
+static void Nudge(SdfScene scene, SdfShape[] placed, SdfInstance[] stood, int frame, int stride)
 {
     var lift = Matrix4x4.CreateTranslation(0f, frame % 2 == 0 ? 1e-4f : 0f, 0f);
-    for (var i = 0; i < placed.Length; i++) scene.Shapes[i] = placed[i] with { Transform = placed[i].Transform * lift };
-    for (var i = 0; i < stood.Length; i++) scene.Instances[i] = stood[i] with { Transform = stood[i].Transform * lift };
+    for (var i = stride / 2; i < placed.Length; i += stride) scene.Shapes[i] = placed[i] with { Transform = placed[i].Transform * lift };
+    for (var i = stride / 2; i < stood.Length; i += stride) scene.Instances[i] = stood[i] with { Transform = stood[i].Transform * lift };
 }
 
 internal readonly record struct Result(int Shapes, int Instances, double Gpu, double Scene, double Probes, double Ambient, double Frame);
 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
-    string Backend = "webgpu", float Orbit = 0f, bool Moving = false, string? Features = null)
+    string Backend = "webgpu", float Orbit = 0f, bool Moving = false, string? Features = null, int MovingStride = 1,
+    bool? Shadows = null, float? AmbientOcclusion = null)
 {
     public static Options Parse(string[] args)
     {
@@ -163,6 +167,9 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--orbit" => options with { Orbit = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--moving" => options with { Moving = bool.Parse(value) },
                 "--features" => options with { Features = value },
+                "--moving-share" => options with { MovingStride = Math.Max(1, (int)MathF.Round(1f / float.Parse(value, CultureInfo.InvariantCulture))) },
+                "--shadows" => options with { Shadows = bool.Parse(value) },
+                "--ao" => options with { AmbientOcclusion = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--backend" => options with
                 {
                     Backend = value.ToLowerInvariant() is "webgpu" or "webgpu-d3d12" or "webgpu-vulkan" or "webgpu-metal" or "vulkan"

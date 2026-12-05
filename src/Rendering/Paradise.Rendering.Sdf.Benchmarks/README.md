@@ -22,6 +22,8 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--timestamps false` | true | times frames by wall clock only |
 | `--orbit D` | 0 | circles the camera D degrees a frame about the vertical axis through the origin, for moving views |
 | `--moving true` | false | moves every shape and instance a little each frame, outside the timing, so the renderer packs the scene again as it would one whose shapes all move; without it a frame whose shapes did not change skips that |
+| `--moving-share F` | 1 | with `--moving true`, moves only every (1/F)th shape and instance, for scenes that move in part |
+| `--shadows false`, `--ao F` | the scene's | override `Tracing.Shadows` and `Tracing.AmbientOcclusion`, for what shadows and AO cost |
 | `--backend vulkan` | webgpu | renders through the native Vulkan backend instead of Dawn; `webgpu-d3d12`, `webgpu-vulkan` and `webgpu-metal` pin Dawn to one native API |
 | `--features LIST` | | switches features for the run, as `FeatureOverrides.Parse` reads them: `-rendering.sdfCone` marches every eye ray from the eye |
 | `--diff A B` | | compares the frames two `--out` runs saved, and writes the difference beside B |
@@ -52,6 +54,8 @@ more than 2, 8 and 32 levels.
 | `garden-fxaa`, `garden-temporal` | the garden with FXAA, or with temporal anti-aliasing: each minus `garden` is what that costs |
 | `primitives-475` | round cones and revolved rectangles: a tapered post, a limb blended into a sphere, a ring, a disc and a washer |
 | `aa-torus`, `aa-capsules` (and `-fxaa`, `-temporal`) | a torus whose tube is about half a pixel across, and rows of thin capsules running into the distance, for comparing anti-aliasing |
+| `street*-clipped`, `crowd*-clipped` | the scene with `MaxDistance` cut where the last ray leaves the field's box: what ending sky rays there could save (#493) |
+| `crowd*-instanced-proxyD`, `crowd*-instanced-aerial[-proxyD]` | instances farther than D m from the eye placed as one- or two-shape stand-ins, from eye height or from 0.2 × the side above: what group LOD could save (#493 item 7) |
 | `*-unshadowed` | the scene without marched shadows |
 | `shadow-s4`, `-s16`, `-s64` | a box and a thin capsule casting onto the ground at that `ShadowSharpness` |
 | `shadow-low-sun` | a post and a ball under a sun 7° above the horizon |

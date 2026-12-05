@@ -158,6 +158,26 @@ grid every frame: 1.3 ms of GPU time for 65,536 shapes, where the CPU took 26 ms
 the moving frame is packing the shapes on the CPU and uploading them, most of it finding each
 shape's blend margin, which follows the list from its end. One whose shapes stand still builds it
 once.
+
+A scene that moves only some of its shapes and instances packs only those again (#493). The
+frame finds what differs byte for byte from the last frame, packs it, and follows the blend
+margins it changes. Only a shape before a moved blend, near where the blend was or where it is now,
+can change, and through it the shapes before it. They come out as the whole pass finds them, to
+the bit. The frame uploads only those shapes and instances. It plans the grid by updating the
+bounds, the radii's sum and each item's box of cells for what moved, and uploads only the moved
+items; the GPU still rebuilds the grid. Past an eighth of the scene, or when a blend radius or a
+bound changes, the frame packs everything. With `--moving-share` (Vulkan backend, RX 6900 XT,
+1920×1080; ms/frame, before → after):
+
+| Scene | still | 1% moving | 10% moving | all moving |
+| --- | --- | --- | --- | --- |
+| `street65536` | 6.5 | 21.4 → 9.3 | 20.4 → 12.7 | 20.5 → 20.4 |
+| `crowd3072` | 12.0 | 34.7 → 18.4 | 36.6 → 33.3 | 35.7 → 33.2 |
+| `crowd3072-instanced` | 10.6 | 14.6 → 12.3 | 14.3 → 12.4 | 13.5 → 13.8 |
+| `crowd65536-instanced` | 23.7 | 50.7 → 33.0 | 51.8 → 35.9 | 51.4 → 51.3 |
+
+The images are those of a full repack, byte for byte. In a copied crowd, chains of blends carry a
+move's margins far along the list, so at 10% moving most of a crowd's margins are found again.
 Images through the grid match the hierarchy's but at silhouettes, where a ray can land on one
 shape or its neighbor: 0.08% of `street4096`'s pixels moved more than 32 levels.
 
