@@ -21,19 +21,11 @@
 [[vk::binding(14, 0)]] ConstantBuffer<SdfConeUniforms> sdfCone;
 #endif
 
-#ifdef SDF_FROM_DEPTH
-// MEASUREMENT (#493): in a grid scene, how far along its eye ray each pixel hit, which the eye
-// depth pass marched (sdfEyeDepthMain.slang), -1 for the sky: this pass shades without marching.
-[[vk::binding(18, 0)]] Texture2D<float> sdfEyeDepth;
-#endif
-
 #ifdef SDF_SHADOW_MASK
 // The shadows and occlusion the mask pass marched at half resolution (sdfShadowMaskMain.slang),
 // and where each of its texels' surfaces lies and faces: the *Masked programs, which the frames
 // the mask pass runs in run (SdfShadowMaskFeature).
-#ifndef SDF_MASK_IDS
 [[vk::binding(15, 0)]] Texture2D<float4> sdfMaskTerms;
-#endif
 [[vk::binding(16, 0)]] Texture2D<float4> sdfMaskPoints;
 [[vk::binding(17, 0)]] Texture2D<float4> sdfMaskNormals;
 
@@ -47,20 +39,11 @@ void sdfReadShadowMask(float2 pixel, float3 p, float3 normal, float threshold)
     uint width;
     uint height;
     sdfMaskTerms.GetDimensions(width, height);
-#ifdef SDF_FROM_DEPTH
-    // Each texel holds the surface of its 2x2's top-left pixel (sdfShadowMaskMain.slang).
-    float2 at = pixel * 0.5 - 0.25;
-#else
     float2 at = pixel * 0.5 - 0.5;
-#endif
     int2 base = int2(floor(at));
     float2 fraction = at - float2(base);
     float4 sum = float4(0.0, 0.0, 0.0, 0.0);
     float4 weight = float4(0.0, 0.0, 0.0, 0.0);
-#ifdef SDF_MASK_IDS
-    gTexelWeight = float4(0.0, 0.0, 0.0, 0.0);
-    gMaskIdsValid = false;
-#endif
     for (int k = 0; k < 4; k++)
     {
         int2 offset = int2(k & 1, k >> 1);
@@ -70,19 +53,9 @@ void sdfReadShadowMask(float2 pixel, float3 p, float3 normal, float threshold)
         if (there.w <= 0.0) continue;
         float3 toThere = there.xyz - (p - sdfFrame.cameraPosition.xyz);
         if (abs(dot(toThere, normal)) > 4.0 * threshold + 0.05 * length(toThere)) continue;
-        float4 packedNormal = sdfMaskNormals.Load(texel);
-        if (dot(sdfOctDecode(packedNormal.xy), normal) < 0.9) continue;
+        if (dot(sdfOctDecode(sdfMaskNormals.Load(texel).xy), normal) < 0.9) continue;
         float2 bilinear = lerp(1.0 - fraction, fraction, float2(offset));
-#ifdef SDF_MASK_IDS
-        // The lights' shadows are looked up by light (sdfMaskedShadowById); the occlusion is in z.
-        float4 terms = float4(-1.0, -1.0, -1.0, packedNormal.z);
-        gTexelWeight[k] = bilinear.x * bilinear.y;
-        gTexelXs[k] = texel.x;
-        gTexelYs[k] = texel.y;
-        gMaskIdsValid = true;
-#else
         float4 terms = sdfMaskTerms.Load(texel);
-#endif
         // Negative where the texel marched no such term: a light that does not reach it.
         float4 marched = step(float4(0.0, 0.0, 0.0, 0.0), terms);
         sum += terms * marched * (bilinear.x * bilinear.y);
@@ -163,9 +136,6 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
 #ifdef SDF_SHADOW_MASK
     // The mask is the eye ray's surface's: a reflection's marches its own.
     gMaskValid = 0u;
-#ifdef SDF_MASK_IDS
-    gMaskIdsValid = false;
-#endif
 #endif
     if (!ambient && !traced) return color;
 
@@ -219,12 +189,6 @@ SceneOutput fragmentMain(Varyings input)
 
     // The hit threshold grows with distance like a pixel's footprint, so far surfaces converge
     // in as few steps as near ones.
-#ifdef SDF_FROM_DEPTH
-    float t = sdfEyeDepth.Load(int3(int2(input.position.xy), 0));
-    bool hit = t >= 0.0;
-    t = max(t, 0.0);
-    gRayT = t;
-#else
     int maxSteps = (int)sdfFrame.counts.z;
     float t = 0.0;
 #ifdef SDF_CONE
@@ -246,7 +210,6 @@ SceneOutput fragmentMain(Varyings input)
         t = sdfAdvance(t, clearance);
         if (t > maxDistance) break;
     }
-#endif
 
     SceneOutput output;
     if (!hit)

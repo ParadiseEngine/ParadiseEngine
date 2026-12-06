@@ -754,61 +754,6 @@ float softShadow(float3 origin, float3 direction, float maxDistance, float sharp
 // first of the frame's in light order; its alpha holds the ambient occlusion.
 static const int SDF_MASK_LIGHTS = 3;
 #endif
-// MEASUREMENT (#493, SDF_MASK_IDS): the shadowed lights a texel holds, the first that reach it.
-#ifndef SDF_MASK_ID_LIGHTS
-#define SDF_MASK_ID_LIGHTS 4
-#endif
-
-#if defined(SDF_SHADOW_MASK) && defined(SDF_MASK_IDS)
-[[vk::binding(15, 0)]] Texture2D<float4> sdfMaskTerms;
-[[vk::binding(19, 0)]] Texture2D<float4> sdfMaskIds0;
-#if SDF_MASK_ID_LIGHTS > 4
-[[vk::binding(20, 0)]] Texture2D<float4> sdfMaskTerms1;
-[[vk::binding(21, 0)]] Texture2D<float4> sdfMaskIds1;
-#endif
-// MEASUREMENT (#493): of the four texels around the eye ray's pixel, each one's weight (0 where its
-// surface disagrees) and where it is; each light's shadow is looked up in them by its index.
-static float4 gTexelWeight = float4(0.0, 0.0, 0.0, 0.0);
-static int4 gTexelXs = int4(0, 0, 0, 0);
-static int4 gTexelYs = int4(0, 0, 0, 0);
-static bool gMaskIdsValid = false;
-
-float sdfMaskedShadowById(int light, float3 origin, float3 direction, float maxDistance, float sharpness)
-{
-    if (gMaskIdsValid)
-    {
-        float sum = 0.0;
-        float weight = 0.0;
-        for (int k = 0; k < 4; k++)
-        {
-            float w = gTexelWeight[k];
-            if (w <= 0.0) continue;
-            int3 texel = int3(gTexelXs[k], gTexelYs[k], 0);
-            int4 ids = int4(round(sdfMaskIds0.Load(texel) * 255.0));
-            float found = -1.0;
-            if (ids.x == light) found = sdfMaskTerms.Load(texel).x;
-            else if (ids.y == light) found = sdfMaskTerms.Load(texel).y;
-            else if (ids.z == light) found = sdfMaskTerms.Load(texel).z;
-            else if (ids.w == light) found = sdfMaskTerms.Load(texel).w;
-#if SDF_MASK_ID_LIGHTS > 4
-            else
-            {
-                int4 more = int4(round(sdfMaskIds1.Load(texel) * 255.0));
-                if (more.x == light) found = sdfMaskTerms1.Load(texel).x;
-                else if (more.y == light) found = sdfMaskTerms1.Load(texel).y;
-                else if (more.z == light) found = sdfMaskTerms1.Load(texel).z;
-                else if (more.w == light) found = sdfMaskTerms1.Load(texel).w;
-            }
-#endif
-            if (found < 0.0) continue;
-            sum += found * w;
-            weight += w;
-        }
-        if (weight > 0.0) return sum / weight;
-    }
-    return softShadow(origin, direction, maxDistance, sharpness);
-}
-#endif
 
 #ifdef SDF_SHADOW_MASK
 // The eye ray's surface's shadows and occlusion as the mask gives them, and which of them it gives
@@ -902,9 +847,7 @@ float3 sdfLighting(float3 p, float3 normal, float3 view, SdfSurface surface, flo
         if (nDotL <= 0.0 || attenuation <= 0.0) continue;
         float shadow = 1.0;
         if (shadows && sharpness > 0.0 && light.colorShadow.w > 0.5)
-#if defined(SDF_SHADOW_MASK) && defined(SDF_MASK_IDS)
-            shadow = sdfMaskedShadowById(i, shadowOrigin, toLight, lightDistance, sharpness);
-#elif defined(SDF_SHADOW_MASK)
+#ifdef SDF_SHADOW_MASK
             shadow = sdfMaskedShadow(maskIndex, shadowOrigin, toLight, lightDistance, sharpness);
 #else
             shadow = softShadow(shadowOrigin, toLight, lightDistance, sharpness);

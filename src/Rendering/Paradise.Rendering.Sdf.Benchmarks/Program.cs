@@ -45,10 +45,7 @@ static Result Measure(Options options, BenchScene bench)
 {
     using var backend = CreateBackend(options.Backend, options.Width, options.Height);
     using var sdf = new SdfRenderer(backend, new FeatureSwitches(FeatureOverrides.Parse(options.Features)), options.Width, options.Height);
-    BenchScenes.LastCrowd = null;
     var scene = bench.Build(sdf.AspectRatio);
-    var crowd = BenchScenes.LastCrowd;
-    long[]? statsAtStart = null;
     if (options.Shadows is { } shadows) scene.Tracing = scene.Tracing with { Shadows = shadows };
     if (options.AmbientOcclusion is { } occlusion) scene.Tracing = scene.Tracing with { AmbientOcclusion = occlusion };
     if (options.StandInPixels is { } standInPixels)
@@ -76,11 +73,9 @@ static Result Measure(Options options, BenchScene bench)
     for (var i = 0; i < warmup + options.Frames; i++)
     {
         var timed = i >= warmup;
-        if (i == warmup) statsAtStart = (long[])SdfMeasureStats.GridFrames.Clone();
         backend.PassTimingEnabled = timed && options.Timestamps;
         Orbit(scene, camera, options.Orbit, i);
-        if (options.Walk is { } speed && crowd is { } walking) Walk(scene, placed, stood, i, options.MovingStride, speed, options.WalkBounded, walking);
-        else if (options.Moving) Nudge(scene, placed, stood, i, options.MovingStride);
+        if (options.Moving) Nudge(scene, placed, stood, i, options.MovingStride);
         Idle();
         clock.Restart();
         sdf.RenderFrame(scene);
@@ -111,12 +106,6 @@ static Result Measure(Options options, BenchScene bench)
         frame.Add(finished);
     }
     backend.PassTimingEnabled = false;
-    if (statsAtStart is not null && (options.Moving || options.Walk is not null || options.Orbit != 0f))
-    {
-        var s = SdfMeasureStats.GridFrames;
-        long D(int k) => s[k] - statsAtStart[k];
-        Console.WriteLine($"|   grid: patched {D(0)}, unmoved {D(10)}, built: no kept lists {D(1)}, plan not followed {D(2)}, radii/groups {D(3)}, kept shape {D(4)}, origin {D(5)}, cells {D(6)}, counts {D(7)}, buffers {D(8)}, too many {D(9)} |");
-    }
     if (rendering.Count > 0) perPass["RenderFrame (CPU)"] = rendering;
     foreach (var (name, list) in perPass)
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"|   {name} | {Median(list):0.000} | {list.Count} |"));
@@ -172,49 +161,11 @@ static void Nudge(SdfScene scene, SdfShape[] placed, SdfInstance[] stood, int fr
     for (var i = stride / 2; i < stood.Length; i += stride) scene.Instances[i] = stood[i] with { Transform = stood[i].Transform * lift };
 }
 
-// MEASUREMENT (#493): with --walk, the crowd's figures walk at that many metres a second (a frame
-// being a 60th of a second), every stride-th of them, each its own way; with --walk-bounded true
-// they turn back at the field's edges, so the crowd keeps its bounds about as they were.
-static void Walk(SdfScene scene, SdfShape[] placed, SdfInstance[] stood, int frame, int stride, float speed, bool bounded,
-    (List<int> Owners, Vector3[] Standing, bool[] Walkers, float Half) crowd)
-{
-    var count = crowd.Standing.Length;
-    var offsets = new Vector3[count];
-    var moves = new bool[count];
-    for (var i = 0; i < count; i++)
-    {
-        if (!crowd.Walkers[i] || i % stride != stride / 2) continue;
-        moves[i] = true;
-        var angle = unchecked((uint)i * 2654435761u) / (float)uint.MaxValue * MathF.Tau;
-        var p = crowd.Standing[i] + new Vector3(MathF.Cos(angle), 0f, MathF.Sin(angle)) * (speed * frame / 60f);
-        if (bounded) p = new Vector3(Reflect(p.X, crowd.Half), 0f, Reflect(p.Z, crowd.Half));
-        offsets[i] = p - crowd.Standing[i];
-    }
-    if (stood.Length == count)
-    {
-        for (var i = 0; i < count; i++)
-            if (moves[i]) scene.Instances[i] = stood[i] with { Transform = stood[i].Transform * Matrix4x4.CreateTranslation(offsets[i]) };
-        return;
-    }
-    for (var s = 0; s < placed.Length && s < crowd.Owners.Count; s++)
-    {
-        var owner = crowd.Owners[s];
-        if (owner >= 0 && moves[owner]) scene.Shapes[s] = placed[s] with { Transform = placed[s].Transform * Matrix4x4.CreateTranslation(offsets[owner]) };
-    }
-
-    static float Reflect(float x, float half)
-    {
-        var period = 4f * half;
-        var y = ((x + half) % period + period) % period;
-        return y <= 2f * half ? y - half : 3f * half - y;
-    }
-}
-
 internal readonly record struct Result(int Shapes, int Instances, int StandIns, double Gpu, double Scene, double Probes, double Ambient, double Frame);
 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
     string Backend = "webgpu", float Orbit = 0f, bool Moving = false, string? Features = null, int MovingStride = 1,
-    bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null, bool Passes = false, float? Walk = null, bool WalkBounded = false)
+    bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null, bool Passes = false)
 {
     public static Options Parse(string[] args)
     {
@@ -237,8 +188,6 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--moving-share" => options with { MovingStride = Math.Max(1, (int)MathF.Round(1f / float.Parse(value, CultureInfo.InvariantCulture))) },
                 "--shadows" => options with { Shadows = bool.Parse(value) },
                 "--passes" => options with { Passes = bool.Parse(value) },
-                "--walk" => options with { Walk = float.Parse(value, CultureInfo.InvariantCulture) },
-                "--walk-bounded" => options with { WalkBounded = bool.Parse(value) },
                 "--ao" => options with { AmbientOcclusion = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--stand-in-pixels" => options with { StandInPixels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--backend" => options with

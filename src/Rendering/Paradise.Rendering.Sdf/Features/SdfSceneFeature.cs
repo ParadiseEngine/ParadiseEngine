@@ -34,9 +34,6 @@ public sealed class SdfSceneFeature : IRenderFeature
     private readonly Variant?[] _masked = new Variant?[4];
     private readonly GraphBinding[] _offered = new GraphBinding[16];
     private readonly Variant[] _ambient = new Variant[3];
-    private readonly Dictionary<string, Variant> _splitPrograms = [];
-    private Variant? _split;
-    private Variant? _maskedIds;
     private int _variant;
     private int _sceneVariant;
     private bool _usesMask;
@@ -180,58 +177,14 @@ public sealed class SdfSceneFeature : IRenderFeature
         }
         _sceneVariant = UsedCone ? _variant + 2 : _variant;
         // Published in the frames the shadow mask pass ran in: a scene the grid does not serve.
-        var maskPublished = frame.Blackboard.TryGet(SdfResults.MaskTerms, out var maskTerms)
+        _usesMask = !UsedGrid
+            & frame.Blackboard.TryGet(SdfResults.MaskTerms, out var maskTerms)
             & frame.Blackboard.TryGet(SdfResults.MaskPoints, out var maskPoints)
             & frame.Blackboard.TryGet(SdfResults.MaskNormals, out var maskNormals);
-        _usesMask = !UsedGrid & maskPublished;
         UsedShadowMask = _usesMask;
         var coneUniforms = GraphBinding.Buffer(14, _ctx.ConeUniforms, 0, SdfContext.ConeBytes);
         var program = UsedReflections ? (UsedProbes ? Program.ProbesReflections : Program.Reflections)
             : UsedProbes ? Program.GBuffer : Program.Sky;
-        // MEASUREMENT (#493): a scene whose eye rays the eye depth pass marched shades from it.
-        _split = null;
-        if (program == Program.Sky && frame.Blackboard.TryGet(SdfShadowMaskFeature.EyeDepthResult, out var eyeDepth))
-        {
-            var masked = maskPublished;
-            var byLight = masked & frame.Blackboard.TryGet(SdfShadowMaskFeature.MaskIds0Result, out var splitIds);
-            var splitName = "Shaders.sdfScene" + SdfSceneData.ProgramSuffix(_variant) + "Split" + (masked ? "Masked" : "") + (byLight ? "Ids" : "");
-            if (!_splitPrograms.TryGetValue(splitName, out _split)) _splitPrograms[splitName] = _split = CreateScene(splitName, probes: false, ambientTargets: false);
-            UsedShadowMask = masked;
-            var splitOffered = new List<GraphBinding> { frameUniforms, shapes, lights, hierarchy, grid, instances, groupShapes, GraphBinding.Texture(18, eyeDepth) };
-            if (masked) splitOffered.AddRange([GraphBinding.Texture(15, maskTerms), GraphBinding.Texture(16, maskPoints), GraphBinding.Texture(17, maskNormals)]);
-            if (byLight) splitOffered.Add(GraphBinding.Texture(19, splitIds));
-            graph.AddRasterPass("Sdf.Scene", RenderPassEvent.Opaque)
-                .Color(0, hdr, LoadOp.Clear, clear: new ColorRgba(0f, 0f, 0f, 1f))
-                .Depth(depth, LoadOp.Clear, clear: 1f)
-                .BindGroup(0, splitName, _split.Layout, SdfContext.Declared(_split.Layout, splitOffered.ToArray(), _sceneBindings))
-                .Record(this, static (SdfSceneFeature self, ref PassRecording pass, int _) =>
-                    SdfContext.DrawFullscreen(ref pass, self._split!.Pipeline));
-            frame.Blackboard.Publish(SdfResults.SceneColor, hdr);
-            return;
-        }
-        // MEASUREMENT (#493): the mask that holds its texels' lights by light (SDF_MEASURE_MASKIDS).
-        if (_usesMask && program == Program.Sky && frame.Blackboard.TryGet(SdfShadowMaskFeature.MaskIds0Result, out var ids0))
-        {
-            var eight = frame.Blackboard.TryGet(SdfShadowMaskFeature.MaskIds1Result, out var ids1)
-                & frame.Blackboard.TryGet(SdfShadowMaskFeature.MaskTerms1Result, out var terms1);
-            _split = _maskedIds ??= CreateScene("Shaders.sdfSceneMaskedIds" + (eight ? "8" : ""), probes: false, ambientTargets: false);
-            GraphBinding[] extra = eight
-                ? [GraphBinding.Texture(19, ids0), GraphBinding.Texture(20, terms1), GraphBinding.Texture(21, ids1)]
-                : [GraphBinding.Texture(19, ids0)];
-            graph.AddRasterPass("Sdf.Scene", RenderPassEvent.Opaque)
-                .Color(0, hdr, LoadOp.Clear, clear: new ColorRgba(0f, 0f, 0f, 1f))
-                .Depth(depth, LoadOp.Clear, clear: 1f)
-                .BindGroup(0, "SdfSceneMaskedIds", _split.Layout, SdfContext.Declared(_split.Layout,
-                [
-                    frameUniforms, shapes, lights, hierarchy, grid, instances, groupShapes,
-                    GraphBinding.Texture(15, maskTerms), GraphBinding.Texture(16, maskPoints), GraphBinding.Texture(17, maskNormals),
-                    .. extra,
-                ], _sceneBindings))
-                .Record(this, static (SdfSceneFeature self, ref PassRecording pass, int _) =>
-                    SdfContext.DrawFullscreen(ref pass, self._split!.Pipeline));
-            frame.Blackboard.Publish(SdfResults.SceneColor, hdr);
-            return;
-        }
         var scenePass = graph.AddRasterPass("Sdf.Scene", RenderPassEvent.Opaque)
             .Color(0, hdr, LoadOp.Clear, clear: new ColorRgba(0f, 0f, 0f, 1f))
             .Depth(depth, LoadOp.Clear, clear: 1f);
@@ -322,7 +275,7 @@ public sealed class SdfSceneFeature : IRenderFeature
     public void Dispose()
     {
         foreach (var variants in (Variant?[][])[_scene, _sceneReflections, _sceneProbesReflections, _sceneGBuffer,
-            _masked, _ambient, _splitPrograms.Values.ToArray(), [_maskedIds]])
+            _masked, _ambient])
             foreach (var variant in variants)
                 if (variant is not null) _ctx.Renderer.DestroyPipeline(variant.Pipeline);
     }

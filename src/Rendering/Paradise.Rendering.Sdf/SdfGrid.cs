@@ -410,11 +410,9 @@ internal sealed class SdfGrid
             });
         }
         for (var k = 0; k < instanceCount; k++) (min, max) = (Vector3.Min(min, instanceBounds[k].Min), Vector3.Max(max, instanceBounds[k].Max));
-        // MEASUREMENT (#493, SDF_MEASURE_STICKY): a change of the scene's radii alone keeps the groups.
-        var sameGroups = MeasureSticky && follows && SameGroups(instances, changedInstances);
         var sameRadii = follows && SameRadii(sceneRadiusSum, instances, changedInstances);
         if (!sameRadii) SumRadii(sceneRadiusSum, placed, instances, instanceCount, groupShapes, standInGroups);
-        (Followed, KeptGroups) = (follows, sameRadii || sameGroups);
+        (Followed, KeptGroups) = (follows, sameRadii);
         var items = sceneItems + _instanceItems;
         if (items == 0)
         {
@@ -422,18 +420,11 @@ internal sealed class SdfGrid
             return new GpuPlan(0, 0, 0, HeaderUints, Length, Length);
         }
         var cell = CellOf(new Sizing(_radiusSum, items, _detailedRadiusSum, sceneItems + _detailedInstanceItems));
-        if (MeasureSticky)
-        {
-            // MEASUREMENT (#493): the cells' width kept while the mean radius stays within 2% of the one it came from.
-            if (_stickyCellIn > 0f && MathF.Abs(cell / _stickyCellIn - 1f) < 0.02f) cell = _stickyCellIn;
-            else _stickyCellIn = cell;
-        }
         float guard;
         Vector3 origin;
         (int X, int Y, int Z) dims;
         long capacity;
         long listed;
-        if (MeasureSticky) (min, max) = StickyBounds(min, max, cell);
         while (true)
         {
             (origin, cell, guard, dims) = Fit(min, max, cell);
@@ -543,43 +534,6 @@ internal sealed class SdfGrid
             bounds.Max = Vector3.Max(bounds.Max, center + new Vector3(sphere.W));
         }
         return bounds;
-    }
-
-    // MEASUREMENT (#493, SDF_MEASURE_STICKY=1): the grid's box padded by StickyPad cells a side and kept
-    // while the bounds stay inside it and within twice the pad of its sides; the cells' width kept
-    // while the mean radius moves less than 2%; a change of the scene's radii alone patched.
-    internal static readonly bool MeasureSticky = Environment.GetEnvironmentVariable("SDF_MEASURE_STICKY") == "1";
-    private const float StickyPadShare = 0.02f;
-    private (Vector3 Min, Vector3 Max)? _stickyBounds;
-    private float _stickyCellIn;
-
-    /// <summary>The bounds the grid is fitted to: the last ones while these lie inside them and within
-    /// twice the pad of their sides, else these padded by StickyPadCells cells a side.</summary>
-    private (Vector3 Min, Vector3 Max) StickyBounds(Vector3 min, Vector3 max, float cell)
-    {
-        // A fiftieth of each axis's extent: a pad of whole cells on the low y axis widened cells fitted past MaxCells.
-        var pad = (max - min) * StickyPadShare + new Vector3(1e-3f);
-        if (_stickyBounds is { } kept)
-        {
-            var inside = Vector3.Min(min - kept.Min, kept.Max - max);
-            var loose = Vector3.Max(min - kept.Min, kept.Max - max);
-            var room = 2f * ((kept.Max - kept.Min) * StickyPadShare + new Vector3(1e-3f));
-            if (MathF.Min(inside.X, MathF.Min(inside.Y, inside.Z)) >= 0f && loose.X <= room.X && loose.Y <= room.Y && loose.Z <= room.Z)
-                return kept;
-        }
-        var padded = (min - pad, max + pad);
-        _stickyBounds = padded;
-        return padded;
-    }
-
-    private bool SameGroups(SdfInstanceGpu[] instances, ReadOnlySpan<int> changedInstances)
-    {
-        foreach (var k in changedInstances)
-        {
-            if (!instances[k].Group.Equals(_radiusGroups[k])) return false;
-            if (instances[k].Group.W > 0.5f && !instances[k].Bounds.W.Equals(_radiusWholes[k])) return false;
-        }
-        return true;
     }
 
     /// <summary>Whether the radii sum as the last plan's did: the scene's to the bit, and the
