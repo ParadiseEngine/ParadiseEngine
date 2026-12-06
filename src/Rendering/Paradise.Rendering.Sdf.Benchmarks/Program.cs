@@ -13,13 +13,21 @@ using Paradise.Rendering.WebGPU;
 // GPU idle; GPU ms sums the passes' timestamps, Scene ms is the Sdf.Scene pass alone, Probes ms the
 // passes that trace and blend the probes, Ambient ms the pass that adds their light, and Frame ms
 // is wall time until the GPU is done. With --out every scene's last frame is saved, and --diff
-// compares two such directories pixel by pixel.
+// compares two such directories pixel by pixel. With --cpu true no renderer runs: Set ms times
+// SdfField.Set alone.
+//
+// Much of the CPU's work for a moving scene runs once a frame, so the JIT can keep its first, slower
+// code for dozens of frames: read CPU times after --warmup 100 or more.
 if (args.Length == 3 && args[0] == "--diff")
 {
     return ImageDiff.Run(args[1], args[2]);
 }
 
 var options = Options.Parse(args);
+if (options.Cpu)
+{
+    return MeasureField(options);
+}
 if (options.Timestamps)
 {
     using var probe = CreateBackend(options.Backend, 16, 16);
@@ -124,6 +132,41 @@ static Result Measure(Options options, BenchScene bench)
     return new Result(scene.Shapes.Count, scene.Instances.Count, (int)Median(standIns), Median(gpu), Median(scenePass), Median(probePasses), Median(ambientPass), Median(frame));
 }
 
+// --cpu true times SdfField.Set alone, with no renderer: what packing a scene, finding its blend
+// margins and, with --moving, finding what moved costs the CPU each frame, without a GPU's noise.
+static int MeasureField(Options options)
+{
+    Console.WriteLine($"SdfField.Set, {options.Frames} frames after {options.Warmup} warm-up, medians.");
+    Console.WriteLine();
+    Console.WriteLine("| Scene | Shapes | Instances | Set ms |");
+    Console.WriteLine("|---|---:|---:|---:|");
+    foreach (var bench in BenchScenes.All)
+    {
+        if (options.Only is { } only && !only.Any(o => bench.Name.Equals(o, StringComparison.OrdinalIgnoreCase)
+            || (o.EndsWith('*') && bench.Name.StartsWith(o[..^1], StringComparison.OrdinalIgnoreCase)))) continue;
+        var scene = bench.Build(16f / 9f);
+        var placed = scene.Shapes.ToArray();
+        var stood = scene.Instances.ToArray();
+        var field = new SdfField();
+        var clock = new Stopwatch();
+        var times = new List<double>();
+        // Frames this short pass the warm-up before the JIT has compiled its optimized code, which it
+        // does on a thread of its own: warm up for a few seconds as well.
+        const double FieldWarmupSeconds = 3.0;
+        var warming = Stopwatch.StartNew();
+        for (var i = 0; times.Count < options.Frames; i++)
+        {
+            if (options.Moving) Nudge(scene, placed, stood, i, options.MovingStride);
+            clock.Restart();
+            field.Set(scene);
+            if (i >= options.Warmup && warming.Elapsed.TotalSeconds >= FieldWarmupSeconds) times.Add(clock.Elapsed.TotalMilliseconds);
+        }
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"| {bench.Name} | {scene.Shapes.Count} | {scene.Instances.Count} | {Median(times):0.000} |"));
+    }
+    return 0;
+}
+
 // webgpu-* pins Dawn to one native API, so Dawn over Vulkan and the native Vulkan backend can be told apart
 // on one driver.
 static IReadbackRenderer CreateBackend(string backend, uint width, uint height) => backend switch
@@ -165,7 +208,7 @@ internal readonly record struct Result(int Shapes, int Instances, int StandIns, 
 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
     string Backend = "webgpu", float Orbit = 0f, bool Moving = false, string? Features = null, int MovingStride = 1,
-    bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null, bool Passes = false)
+    bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null, bool Passes = false, bool Cpu = false)
 {
     public static Options Parse(string[] args)
     {
@@ -188,6 +231,7 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--moving-share" => options with { MovingStride = Math.Max(1, (int)MathF.Round(1f / float.Parse(value, CultureInfo.InvariantCulture))) },
                 "--shadows" => options with { Shadows = bool.Parse(value) },
                 "--passes" => options with { Passes = bool.Parse(value) },
+                "--cpu" => options with { Cpu = bool.Parse(value) },
                 "--ao" => options with { AmbientOcclusion = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--stand-in-pixels" => options with { StandInPixels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--backend" => options with
