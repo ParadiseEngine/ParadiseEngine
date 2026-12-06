@@ -421,16 +421,25 @@ Preserve these contracts:
 - A frame that moves part of a grid scene patches the GPU's grid (`SdfGridGpu`,
   `Shaders/sdfGridBuild.slang`'s `patch*` passes) instead of building it: every list a patch
   writes must be, entry for entry, the list a build makes, so that the frame draws what a build
-  would. A patch therefore needs the grid it changes, which `SdfGridGpu.TryPatch` checks: the same
-  cells, items and kept shapes, buffers that did not grow, no plane or intersection moved, and the
-  last build or patch recorded; otherwise the frame builds. A cell's whole list (before pruning)
+  would on the same cells. A patch therefore needs the grid it changes, which `SdfGridGpu.TryPatch`
+  checks: the same cells, items and kept shapes, buffers that did not grow, no plane or intersection
+  moved, and the last build or patch recorded; otherwise the frame builds, and `SdfGridUpdate` says
+  why. So that items that walk, or whose blend margins change, keep the cells, a plan that follows
+  the last (`SdfGrid.PlanGpu`) keeps the last grid's box while the items' bounds stay inside it, and
+  pads a new one by 2% of each axis when they leave it, and keeps the cell width while the items'
+  sizes ask for one within 2% of it. A plan that does not follow the last, as a still scene's, fits
+  the bounds exactly, as the CPU build does; a moving frame is exact on its cells but not
+  byte-identical to a new renderer's. A moved item whose radius changed is patched from its old
+  sphere's cells and its new one's. A cell's whole list (before pruning)
   sits in `gridLists` at the place of its pruned list in the grid; a patch keeps its entries that
   did not move, merges in the moved items that reach it now, prunes with `pruneCells`' code, and
   recomputes the cell's blend flag from its entries. The build's passes are dispatched in every
   patch and return at once unless the arena ran out; a new pass that writes the grid must run in
-  both, or check the same flag. `a_grid_patched_where_items_moved_is_the_grid_a_new_renderer_builds`
-  compares a patched grid's records, pruned and whole lists, and image with a new renderer's, with
-  the arena large and too small. The build stays within eight storage buffers a stage: a patch's
+  both, or check the same flag. `a_grid_patched_where_items_moved_is_the_grid_a_new_renderer_builds_on_its_cells`
+  compares a patched grid's records, pruned and whole lists, and image with those of a new renderer
+  planned on the same cells (`SdfGrid.PlanOnGridOf`), with the arena large and too small, and
+  `a_walk_builds_the_grid_where_it_leaves_the_box_and_patches_margins_that_change` does the same
+  after a walk out of the box and margins that change. The build stays within eight storage buffers a stage: a patch's
   moved items, stamps and staged entries share `gridScratch`.
 - A scene with instances (`SdfScene.Instances`) runs a third variant of each field program,
   `sdf*Instanced.slang`, which defines `SDF_GRID` and `SDF_INSTANCES` and adds the instances
