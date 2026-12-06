@@ -776,11 +776,54 @@ int2 sdfMaskSamplePixel(int2 texel, int2 frame)
 static float4 gMask = float4(0.0, 0.0, 0.0, 0.0);
 static uint gMaskValid = 0u;
 
+#ifdef SDF_DEFER_FALLBACK
+// The pixels whose eye ray's surface needs a term the mask does not give, which the scene pass
+// leaves to the fallback pass (the *Fallback programs, SdfSceneFeature) instead of marching it
+// where it is. Marched here, one such pixel kept its whole wave waiting: a few silhouette pixels in
+// a hundred cost most of the scene pass (#493). The fallback pass shades them again, together.
+[[vk::binding(19, 0)]] RWStructuredBuffer<Atomic<uint>> sdfFallbackCount;
+// x and y the pixel, z and w the bits of its NDC, as the fragment had them.
+[[vk::binding(20, 0)]] RWStructuredBuffer<uint4> sdfFallbackPixels;
+
+// What the fragment writes to the list for its pixel, set before it shades.
+static uint4 gFallbackEntry = uint4(0u, 0u, 0u, 0u);
+// 0 while no term was missing, 1 once the pixel is listed, -1 where it marches its own: a full
+// list's, or anything lit after the eye ray's surface (a reflection's).
+static int gFallback = 0;
+// The pixel's slot in the list, plus one, once listed: what it writes to SdfTargets.FallbackSlots.
+static uint gFallbackSlot = 0u;
+
+// Whether the pixel leaves a term the mask does not give to the fallback pass: listed the first
+// time it needs one, while the list has room, and from then on every term it needs.
+bool sdfDefersFallback()
+{
+    if (gFallback == 0)
+    {
+        uint capacity;
+        uint stride;
+        sdfFallbackPixels.GetDimensions(capacity, stride);
+        uint slot = sdfFallbackCount[0].add(1u);
+        if (slot < capacity)
+        {
+            sdfFallbackPixels[slot] = gFallbackEntry;
+            gFallback = 1;
+            gFallbackSlot = slot + 1u;
+        }
+        else gFallback = -1;
+    }
+    return gFallback > 0;
+}
+#endif
+
 // The shadow of the index-th shadowed light, from the mask where it gives it, marched otherwise.
 float sdfMaskedShadow(int index, float3 origin, float3 direction, float maxDistance, float sharpness)
 {
     if (index < SDF_MASK_LIGHTS && (gMaskValid & (1u << (uint)index)) != 0u)
         return index == 0 ? gMask.x : index == 1 ? gMask.y : gMask.z;
+#ifdef SDF_DEFER_FALLBACK
+    // The fallback pass shades the pixel again, marching this.
+    if (sdfDefersFallback()) return 1.0;
+#endif
     return softShadow(origin, direction, maxDistance, sharpness);
 }
 #endif

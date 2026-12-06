@@ -1025,6 +1025,51 @@ public class SdfRendererGpuTests
         await Assert.That(mask.Ran).IsTrue();
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task a_grid_scene_s_fallback_pass_shades_the_pixels_it_lists_as_the_scene_pass_would_have_in_place(bool probes)
+    {
+        if (TestFrame.Backend(Size) is not { } probe) return;
+        probe.Dispose();
+
+        // A fresh renderer each time, so probes settle over the same frames.
+        (byte[] Pixels, IReadOnlyList<string> Passes) Draw(ulong? capacity, bool skip = false)
+        {
+            using var backend = TestFrame.Backend(Size)!;
+            using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+            var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
+            feature.FallbackCapacityForTests = capacity;
+            feature.SkipsFallbackForTests = skip;
+            var scene = MaskScene();
+            TestFrame.WithFarShapes(scene);
+            scene.Gi = new SdfGi { Enabled = probes, BoundsMin = new Vector3(-3f, -0.5f, -3f), BoundsMax = new Vector3(3f, 2.5f, 3f), ProbeSpacing = 1f };
+            byte[] pixels = [];
+            // Long enough for the probes to settle.
+            for (var frame = 0; frame < (probes ? 60 : 1); frame++) pixels = TestFrame.Render(backend, renderer, scene);
+            if (!feature.UsedGrid || !feature.UsedShadowMask || feature.UsedProbes != probes)
+                throw new InvalidOperationException("The frame ran the wrong programs.");
+            return (pixels, renderer.LastPassNames.ToArray());
+        }
+
+        var listed = Draw(null);
+        // After the scene pass, its resolve, and then what reads what they wrote: with probes, the ambient pass.
+        var passes = listed.Passes.ToList();
+        await Assert.That(passes.IndexOf("Sdf.SceneFallback")).IsEqualTo(passes.IndexOf("Sdf.Scene") + 1);
+        await Assert.That(passes.IndexOf("Sdf.SceneFallbackResolve")).IsEqualTo(passes.IndexOf("Sdf.SceneFallback") + 1);
+        if (probes) await Assert.That(passes.IndexOf("Sdf.Ambient")).IsEqualTo(passes.IndexOf("Sdf.SceneFallbackResolve") + 1);
+
+        // A list of one pixel: every other pixel marches what the mask lacks where it is, as the
+        // scene pass did before the list, and the image is the same to the byte.
+        var inPlace = Draw(1);
+        await Assert.That(inPlace.Pixels.AsSpan().SequenceEqual(listed.Pixels)).IsTrue();
+
+        // And the list is not empty: without the fallback pass's shading, the pixels it lists take
+        // what their slots held before, nothing in a renderer's first frames.
+        var skipped = Draw(null, skip: true);
+        await Assert.That(skipped.Pixels.AsSpan().SequenceEqual(listed.Pixels)).IsFalse();
+    }
+
     /// <summary>Copies the shadow mask's surface points into a buffer, after the mask pass.</summary>
     private sealed class MaskPointsReadback : IRenderFeature
     {

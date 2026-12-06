@@ -33,6 +33,9 @@ public static class ShaderProgramLoader
     // How far along its eye ray each pixel hit, which the SDF shadow mask and scene pass shade from
     // (R32Float, textureLoad only).
     private const string SdfEyeDepthTextureName = "sdfEyeDepth";
+    // Which of the SDF scene pass's pixels the fallback pass shaded again, and in which slot of its
+    // list (R32Float, textureLoad only).
+    private const string SdfFallbackSlotsTextureName = "sdfFallbackSlots";
 
     /// <summary>Load <paramref name="logicalNamePrefix"/>.wgsl + .reflection.json from
     /// <paramref name="assembly"/>. Returns a <see cref="ShaderProgramDesc"/> with one
@@ -203,7 +206,8 @@ public static class ShaderProgramLoader
                     binding.Index, defaultVisibility, BindingResourceType.DepthTextureArray),
                 "resource" when p.Name == PrepassDepthTextureName => new BindGroupLayoutEntryDesc(
                     binding.Index, defaultVisibility, BindingResourceType.UnfilterableFloatTexture),
-                "resource" when p.Name is CaptureDepthTextureName or HistoryDepthTextureName or SdfDepthTextureName or SdfConeStartsTextureName or SdfEyeDepthTextureName => new BindGroupLayoutEntryDesc(
+                "resource" when p.Name is CaptureDepthTextureName or HistoryDepthTextureName or SdfDepthTextureName or SdfConeStartsTextureName or SdfEyeDepthTextureName
+                    or SdfFallbackSlotsTextureName => new BindGroupLayoutEntryDesc(
                     binding.Index, defaultVisibility, BindingResourceType.UnfilterableFloatTexture),
                 // WTexture2D / RWTexture2D → WGSL texture_storage_2d<format, access>. The
                 // [format("...")] attribute is REQUIRED: without it slangc silently defaults the

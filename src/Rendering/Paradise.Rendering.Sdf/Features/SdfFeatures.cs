@@ -113,6 +113,19 @@ public static class SdfTargets
     /// <summary>The normal of each texel of the shadow mask's surface, octahedrally packed in rg.</summary>
     public const string MaskNormals = "SdfMaskNormals";
 
+    public const TextureFormat FallbackSlotsFormat = TextureFormat.R32Float;
+
+    /// <summary>Which pixels of a grid scene's masked scene pass the fallback pass shades again, each
+    /// by its slot in the fallback list plus one, 0 for the rest: the pixels whose surface needs a
+    /// shadow or the occlusion the shadow mask does not give, at silhouettes and creases. Declared
+    /// only in frames the fallback pass runs in.</summary>
+    public const string FallbackSlots = "SdfFallbackSlots";
+
+    /// <summary>What the fallback pass shaded for each pixel in its list, in <see cref="HdrFormat"/>: the
+    /// color, and in frames with probes the two ambient targets after it, a texel each in list order,
+    /// 2048 to a row. Declared only in frames the fallback pass runs in.</summary>
+    public const string FallbackResults = "SdfFallbackResults";
+
     public const TextureFormat AmbientFormat = TextureFormat.Rgba16Float;
 
     /// <summary>How much of the ambient irradiance each traced surface reflects, through ambient

@@ -466,6 +466,25 @@ The scene pass then shades where the eye-depth pass hit, without marching:
 - A term none of them gives, at a silhouette, a crease or the edge of a light's range, the pixel
   marches itself. So does a reflection, for everything it lights.
 
+In grid scenes lit by the sky or by probes, those pixels march in a pass of their own instead.
+Marched in the scene pass, the 0.2–1% of pixels that need a term kept their whole wave waiting:
+they took 55–80% of the scene pass. Now:
+
+- the scene pass lists them, and writes each one's place in the list to `SdfTargets.FallbackSlots`;
+- `Sdf.SceneFallback`, a compute pass, shades the listed pixels again with those terms marched;
+- `Sdf.SceneFallbackResolve` writes what it shaded over those pixels.
+
+The image is the same, byte for byte. Reflections still march in the scene pass, as do the scenes
+the grid does not serve: there, the fallback pass took about as long as marching in place.
+
+| Scene | GPU ms, marched in the scene pass → in a pass of their own |
+| --- | --- |
+| `crowd3072` | 9.73 → 9.01 (−7.4%) |
+| `crowd3072-instanced` | 9.92 → 9.20 (−7.3%) |
+| `crowd65536-instanced` | 20.02 → 18.72 (−6.5%) |
+| `shapes4096` | 3.27 → 2.61 (−20%) |
+| `street16384` | 3.71 → 3.61 (−2.7%) |
+
 Penumbrae and occlusion come out a texel softer, and a shadow's edge can move by a pixel. Pixels
 changed by more than 8 levels, against every pixel marching its own:
 
@@ -683,7 +702,7 @@ The frame is a `RenderPipeline` of nine features, in this order:
 | `SdfGiFeature` | `rendering.sdfGi` | `Sdf.ProbeTrace`, `Sdf.ProbeBlend` |
 | `SdfConeFeature` | `rendering.sdfCone` | `Sdf.Cone`, in grid scenes |
 | `SdfShadowMaskFeature` | `rendering.sdfShadowMask` | `Sdf.EyeDepth`, `Sdf.ShadowMask`, in scenes of 8 shapes or more, or that the grid serves, with one to three shadowed lights and `ShadowResolution` below full |
-| `SdfSceneFeature` | `rendering.sdfScene` | `Sdf.Scene`, and `Sdf.Ambient` with probes and no reflections |
+| `SdfSceneFeature` | `rendering.sdfScene` | `Sdf.Scene`; in grid scenes the mask runs for, without reflections, `Sdf.SceneFallback` and `Sdf.SceneFallbackResolve`; and `Sdf.Ambient` with probes and no reflections |
 | `SdfTemporalFeature` | `rendering.sdfTemporal` | `Sdf.Temporal` |
 | `SdfBloomFeature` | `rendering.sdfBloom` | `Sdf.Bloom.Bright`, `.Down`, `.Up` |
 | `SdfCompositeFeature` | `rendering.sdfComposite` | `Sdf.Composite` |

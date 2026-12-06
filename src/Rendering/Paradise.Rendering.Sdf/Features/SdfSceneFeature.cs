@@ -17,8 +17,13 @@ namespace Paradise.Rendering.Sdf;
 public sealed class SdfSceneFeature : IRenderFeature
 {
     private static readonly TextureFormat[] s_ambientFormats = [SdfTargets.AmbientFormat, SdfTargets.AmbientFormat];
+    // The masked programs that leave terms to the fallback pass also write each pixel's slot in its list.
+    private static readonly TextureFormat[] s_slotFormats = [SdfTargets.FallbackSlotsFormat];
+    private static readonly TextureFormat[] s_ambientSlotFormats = [SdfTargets.AmbientFormat, SdfTargets.AmbientFormat, SdfTargets.FallbackSlotsFormat];
 
-    private readonly GraphBinding[] _sceneBindings = new GraphBinding[16];
+    private readonly GraphBinding[] _sceneBindings = new GraphBinding[24];
+    private readonly GraphBinding[] _fallbackBindings = new GraphBinding[24];
+    private readonly GraphBinding[] _resolveBindings = new GraphBinding[4];
     private readonly GraphBinding[] _ambientBindings = new GraphBinding[16];
 
     private readonly SdfContext _ctx;
@@ -32,7 +37,17 @@ public sealed class SdfSceneFeature : IRenderFeature
     // Each scene program again, for the frames the shadow mask pass ran in (SdfShadowMaskFeature),
     // by program and then variant, built the first frame that runs it.
     private readonly Variant?[] _masked = new Variant?[12];
-    private readonly GraphBinding[] _offered = new GraphBinding[16];
+    // The fallback pass after each masked program that leaves terms to it, in the same order, and the
+    // resolve pass after that: for the programs lit by the sky ([0]) and the G-buffer's ([1]).
+    private readonly Fallback?[] _fallback = new Fallback?[12];
+    private readonly Variant?[] _resolve = new Variant?[2];
+    private readonly GraphBinding[] _offered = new GraphBinding[24];
+    // The pixels a masked scene pass leaves to the fallback pass, and how many it listed.
+    private BufferHandle _fallbackCount;
+    private BufferHandle _fallbackPixels;
+    private ulong _fallbackPixelBytes;
+    private int _fallbackIndex;
+    private int _resolveIndex;
     private readonly Variant[] _ambient = new Variant[3];
     private int _variant;
     private int _sceneVariant;
@@ -75,14 +90,90 @@ public sealed class SdfSceneFeature : IRenderFeature
         var suffix = SdfSceneData.ProgramSuffix(_variant) + "Masked";
         return _masked[3 * (int)program + _variant] ??= program switch
         {
-            Program.Sky => CreateScene("Shaders.sdfScene" + suffix, probes: false, ambientTargets: false),
+            Program.Sky => CreateScene("Shaders.sdfScene" + suffix, probes: false, ambientTargets: false, fallbackSlots: Defers(program, _variant)),
             Program.Reflections => CreateScene("Shaders.sdfSceneReflections" + suffix, probes: false, ambientTargets: false),
             Program.ProbesReflections => CreateScene("Shaders.sdfSceneProbesReflections" + suffix, probes: true, ambientTargets: false),
-            _ => CreateScene("Shaders.sdfSceneGBuffer" + suffix, probes: false, ambientTargets: true),
+            _ => CreateScene("Shaders.sdfSceneGBuffer" + suffix, probes: false, ambientTargets: true, fallbackSlots: Defers(program, _variant)),
         };
     }
 
-    private Variant CreateScene(string name, bool probes, bool ambientTargets, bool cone = false)
+    private static string ProgramName(Program program) => program switch
+    {
+        Program.Sky => "Shaders.sdfScene",
+        Program.Reflections => "Shaders.sdfSceneReflections",
+        Program.ProbesReflections => "Shaders.sdfSceneProbesReflections",
+        _ => "Shaders.sdfSceneGBuffer",
+    };
+
+    /// <summary>The fallback pass's program after the masked program of <paramref name="program"/>.</summary>
+    private Fallback FallbackOf(Program program)
+    {
+        var index = 3 * (int)program + _variant;
+        if (_fallback[index] is { } built) return built;
+        var shader = SdfContext.LoadProgram(ProgramName(program) + SdfSceneData.ProgramSuffix(_variant) + "Fallback");
+        SdfUniformLayout.ValidateScene(shader, program == Program.ProbesReflections);
+        return _fallback[index] = new Fallback(_ctx.Renderer.CreateComputePipeline(shader, "fallbackMain"),
+            _ctx.Renderer.CreateComputePipeline(shader, "fallbackResetMain"), SdfContext.FindGroup(shader, 0));
+    }
+
+    /// <summary>The resolve pass's program after the fallback pass of <paramref name="program"/>.</summary>
+    private Variant ResolveOf(Program program)
+    {
+        var gBuffer = program == Program.GBuffer;
+        if (_resolve[gBuffer ? 1 : 0] is { } built) return built;
+        var shader = SdfContext.LoadProgram(gBuffer ? "Shaders.sdfSceneGBufferFallbackResolve" : "Shaders.sdfSceneFallbackResolve");
+        return _resolve[gBuffer ? 1 : 0] = new Variant(_ctx.Renderer.CreatePipeline(shader, SdfTargets.HdrFormat,
+            additionalColorFormats: gBuffer ? s_ambientFormats : default), SdfContext.FindGroup(shader, 0));
+    }
+
+    /// <summary>Groups of 64 threads the fallback pass dispatches, each thread shading every such-th
+    /// listed pixel (<c>SDF_FALLBACK_GROUPS</c> in sdfSceneMain.slang): only the GPU knows how many
+    /// it listed.</summary>
+    internal const int FallbackGroups = 256;
+
+    /// <summary>Whether the masked program of <paramref name="program"/>, in field variant
+    /// <paramref name="variant"/>, leaves the terms the mask does not give to the fallback pass.
+    /// Only the grid's programs do: in the scenes the grid does not serve, the fallback pass took
+    /// about as long as marching those terms in place (<c>garden</c>, <c>shapes64</c>,
+    /// <c>ground16</c>: 1.5 to 5% slower). Nor do the programs that trace reflections: shading such
+    /// a pixel again traces its reflection again, which cost more than its shadows did in place.</summary>
+    private static bool Defers(Program program, int variant) => variant > 0 && (program is Program.Sky or Program.GBuffer);
+
+    /// <summary>The fallback list holds one pixel in this many of the frame's. Past it a pixel marches
+    /// what the mask lacks where it is, as it did before the list: the benchmark's scenes list
+    /// 0.02 to 1.1% of their pixels, at silhouettes and creases.</summary>
+    internal const int FallbackShare = 16;
+
+    /// <summary>The fallback results' row, in texels (<c>SDF_FALLBACK_ROW</c> in sdfFallback.slang).</summary>
+    internal const uint FallbackRow = 2048;
+
+    /// <summary>For tests: the fallback list's length in place of the frame's share; past it a
+    /// pixel marches what the mask lacks where it is.</summary>
+    internal ulong? FallbackCapacityForTests { get; set; }
+
+    /// <summary>For tests: leaves the listed pixels without their marched terms, as the scene pass
+    /// shaded them, by dispatching the fallback pass's shading over no group: the resolve pass
+    /// then writes what the last frame that shaded them left in their slots.</summary>
+    internal bool SkipsFallbackForTests { get; set; }
+
+    private void EnsureFallbackList()
+    {
+        var capacity = FallbackCapacityForTests ?? Math.Max(1024UL, (ulong)_ctx.Width * _ctx.Height / FallbackShare);
+        var bytes = capacity * 16UL;
+        if (_fallbackPixels.IsValid && _fallbackPixelBytes == bytes) return;
+        if (_fallbackPixels.IsValid) _ctx.Renderer.DestroyBuffer(_fallbackPixels);
+        _fallbackPixels = _ctx.Renderer.CreateBuffer(new BufferDesc("SdfFallbackPixels", bytes, BufferUsage.Storage));
+        _fallbackPixelBytes = bytes;
+        // A color a listed pixel, and the G-buffer program's two ambient targets after it, a row of
+        // FallbackRow at a time (SDF_FALLBACK_ROW in sdfFallback.slang).
+        _ctx.Targets.Ensure(SdfTargets.FallbackResults, new TextureDesc(null, FallbackRow,
+            (uint)((3UL * capacity + FallbackRow - 1) / FallbackRow), 1, 1, 1, TextureDimension.D2, SdfTargets.HdrFormat,
+            TextureUsage.StorageBinding | TextureUsage.TextureBinding));
+        if (!_fallbackCount.IsValid)
+            _fallbackCount = _ctx.Renderer.CreateBufferWithData<uint>(new BufferDesc("SdfFallbackCount", 4, BufferUsage.Storage | BufferUsage.CopyDst), [0u]);
+    }
+
+    private Variant CreateScene(string name, bool probes, bool ambientTargets, bool cone = false, bool fallbackSlots = false)
     {
         var program = SdfContext.LoadProgram(name);
         SdfUniformLayout.ValidateScene(program, probes);
@@ -90,7 +181,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         // Every fragment writes its own depth, including 1 for the sky, so nothing may be rejected.
         var pipeline = _ctx.Renderer.CreatePipeline(program, SdfTargets.HdrFormat,
             depthStencilFormat: SdfTargets.DepthFormat, depthWriteEnabled: true, depthCompare: CompareFunction.Always,
-            additionalColorFormats: ambientTargets ? s_ambientFormats : default);
+            additionalColorFormats: ambientTargets ? (fallbackSlots ? s_ambientSlotFormats : s_ambientFormats) : fallbackSlots ? s_slotFormats : default);
         return new Variant(pipeline, SdfContext.FindGroup(program, 0));
     }
 
@@ -218,12 +309,20 @@ public sealed class SdfSceneFeature : IRenderFeature
         offered[count++] = grid;
         offered[count++] = instances;
         offered[count++] = groupShapes;
+        // Whether the scene pass leaves the terms the mask does not give to the fallback pass.
+        var defers = _usesMask && Defers(program, _variant);
         if (_usesMask)
         {
             offered[count++] = GraphBinding.Texture(15, maskTerms);
             offered[count++] = GraphBinding.Texture(16, maskPoints);
             offered[count++] = GraphBinding.Texture(17, maskNormals);
             offered[count++] = GraphBinding.Texture(18, eyeDepth);
+        }
+        if (defers)
+        {
+            EnsureFallbackList();
+            offered[count++] = GraphBinding.Buffer(19, _fallbackCount, 0, 4);
+            offered[count++] = GraphBinding.Buffer(20, _fallbackPixels, 0, _fallbackPixelBytes);
         }
         else if (UsedCone)
         {
@@ -233,17 +332,50 @@ public sealed class SdfSceneFeature : IRenderFeature
         scenePass.BindGroup(0, name, scene.Layout, SdfContext.Declared(scene.Layout, offered.AsSpan(0, count), _sceneBindings));
         scenePass.Record(this, RecordScene, (int)program);
 
+        var toIrradiance = default(GraphTexture);
+        var toSharp = default(GraphTexture);
         if (program == Program.GBuffer)
         {
             // Declared only in the frames whose ambient pass reads them.
             _ctx.Targets.Ensure(SdfTargets.AmbientIrradiance, _ctx.FrameTarget(SdfTargets.AmbientFormat));
             _ctx.Targets.Ensure(SdfTargets.AmbientSharp, _ctx.FrameTarget(SdfTargets.AmbientFormat));
-            var toIrradiance = graph.Texture(SdfTargets.AmbientIrradiance);
-            var toSharp = graph.Texture(SdfTargets.AmbientSharp);
+            toIrradiance = graph.Texture(SdfTargets.AmbientIrradiance);
+            toSharp = graph.Texture(SdfTargets.AmbientSharp);
             scenePass
                 .Color(1, toIrradiance, LoadOp.Clear, clear: default)
                 .Color(2, toSharp, LoadOp.Clear, clear: default);
-            graph.AddRasterPass("Sdf.Ambient", RenderPassEvent.Opaque, offset: 1)
+        }
+
+        if (defers)
+        {
+            // Each pixel's slot in the fallback list, after the scene pass's other targets.
+            _ctx.Targets.Ensure(SdfTargets.FallbackSlots, _ctx.FrameTarget(SdfTargets.FallbackSlotsFormat));
+            var slots = graph.Texture(SdfTargets.FallbackSlots);
+            scenePass.Color(program == Program.GBuffer ? 3 : 1, slots, LoadOp.Clear, clear: default);
+            // The pixels the scene pass listed, shaded again together, then written over what the
+            // scene pass wrote there before anything reads it.
+            var fallback = FallbackOf(program);
+            _fallbackIndex = 3 * (int)program + _variant;
+            var results = graph.Texture(SdfTargets.FallbackResults);
+            offered[count++] = GraphBinding.StorageTexture(21, results);
+            graph.AddComputePass("Sdf.SceneFallback", RenderPassEvent.Opaque, offset: 1)
+                .BindGroup(0, name + "Fallback", fallback.Layout, SdfContext.Declared(fallback.Layout, offered.AsSpan(0, count), _fallbackBindings))
+                .Record(this, RecordFallback);
+            var resolve = ResolveOf(program);
+            _resolveIndex = program == Program.GBuffer ? 1 : 0;
+            var resolvePass = graph.AddRasterPass("Sdf.SceneFallbackResolve", RenderPassEvent.Opaque, offset: 2)
+                .Color(0, hdr, LoadOp.Load);
+            if (program == Program.GBuffer) resolvePass.Color(1, toIrradiance, LoadOp.Load).Color(2, toSharp, LoadOp.Load);
+            resolvePass
+                .BindGroup(0, "SdfSceneFallbackResolve" + (program == Program.GBuffer ? "GBuffer" : ""), resolve.Layout,
+                    SdfContext.Declared(resolve.Layout,
+                        [GraphBinding.Texture(21, results), GraphBinding.Texture(22, slots)], _resolveBindings))
+                .Record(this, RecordResolve);
+        }
+
+        if (program == Program.GBuffer)
+        {
+            graph.AddRasterPass("Sdf.Ambient", RenderPassEvent.Opaque, offset: 3)
                 .Color(0, hdr, LoadOp.Load)
                 .BindGroup(0, "SdfAmbient", _ambient[_variant].Layout, SdfContext.Declared(_ambient[_variant].Layout,
                 [
@@ -278,13 +410,38 @@ public sealed class SdfSceneFeature : IRenderFeature
     private static void RecordAmbient(SdfSceneFeature self, ref PassRecording pass, int _) =>
         SdfContext.DrawFullscreen(ref pass, self._ambient[self._variant].Pipeline);
 
+    private static void RecordFallback(SdfSceneFeature self, ref PassRecording pass, int _)
+    {
+        var fallback = self._fallback[self._fallbackIndex]!;
+        pass.Encoder.SetComputePipeline(fallback.Shade);
+        pass.SetBindGroup(0);
+        if (!self.SkipsFallbackForTests) pass.Encoder.Dispatch(new DispatchCommand(FallbackGroups, 1, 1));
+        // Once every listed pixel is read, the list is empty for the next frame's scene pass.
+        pass.Encoder.SetComputePipeline(fallback.Reset);
+        pass.SetBindGroup(0);
+        pass.Encoder.Dispatch(new DispatchCommand(1, 1, 1));
+    }
+
+    private static void RecordResolve(SdfSceneFeature self, ref PassRecording pass, int _) =>
+        SdfContext.DrawFullscreen(ref pass, self._resolve[self._resolveIndex]!.Pipeline);
+
     public void Dispose()
     {
         foreach (var variants in (Variant?[][])[_scene, _sceneReflections, _sceneProbesReflections, _sceneGBuffer,
-            _masked, _ambient])
+            _masked, _resolve, _ambient])
             foreach (var variant in variants)
                 if (variant is not null) _ctx.Renderer.DestroyPipeline(variant.Pipeline);
+        foreach (var fallback in _fallback)
+        {
+            if (fallback is null) continue;
+            _ctx.Renderer.DestroyComputePipeline(fallback.Shade);
+            _ctx.Renderer.DestroyComputePipeline(fallback.Reset);
+        }
+        if (_fallbackPixels.IsValid) _ctx.Renderer.DestroyBuffer(_fallbackPixels);
+        if (_fallbackCount.IsValid) _ctx.Renderer.DestroyBuffer(_fallbackCount);
     }
 
     private sealed record Variant(PipelineHandle Pipeline, BindGroupLayoutDesc Layout);
+
+    private sealed record Fallback(ComputePipelineHandle Shade, ComputePipelineHandle Reset, BindGroupLayoutDesc Layout);
 }

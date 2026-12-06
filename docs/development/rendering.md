@@ -451,6 +451,24 @@ Preserve these contracts:
   pixels). The mask's scale travels in the frame uniforms' `occlusion.y`, which only those programs
   read. Every field variant has an eye-depth program (and, for the grid ones, a cone twin), a mask
   program, and the four masked scene programs.
+- The grid's masked sky and G-buffer programs define `SDF_DEFER_FALLBACK`: a pixel whose surface
+  needs a term the mask does not give appends itself (pixel and NDC) to `sdfFallbackPixels`
+  (binding 20, its count at 19), shades with 1 for every term it lacks, and writes its slot plus
+  one to `SdfTargets.FallbackSlots` (R32Float, the target after the program's others). A full
+  list, or a reflection's surface, marches in place as before. `Sdf.SceneFallback` runs the
+  `*Fallback` program, the same `sdfScenePixel` compiled as a compute entry with
+  `SDF_FALLBACK_PASS`, over the list, writes each result to `SdfTargets.FallbackResults`, then
+  empties the list (`fallbackResetMain`). `Sdf.SceneFallbackResolve` copies the results over
+  the scene pass's targets where the slots say. The results go through a storage texture of their
+  own and a raster pass rather than storage writes to the HDR target, which would need storage
+  usage on it in every frame. A fallback shader's loop has no barrier, since WGSL requires barriers
+  in uniform control flow and the list's length comes from an atomic. Known host issue: under WSL2,
+  Dawn over Mesa's dzn loses the device in a frame that runs the fallback pass, whatever it binds
+  (measured with storage writes to the HDR target, a results buffer and this texture), while Dawn
+  over lavapipe, as CI runs it, and the Vulkan backend over dzn render it byte-identically; the
+  frame is the SDF renderer's first to run a compute pass between two raster passes. `sdfScenePixel` returns `SdfScenePixel`, which has no
+  semantics: Slang gives a struct's `SV_Depth` a second `@location(0)` in a compute program's
+  WGSL, which Dawn rejects.
 - A scene with instances (`SdfScene.Instances`) runs a third variant of each field program,
   `sdf*Instanced.slang`, which defines `SDF_GRID` and `SDF_INSTANCES` and adds the instances
   (binding 11, `SdfInstanceGpu`) and every group's packed shapes (binding 12) to its `*Grid`
