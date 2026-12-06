@@ -140,7 +140,7 @@ static Result Measure(Options options, BenchScene bench)
 }
 
 // --cpu true times SdfField.Set alone, with no renderer: what packing a scene, finding its blend
-// margins and, with --moving, finding what moved costs the CPU each frame, without a GPU's noise.
+// margins and, with --moving or --walk, finding what moved costs the CPU each frame, without a GPU's noise.
 static int MeasureField(Options options)
 {
     // --features +rendering.sdfParallelMargins finds the margins on several threads, as it does for the renderer.
@@ -158,6 +158,7 @@ static int MeasureField(Options options)
         var scene = bench.Build(16f / 9f);
         var placed = scene.Shapes.ToArray();
         var stood = scene.Instances.ToArray();
+        var crowd = options.Walk is not null ? BenchScenes.CrowdOf(scene) : null;
         var field = new SdfField { ParallelMargins = parallel };
         var clock = new Stopwatch();
         var times = new List<double>();
@@ -167,7 +168,8 @@ static int MeasureField(Options options)
         var warming = Stopwatch.StartNew();
         for (var i = 0; times.Count < options.Frames; i++)
         {
-            if (options.Moving) Nudge(scene, placed, stood, i, options.MovingStride);
+            if (crowd is not null) Walk(scene, placed, stood, crowd, i, options.MovingStride, options.Walk!.Value, options.WalkBounded);
+            else if (options.Moving) Nudge(scene, placed, stood, i, options.MovingStride);
             clock.Restart();
             field.Set(scene);
             if (i >= options.Warmup && warming.Elapsed.TotalSeconds >= FieldWarmupSeconds) times.Add(clock.Elapsed.TotalMilliseconds);
