@@ -5,6 +5,15 @@ using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Sdf;
 
+/// <summary>MEASUREMENT (#493): what each frame that prepared a grid did with it: [0] patched,
+/// [10] nothing moved; built because [1] no grid kept its lists, [2] the plan did not follow the
+/// last, [3] radii or groups changed, [4] a kept shape moved, [5] the origin moved, [6] the cells
+/// changed, [7] the counts changed, [8] a buffer grew, [9] too much moved.</summary>
+public static class SdfMeasureStats
+{
+    public static readonly long[] GridFrames = new long[11];
+}
+
 /// <summary>Builds a scene's grid of shape lists on the GPU (Shaders/sdfGridBuild.slang), so a scene
 /// that changes every frame no longer waits on the CPU to bin it: the CPU chooses the grid, writes
 /// its header and kept list and uploads the bounded items (<see cref="SdfGrid.PlanGpu"/>); one
@@ -242,15 +251,21 @@ internal sealed class SdfGridGpu : IDisposable
     /// <summary>Stages a patch of the grid the last build laid out, if this frame's change allows one.</summary>
     private bool TryPatch(SdfGrid grid, in SdfGrid.GpuPlan plan, SdfField field, SdfSceneData.GrowingBuffer<uint> gridBuffer)
     {
-        if (_built is not { } built || Pending || !grid.Followed || !grid.KeptGroups || grid.MovedKept) return false;
-        if (built.Origin != grid.Origin || built.Cell != grid.Cell || built.Guard != grid.Guard || built.Dims != grid.Dims
-            || built.Items != plan.Items || built.SceneItems != plan.SceneItems || built.KeptStart != plan.KeptStart || built.PoolStart != plan.PoolStart
-            || built.SceneShapes != field.Count || built.Instances != field.InstanceCount) return false;
+        var stats = SdfMeasureStats.GridFrames;
+        if (_built is not { } built || Pending) { stats[1]++; return false; }
+        if (!grid.Followed) { stats[2]++; return false; }
+        if (!grid.KeptGroups) { stats[3]++; return false; }
+        if (grid.MovedKept) { stats[4]++; return false; }
+        if (built.Origin != grid.Origin) { stats[5]++; return false; }
+        if (built.Cell != grid.Cell || built.Guard != grid.Guard || built.Dims != grid.Dims) { stats[6]++; return false; }
+        if (built.Items != plan.Items || built.SceneItems != plan.SceneItems || built.KeptStart != plan.KeptStart || built.PoolStart != plan.PoolStart
+            || built.SceneShapes != field.Count || built.Instances != field.InstanceCount) { stats[7]++; return false; }
         if (built.Grid != gridBuffer.Handle || built.Lists != _lists.Handle || built.Atomics != _atomics.Handle
-            || built.Scratch != _scratch.Handle || built.ItemBuffer != _items.Handle || _stagedItems != plan.SceneItems) return false;
+            || built.Scratch != _scratch.Handle || built.ItemBuffer != _items.Handle || _stagedItems != plan.SceneItems) { stats[8]++; return false; }
         var (moves, reached, staged) = MoveBounds(grid, plan, field);
-        if (moves == 0) return true;
-        if (moves > plan.Items / MostPatched || reached + staged + (long)MoveUints * moves > built.Room) return false;
+        if (moves == 0) { stats[10]++; return true; }
+        if (moves > plan.Items / MostPatched || reached + staged + (long)MoveUints * moves > built.Room) { stats[9]++; return false; }
+        stats[0]++;
 
         // Each moved item: its new sphere (the GPU places an instance's), the old one the GPU notes,
         // its item, its entry and whether it blends.

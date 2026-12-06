@@ -78,6 +78,11 @@ internal static class BenchScenes
         new("lamps128", aspect => Lamps(Field(aspect, 64), 128, shadowed: 3)),
         // With the sun, as many lights as a scene may hold.
         new("lamps255", aspect => Lamps(Field(aspect, 64), 255, shadowed: 3)),
+        // MEASUREMENT (#493): more lamps casting shadows, past what the mask holds by index.
+        new("lamps32-shadowed8", aspect => Lamps(Field(aspect, 64), 32, shadowed: 8)),
+        new("lamps32-shadowed32", aspect => Lamps(Field(aspect, 64), 32, shadowed: 32)),
+        new("lamps128-shadowed16", aspect => Lamps(Field(aspect, 64), 128, shadowed: 16)),
+        new("lamps128-shadowed128", aspect => Lamps(Field(aspect, 64), 128, shadowed: 128)),
         new("thin64", Thin64),
         new("late-blend64", LateBlend64),
         new("garden", aspect => Garden(aspect, extras: true)),
@@ -127,6 +132,10 @@ internal static class BenchScenes
     /// town square. Instanced, the scene places its five groups; otherwise every instance's shapes
     /// are expanded into the scene's own list, as a host would without instancing. With stand-ins,
     /// each group names a simpler one to draw where its instances look small.</summary>
+    /// <summary>MEASUREMENT (#493): the last crowd built: each copied shape's instance (-1 for none),
+    /// where each instance stands, whether it is a figure (which walks) and the field's half side.</summary>
+    internal static (List<int> Owners, Vector3[] Standing, bool[] Walkers, float Half)? LastCrowd;
+
     private static SdfScene Crowd(float aspect, int count, bool instanced, bool clipped = false, bool standIns = false, bool aerial = false)
     {
         var side = MathF.Sqrt(count) * 2f;
@@ -143,15 +152,25 @@ internal static class BenchScenes
         var groups = CrowdGroups();
         if (standIns)
         {
-            var simple = StandIns();
+            // MEASUREMENT (#493): SDF_MEASURE_AUTOSTANDINS=k makes them from the groups, k parts each.
+            var simple = int.TryParse(Environment.GetEnvironmentVariable("SDF_MEASURE_AUTOSTANDINS"), out var parts)
+                ? groups.Select(group => AutoStandIns.Make(group, parts)).ToArray()
+                : StandIns();
             for (var g = 0; g < simple.Length; g++) groups[g].StandIn = new SdfStandIn(groups.Length + g);
             groups = [.. groups, .. simple];
         }
         var random = new Random(394);
+        // MEASUREMENT (#493): which instance each copied shape belongs to, and where each stands.
+        var owners = new List<int> { -1 };
+        var standing = new Vector3[count];
+        var walkers = new bool[count];
+        LastCrowd = (owners, standing, walkers, 0.5f * side);
         for (var i = 0; i < count; i++)
         {
             var at = new Vector3(((float)random.NextDouble() - 0.5f) * side, 0f, ((float)random.NextDouble() - 0.5f) * side);
             var group = i % 7 < 5 ? i % 3 : 3 + i % 2;
+            standing[i] = at;
+            walkers[i] = group < 3;
             var scale = 0.85f + 0.3f * (float)random.NextDouble();
             var place = Matrix4x4.CreateScale(scale)
                 * Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau) * Matrix4x4.CreateTranslation(at);
@@ -162,7 +181,11 @@ internal static class BenchScenes
             else
             {
                 // A copy keeps its blend radii in world units, where an instance scales them.
-                foreach (var shape in groups[group].Shapes) scene.Shapes.Add(shape with { Transform = shape.Transform * place });
+                foreach (var shape in groups[group].Shapes)
+                {
+                    scene.Shapes.Add(shape with { Transform = shape.Transform * place });
+                    owners.Add(i);
+                }
             }
         }
         if (instanced) scene.Groups.AddRange(groups);
