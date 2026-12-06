@@ -410,11 +410,13 @@ public class SdfRendererGpuTests
         TestFrame.Render(backend, moving, scene);
 
         // A few frames, each moving a few shapes and instances: blends whose margins reach their
-        // neighbors, and some carried far across the field.
+        // neighbors, and some carried far across the field; the margins found on threads in every
+        // other frame, which draws the same.
         var random = new Random(9);
         byte[] drawn = [];
         for (var frame = 0; frame < 4; frame++)
         {
+            moving.Switches.Set(SdfFeatures.ParallelMargins.Id, frame % 2 == 0);
             for (var m = 0; m < 12; m++)
             {
                 var i = 1 + random.Next(scene.Shapes.Count - 1);
@@ -428,9 +430,11 @@ public class SdfRendererGpuTests
             }
             drawn = TestFrame.Render(backend, moving, scene);
             await Assert.That(moving.SceneData.PackedInPart).IsTrue();
+            await Assert.That(moving.SceneData.ParallelMargins).IsEqualTo(frame % 2 == 0);
         }
 
-        using var fresh = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var fresh = new SdfRenderer(backend, new FeatureSwitches(FeatureOverrides.Parse("+rendering.sdfParallelMargins")), Size, Size);
+        await Assert.That(fresh.SceneData.ParallelMargins).IsTrue();
         var redrawn = TestFrame.Render(backend, fresh, scene);
         await Assert.That(fresh.SceneData.PackedInPart).IsFalse();
         var (a, b) = (moving.SceneData, fresh.SceneData);

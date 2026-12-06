@@ -136,7 +136,11 @@ static Result Measure(Options options, BenchScene bench)
 // margins and, with --moving, finding what moved costs the CPU each frame, without a GPU's noise.
 static int MeasureField(Options options)
 {
-    Console.WriteLine($"SdfField.Set, {options.Frames} frames after {options.Warmup} warm-up, medians.");
+    // --features +rendering.sdfParallelMargins finds the margins on several threads, as it does for the renderer.
+    var switches = new FeatureSwitches(FeatureOverrides.Parse(options.Features));
+    switches.Declare(SdfFeatures.ParallelMargins);
+    var parallel = switches.IsEnabled(SdfFeatures.ParallelMargins.Id);
+    Console.WriteLine($"SdfField.Set{(parallel ? ", margins on threads" : "")}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
     Console.WriteLine();
     Console.WriteLine("| Scene | Shapes | Instances | Set ms |");
     Console.WriteLine("|---|---:|---:|---:|");
@@ -147,7 +151,7 @@ static int MeasureField(Options options)
         var scene = bench.Build(16f / 9f);
         var placed = scene.Shapes.ToArray();
         var stood = scene.Instances.ToArray();
-        var field = new SdfField();
+        var field = new SdfField { ParallelMargins = parallel };
         var clock = new Stopwatch();
         var times = new List<double>();
         // Frames this short pass the warm-up before the JIT has compiled its optimized code, which it

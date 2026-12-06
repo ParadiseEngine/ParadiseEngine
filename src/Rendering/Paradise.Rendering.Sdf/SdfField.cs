@@ -266,7 +266,7 @@ public sealed class SdfField
         if (!FindChanged(shapes, _input.AsSpan(0, shapes.Length), changed, shapes.Length / ChangedShare)) return false;
         if (changed.Count == 0) return true;
         if (_repacked.Length < changed.Count) _repacked = new SdfShapeGpu[Math.Max(changed.Count, _repacked.Length * 2)];
-        if (changed.Count < ParallelPacking)
+        if (!ParallelMargins || changed.Count < ParallelPacking)
         {
             for (var c = 0; c < changed.Count; c++)
             {
@@ -353,7 +353,7 @@ public sealed class SdfField
         _blends.BinWhole(shapes.Length);
         _hardReady = false;
         _planeBlends.Clear();
-        if (shapes.Length >= ParallelMarginsFrom && _blends.CanSplit)
+        if (ParallelMargins && shapes.Length >= ParallelMarginsFrom && _blends.CanSplit)
         {
             ReachInParallel(shapes.Length);
         }
@@ -369,7 +369,7 @@ public sealed class SdfField
             }
         }
         var count = shapes.Length;
-        if (count < ParallelPacking)
+        if (!ParallelMargins || count < ParallelPacking)
         {
             for (var i = 0; i < count; i++) _shapes[i].Cull = Cull(in _shapes[i], _reach[i]);
         }
@@ -382,8 +382,19 @@ public sealed class SdfField
         }
     }
 
-    /// <summary>Shapes from which the whole pass finds margins on several threads
-    /// (<see cref="ReachInParallel"/>); below, the threads cost more than they save. Tests lower it.</summary>
+    /// <summary>Whether <c>Set</c> may find blend margins on several threads: the whole pass from
+    /// 16,384 shapes (<see cref="ReachInParallel"/>), and, with many shapes changed, their packing
+    /// and the margins of those that do not blend. Off by default: every margin is found on the
+    /// calling thread.</summary>
+    /// <remarks>Either way every margin comes out the same to the bit, so it may change between any
+    /// two <c>Set</c> calls. On, a scene that moves whole or in large part takes less time on the
+    /// calling thread, as much as the cores free beside it allow; it pays where the CPU, rather than
+    /// the GPU, bounds the frame. Packing many shapes, and finding which changed, use several threads
+    /// either way.</remarks>
+    public bool ParallelMargins { get; set; }
+
+    /// <summary>Shapes from which the whole pass finds margins on several threads, with
+    /// <see cref="ParallelMargins"/> on; below, the threads cost more than they save. Tests lower it.</summary>
     internal int ParallelMarginsFrom { get; set; } = 16384;
 
     /// <summary>The slabs <see cref="ReachInParallel"/> splits a scene into, one a thread: about one a
@@ -596,7 +607,8 @@ public sealed class SdfField
     private float[] _hardReaches = [];
 
     /// <summary>Finds the reach of the queued shapes that do not blend, once every blend's is found,
-    /// on several threads if there are many: none depends on another's.</summary>
+    /// on several threads if there are many and <see cref="ParallelMargins"/> is on: none depends on
+    /// another's.</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void ReachHardQueued()
     {
@@ -604,7 +616,7 @@ public sealed class SdfField
         if (queued.Count == 0) return;
         if (_hardReaches.Length < queued.Count) _hardReaches = new float[Math.Max(queued.Count, _hardReaches.Length * 2)];
         var reaches = _hardReaches;
-        if (queued.Count < ParallelPacking)
+        if (!ParallelMargins || queued.Count < ParallelPacking)
         {
             for (var q = 0; q < queued.Count; q++) reaches[q] = _blends.Reach(_shapes, _reach, queued[q], PlaneReachAfter(queued[q]));
         }

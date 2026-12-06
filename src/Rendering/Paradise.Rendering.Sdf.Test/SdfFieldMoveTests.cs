@@ -41,8 +41,8 @@ public class SdfFieldMoveTests
     /// <summary>A field that finds the whole pass's margins on threads from <paramref name="slabs"/>
     /// slabs, however few its shapes, or one shape at a time with none.</summary>
     private static SdfField Field(int slabs) => slabs > 0
-        ? new SdfField { ParallelMarginsFrom = 0, MarginSlabs = slabs }
-        : new SdfField { ParallelMarginsFrom = int.MaxValue };
+        ? new SdfField { ParallelMargins = true, ParallelMarginsFrom = 0, MarginSlabs = slabs }
+        : new SdfField();
 
     private static void AssertSame(SdfField field, SdfField fresh, string what)
     {
@@ -177,14 +177,16 @@ public class SdfFieldMoveTests
     [Arguments(true)]
     public async Task nudging_many_shapes_a_little_packs_what_a_new_field_packs(bool wholeFigures)
     {
-        // Enough shapes that a ninth of them moved packs, and finds the hard shapes' margins, on threads.
+        // Enough shapes that a ninth of them moved packs, and finds the hard shapes' margins, on
+        // threads, with the threads switched on and off between frames.
         var random = new Random(wholeFigures ? 17 : 18);
         var shapes = Crowd(9000, random);
-        var field = new SdfField();
+        var field = new SdfField { ParallelMargins = true };
         field.Set(CollectionsMarshal.AsSpan(shapes));
         var incremental = 0;
         for (var round = 0; round < 12; round++)
         {
+            field.ParallelMargins = round % 3 != 2;
             // A few centimeters a frame, as figures walk; now and then one far, which leaves its neighbours.
             for (var m = 0; m < shapes.Count / 9; m += wholeFigures ? 4 : 1)
             {
@@ -202,6 +204,7 @@ public class SdfFieldMoveTests
         await Assert.That(incremental).IsGreaterThan(8);
 
         // A blend radius that changes among many moved shapes packs everything again.
+        field.ParallelMargins = true;
         for (var i = 1; i < shapes.Count; i += 10) shapes[i] = shapes[i] with { Transform = shapes[i].Transform * Matrix4x4.CreateTranslation(0.01f, 0f, 0f) };
         shapes[5000] = shapes[5000] with { Smoothness = shapes[5000].Smoothness + 0.01f };
         field.Set(CollectionsMarshal.AsSpan(shapes));

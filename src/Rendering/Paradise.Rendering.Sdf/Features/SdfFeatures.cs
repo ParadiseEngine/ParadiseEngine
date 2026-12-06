@@ -7,6 +7,10 @@ namespace Paradise.Rendering.Sdf;
 /// configure both paths through a shared switchboard.</remarks>
 public static class SdfFeatures
 {
+    public static FeatureDefinition ParallelMargins { get; } = new(
+        "rendering.sdfParallelMargins", false,
+        "Find the blend margins of a moving scene's shapes on several threads: from 16,384 shapes when the whole scene is packed again, and for many moved shapes. The margins, and so the frame, are the same either way; on, a scene that moves whole or in large part takes less CPU time on the render thread, as far as free cores allow. Off, they are found on the render thread alone.");
+
     public static FeatureDefinition Gi { get; } = new(
         "rendering.sdfGi", true,
         "Light the SDF scene's ambient term from irradiance probes traced through the field, where the scene enables them. Off, ambient light is the sky's alone.");
@@ -40,7 +44,7 @@ public static class SdfFeatures
         "Anti-alias the tonemapped SDF frame, where the scene enables it.");
 
     /// <summary>All of them, in frame order, for a listing that constructs no renderer.</summary>
-    public static IReadOnlyList<FeatureDefinition> All { get; } = [Gi, Cone, ShadowMask, Scene, Temporal, Bloom, Composite, Fxaa];
+    public static IReadOnlyList<FeatureDefinition> All { get; } = [ParallelMargins, Gi, Cone, ShadowMask, Scene, Temporal, Bloom, Composite, Fxaa];
 
     /// <summary>Declares every built-in into <paramref name="switches"/>.</summary>
     public static void DeclareAll(FeatureSwitches switches)
@@ -55,6 +59,7 @@ public static class SdfFeatures
 /// after it. Where a pass lands in the frame is its <see cref="Graph.RenderPassEvent"/>.</remarks>
 public static class SdfFeatureOrder
 {
+    public const int ParallelMargins = 10;
     public const int Gi = 50;
     public const int Cone = 90;
     public const int ShadowMask = 95;

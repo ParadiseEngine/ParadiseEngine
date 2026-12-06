@@ -21,6 +21,14 @@ internal sealed class SdfSceneData : IDisposable
 
     private readonly IRenderer _renderer;
     private readonly SdfField _field = new();
+
+    /// <summary>Whether the scene's blend margins may be found on several threads
+    /// (<see cref="SdfField.ParallelMargins"/>), as <see cref="SdfFeatures.ParallelMargins"/> says.</summary>
+    internal bool ParallelMargins
+    {
+        get => _field.ParallelMargins;
+        set => _field.ParallelMargins = value;
+    }
     private readonly GrowingBuffer<SdfShapeGpu> _shapes;
     private readonly GrowingBuffer<SdfLightGpu> _lightBuffer;
     private readonly GrowingBuffer<SdfBvhNodeGpu> _hierarchy;
