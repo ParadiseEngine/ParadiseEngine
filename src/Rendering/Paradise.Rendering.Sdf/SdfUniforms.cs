@@ -35,8 +35,8 @@ internal struct SdfGridItemGpu
     public uint Pad1;
 }
 
-/// <summary>Mirror of sdfGridBuild.slang <c>SdfGridBuildParams</c> (80 B uniform block).</summary>
-[StructLayout(LayoutKind.Sequential, Size = 80)]
+/// <summary>Mirror of sdfGridBuild.slang <c>SdfGridBuildParams</c> (144 B uniform block).</summary>
+[StructLayout(LayoutKind.Sequential, Size = 144)]
 internal struct SdfGridBuildParamsGpu
 {
     public uint DimsX, DimsY, DimsZ, Cells;
@@ -44,6 +44,10 @@ internal struct SdfGridBuildParamsGpu
     public Vector4 Sizes;  // x guard
     public uint Items, Kept, KeptStart, PoolStart;
     public uint Instances, SceneItems, FirstsAt, Pad;
+    public uint KeepsLists, Slack, ArenaStart, ArenaEnd;
+    public uint Moves, MovesAt, ReachBound, Stamp;
+    public uint StampsAt, SceneShapes, ReachedAt, StagedAt;
+    public uint StageBound, Pad1, Pad2, Pad3;
 }
 
 /// <summary>Mirror of sdfField.slang <c>SdfInstance</c> (96 B, storage-buffer stride 96).</summary>
@@ -224,6 +228,39 @@ public static class SdfUniformLayout
             .Field("emissiveMetallic", ref shape.EmissiveMetallic)
             .Field("cull", ref shape.Cull)
             .End();
+    }
+
+    /// <summary>Checks the grid build's parameters and items (sdfGridBuild.slang).</summary>
+    /// <inheritdoc cref="ValidateScene"/>
+    internal static void ValidateGridBuild(ShaderProgramDesc program)
+    {
+        var build = default(SdfGridBuildParamsGpu);
+        ShaderMirror.Uniform(program, "gridBuild", ref build)
+            .Field("dims", ref Unsafe.As<uint, UInt4>(ref build.DimsX))
+            .Field("origin", ref build.Origin)
+            .Field("sizes", ref build.Sizes)
+            .Field("counts", ref Unsafe.As<uint, UInt4>(ref build.Items))
+            .Field("placing", ref Unsafe.As<uint, UInt4>(ref build.Instances))
+            .Field("lists", ref Unsafe.As<uint, UInt4>(ref build.KeepsLists))
+            .Field("patch", ref Unsafe.As<uint, UInt4>(ref build.Moves))
+            .Field("patchAt", ref Unsafe.As<uint, UInt4>(ref build.StampsAt))
+            .Field("room", ref Unsafe.As<uint, UInt4>(ref build.StageBound))
+            .End();
+        var item = default(SdfGridItemGpu);
+        ShaderMirror.Storage(program, "gridItems", ref item)
+            .Field("sphere", ref item.Sphere)
+            .Field("entry", ref item.Entry)
+            .Field("blends", ref item.Blends)
+            .Field("pad0", ref item.Pad0)
+            .Field("pad1", ref item.Pad1)
+            .End();
+    }
+
+    /// <summary>Four uints, as a shader's <c>uint4</c>, over four of a mirror's.</summary>
+    [StructLayout(LayoutKind.Sequential, Size = 16)]
+    private struct UInt4
+    {
+        public uint X, Y, Z, W;
     }
 
     /// <summary>Checks the probe uniforms of a program that reads only them.</summary>

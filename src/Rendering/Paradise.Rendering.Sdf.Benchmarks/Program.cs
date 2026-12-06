@@ -66,6 +66,9 @@ static Result Measure(Options options, BenchScene bench)
     var ambientPass = new List<double>();
     var frame = new List<double>();
     var standIns = new List<double>();
+    // With --passes: each pass's GPU ms, and the CPU's time in RenderFrame.
+    var perPass = new Dictionary<string, List<double>>();
+    var rendering = new List<double>();
     var clock = new Stopwatch();
     for (var i = 0; i < warmup + options.Frames; i++)
     {
@@ -76,9 +79,11 @@ static Result Measure(Options options, BenchScene bench)
         Idle();
         clock.Restart();
         sdf.RenderFrame(scene);
+        var recorded = clock.Elapsed.TotalMilliseconds;
         Idle();
         var finished = clock.Elapsed.TotalMilliseconds;
         if (!timed) continue;
+        if (options.Passes) rendering.Add(recorded);
         var timings = options.Timestamps ? backend.ReadPassTimings() : [];
         gpu.Add(timings.Sum());
         var names = sdf.LastPassNames;
@@ -90,6 +95,9 @@ static Result Measure(Options options, BenchScene bench)
             if (names[p] == "Sdf.Scene") sceneMs += timings[p];
             else if (names[p].StartsWith("Sdf.Probe", StringComparison.Ordinal)) probesMs += timings[p];
             else if (names[p] == "Sdf.Ambient") ambientMs += timings[p];
+            if (!options.Passes) continue;
+            if (!perPass.TryGetValue(names[p], out var list)) perPass[names[p]] = list = [];
+            list.Add(timings[p]);
         }
         standIns.Add(sdf.Pipeline.Find<SdfSceneFeature>()!.StandInCount);
         scenePass.Add(sceneMs);
@@ -98,6 +106,9 @@ static Result Measure(Options options, BenchScene bench)
         frame.Add(finished);
     }
     backend.PassTimingEnabled = false;
+    if (rendering.Count > 0) perPass["RenderFrame (CPU)"] = rendering;
+    foreach (var (name, list) in perPass)
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"|   {name} | {Median(list):0.000} | {list.Count} |"));
 
     if (options.OutDirectory is { } directory)
     {
@@ -154,7 +165,7 @@ internal readonly record struct Result(int Shapes, int Instances, int StandIns, 
 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
     string Backend = "webgpu", float Orbit = 0f, bool Moving = false, string? Features = null, int MovingStride = 1,
-    bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null)
+    bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null, bool Passes = false)
 {
     public static Options Parse(string[] args)
     {
@@ -176,6 +187,7 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--features" => options with { Features = value },
                 "--moving-share" => options with { MovingStride = Math.Max(1, (int)MathF.Round(1f / float.Parse(value, CultureInfo.InvariantCulture))) },
                 "--shadows" => options with { Shadows = bool.Parse(value) },
+                "--passes" => options with { Passes = bool.Parse(value) },
                 "--ao" => options with { AmbientOcclusion = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--stand-in-pixels" => options with { StandInPixels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--backend" => options with

@@ -418,6 +418,20 @@ Preserve these contracts:
   the invariant on the CPU; `the_grid_programs_light_a_scene_as_the_others_do` renders each grid
   program against its twin. `SdfSceneData` skips packing and uploading when the scene's shapes,
   groups and instances are byte for byte unchanged.
+- A frame that moves part of a grid scene patches the GPU's grid (`SdfGridGpu`,
+  `Shaders/sdfGridBuild.slang`'s `patch*` passes) instead of building it: every list a patch
+  writes must be, entry for entry, the list a build makes, so that the frame draws what a build
+  would. A patch therefore needs the grid it changes, which `SdfGridGpu.TryPatch` checks: the same
+  cells, items and kept shapes, buffers that did not grow, no plane or intersection moved, and the
+  last build or patch recorded; otherwise the frame builds. A cell's whole list (before pruning)
+  sits in `gridLists` at the place of its pruned list in the grid; a patch keeps its entries that
+  did not move, merges in the moved items that reach it now, prunes with `pruneCells`' code, and
+  recomputes the cell's blend flag from its entries. The build's passes are dispatched in every
+  patch and return at once unless the arena ran out; a new pass that writes the grid must run in
+  both, or check the same flag. `a_grid_patched_where_items_moved_is_the_grid_a_new_renderer_builds`
+  compares a patched grid's records, pruned and whole lists, and image with a new renderer's, with
+  the arena large and too small. The build stays within eight storage buffers a stage: a patch's
+  moved items, stamps and staged entries share `gridScratch`.
 - A scene with instances (`SdfScene.Instances`) runs a third variant of each field program,
   `sdf*Instanced.slang`, which defines `SDF_GRID` and `SDF_INSTANCES` and adds the instances
   (binding 11, `SdfInstanceGpu`) and every group's packed shapes (binding 12) to its `*Grid`

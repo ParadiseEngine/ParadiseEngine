@@ -334,7 +334,8 @@ internal sealed class SdfGrid
     /// <param name="Capacity">Uints the buffer needs: the header, records and kept list, then a
     /// list for every cell an item's box of cells covers, each with the kept shapes. The GPU counts
     /// what each item's sphere really reaches; the box bounds it without a readback.</param>
-    internal readonly record struct GpuPlan(int Items, int SceneItems, int Cells, int KeptStart, int PoolStart, int Capacity);
+    /// <param name="Listed">Cells with items at most: the cells of every item's box, or every cell.</param>
+    internal readonly record struct GpuPlan(int Items, int SceneItems, int Cells, int KeptStart, int PoolStart, int Capacity, int Listed = 0);
 
     /// <summary>Chooses a grid for the first <paramref name="count"/> of <paramref name="packed"/> and
     /// the shapes of <paramref name="instanceCount"/> instances, and writes its header and kept list
@@ -360,6 +361,7 @@ internal sealed class SdfGrid
         var follows = changed && _planned && _plannedShapes == count && _plannedInstances == instanceCount;
         _planned = false;
         _movedItems.Clear();
+        MovedKept = false;
         if (follows)
         {
             MoveItems(packed, changedShapes);
@@ -422,12 +424,14 @@ internal sealed class SdfGrid
         Vector3 origin;
         (int X, int Y, int Z) dims;
         long capacity;
+        long listed;
         while (true)
         {
             (origin, cell, guard, dims) = Fit(min, max, cell);
             var cellCount = dims.X * dims.Y * dims.Z;
             var boxes = Boxes((origin, cell, guard, dims), sceneItems, placed, instances, instanceCount, groupShapes, changedInstances);
-            capacity = HeaderUints + (long)CellUints * cellCount + _kept.Count + boxes + Math.Min(cellCount, boxes) * (long)_kept.Count;
+            listed = Math.Min(cellCount, boxes);
+            capacity = HeaderUints + (long)CellUints * cellCount + _kept.Count + boxes + listed * _kept.Count;
             if (capacity <= MaxUints || cellCount == 1) break;
             cell *= 1.25f;
         }
@@ -439,7 +443,7 @@ internal sealed class SdfGrid
         for (var k = 0; k < _kept.Count; k++) _data[keptStart + k] = (uint)_kept[k];
         Length = keptStart + _kept.Count;
         Pruned = true;
-        return new GpuPlan((int)items, sceneItems, cells, keptStart, keptStart + _kept.Count, (int)Math.Min(capacity, MaxUints));
+        return new GpuPlan((int)items, sceneItems, cells, keptStart, keptStart + _kept.Count, (int)Math.Min(capacity, MaxUints), (int)listed);
     }
 
     /// <summary>The grown radius of an instance's shape, as the GPU places it (sdfGridBuild.slang's
@@ -472,6 +476,10 @@ internal sealed class SdfGrid
     /// <summary>Whether, besides, every instance kept its group, scale and bounds' radius.</summary>
     internal bool KeptGroups { get; private set; }
 
+    /// <summary>Whether a shape every list keeps changed in the last plan, which then
+    /// <see cref="Followed"/> the one before: every listed cell's pruning reads it.</summary>
+    internal bool MovedKept { get; private set; }
+
     /// <summary>The items the last plan moved, if it <see cref="Followed"/> the one before.</summary>
     internal ReadOnlySpan<int> MovedItems => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_movedItems);
 
@@ -501,7 +509,11 @@ internal sealed class SdfGrid
         foreach (var i in changedShapes)
         {
             var item = _itemOf[i];
-            if (item < 0) continue;
+            if (item < 0)
+            {
+                MovedKept = true;
+                continue;
+            }
             _spheres[item] = new Vector4(Center(in packed[i]), Reach(in packed[i]));
             _blends[item] = packed[i].Cull.X > 0f;
             _movedItems.Add(item);
