@@ -26,7 +26,7 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--shadows false`, `--ao F` | the scene's | override `Tracing.Shadows` and `Tracing.AmbientOcclusion`, for what shadows and AO cost |
 | `--stand-in-pixels P` | the scene's | sets `SdfStandIn.Pixels` of every group's stand-in; 0 draws every instance as its own group |
 | `--backend vulkan` | webgpu | renders through the native Vulkan backend instead of Dawn; `webgpu-d3d12`, `webgpu-vulkan` and `webgpu-metal` pin Dawn to one native API |
-| `--features LIST` | | switches features for the run, as `FeatureOverrides.Parse` reads them: `-rendering.sdfCone` marches every eye ray from the eye |
+| `--features LIST` | | switches features for the run, as `FeatureOverrides.Parse` reads them: `-rendering.sdfCone` marches every eye ray from the eye, `+rendering.sdfFieldCache` turns on the field cache |
 | `--passes true` | false | prints each pass's median GPU ms under the scene, and the median time `RenderFrame` itself takes on the CPU |
 | `--diff A B` | | compares the frames two `--out` runs saved, and writes the difference beside B |
 
@@ -59,6 +59,8 @@ more than 2, 8 and 32 levels.
 | `street*-clipped`, `crowd*-clipped` | the scene with `MaxDistance` cut where the last ray leaves the field's box: what ending sky rays there could save (#493) |
 | `crowd16384-instanced-aerial`, `crowd65536-instanced-aerial` | the instanced squares seen from 0.2 × the side above, where the far crowd fills the frame |
 | `crowd*-instanced[-aerial]-standins` | the same with a stand-in of 3 to 6 shapes for each group, drawn below 16 pixels (`SdfShapeGroup.StandIn`, #493 item 7) |
+| `crowd512-reflections`, `crowd3072-instanced-reflections` | the square with every surface up to roughness 0.95, the ground included, tracing its reflection: secondary rays through the grid across the whole frame, which `+rendering.sdfFieldCache` serves (#493 item 8) |
+| `crowd512-gi`, `crowd3072-instanced-gi` | the square lit by probes over the 48 m about its center |
 | `*-unshadowed` | the scene without marched shadows |
 | `shadow-s4`, `-s16`, `-s64` | a box and a thin capsule casting onto the ground at that `ShadowSharpness` |
 | `shadow-low-sun` | a post and a ball under a sun 7° above the horizon |

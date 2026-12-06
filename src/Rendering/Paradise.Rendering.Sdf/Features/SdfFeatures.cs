@@ -15,6 +15,10 @@ public static class SdfFeatures
         "rendering.sdfCone", true,
         "Start the eye rays of a grid scene (many shapes, or instances) where a coarse pass, one beam per 8x8 pixels, proves the field clear. Faster where rays travel far; no surface is skipped, but hit points land elsewhere within the hit threshold, which shifts a few silhouette pixels, and rays reach farther within their step budget. Off, every ray marches from the eye.");
 
+    public static FeatureDefinition FieldCache { get; } = new(
+        "rendering.sdfFieldCache", false,
+        "Keep a coarse volume of a grid scene's field, updated where the scene changes, and let reflection and probe rays, and the shadows that light what they reach, read it away from surfaces instead of folding the grid. Faster where reflections or probes trace a large scene; what they hit is unchanged, but the shadows seen in reflections and the probes' light shift a little, and the volume takes up to 64 MiB. The eye ray's own shadows and occlusion are unchanged. Off by default.");
+
     public static FeatureDefinition ShadowMask { get; } = new(
         "rendering.sdfShadowMask", true,
         "March the SDF scene's soft shadows and ambient occlusion at half resolution, and blend them up for every pixel whose surface agrees with the texels around it; elsewhere, at silhouettes and creases, a pixel marches its own. Runs for scenes the grid does not serve, of at least 8 shapes and one to three shadowed lights, where it is faster; penumbrae and occlusion come out a little softer. Off, every pixel marches its own.");
@@ -40,7 +44,7 @@ public static class SdfFeatures
         "Anti-alias the tonemapped SDF frame, where the scene enables it.");
 
     /// <summary>All of them, in frame order, for a listing that constructs no renderer.</summary>
-    public static IReadOnlyList<FeatureDefinition> All { get; } = [Gi, Cone, ShadowMask, Scene, Temporal, Bloom, Composite, Fxaa];
+    public static IReadOnlyList<FeatureDefinition> All { get; } = [FieldCache, Gi, Cone, ShadowMask, Scene, Temporal, Bloom, Composite, Fxaa];
 
     /// <summary>Declares every built-in into <paramref name="switches"/>.</summary>
     public static void DeclareAll(FeatureSwitches switches)
@@ -55,6 +59,7 @@ public static class SdfFeatures
 /// after it. Where a pass lands in the frame is its <see cref="Graph.RenderPassEvent"/>.</remarks>
 public static class SdfFeatureOrder
 {
+    public const int FieldCache = 40;
     public const int Gi = 50;
     public const int Cone = 90;
     public const int ShadowMask = 95;
@@ -84,6 +89,13 @@ public static class SdfTargets
     /// <summary>How far along its eye ray each pixel of an 8x8 tile may start, a texel per tile.
     /// Declared only in frames the cone prepass runs in.</summary>
     public const string ConeStarts = "SdfConeStarts";
+
+    public const TextureFormat FieldCacheFormat = TextureFormat.Rgba16Float;
+
+    /// <summary>The field cache's volume over a grid scene's grid (<see cref="SdfFieldCacheFeature"/>):
+    /// per texel the field of its cell's list at its centre in r and that field's gradient in gba.
+    /// Declared while the field cache runs.</summary>
+    public const string FieldCache = "SdfFieldCache";
 
     public const TextureFormat MaskTermsFormat = TextureFormat.Rgba16Float;
     public const TextureFormat MaskPointsFormat = TextureFormat.Rgba16Float;
@@ -159,6 +171,10 @@ public static class SdfResults
     /// <summary>Where this frame's eye rays may start (<see cref="SdfTargets.ConeStarts"/>), published
     /// by the cone prepass in the frames it runs, which the scene pass then reads.</summary>
     public const string ConeStarts = "Sdf.ConeStarts";
+
+    /// <summary>The field cache (<see cref="SdfTargets.FieldCache"/>), published by the field cache in
+    /// the frames it runs: a grid scene's with reflections or probes.</summary>
+    public const string FieldCache = "Sdf.FieldCache";
 
     /// <summary>The shadow mask (<see cref="SdfTargets.MaskTerms"/>), published by the shadow mask
     /// pass in the frames it runs, which the scene pass then reads with

@@ -273,8 +273,16 @@ internal sealed class SdfSceneData : IDisposable
     /// <summary>Instances from which placing their shapes is split across threads.</summary>
     private const int ParallelPlacing = 1024;
 
+    /// <summary>Counts the times the scene was packed again: a frame that reads another count than an
+    /// earlier one sees a field that changed since.</summary>
+    internal int FieldVersion { get; private set; }
+
+    /// <summary>The packed scene, as the last upload packed it.</summary>
+    internal SdfField Field => _field;
+
     private void PackShapes(ReadOnlySpan<SdfShape> shapes, List<SdfShapeGroup> groups, ReadOnlySpan<SdfInstance> instances)
     {
+        FieldVersion++;
         _field.Set(shapes, groups, instances);
         ShapeCount = _field.Count;
         InstanceCount = _field.InstanceCount;

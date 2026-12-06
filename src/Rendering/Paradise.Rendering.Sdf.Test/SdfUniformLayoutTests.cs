@@ -91,6 +91,7 @@ public class SdfUniformLayoutTests
         await Assert.That(Unsafe.SizeOf<SdfCompositeUniformsGpu>()).IsEqualTo(16);
         await Assert.That(Unsafe.SizeOf<SdfFxaaUniformsGpu>()).IsEqualTo(32);
         await Assert.That(Unsafe.SizeOf<SdfConeUniformsGpu>()).IsEqualTo(16);
+        await Assert.That(Unsafe.SizeOf<SdfFieldCacheUniformsGpu>()).IsEqualTo(48);
     }
 
     [Test]
@@ -124,12 +125,24 @@ public class SdfUniformLayoutTests
     [Arguments("Shaders.sdfSceneReflectionsMasked", false, false)]
     [Arguments("Shaders.sdfSceneProbesReflectionsMasked", true, false)]
     [Arguments("Shaders.sdfSceneGBufferMasked", false, false)]
+    [Arguments("Shaders.sdfSceneReflectionsGridCached", false, false)]
+    [Arguments("Shaders.sdfSceneProbesReflectionsGridCached", true, false)]
+    [Arguments("Shaders.sdfSceneReflectionsInstancedCached", false, false)]
+    [Arguments("Shaders.sdfSceneProbesReflectionsInstancedCached", true, false)]
+    [Arguments("Shaders.sdfSceneReflectionsGridConeCached", false, false)]
+    [Arguments("Shaders.sdfSceneProbesReflectionsGridConeCached", true, false)]
+    [Arguments("Shaders.sdfSceneReflectionsInstancedConeCached", false, false)]
+    [Arguments("Shaders.sdfSceneProbesReflectionsInstancedConeCached", true, false)]
+    [Arguments("Shaders.sdfProbeTraceGridCached", true, false)]
+    [Arguments("Shaders.sdfProbeTraceInstancedCached", true, false)]
     public async Task field_programs_bind_the_frame_and_shapes_and_the_probes_only_where_they_light_from_them(
         string name, bool probes, bool gBuffer)
     {
         var program = Load(name);
-        var masked = name.EndsWith("Masked", StringComparison.Ordinal);
-        var unmasked = masked ? name[..^"Masked".Length] : name;
+        var cached = name.EndsWith("Cached", StringComparison.Ordinal);
+        var uncached = cached ? name[..^"Cached".Length] : name;
+        var masked = uncached.EndsWith("Masked", StringComparison.Ordinal);
+        var unmasked = masked ? uncached[..^"Masked".Length] : uncached;
         var cone = unmasked.EndsWith("Cone", StringComparison.Ordinal);
         var variant = cone ? unmasked[..^"Cone".Length] : unmasked;
         var instanced = variant.EndsWith("Instanced", StringComparison.Ordinal);
@@ -143,14 +156,14 @@ public class SdfUniformLayoutTests
         // their distances at 10. An instanced program adds the instances and their groups' shapes
         // at 11 and 12 to its grid twin's bindings. A cone program adds the cone prepass's starts and
         // its uniforms at 13 and 14 to its twin's, a masked one the shadow mask's three targets at 15
-        // to 17.
+        // to 17, a cached one the field cache's volume and its uniforms at 18 and 20.
         await Assert.That(program.Layout.Groups.Length).IsEqualTo(1);
         var entries = program.Layout.Groups[0].Entries;
         uint[] expected =
         [
             0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. gBuffer ? [4u, 5u, 6u] : Array.Empty<uint>(), 7u, grid ? 9u : 8u,
             .. probes ? [10u] : Array.Empty<uint>(), .. instanced ? [11u, 12u] : Array.Empty<uint>(), .. cone ? [13u, 14u] : Array.Empty<uint>(),
-            .. masked ? [15u, 16u, 17u] : Array.Empty<uint>(),
+            .. masked ? [15u, 16u, 17u] : Array.Empty<uint>(), .. cached ? [18u, 20u] : Array.Empty<uint>(),
         ];
         await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(expected)).IsTrue();
         await Assert.That(SdfUniformLayout.DeclaresLights(program)).IsTrue();
@@ -170,6 +183,8 @@ public class SdfUniformLayoutTests
         if (cone) await Assert.That(TypeAt(14)).IsEqualTo(BindingResourceType.UniformBuffer);
         foreach (var target in (uint[])[15u, 16u, 17u])
             if (masked) await Assert.That(TypeAt(target)).IsEqualTo(BindingResourceType.SampledTexture);
+        if (cached) await Assert.That(TypeAt(18)).IsEqualTo(BindingResourceType.SampledTexture3D);
+        if (cached) await Assert.That(TypeAt(20)).IsEqualTo(BindingResourceType.UniformBuffer);
         if (gBuffer)
         {
             await Assert.That(TypeAt(4)).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);
@@ -194,6 +209,27 @@ public class SdfUniformLayoutTests
         await Assert.That(starts.Type).IsEqualTo(BindingResourceType.StorageTexture);
         await Assert.That(starts.StorageFormat).IsEqualTo(SdfTargets.ConeFormat);
         await Assert.That(entries.First(entry => entry.Binding == 14).Type).IsEqualTo(BindingResourceType.UniformBuffer);
+    }
+
+    [Test]
+    [Arguments("Shaders.sdfFieldCacheGrid", false)]
+    [Arguments("Shaders.sdfFieldCacheInstanced", true)]
+    public async Task the_field_cache_build_folds_the_grid_and_writes_its_volume(string name, bool instanced)
+    {
+        var program = Load(name);
+        SdfUniformLayout.ValidateShapes(program);
+        SdfUniformLayout.ValidateFieldCache(program);
+        // The field's bindings as the scene's grid programs number them, the lights among them, then
+        // its volume, its uniforms and the bricks it writes. Six storage buffers, within WebGPU's
+        // default of eight a stage.
+        var entries = program.Layout.Groups[0].Entries;
+        uint[] expected = [0u, 1u, 7u, 9u, .. instanced ? [11u, 12u] : Array.Empty<uint>(), 18u, 20u, 21u];
+        await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(expected)).IsTrue();
+        var volume = entries.First(entry => entry.Binding == 18);
+        await Assert.That(volume.Type).IsEqualTo(BindingResourceType.StorageTexture3D);
+        await Assert.That(volume.StorageFormat).IsEqualTo(SdfTargets.FieldCacheFormat);
+        await Assert.That(entries.First(entry => entry.Binding == 20).Type).IsEqualTo(BindingResourceType.UniformBuffer);
+        await Assert.That(entries.First(entry => entry.Binding == 21).Type).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
     }
 
     [Test]

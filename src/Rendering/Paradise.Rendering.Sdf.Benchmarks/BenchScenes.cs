@@ -52,6 +52,11 @@ internal static class BenchScenes
         new("crowd2048-instanced", aspect => Crowd(aspect, 2048, instanced: true)),
         new("crowd3072", aspect => Crowd(aspect, 3072, instanced: false)),
         new("crowd3072-instanced", aspect => Crowd(aspect, 3072, instanced: true)),
+        // #493 item 8: secondary rays through a grid, which the field cache serves.
+        new("crowd512-reflections", aspect => Wet(Crowd(aspect, 512, instanced: false))),
+        new("crowd3072-instanced-reflections", aspect => Wet(Crowd(aspect, 3072, instanced: true))),
+        new("crowd512-gi", aspect => Lit(Crowd(aspect, 512, instanced: false)), 120),
+        new("crowd3072-instanced-gi", aspect => Lit(Crowd(aspect, 3072, instanced: true)), 120),
         new("crowd16384-instanced", aspect => Crowd(aspect, 16384, instanced: true)),
         new("crowd65536-instanced", aspect => Crowd(aspect, 65536, instanced: true)),
         new("street4096", aspect => Street(aspect, 4096)),
@@ -113,6 +118,22 @@ internal static class BenchScenes
     private static SdfScene Unweighed(SdfScene scene)
     {
         scene.Gi = scene.Gi with { Visibility = false };
+        return scene;
+    }
+
+    /// <summary>The square wet: every surface up to roughness 0.95, the ground included, traces its
+    /// reflection, with the shadows that light what it shows.</summary>
+    private static SdfScene Wet(SdfScene scene)
+    {
+        scene.Reflections = new SdfReflections { Enabled = true, MaxRoughness = 0.95f };
+        return scene;
+    }
+
+    /// <summary>The square lit by probes over the 48 m about its center, as many as the default
+    /// budget holds.</summary>
+    private static SdfScene Lit(SdfScene scene)
+    {
+        scene.Gi = new SdfGi { Enabled = true, BoundsMin = new Vector3(-24f, -0.5f, -24f), BoundsMax = new Vector3(24f, 4.5f, 24f) };
         return scene;
     }
 

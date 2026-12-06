@@ -59,6 +59,7 @@ public sealed class SdfRenderer : IDisposable
         _graph = new FrameGraph(_ctx.Targets, _ctx.BindGroups, logger ?? NullLogger.Instance);
         Pipeline = new RenderPipeline(_ctx.Width, _ctx.Height, switches);
         Pipeline
+            .Add(new SdfFieldCacheFeature(_ctx, Pipeline), SdfFeatureOrder.FieldCache)
             .Add(new SdfGiFeature(_ctx), SdfFeatureOrder.Gi)
             .Add(new SdfConeFeature(_ctx), SdfFeatureOrder.Cone)
             .Add(new SdfShadowMaskFeature(_ctx), SdfFeatureOrder.ShadowMask)

@@ -483,6 +483,9 @@ internal sealed class SdfGrid
     /// <summary>The items the last plan moved, if it <see cref="Followed"/> the one before.</summary>
     internal ReadOnlySpan<int> MovedItems => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_movedItems);
 
+    /// <summary>The scene's own bounded items, which come first; the instances' shapes follow them.</summary>
+    internal int SceneItems => _items;
+
     /// <summary>Item <paramref name="i"/> as <see cref="CopyItems"/> hands it to the GPU.</summary>
     internal SdfGridItemGpu Item(int i) => new() { Sphere = _spheres[i], Entry = _entries[i], Blends = _blends[i] ? 1u : 0u };
 

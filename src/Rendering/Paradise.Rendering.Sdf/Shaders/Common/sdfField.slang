@@ -137,6 +137,42 @@ static float gFarValue = 0.0;
 static float gCellClear = 0.0;
 #endif
 
+#if defined(SDF_FIELD_CACHE) || defined(SDF_FIELD_CACHE_PASS)
+// Where the field cache's volume lies over the grid (SdfFieldCacheFeature): its texels split each
+// cell evenly, so a texel's list is the list of every point in it.
+struct SdfFieldCacheUniforms
+{
+    float4 origin; // xyz the volume's low corner, the grid's; w texels a metre
+    float4 dims;   // xyz texels along each axis, w a texel's side
+    float4 bricks; // xyz bricks of 8^3 texels along each axis, w how many the build's list holds, 0 for every brick
+};
+[[vk::binding(20, 0)]] ConstantBuffer<SdfFieldCacheUniforms> sdfFieldCache;
+#endif
+
+#ifdef SDF_FIELD_CACHE
+// The field cache, in the programs of the frames it runs in (the *Cached entry files): each texel
+// holds the field of its cell's list at its centre and the direction that field grows in, along
+// which a sample extrapolates from the texel it lies in.
+[[vk::binding(18, 0)]] Texture3D<float4> sdfFieldCacheVolume;
+
+// Samples read the cache in place of folding their cell's list where it says the list's surfaces lie
+// at least this far; SDF_FAR where they fold it. Secondary rays set it, so that the eye ray, its
+// shadows and its occlusion fold the field as the programs without the cache do.
+static float gCacheFrom = SDF_FAR;
+
+// The field of p's cell's list as the cache holds it, if p lies in the volume.
+bool sdfCachedListField(float3 p, out float field)
+{
+    float3 at = (p - sdfFieldCache.origin.xyz) * sdfFieldCache.origin.w;
+    field = 0.0;
+    if (any(at < 0.0) || any(at >= sdfFieldCache.dims.xyz)) return false;
+    int3 texel = int3(at);
+    float4 value = sdfFieldCacheVolume.Load(int4(texel, 0));
+    field = value.x + dot(value.yzw, at - (float3(texel) + 0.5)) * sdfFieldCache.dims.w;
+    return true;
+}
+#endif
+
 // The list a sample at p folds in a grid scene, and how far p is from every shape the list leaves
 // out: no farther than that does the list's field answer for the whole field.
 void sdfGridCell(float3 p, out uint start, out uint count, out float clear)
@@ -500,6 +536,15 @@ float sceneDistance(float3 p)
     uint count;
     float clear;
     sdfGridCell(p, start, count, clear);
+#ifdef SDF_FIELD_CACHE
+    // A far cell or an empty one already answers without a fold.
+    float cached;
+    if (count > 0u && sdfCachedListField(p, cached) && cached >= gCacheFrom)
+    {
+        gListDistance = cached;
+        return min(cached, clear);
+    }
+#endif
 #ifdef SDF_INSTANCES
     SdfRun run;
     run.instance = SDF_NO_INSTANCE;
@@ -1025,6 +1070,27 @@ float sdfTraceRay(float3 origin, float3 direction, float reach, int steps)
     float epsilon = sdfFrame.trace.x;
     // Planes join where they come within this ray's hit threshold, twice the eye ray's.
     sdfSelectCandidates(origin, direction, reach, 9.0 * max(epsilon, 1e-4), 9.0 * epsilon, 2.0 * epsilon, 2.0 * epsilon);
+#ifdef SDF_FIELD_CACHE
+    // Half a texel from surfaces, where the extrapolation is still close; the hit itself, many
+    // times nearer, is the fold's.
+    gCacheFrom = 0.5 * sdfFieldCache.dims.w;
+    float t = 0.0;
+    float hit = -1.0;
+    for (int i = 0; i < steps; i++)
+    {
+        gRayT = t;
+        float clearance = sceneDistance(origin + direction * t);
+        if (clearance < 2.0 * epsilon * (1.0 + t))
+        {
+            hit = t;
+            break;
+        }
+        t = sdfAdvance(t, clearance);
+        if (t > reach) break;
+    }
+    gCacheFrom = SDF_FAR;
+    return hit;
+#else
     float t = 0.0;
     for (int i = 0; i < steps; i++)
     {
@@ -1035,6 +1101,7 @@ float sdfTraceRay(float3 origin, float3 direction, float reach, int steps)
         if (t > reach) break;
     }
     return -1.0;
+#endif
 }
 
 #ifdef SDF_PROBE_RAY_DISTANCE
@@ -1061,7 +1128,15 @@ float3 sdfSecondaryRadiance(float3 origin, float3 direction, float reach, int st
     float3 normal;
     SdfSurface surface = sceneSurfaceNormal(p, normal);
     float bias = 2.0 * threshold + 1e-3;
+#ifdef SDF_FIELD_CACHE
+    // The shadows a secondary ray's surface is lit through, seen only in a reflection or through
+    // the probes, read the cache down to a quarter of a texel.
+    gCacheFrom = 0.25 * sdfFieldCache.dims.w;
     float3 color = surface.emissive + sdfLighting(p, normal, -direction, surface, bias, shadows, true);
+    gCacheFrom = SDF_FAR;
+#else
+    float3 color = surface.emissive + sdfLighting(p, normal, -direction, surface, bias, shadows, true);
+#endif
     if (ambient)
         color += surface.albedo * sdfAmbientIrradiance(p + normal * bias, normal, probeGain);
     return color;

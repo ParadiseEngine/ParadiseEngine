@@ -32,6 +32,11 @@ public sealed class SdfSceneFeature : IRenderFeature
     // Each scene program of the scenes the grid does not serve again, for the frames the shadow mask
     // pass ran in (SdfShadowMaskFeature), built the first frame that runs it.
     private readonly Variant?[] _masked = new Variant?[4];
+    // The programs that trace reflections again, for each grid variant ([1] to [4]), for the frames the
+    // field cache runs in (SdfFieldCacheFeature), built the first frame that runs each.
+    private readonly Variant?[] _cachedReflections = new Variant?[5];
+    private readonly Variant?[] _cachedProbesReflections = new Variant?[5];
+    private bool _usesCache;
     private readonly GraphBinding[] _offered = new GraphBinding[16];
     private readonly Variant[] _ambient = new Variant[3];
     private int _variant;
@@ -78,11 +83,18 @@ public sealed class SdfSceneFeature : IRenderFeature
         _ => CreateScene("Shaders.sdfSceneGBufferMasked", probes: false, ambientTargets: true),
     };
 
-    private Variant CreateScene(string name, bool probes, bool ambientTargets, bool cone = false)
+    private Variant Cached(Program program) => program == Program.Reflections
+        ? _cachedReflections[_sceneVariant] ??= CreateScene("Shaders.sdfSceneReflections" + SceneSuffix(_sceneVariant) + "Cached",
+            probes: false, ambientTargets: false, cone: _sceneVariant > 2, cache: true)
+        : _cachedProbesReflections[_sceneVariant] ??= CreateScene("Shaders.sdfSceneProbesReflections" + SceneSuffix(_sceneVariant) + "Cached",
+            probes: true, ambientTargets: false, cone: _sceneVariant > 2, cache: true);
+
+    private Variant CreateScene(string name, bool probes, bool ambientTargets, bool cone = false, bool cache = false)
     {
         var program = SdfContext.LoadProgram(name);
         SdfUniformLayout.ValidateScene(program, probes);
         if (cone) SdfUniformLayout.ValidateCone(program);
+        if (cache) SdfUniformLayout.ValidateFieldCache(program);
         // Every fragment writes its own depth, including 1 for the sky, so nothing may be rejected.
         var pipeline = _ctx.Renderer.CreatePipeline(program, SdfTargets.HdrFormat,
             depthStencilFormat: SdfTargets.DepthFormat, depthWriteEnabled: true, depthCompare: CompareFunction.Always,
@@ -124,6 +136,10 @@ public sealed class SdfSceneFeature : IRenderFeature
     /// prepass (<see cref="SdfConeFeature"/>) let them.</summary>
     public bool UsedCone { get; private set; }
 
+    /// <summary>Whether the last frame this feature ran in traced its reflections through the field
+    /// cache (<see cref="SdfFieldCacheFeature"/>).</summary>
+    public bool UsedFieldCache { get; private set; }
+
     public void Resize(uint width, uint height)
     {
         _ctx.Targets.Ensure(SdfTargets.Hdr, _ctx.FrameTarget(SdfTargets.HdrFormat));
@@ -141,6 +157,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         UsedGrid = false;
         UsedCone = false;
         UsedShadowMask = false;
+        UsedFieldCache = false;
     }
 
     public void Setup(in FrameContext frame)
@@ -185,6 +202,14 @@ public sealed class SdfSceneFeature : IRenderFeature
         var coneUniforms = GraphBinding.Buffer(14, _ctx.ConeUniforms, 0, SdfContext.ConeBytes);
         var program = UsedReflections ? (UsedProbes ? Program.ProbesReflections : Program.Reflections)
             : UsedProbes ? Program.GBuffer : Program.Sky;
+        // Published only for a grid scene with reflections or probes; only the programs that trace
+        // reflections read it.
+        var cacheVolume = default(GraphBinding);
+        var cacheHeld = default(GraphTexture);
+        var cacheHistory = false;
+        _usesCache = UsedGrid && UsedReflections
+            && SdfFieldCacheFeature.TryOffer(_ctx, frame.Blackboard, out cacheVolume, out cacheHeld, out cacheHistory);
+        UsedFieldCache = _usesCache;
         var scenePass = graph.AddRasterPass("Sdf.Scene", RenderPassEvent.Opaque)
             .Color(0, hdr, LoadOp.Clear, clear: new ColorRgba(0f, 0f, 0f, 1f))
             .Depth(depth, LoadOp.Clear, clear: 1f);
@@ -197,7 +222,8 @@ public sealed class SdfSceneFeature : IRenderFeature
         // Without probes there is no atlas to offer: a default binding would claim binding 0. So
         // too the cone's starts, which only the cone programs declare.
         var scene = Scene(program);
-        var name = (program == Program.ProbesReflections ? "SdfSceneProbes" : "SdfScene") + (UsedCone ? "Cone" : "") + (_usesMask ? "Masked" : "");
+        var name = (program == Program.ProbesReflections ? "SdfSceneProbes" : "SdfScene") + (UsedCone ? "Cone" : "") + (_usesMask ? "Masked" : "")
+            + (_usesCache ? "Cached" : "");
         var offered = _offered;
         var count = 0;
         offered[count++] = frameUniforms;
@@ -223,6 +249,12 @@ public sealed class SdfSceneFeature : IRenderFeature
             offered[count++] = GraphBinding.Texture(15, maskTerms);
             offered[count++] = GraphBinding.Texture(16, maskPoints);
             offered[count++] = GraphBinding.Texture(17, maskNormals);
+        }
+        if (_usesCache)
+        {
+            offered[count++] = cacheVolume;
+            offered[count++] = GraphBinding.Buffer(20, _ctx.FieldCacheUniforms, 0, SdfContext.FieldCacheBytes);
+            if (cacheHistory) scenePass.ReadsHistory(cacheHeld);
         }
         scenePass.BindGroup(0, name, scene.Layout, SdfContext.Declared(scene.Layout, offered.AsSpan(0, count), _sceneBindings));
         scenePass.Record(this, RecordScene, (int)program);
@@ -258,7 +290,7 @@ public sealed class SdfSceneFeature : IRenderFeature
         GBuffer,
     }
 
-    private Variant Scene(Program program) => _usesMask ? Masked(program) : program switch
+    private Variant Scene(Program program) => _usesMask ? Masked(program) : _usesCache ? Cached(program) : program switch
     {
         Program.Sky => _scene[_sceneVariant],
         Program.Reflections => _sceneReflections[_sceneVariant],
@@ -275,7 +307,7 @@ public sealed class SdfSceneFeature : IRenderFeature
     public void Dispose()
     {
         foreach (var variants in (Variant?[][])[_scene, _sceneReflections, _sceneProbesReflections, _sceneGBuffer,
-            _masked, _ambient])
+            _masked, _cachedReflections, _cachedProbesReflections, _ambient])
             foreach (var variant in variants)
                 if (variant is not null) _ctx.Renderer.DestroyPipeline(variant.Pipeline);
     }

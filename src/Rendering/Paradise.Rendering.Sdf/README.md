@@ -497,6 +497,43 @@ ambient light. Roughness blends the mirror image toward the surface's irradiance
 blurring it, and a reflection seen in a reflection shows no further reflection. Shadowing the
 reflected surface is most of the cost; `MaxRoughness` decides how many pixels pay it.
 
+### Field cache for reflection and probe rays
+
+In a scene the grid serves, reflection and probe rays fold the grid's lists at every step, and
+so do the shadow rays that light what they reach. `SdfFieldCacheFeature`
+(`rendering.sdfFieldCache`, **off by default**) keeps a coarse volume of the field for them
+(#493 item 8):
+
+- **What it holds:** over the grid's box, two texels to a cell's side, the field of the texel's
+  cell's list at its centre and the direction that field grows in (`rgba16float`, 8 bytes a texel,
+  at most 64 MiB). A sample extrapolates from the texel it lies in.
+- **Who reads it:** reflection and probe rays, where it says the nearest surface is at least half
+  a texel away, and the shadow rays lighting what they reach, down to a quarter of a texel. Nearer
+  than that they fold the list, so what a ray hits is the field's. The eye ray, its shadows and its
+  occlusion never read the cache.
+- **Keeping it current:** a frame whose scene holds still keeps it. A frame that moves only some
+  shapes or instances builds again only the bricks of 8×8×8 texels their lists reach, where they
+  were and where they are. A frame that changes the scene throughout draws without the cache, and
+  the volume is built whole once the scene holds still or moves in part again.
+
+GPU ms, Vulkan backend, RX 6900 XT, 1080p, `rendering.sdfFieldCache` off → on:
+
+| Scene | still | 1% of shapes moving | all moving |
+|---|---|---|---|
+| `crowd512-reflections` | 23.25 → 20.57 (−12%) | 23.68 → 21.56 (−9%) | 24.83 → 24.80 |
+| `crowd3072-instanced-reflections` | 27.39 → 25.08 (−8%) | 28.06 → 25.50 (−9%) | 29.40 → 29.39 |
+| `crowd512-gi` | 13.16 → 12.85 (−2%), probe passes 1.65 → 1.34 | 13.45 → 13.72 (+2%) | 14.62 → 14.53 |
+| `crowd3072-instanced-gi` | 14.26 → 13.84 (−3%), probe passes 1.65 → 1.32 | 14.63 → 14.82 (+1%) | 16.15 → 16.11 |
+
+- **Images:** 0.02% of pixels change by more than 8 levels in the reflection scenes, none in the
+  probe scenes. What moves is the edge of a shadow seen in a reflection, behind a thin caster.
+- **Cost:** a whole build takes about 0.8 ms of GPU at `crowd512` and 2.6 ms at
+  `crowd3072-instanced`; one for 1% of the scene moving, about 0.5–0.6 ms. With probes alone that
+  is more than a moving frame saves.
+
+The frames it runs in run programs of their own (the `*Cached` entry files), so a frame without
+it runs exactly the programs it always did.
+
 ### Fog
 
 `SdfFog` is exponential fog from the eye to the surface, optionally thinning with height
@@ -597,10 +634,11 @@ directly and by way of the ground.
 
 ## Extending the frame
 
-The frame is a `RenderPipeline` of eight features, in this order:
+The frame is a `RenderPipeline` of nine features, in this order:
 
 | Feature | Switch | Passes |
 | --- | --- | --- |
+| `SdfFieldCacheFeature` | `rendering.sdfFieldCache`, off by default | `Sdf.FieldCache`, in grid scenes with reflections or probes, in the frames that build the volume |
 | `SdfGiFeature` | `rendering.sdfGi` | `Sdf.ProbeTrace`, `Sdf.ProbeBlend` |
 | `SdfConeFeature` | `rendering.sdfCone` | `Sdf.Cone`, in grid scenes |
 | `SdfShadowMaskFeature` | `rendering.sdfShadowMask` | `Sdf.ShadowMask`, in scenes the grid does not serve, with 8 shapes or more and one to three shadowed lights |

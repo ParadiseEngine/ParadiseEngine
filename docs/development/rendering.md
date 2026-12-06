@@ -432,6 +432,20 @@ Preserve these contracts:
   compares a patched grid's records, pruned and whole lists, and image with a new renderer's, with
   the arena large and too small. The build stays within eight storage buffers a stage: a patch's
   moved items, stamps and staged entries share `gridScratch`.
+- The field cache (`SdfFieldCacheFeature`, `rendering.sdfFieldCache`, off by default) is a volume
+  over the grid, two texels to a cell's side, so that a texel's list is the list of every point in
+  it: it holds that list's field at the texel's centre and the field's direction of growth, and a
+  sample in a listed cell extrapolates from its texel instead of folding the list. Only samples
+  that set `gCacheFrom` read it: reflection and probe rays (`sdfTraceRay`), from half a texel, and
+  the lighting of what they reach, from a quarter; the eye ray, its shadows and its occlusion
+  leave it at `SDF_FAR` and fold. Its programs are the `*Cached` entry files (bindings 18 and 20);
+  every other program compiles to the WGSL it did before the cache. The volume must hold what a
+  whole build writes in every texel a sample can read: a frame that moves items in part builds
+  again the bricks of every cell within the guard of each moved item's sphere where it was and
+  where it is (an instance's sphere holding all its shapes' grid spheres), and anything the grid
+  does not follow item by item builds it whole, or, in a frame that changes the scene throughout,
+  leaves it unread until the scene holds still. `a_volume_updated_where_items_moved_is_the_volume_a_new_renderer_builds`
+  reads both volumes back and compares every texel a sample can read.
 - A scene with instances (`SdfScene.Instances`) runs a third variant of each field program,
   `sdf*Instanced.slang`, which defines `SDF_GRID` and `SDF_INSTANCES` and adds the instances
   (binding 11, `SdfInstanceGpu`) and every group's packed shapes (binding 12) to its `*Grid`
