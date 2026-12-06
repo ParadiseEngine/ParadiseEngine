@@ -22,9 +22,11 @@
 #endif
 
 #ifdef SDF_SHADOW_MASK
-// The shadows and occlusion the mask pass marched at half resolution (sdfShadowMaskMain.slang),
+// The shadows and occlusion the mask pass marched at the mask's resolution (sdfShadowMaskMain.slang),
 // and where each of its texels' surfaces lies and faces: the *Masked programs, which the frames
-// the mask pass runs in run (SdfShadowMaskFeature).
+// the mask pass runs in run (SdfShadowMaskFeature). Their eye rays the eye-depth pass marched
+// (sdfEyeDepthMain.slang): they shade where it hit, without marching.
+[[vk::binding(18, 0)]] Texture2D<float> sdfEyeDepth;
 [[vk::binding(15, 0)]] Texture2D<float4> sdfMaskTerms;
 [[vk::binding(16, 0)]] Texture2D<float4> sdfMaskPoints;
 [[vk::binding(17, 0)]] Texture2D<float4> sdfMaskNormals;
@@ -39,7 +41,9 @@ void sdfReadShadowMask(float2 pixel, float3 p, float3 normal, float threshold)
     uint width;
     uint height;
     sdfMaskTerms.GetDimensions(width, height);
-    float2 at = pixel * 0.5 - 0.5;
+    // A texel holds the surface of the pixel sdfMaskSamplePixel picks: there it weighs 1.
+    float scale = (float)sdfMaskScale();
+    float2 at = (pixel - 0.5 - max(floor(scale * 0.5) - 1.0, 0.0)) / scale;
     int2 base = int2(floor(at));
     float2 fraction = at - float2(base);
     float4 sum = float4(0.0, 0.0, 0.0, 0.0);
@@ -189,6 +193,12 @@ SceneOutput fragmentMain(Varyings input)
 
     // The hit threshold grows with distance like a pixel's footprint, so far surfaces converge
     // in as few steps as near ones.
+#ifdef SDF_SHADOW_MASK
+    float t = sdfEyeDepth.Load(int3(int2(input.position.xy), 0));
+    bool hit = t >= 0.0;
+    t = max(t, 0.0);
+    gRayT = t;
+#else
     int maxSteps = (int)sdfFrame.counts.z;
     float t = 0.0;
 #ifdef SDF_CONE
@@ -210,6 +220,7 @@ SceneOutput fragmentMain(Varyings input)
         t = sdfAdvance(t, clearance);
         if (t > maxDistance) break;
     }
+#endif
 
     SceneOutput output;
     if (!hit)

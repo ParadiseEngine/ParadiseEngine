@@ -54,7 +54,7 @@ struct SdfFrameUniforms
     float4 fogShape;      // x height falloff (0 = uniform), y base height, z start distance, w max opacity
     float4 reflections;   // x roughest surface that traces its reflection (negative = none), y steps, z longest ray, w 1 = shadowed
     float4 cameraPosition; // xyz the eye, or a point on an orthographic camera's plane
-    float4 occlusion;      // x how far ambient occlusion reaches from a surface, 0 where it does not run
+    float4 occlusion;      // x how far ambient occlusion reaches from a surface, 0 where it does not run; y the shadow mask's pixels a texel side
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SdfFrameUniforms> sdfFrame;
@@ -753,6 +753,20 @@ float softShadow(float3 origin, float3 direction, float maxDistance, float sharp
 // The shadowed lights whose shadows the half-resolution mask holds (SdfShadowMaskFeature), the
 // first of the frame's in light order; its alpha holds the ambient occlusion.
 static const int SDF_MASK_LIGHTS = 3;
+
+// The side of the square of pixels each texel of the mask stands for (SdfShadowResolution).
+int sdfMaskScale()
+{
+    return max((int)sdfFrame.occlusion.y, 1);
+}
+
+// The pixel whose surface mask texel texel holds: of the square it stands for, the one nearest its
+// middle up and to the left, within the frame.
+int2 sdfMaskSamplePixel(int2 texel, int2 frame)
+{
+    int scale = sdfMaskScale();
+    return min(texel * scale + max(scale / 2 - 1, 0), frame - 1);
+}
 #endif
 
 #ifdef SDF_SHADOW_MASK
