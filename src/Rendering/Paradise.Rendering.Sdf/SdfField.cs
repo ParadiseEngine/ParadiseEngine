@@ -496,8 +496,7 @@ public sealed class SdfField
             {
                 if ((uint)standIn.Group >= (uint)groups.Count || standIn.Group == g)
                     throw new ArgumentException($"SDF group {g}: its stand-in, group {standIn.Group}, is not another group of the scene.");
-                if (!(standIn.Pixels >= 0f) || float.IsPositiveInfinity(standIn.Pixels))
-                    throw new ArgumentException($"SDF group {g}: its stand-in's size in pixels must be finite and not negative.");
+                RefuseStandInSize(g, standIn);
                 _groupStandsIn[standIn.Group] = true;
             }
             var field = _groupFields[g];
@@ -533,6 +532,15 @@ public sealed class SdfField
         for (var g = 0; g < groups.Count; g++) _groupFields[g].Shapes.CopyTo(_groupShapes.AsSpan(_groupFirst[g]));
         GroupShapeCount = total;
         RefuseLoopingStandIns(groups);
+    }
+
+    /// <summary>Refuses a stand-in size that is not finite and not negative.</summary>
+    /// <remarks>The size packs nothing, so a field that holds its groups never sees it change:
+    /// <see cref="SdfStandIns"/> checks it again whenever it reads it.</remarks>
+    internal static void RefuseStandInSize(int group, SdfStandIn standIn)
+    {
+        if (!(standIn.Pixels >= 0f) || float.IsPositiveInfinity(standIn.Pixels))
+            throw new ArgumentException($"SDF group {group}: its stand-in's size in pixels must be finite and not negative.");
     }
 
     /// <summary>Refuses stand-ins that lead back to a group they stand in for: a chain of them has to

@@ -70,6 +70,7 @@ internal sealed class SdfStandIns
         }
         for (var g = 0; g < groups.Count; g++)
         {
+            if (groups[g].StandIn is { } standIn) SdfField.RefuseStandInSize(g, standIn);
             same &= _standIns[g] == groups[g].StandIn;
             (_reach[g], _standIns[g]) = (_groups.GroupReach(g), groups[g].StandIn);
         }

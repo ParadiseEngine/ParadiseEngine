@@ -115,6 +115,17 @@ public class SdfStandInTests
             await Assert.That(() => new SdfField().Set(scene)).Throws<ArgumentException>();
             await Assert.That(() => new SdfStandIns().Choose(scene, Vector3.Zero, scene.Camera.Projection, Height)).Throws<ArgumentException>();
         }
+
+        // A size that stops being one after the groups were packed, which the field never sees again.
+        var packed = Scene(Camera(Vector3.Zero));
+        packed.Instances.Add(At(2f));
+        var standIns = new SdfStandIns();
+        await Assert.That(Drawn(standIns, packed, Vector3.Zero)).IsEqualTo("0");
+        foreach (var size in new[] { float.PositiveInfinity, float.NaN, -1f })
+        {
+            packed.Groups[0].StandIn = new SdfStandIn(1, size);
+            await Assert.That(() => standIns.Choose(packed, Vector3.Zero, packed.Camera.Projection, Height)).Throws<ArgumentException>();
+        }
     }
 
     [Test]
