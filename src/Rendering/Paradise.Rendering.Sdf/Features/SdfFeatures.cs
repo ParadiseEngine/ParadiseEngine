@@ -15,6 +15,10 @@ public static class SdfFeatures
         "rendering.sdfCone", true,
         "Start the eye rays of a grid scene (many shapes, or instances) where a coarse pass, one beam per 8x8 pixels, proves the field clear. Faster where rays travel far; no surface is skipped, but hit points land elsewhere within the hit threshold, which shifts a few silhouette pixels, and rays reach farther within their step budget. Off, every ray marches from the eye.");
 
+    public static FeatureDefinition FieldCache { get; } = new(
+        "rendering.sdfFieldCache", false,
+        "Keep a coarse volume of a grid scene's field, rebuilt when the scene changes, and let the far part of shadow rays sample it instead of folding the grid's lists.");
+
     public static FeatureDefinition ShadowMask { get; } = new(
         "rendering.sdfShadowMask", true,
         "March the SDF scene's soft shadows and ambient occlusion at half resolution, and blend them up for every pixel whose surface agrees with the texels around it; elsewhere, at silhouettes and creases, a pixel marches its own. Runs for scenes the grid does not serve, of at least 8 shapes and one to three shadowed lights, where it is faster; penumbrae and occlusion come out a little softer. Off, every pixel marches its own.");
@@ -40,7 +44,7 @@ public static class SdfFeatures
         "Anti-alias the tonemapped SDF frame, where the scene enables it.");
 
     /// <summary>All of them, in frame order, for a listing that constructs no renderer.</summary>
-    public static IReadOnlyList<FeatureDefinition> All { get; } = [Gi, Cone, ShadowMask, Scene, Temporal, Bloom, Composite, Fxaa];
+    public static IReadOnlyList<FeatureDefinition> All { get; } = [Gi, Cone, FieldCache, ShadowMask, Scene, Temporal, Bloom, Composite, Fxaa];
 
     /// <summary>Declares every built-in into <paramref name="switches"/>.</summary>
     public static void DeclareAll(FeatureSwitches switches)
@@ -57,6 +61,7 @@ public static class SdfFeatureOrder
 {
     public const int Gi = 50;
     public const int Cone = 90;
+    public const int FieldCache = 40;
     public const int ShadowMask = 95;
     public const int Scene = 100;
     public const int Temporal = 600;
@@ -84,6 +89,13 @@ public static class SdfTargets
     /// <summary>How far along its eye ray each pixel of an 8x8 tile may start, a texel per tile.
     /// Declared only in frames the cone prepass runs in.</summary>
     public const string ConeStarts = "SdfConeStarts";
+
+    public const TextureFormat FieldCacheFormat = TextureFormat.Rgba16Float;
+
+    /// <summary>The field cache's volume over a grid scene's grid: the field at each texel's centre in r.</summary>
+    public const string FieldCache = "SdfFieldCache";
+
+    public const string FieldCacheParity = "SdfFieldCacheParity";
 
     public const TextureFormat MaskTermsFormat = TextureFormat.Rgba16Float;
     public const TextureFormat MaskPointsFormat = TextureFormat.Rgba16Float;
@@ -159,6 +171,16 @@ public static class SdfResults
     /// <summary>Where this frame's eye rays may start (<see cref="SdfTargets.ConeStarts"/>), published
     /// by the cone prepass in the frames it runs, which the scene pass then reads.</summary>
     public const string ConeStarts = "Sdf.ConeStarts";
+
+    /// <summary>The field cache (<see cref="SdfTargets.FieldCache"/>), published in the frames that build it.</summary>
+    public const string FieldCache = "Sdf.FieldCache";
+
+    /// <summary>The field cache built in an earlier frame, published in the frames that keep it.</summary>
+    public const string FieldCacheHeld = "Sdf.FieldCacheHeld";
+
+    public const string FieldCacheParity = "Sdf.FieldCacheParity";
+
+    public const string FieldCacheParityHeld = "Sdf.FieldCacheParityHeld";
 
     /// <summary>The shadow mask (<see cref="SdfTargets.MaskTerms"/>), published by the shadow mask
     /// pass in the frames it runs, which the scene pass then reads with

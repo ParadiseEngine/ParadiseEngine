@@ -106,6 +106,17 @@ public struct SdfConeUniformsGpu
     public uint TilesY;
 }
 
+/// <summary>Mirror of sdfField.slang <c>SdfFieldCacheUniforms</c> (48 B): where the field cache's
+/// volume lies, for its build and the scene programs that read it.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct SdfFieldCacheUniformsGpu
+{
+    public Vector4 Origin; // xyz the volume's low corner, w a texel's side
+    public Vector4 Scale;  // xyz 1 / the volume's extent, w how far along a shadow ray the exact field gives way to the cache
+    public Vector4 Dims;   // xyz texels
+    public Vector4 Tuning;
+}
+
 /// <summary>Mirror of sdfBloom.slang <c>SdfBloomUniforms</c> (16 B).</summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct SdfBloomUniformsGpu
@@ -250,6 +261,19 @@ public static class SdfUniformLayout
             .Field("height", ref cone.Height)
             .Field("tilesX", ref cone.TilesX)
             .Field("tilesY", ref cone.TilesY)
+            .End();
+    }
+
+    /// <summary>Checks the field cache's uniforms of its build and of a scene program that reads it.</summary>
+    /// <inheritdoc cref="ValidateScene"/>
+    public static void ValidateFieldCache(ShaderProgramDesc program)
+    {
+        var cache = default(SdfFieldCacheUniformsGpu);
+        ShaderMirror.Uniform(program, "sdfFieldCache", ref cache)
+            .Field("origin", ref cache.Origin)
+            .Field("scale", ref cache.Scale)
+            .Field("dims", ref cache.Dims)
+            .Field("tuning", ref cache.Tuning)
             .End();
     }
 

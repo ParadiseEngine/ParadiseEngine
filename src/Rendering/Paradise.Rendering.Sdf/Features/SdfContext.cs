@@ -21,7 +21,13 @@ internal sealed class SdfContext : IDisposable
         SceneData = new SdfSceneData(renderer);
         GiUniforms = renderer.CreateBuffer(new BufferDesc("SdfGiUniforms", GiBytes, BufferUsage.Uniform | BufferUsage.CopyDst));
         ConeUniforms = renderer.CreateBuffer(new BufferDesc("SdfConeUniforms", ConeBytes, BufferUsage.Uniform | BufferUsage.CopyDst));
+        FieldCacheUniforms = renderer.CreateBuffer(new BufferDesc("SdfFieldCacheUniforms", FieldCacheBytes, BufferUsage.Uniform | BufferUsage.CopyDst));
     }
+
+    public static ulong FieldCacheBytes => (ulong)Unsafe.SizeOf<SdfFieldCacheUniformsGpu>();
+
+    /// <summary>Where the field cache's volume lies, written by the field cache feature in the frames it runs.</summary>
+    public BufferHandle FieldCacheUniforms { get; }
 
     public static ulong GiBytes => (ulong)Unsafe.SizeOf<SdfGiUniformsGpu>();
 
@@ -140,6 +146,7 @@ internal sealed class SdfContext : IDisposable
     {
         Renderer.DestroyBuffer(GiUniforms);
         Renderer.DestroyBuffer(ConeUniforms);
+        Renderer.DestroyBuffer(FieldCacheUniforms);
         SceneData.Dispose();
         Renderer.DestroySampler(LinearClampSampler);
         BindGroups.Dispose();

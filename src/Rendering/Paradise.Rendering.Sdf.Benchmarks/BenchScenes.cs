@@ -52,6 +52,8 @@ internal static class BenchScenes
         new("crowd2048-instanced", aspect => Crowd(aspect, 2048, instanced: true)),
         new("crowd3072", aspect => Crowd(aspect, 3072, instanced: false)),
         new("crowd3072-instanced", aspect => Crowd(aspect, 3072, instanced: true)),
+        new("crowd512-gi", aspect => With(Crowd(aspect, 512, instanced: false), scene => scene.Gi = new SdfGi { Enabled = true, BoundsMin = new Vector3(-24f, -0.5f, -24f), BoundsMax = new Vector3(24f, 4.5f, 24f) }), 120),
+        new("crowd512-reflections", aspect => With(Crowd(aspect, 512, instanced: false), scene => scene.Reflections = new SdfReflections { Enabled = true, MaxRoughness = 0.95f })),
         new("crowd16384-instanced", aspect => Crowd(aspect, 16384, instanced: true)),
         new("crowd65536-instanced", aspect => Crowd(aspect, 65536, instanced: true)),
         new("street4096", aspect => Street(aspect, 4096)),

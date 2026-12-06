@@ -38,7 +38,11 @@ public sealed class SdfGiFeature : IRenderFeature
     // frame reads the atlas and rotation the last submitted one left (#451).
     private (int Current, int Frame, bool HasHistory) _next;
     private bool _advancePending;
-    private readonly GraphBinding[] _traceBindings = new GraphBinding[12];
+    private readonly GraphBinding[] _traceBindings = new GraphBinding[16];
+    private readonly PipelineHandle?[] _cachedPipeline = new PipelineHandle?[3];
+    private readonly BindGroupLayoutDesc[] _cachedLayout = new BindGroupLayoutDesc[3];
+    private bool _cachedTrace;
+    private GraphBinding Unused => GraphBinding.Buffer(63, _ctx.FieldCacheUniforms, 0, SdfContext.FieldCacheBytes);
     private static readonly TextureFormat[] s_rayDistanceFormat = [SdfTargets.ProbeFormat];
 
     internal SdfGiFeature(SdfContext ctx)
@@ -159,11 +163,29 @@ public sealed class SdfGiFeature : IRenderFeature
         // Last frame's atlases are bound by view and declared as history: this frame has no pass
         // that writes them, and the bounce gain is zero until they hold something. Without
         // visibility no lookup reads distances, and the trace binds black in their place.
+        var cacheBuilt = frame.Blackboard.TryGet(SdfResults.FieldCache, out var cacheVolume);
+        var cacheHeld = !cacheBuilt && frame.Blackboard.TryGet(SdfResults.FieldCacheHeld, out cacheVolume);
+        var cacheParity = default(GraphTexture);
+        if (cacheBuilt) frame.Blackboard.TryGet(SdfResults.FieldCacheParity, out cacheParity);
+        else if (cacheHeld) frame.Blackboard.TryGet(SdfResults.FieldCacheParityHeld, out cacheParity);
+        _cachedTrace = (cacheBuilt || cacheHeld) && _traceVariant > 0;
+        if (_cachedTrace && _cachedPipeline[_traceVariant] is null)
+        {
+            var program = SdfContext.LoadProgram("Shaders.sdfProbeTrace" + SdfSceneData.ProgramSuffix(_traceVariant) + "Cached");
+            SdfUniformLayout.ValidateFieldCache(program);
+            _cachedLayout[_traceVariant] = SdfContext.FindGroup(program, 0);
+            _cachedPipeline[_traceVariant] = _ctx.Renderer.CreatePipeline(program, SdfTargets.ProbeFormat, additionalColorFormats: s_rayDistanceFormat);
+        }
+        var traceLayout = _cachedTrace ? _cachedLayout[_traceVariant] : _traceLayout[_traceVariant];
         var trace = graph.AddRasterPass("Sdf.ProbeTrace", RenderPassEvent.GlobalIllumination)
             .Color(0, rayTexture, LoadOp.Clear, clear: black)
             .Color(1, rayDistances, LoadOp.Clear, clear: black)
-            .BindGroup(0, "SdfProbeTrace", _traceLayout[_traceVariant], SdfContext.Declared(_traceLayout[_traceVariant],
+            .BindGroup(0, _cachedTrace ? "SdfProbeTraceCached" : "SdfProbeTrace", traceLayout, SdfContext.Declared(traceLayout,
             [
+                !_cachedTrace ? Unused : cacheBuilt ? GraphBinding.Texture(18, cacheVolume) : GraphBinding.View(18, _ctx.Targets.View(SdfTargets.FieldCache)),
+                !_cachedTrace ? Unused : GraphBinding.Sampler(19, _ctx.LinearClampSampler),
+                !_cachedTrace ? Unused : GraphBinding.Buffer(20, _ctx.FieldCacheUniforms, 0, SdfContext.FieldCacheBytes),
+                !_cachedTrace ? Unused : cacheBuilt ? GraphBinding.Texture(21, cacheParity) : GraphBinding.View(21, _ctx.Targets.View(SdfTargets.FieldCacheParity)),
                 GraphBinding.Buffer(0, data.FrameBuffer, 0, SdfSceneData.FrameBytes),
                 GraphBinding.Buffer(1, data.ShapeBuffer, 0, data.ShapeBytes),
                 GraphBinding.View(2, previousView),
@@ -177,6 +199,11 @@ public sealed class SdfGiFeature : IRenderFeature
             ], _traceBindings))
             .ReadsHistory(previous);
         if (settings.Visibility) trace.ReadsHistory(previousDistances);
+        if (_cachedTrace && cacheHeld)
+        {
+            trace.ReadsHistory(cacheVolume);
+            trace.ReadsHistory(cacheParity);
+        }
         trace.Record(this, RecordTrace);
         // The atlas is next frame's history whether or not anything reads it this frame: with the
         // scene or the composite switched off nothing does, and the graph would cull the blend,
@@ -230,7 +257,7 @@ public sealed class SdfGiFeature : IRenderFeature
     private const float ClearanceForValidity = 0.05f;
 
     private static void RecordTrace(SdfGiFeature self, ref PassRecording pass, int _) =>
-        SdfContext.DrawFullscreen(ref pass, self._tracePipeline[self._traceVariant]);
+        SdfContext.DrawFullscreen(ref pass, self._cachedTrace ? self._cachedPipeline[self._traceVariant]!.Value : self._tracePipeline[self._traceVariant]);
 
     private static void RecordBlend(SdfGiFeature self, ref PassRecording pass, int _) =>
         SdfContext.DrawFullscreen(ref pass, self._blendPipeline);

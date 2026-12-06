@@ -137,6 +137,81 @@ static float gFarValue = 0.0;
 static float gCellClear = 0.0;
 #endif
 
+#if defined(SDF_FIELD_CACHE) || defined(SDF_FIELD_CACHE_PASS)
+struct SdfFieldCacheUniforms
+{
+    float4 origin; // xyz the volume's low corner, w a texel's side
+    float4 scale;  // xyz 1 / the volume's extent, w how far along a shadow ray the exact field gives way to the cache
+    float4 dims;   // xyz texels
+    float4 tuning; // x near, y margin, z mode (0 far part, 1 skip), w 1 steps by the list field
+};
+[[vk::binding(20, 0)]] ConstantBuffer<SdfFieldCacheUniforms> sdfFieldCache;
+#endif
+#ifdef SDF_FIELD_CACHE
+[[vk::binding(18, 0)]] Texture3D<float4> sdfFieldCacheVolume;
+[[vk::binding(19, 0)]] SamplerState sdfFieldCacheSampler;
+[[vk::binding(21, 0)]] Texture3D<float4> sdfFieldCacheParity;
+
+// The cached field at p, trilinear between texel centres, where p lies within the volume: x the
+// field of the lists, y that within the cells' clearance.
+bool sdfCachedDistance(float3 p, out float2 distance)
+{
+    float3 uvw = (p - sdfFieldCache.origin.xyz) * sdfFieldCache.scale.xyz;
+    distance = float2(0.0, 0.0);
+    if (any(uvw < 0.0) || any(uvw > 1.0)) return false;
+    distance = sdfFieldCacheVolume.SampleLevel(sdfFieldCacheSampler, uvw, 0.0).xy;
+    return true;
+}
+
+// The cached list field extrapolated from the texel nearest p along its gradient.
+bool sdfCachedTaylor(float3 p, out float distance)
+{
+    float h = sdfFieldCache.origin.w;
+    float3 at = (p - sdfFieldCache.origin.xyz) / h;
+    distance = 0.0;
+    if (any(at < 0.0) || any(at >= sdfFieldCache.dims.xyz)) return false;
+    if (sdfFieldCache.tuning.z > 6.5)
+    {
+        // The trilinear blend of the eight texels' extrapolations, from two filtered fetches:
+        // sum w (d + g.(p - x)) = d' + h sum_j (g'_j f_j - sum w g_j o_j), where o_j is a
+        // texel's offset from the lowest of the eight, its index parity or the opposite.
+        float3 uvw = at / sdfFieldCache.dims.xyz;
+        float4 a = sdfFieldCacheVolume.SampleLevel(sdfFieldCacheSampler, uvw, 0.0);
+        float3 b = sdfFieldCacheParity.SampleLevel(sdfFieldCacheSampler, uvw, 0.0).xyz;
+        float3 local = at - 0.5;
+        float3 low = floor(local);
+        float3 f = local - low;
+        float3 odd = low - 2.0 * floor(low * 0.5);
+        float3 offsets = lerp(b, a.yzw - b, odd);
+        distance = a.x + h * dot(a.yzw * f - offsets, float3(1.0, 1.0, 1.0));
+        return true;
+    }
+    if (sdfFieldCache.tuning.z > 5.5)
+    {
+        // Each of the eight texels around p extrapolates to it along its gradient, blended trilinearly.
+        float3 local = at - 0.5;
+        int3 base = int3(floor(local));
+        float3 f = local - float3(base);
+        int3 top = int3(sdfFieldCache.dims.xyz) - 1;
+        float sum = 0.0;
+        for (int k = 0; k < 8; k++)
+        {
+            int3 o = int3(k & 1, (k >> 1) & 1, k >> 2);
+            int3 texel = clamp(base + o, int3(0, 0, 0), top);
+            float4 value = sdfFieldCacheVolume.Load(int4(texel, 0));
+            float3 w3 = lerp(1.0 - f, f, float3(o));
+            sum += (value.x + dot(value.yzw, (at - (float3(texel) + 0.5)) * h)) * (w3.x * w3.y * w3.z);
+        }
+        distance = sum;
+        return true;
+    }
+    int3 texel = int3(at);
+    float4 value = sdfFieldCacheVolume.Load(int4(texel, 0));
+    distance = value.x + dot(value.yzw, (at - (float3(texel) + 0.5)) * h);
+    return true;
+}
+#endif
+
 // The list a sample at p folds in a grid scene, and how far p is from every shape the list leaves
 // out: no farther than that does the list's field answer for the whole field.
 void sdfGridCell(float3 p, out uint start, out uint count, out float clear)
@@ -712,7 +787,46 @@ float softShadow(float3 origin, float3 direction, float maxDistance, float sharp
     {
         if (t >= maxDistance) break;
         gRayT = t;
+#ifdef SDF_FIELD_CACHE
+        float clearance;
+        float2 cached;
+        bool fromCache = t >= sdfFieldCache.tuning.x;
+        float taylor;
+        if (sdfFieldCache.tuning.z > 3.5)
+        {
+            fromCache = fromCache && sdfCachedTaylor(origin + direction * t, taylor);
+            if (sdfFieldCache.tuning.z < 4.5 || sdfFieldCache.tuning.z > 5.5 && sdfFieldCache.tuning.z < 7.5) fromCache = fromCache && taylor >= sdfFieldCache.tuning.y;
+            cached = float2(taylor, taylor);
+        }
+        else if (fromCache && sdfFieldCache.tuning.z > 2.5)
+        {
+            uint cellStart;
+            uint cellCount;
+            float cellClear;
+            sdfGridCell(origin + direction * t, cellStart, cellCount, cellClear);
+            fromCache = cellCount > 0u;
+        }
+        if (sdfFieldCache.tuning.z < 3.5) fromCache = fromCache && sdfCachedDistance(origin + direction * t, cached);
+        if (sdfFieldCache.tuning.z > 3.5) {}
+        else if (fromCache && sdfFieldCache.tuning.z > 1.5)
+        {
+            fromCache = cached.y >= sdfFieldCache.tuning.y;
+        }
+        else if (fromCache && sdfFieldCache.tuning.z > 0.5)
+        {
+            cached -= sdfFieldCache.tuning.y;
+            fromCache = cached.y * sharpness >= t;
+        }
+        if (fromCache)
+        {
+            clearance = min(cached.x, cached.y);
+            gListDistance = sdfFieldCache.tuning.z > 0.5 && sdfFieldCache.tuning.z < 1.5 ? cached.y : cached.x;
+            gStepLimit = sdfFieldCache.tuning.w > 0.5 ? cached.x : cached.y;
+        }
+        else clearance = sceneDistance(origin + direction * t);
+#else
         float clearance = sceneDistance(origin + direction * t);
+#endif
         if (clearance < 0.0005) return 0.0;
 #ifdef SDF_GRID
         float field = clearance;
@@ -1029,6 +1143,18 @@ float sdfTraceRay(float3 origin, float3 direction, float reach, int steps)
     for (int i = 0; i < steps; i++)
     {
         gRayT = t;
+#ifdef SDF_FIELD_CACHE
+        // Far from every surface the cache stands in for the field; near one the march folds it.
+        float cached;
+        if (sdfFieldCache.tuning.z > 3.5 && sdfCachedTaylor(origin + direction * t, cached) && cached >= sdfFieldCache.dims.w)
+        {
+            float next = t + cached;
+            if (t < gPlanesFrom && next > gPlanesFrom) next = gPlanesFrom;
+            t = next;
+            if (t > reach) break;
+            continue;
+        }
+#endif
         float clearance = sceneDistance(origin + direction * t);
         if (clearance < 2.0 * epsilon * (1.0 + t)) return t;
         t = sdfAdvance(t, clearance);
