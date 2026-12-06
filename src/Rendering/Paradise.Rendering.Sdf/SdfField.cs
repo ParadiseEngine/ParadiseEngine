@@ -54,11 +54,23 @@ public sealed class SdfField
     /// everywhere its instances do.</summary>
     internal bool GroupHasIntersection(int group) => _groupHasIntersection[group];
 
+    /// <summary>The groups packed, and which of them another group names as its stand-in: the
+    /// shapes of their instances size no grid cells.</summary>
+    internal int GroupCount => _previousGroupCount < 0 ? 0 : _previousGroupCount;
+
+    /// <inheritdoc cref="GroupCount"/>
+    internal ReadOnlySpan<bool> StandInGroups => _groupStandsIn.AsSpan(0, GroupCount);
+
+    /// <summary>Group <paramref name="group"/>'s center and the radius about it past which none of its
+    /// shapes or blends reach, in its own space.</summary>
+    internal Vector4 GroupReach(int group) => _groupReach[group];
+
     private readonly List<SdfField> _groupFields = [];
     private SdfShapeGpu[] _groupShapes = [];
     private Vector4[] _groupReach = [];
     private int[] _groupFirst = [];
     private bool[] _groupHasIntersection = [];
+    private bool[] _groupStandsIn = [];
     private SdfInstanceGpu[] _instances = [];
     private SdfInstance[] _placed = [];
 
@@ -139,7 +151,11 @@ public sealed class SdfField
     private readonly List<int> _changedInstances = [];
     private SdfShape[] _previousGroupShapes = [];
     private int[] _previousGroupSizes = [];
+    // Which group stands in for each, or -1: what sizes the grid's cells (StandInGroups).
+    private int[] _previousStandIns = [];
     private int _previousGroupCount = -1;
+
+    private static int StandInOf(SdfShapeGroup group) => group.StandIn is { } standIn ? standIn.Group : -1;
 
     private bool GroupsMatch(IReadOnlyList<SdfShapeGroup> groups)
     {
@@ -148,7 +164,7 @@ public sealed class SdfField
         for (var g = 0; g < groups.Count; g++)
         {
             var shapes = CollectionsMarshal.AsSpan(groups[g].Shapes);
-            if (_previousGroupSizes[g] != shapes.Length
+            if (_previousGroupSizes[g] != shapes.Length || _previousStandIns[g] != StandInOf(groups[g])
                 || !MemoryMarshal.AsBytes(shapes).SequenceEqual(MemoryMarshal.AsBytes(_previousGroupShapes.AsSpan(at, shapes.Length))))
                 return false;
             at += shapes.Length;
@@ -161,12 +177,17 @@ public sealed class SdfField
         var total = 0;
         foreach (var group in groups) total += group.Shapes.Count;
         if (_previousGroupShapes.Length < total) _previousGroupShapes = new SdfShape[Math.Max(total, _previousGroupShapes.Length * 2)];
-        if (_previousGroupSizes.Length < groups.Count) _previousGroupSizes = new int[Math.Max(groups.Count, _previousGroupSizes.Length * 2)];
+        if (_previousGroupSizes.Length < groups.Count)
+        {
+            _previousGroupSizes = new int[Math.Max(groups.Count, _previousGroupSizes.Length * 2)];
+            _previousStandIns = new int[_previousGroupSizes.Length];
+        }
         var at = 0;
         for (var g = 0; g < groups.Count; g++)
         {
             CollectionsMarshal.AsSpan(groups[g].Shapes).CopyTo(_previousGroupShapes.AsSpan(at));
             _previousGroupSizes[g] = groups[g].Shapes.Count;
+            _previousStandIns[g] = StandInOf(groups[g]);
             at += groups[g].Shapes.Count;
         }
         _previousGroupCount = groups.Count;
@@ -462,13 +483,22 @@ public sealed class SdfField
             _groupReach = new Vector4[capacity];
             _groupFirst = new int[capacity];
             _groupHasIntersection = new bool[capacity];
+            _groupStandsIn = new bool[capacity];
         }
+        Array.Clear(_groupStandsIn, 0, groups.Count);
         var total = 0;
         for (var g = 0; g < groups.Count; g++)
         {
             var shapes = CollectionsMarshal.AsSpan(groups[g].Shapes);
             if (shapes.Length > SdfRenderer.MaxGroupShapes)
                 throw new ArgumentException($"SDF group {g}: a group holds at most {SdfRenderer.MaxGroupShapes} shapes.");
+            if (groups[g].StandIn is { } standIn)
+            {
+                if ((uint)standIn.Group >= (uint)groups.Count || standIn.Group == g)
+                    throw new ArgumentException($"SDF group {g}: its stand-in, group {standIn.Group}, is not another group of the scene.");
+                RefuseStandInSize(g, standIn);
+                _groupStandsIn[standIn.Group] = true;
+            }
             var field = _groupFields[g];
             try
             {
@@ -501,6 +531,31 @@ public sealed class SdfField
         if (_groupShapes.Length < total) _groupShapes = new SdfShapeGpu[Math.Max(total, _groupShapes.Length * 2)];
         for (var g = 0; g < groups.Count; g++) _groupFields[g].Shapes.CopyTo(_groupShapes.AsSpan(_groupFirst[g]));
         GroupShapeCount = total;
+        RefuseLoopingStandIns(groups);
+    }
+
+    /// <summary>Refuses a stand-in size that is not finite and not negative.</summary>
+    /// <remarks>The size packs nothing, so a field that holds its groups never sees it change:
+    /// <see cref="SdfStandIns"/> checks it again whenever it reads it.</remarks>
+    internal static void RefuseStandInSize(int group, SdfStandIn standIn)
+    {
+        if (!(standIn.Pixels >= 0f) || float.IsPositiveInfinity(standIn.Pixels))
+            throw new ArgumentException($"SDF group {group}: its stand-in's size in pixels must be finite and not negative.");
+    }
+
+    /// <summary>Refuses stand-ins that lead back to a group they stand in for: a chain of them has to
+    /// end for the renderer to choose one.</summary>
+    private static void RefuseLoopingStandIns(IReadOnlyList<SdfShapeGroup> groups)
+    {
+        for (var g = 0; g < groups.Count; g++)
+        {
+            var at = g;
+            for (var hops = 0; groups[at].StandIn is { } standIn; hops++)
+            {
+                if (hops == groups.Count) throw new ArgumentException($"SDF group {g}: its stand-ins lead back to a group they stand in for.");
+                at = standIn.Group;
+            }
+        }
     }
 
     /// <summary>Packs every instance: its inverse transform, its group's shapes and scale, and the

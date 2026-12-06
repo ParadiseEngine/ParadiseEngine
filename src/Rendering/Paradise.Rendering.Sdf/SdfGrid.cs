@@ -113,9 +113,13 @@ internal sealed class SdfGrid
     /// and list entries <paramref name="instanceEntries"/>, in increasing order.</summary>
     /// <remarks>Cells are filled in slabs along z, one a thread: each slab visits every item in
     /// fold order and writes only its own cells, so every list still comes out in fold order.</remarks>
-    public void Build(SdfShapeGpu[] packed, int count, ReadOnlySpan<Vector4> instanceSpheres = default, ReadOnlySpan<uint> instanceEntries = default)
+    /// <param name="placed">The instances, for the groups they place.</param>
+    /// <param name="standInGroups">Which groups stand in for others: their instances' shapes size no
+    /// cells (<see cref="CellOf"/>).</param>
+    public void Build(SdfShapeGpu[] packed, int count, ReadOnlySpan<Vector4> instanceSpheres = default, ReadOnlySpan<uint> instanceEntries = default,
+        SdfInstance[]? placed = null, ReadOnlySpan<bool> standInGroups = default)
     {
-        var (min, max, radiusSum) = Collect(packed, count, instanceSpheres, instanceEntries);
+        var (min, max, sizing) = Collect(packed, count, instanceSpheres, instanceEntries, placed, standInGroups);
         if (_items == 0)
         {
             Empty();
@@ -123,30 +127,15 @@ internal sealed class SdfGrid
         }
 
         // Cells narrower than an item's grown bounds, so that a cell lists a few items.
-        var meanDiameter = (float)(2.0 * radiusSum / _items);
-        var cell = CellPerDiameter * meanDiameter;
-        var guard = cell * GuardPerCell;
+        var cell = CellOf(sizing);
+        float guard;
         Vector3 origin;
         (int X, int Y, int Z) dims;
         int cells, slabs;
         (Vector3 Origin, float Cell, float Guard, (int X, int Y, int Z) Dims) grid;
         while (true)
         {
-            while (true)
-            {
-                origin = min - new Vector3(guard);
-                var size = max - min + new Vector3(2f * guard);
-                dims = (Math.Max(1, (int)MathF.Ceiling(size.X / cell)), Math.Max(1, (int)MathF.Ceiling(size.Y / cell)),
-                    Math.Max(1, (int)MathF.Ceiling(size.Z / cell)));
-                if (_forced is { } forced)
-                {
-                    (origin, cell, guard, dims) = forced;
-                    break;
-                }
-                if ((long)dims.X * dims.Y * dims.Z <= MaxCells) break;
-                cell *= 1.25f;
-                guard = cell * GuardPerCell;
-            }
+            (origin, cell, guard, dims) = _forced ?? Fit(min, max, cell);
             cells = dims.X * dims.Y * dims.Z;
             if (_counts.Length < cells)
             {
@@ -165,14 +154,13 @@ internal sealed class SdfGrid
             Parallel.For(0, slabs, slab => Slab(counting, slab, countingSlabs, count: true));
             if (_forced is not null || Fits(cells) || cells == 1) break;
             cell *= 1.25f;
-            guard = cell * GuardPerCell;
         }
         var layer = dims.X * dims.Y;
 
         _offsets[0] = 0;
         for (var c = 0; c < cells; c++) _offsets[c + 1] = _offsets[c] + _counts[c];
-        var placed = _offsets[cells];
-        if (_local.Length < placed) _local = new int[Math.Max(placed, _local.Length * 2)];
+        var entries = _offsets[cells];
+        if (_local.Length < entries) _local = new int[Math.Max(entries, _local.Length * 2)];
         Array.Clear(_counts, 0, cells);
         Parallel.For(0, slabs, slab => Slab(grid, slab, slabs, count: false));
 
@@ -210,7 +198,7 @@ internal sealed class SdfGrid
         _forced = (other.Origin, other.Cell, other.Guard, other.Dims);
         try
         {
-            Build(packed, count, instanceSpheres, instanceEntries);
+            Build(packed, count, instanceSpheres, instanceEntries, null, default);
         }
         finally
         {
@@ -218,9 +206,62 @@ internal sealed class SdfGrid
         }
     }
 
+    /// <summary>Cells over the bounds <paramref name="min"/> to <paramref name="max"/> grown by their
+    /// guard, <paramref name="cell"/> wide, or past <see cref="MaxCells"/> about the narrowest that
+    /// keep within it.</summary>
+    /// <remarks>Widened in steps of a quarter, the crowds of 16,384 and 65,536 instances got cells
+    /// 10–16% wider than they needed, and took 9–11% more GPU time (#493). Past the limit the search
+    /// starts from the bounds alone, so the cells do not follow the shapes' mean size: a scene whose
+    /// instances change to and from stand-ins as the camera moves keeps its grid, and its plan
+    /// updates only what changed.</remarks>
+    internal static (Vector3 Origin, float Cell, float Guard, (int X, int Y, int Z) Dims) Fit(Vector3 min, Vector3 max, float cell)
+    {
+        var extent = max - min;
+        var started = false;
+        while (true)
+        {
+            var guard = cell * GuardPerCell;
+            var size = max - min + new Vector3(2f * guard);
+            var dims = (Math.Max(1, (int)MathF.Ceiling(size.X / cell)), Math.Max(1, (int)MathF.Ceiling(size.Y / cell)),
+                Math.Max(1, (int)MathF.Ceiling(size.Z / cell)));
+            var cells = (long)dims.Item1 * dims.Item2 * dims.Item3;
+            if (cells <= MaxCells) return (min - new Vector3(guard), cell, guard, dims);
+            if (!started)
+            {
+                // No narrower than the bounds alone allow, which is narrower than any that fits.
+                started = true;
+                var lowest = MathF.Cbrt(extent.X * extent.Y * extent.Z / MaxCells);
+                if (lowest > 0f)
+                {
+                    cell = lowest;
+                    continue;
+                }
+            }
+            // By the cube root of the excess, which the guard and the rounding up of each axis leave a
+            // little short, and at least a percent.
+            cell *= MathF.Max(1.01f, MathF.Cbrt((float)cells / MaxCells));
+        }
+    }
+
+    /// <summary>What sizes the cells: the radii of the items' grown spheres summed in list order, all
+    /// of them and those of the items not of a stand-in, and how many of each.</summary>
+    internal readonly record struct Sizing(double RadiusSum, long Items, double DetailedRadiusSum, long DetailedItems);
+
+    /// <summary>A cell half the mean grown diameter of the items not of a stand-in, or of every item
+    /// where all are.</summary>
+    /// <remarks>A stand-in's shapes are larger than the shapes it stands in for, and lie far from the
+    /// eye. Counted, they widened the cells the detailed shapes near the eye are listed in, and
+    /// lengthened those lists: with one-shape stand-ins past 30 m, a crowd at eye height took 12%
+    /// more GPU time than with none (#493). Left out, a stand-in is listed in more cells, each of
+    /// which lists about as few shapes.</remarks>
+    private static float CellOf(Sizing sizing) => sizing.DetailedItems > 0
+        ? CellPerDiameter * (float)(2.0 * sizing.DetailedRadiusSum / sizing.DetailedItems)
+        : CellPerDiameter * (float)(2.0 * sizing.RadiusSum / sizing.Items);
+
     /// <summary>The bounded items in fold order, and the shapes every list keeps; the bounds of
-    /// the items' grown spheres and the sum of their radii.</summary>
-    private (Vector3 Min, Vector3 Max, double RadiusSum) Collect(SdfShapeGpu[] packed, int count, ReadOnlySpan<Vector4> instanceSpheres, ReadOnlySpan<uint> instanceEntries)
+    /// the items' grown spheres and what sizes the cells.</summary>
+    private (Vector3 Min, Vector3 Max, Sizing Sizing) Collect(SdfShapeGpu[] packed, int count, ReadOnlySpan<Vector4> instanceSpheres, ReadOnlySpan<uint> instanceEntries,
+        SdfInstance[]? placed, ReadOnlySpan<bool> standInGroups)
     {
         var shapes = packed.AsSpan(0, count);
         _planned = false;
@@ -234,16 +275,22 @@ internal sealed class SdfGrid
             _blends = new bool[_spheres.Length];
         }
         _items = 0;
-        var radiusSum = 0.0;
+        double radiusSum = 0.0, detailedSum = 0.0;
+        long detailed = 0;
         var min = new Vector3(float.PositiveInfinity);
         var max = new Vector3(float.NegativeInfinity);
-        void Add(Vector3 center, float reach, uint entry, bool blends)
+        void Add(Vector3 center, float reach, uint entry, bool blends, bool standsIn)
         {
             _spheres[_items] = new Vector4(center, reach);
             _entries[_items] = entry;
             _blends[_items] = blends;
             _items++;
             radiusSum += reach;
+            if (!standsIn)
+            {
+                detailedSum += reach;
+                detailed++;
+            }
             min = Vector3.Min(min, center - new Vector3(reach));
             max = Vector3.Max(max, center + new Vector3(reach));
         }
@@ -257,14 +304,19 @@ internal sealed class SdfGrid
             else
             {
                 _itemOf[i] = _items;
-                Add(Center(in shapes[i]), Reach(in shapes[i]), (uint)i, shapes[i].Cull.X > 0f);
+                Add(Center(in shapes[i]), Reach(in shapes[i]), (uint)i, shapes[i].Cull.X > 0f, false);
             }
         }
         // An instance unions hard with the scene: no plane blends toward it.
         for (var k = 0; k < instanceSpheres.Length; k++)
-            Add(new Vector3(instanceSpheres[k].X, instanceSpheres[k].Y, instanceSpheres[k].Z), instanceSpheres[k].W, instanceEntries[k], false);
-        return (min, max, radiusSum);
+        {
+            var standsIn = placed is not null && StandsIn(placed[(int)((instanceEntries[k] - InstanceBit) >> InstanceShapeBits)].Group, standInGroups);
+            Add(new Vector3(instanceSpheres[k].X, instanceSpheres[k].Y, instanceSpheres[k].Z), instanceSpheres[k].W, instanceEntries[k], false, standsIn);
+        }
+        return (min, max, new Sizing(radiusSum, _items, detailedSum, detailed));
     }
+
+    private static bool StandsIn(int group, ReadOnlySpan<bool> standInGroups) => (uint)group < (uint)standInGroups.Length && standInGroups[group];
 
     /// <summary>A grid of no cells: every sample folds the kept shapes.</summary>
     private void Empty()
@@ -289,7 +341,7 @@ internal sealed class SdfGrid
     /// (<see cref="Data"/> up to the lists); the GPU places the instances' shapes and builds the rest
     /// from them and the scene's items, which <see cref="CopyItems"/> hands it.</summary>
     /// <remarks>
-    /// <para>As <see cref="Build(SdfShapeGpu[], int, ReadOnlySpan{Vector4}, ReadOnlySpan{uint})"/>
+    /// <para>As <see cref="Build(SdfShapeGpu[], int, ReadOnlySpan{Vector4}, ReadOnlySpan{uint}, SdfInstance[], ReadOnlySpan{bool})"/>
     /// chooses it, to the bit: the instances' shapes are placed as the CPU build places them, on the
     /// fly, for their bounds and boxes of cells, and their radii summed in list order. None of them is
     /// stored or uploaded; the GPU places them again for its build.</para>
@@ -300,8 +352,10 @@ internal sealed class SdfGrid
     /// <paramref name="changedInstances"/> changed since the last plan, of a scene of as many shapes
     /// and instances: then only the bounds and boxes of cells of the parts they lie in are found
     /// again, and the radii summed again only if one changed.</param>
+    /// <param name="standInGroups">Which groups stand in for others: their instances' shapes size no
+    /// cells (<see cref="CellOf"/>).</param>
     internal GpuPlan PlanGpu(SdfShapeGpu[] packed, int count, SdfInstance[] placed, SdfInstanceGpu[] instances, int instanceCount, SdfShapeGpu[] groupShapes,
-        bool changed = false, ReadOnlySpan<int> changedShapes = default, ReadOnlySpan<int> changedInstances = default)
+        bool changed = false, ReadOnlySpan<int> changedShapes = default, ReadOnlySpan<int> changedInstances = default, ReadOnlySpan<bool> standInGroups = default)
     {
         var follows = changed && _planned && _plannedShapes == count && _plannedInstances == instanceCount;
         _planned = false;
@@ -312,7 +366,7 @@ internal sealed class SdfGrid
         }
         else
         {
-            Collect(packed, count, default, default);
+            Collect(packed, count, default, default, null, default);
             _boxesOn = null;
         }
         var sceneItems = _items;
@@ -355,35 +409,27 @@ internal sealed class SdfGrid
         }
         for (var k = 0; k < instanceCount; k++) (min, max) = (Vector3.Min(min, instanceBounds[k].Min), Vector3.Max(max, instanceBounds[k].Max));
         var sameRadii = follows && SameRadii(sceneRadiusSum, instances, changedInstances);
-        if (!sameRadii) SumRadii(sceneRadiusSum, instances, instanceCount, groupShapes);
+        if (!sameRadii) SumRadii(sceneRadiusSum, placed, instances, instanceCount, groupShapes, standInGroups);
         (Followed, KeptGroups) = (follows, sameRadii);
-        var radiusSum = _radiusSum;
         var items = sceneItems + _instanceItems;
         if (items == 0)
         {
             Empty();
             return new GpuPlan(0, 0, 0, HeaderUints, Length, Length);
         }
-        var cell = CellPerDiameter * (float)(2.0 * radiusSum / items);
-        var guard = cell * GuardPerCell;
+        var cell = CellOf(new Sizing(_radiusSum, items, _detailedRadiusSum, sceneItems + _detailedInstanceItems));
+        float guard;
         Vector3 origin;
         (int X, int Y, int Z) dims;
         long capacity;
         while (true)
         {
-            origin = min - new Vector3(guard);
-            var size = max - min + new Vector3(2f * guard);
-            dims = (Math.Max(1, (int)MathF.Ceiling(size.X / cell)), Math.Max(1, (int)MathF.Ceiling(size.Y / cell)),
-                Math.Max(1, (int)MathF.Ceiling(size.Z / cell)));
-            if ((long)dims.X * dims.Y * dims.Z <= MaxCells)
-            {
-                var cellCount = dims.X * dims.Y * dims.Z;
-                var boxes = Boxes((origin, cell, guard, dims), sceneItems, placed, instances, instanceCount, groupShapes, changedInstances);
-                capacity = HeaderUints + (long)CellUints * cellCount + _kept.Count + boxes + Math.Min(cellCount, boxes) * (long)_kept.Count;
-                if (capacity <= MaxUints || cellCount == 1) break;
-            }
+            (origin, cell, guard, dims) = Fit(min, max, cell);
+            var cellCount = dims.X * dims.Y * dims.Z;
+            var boxes = Boxes((origin, cell, guard, dims), sceneItems, placed, instances, instanceCount, groupShapes, changedInstances);
+            capacity = HeaderUints + (long)CellUints * cellCount + _kept.Count + boxes + Math.Min(cellCount, boxes) * (long)_kept.Count;
+            if (capacity <= MaxUints || cellCount == 1) break;
             cell *= 1.25f;
-            guard = cell * GuardPerCell;
         }
         (_planned, _plannedShapes, _plannedInstances) = (true, count, instanceCount);
         var cells = dims.X * dims.Y * dims.Z;
@@ -443,6 +489,8 @@ internal sealed class SdfGrid
     private double _sceneRadiusSum;
     private double _radiusSum;
     private long _instanceItems;
+    private double _detailedRadiusSum;
+    private long _detailedInstanceItems;
     private Vector4[] _radiusGroups = [];
     private float[] _radiusWholes = [];
 
@@ -491,25 +539,35 @@ internal sealed class SdfGrid
 
     /// <summary>The radii of the instances' shapes summed in list order after the scene's, as
     /// Collect sums them, and each instance's terms kept for <see cref="SameRadii"/>.</summary>
-    private void SumRadii(double sceneRadiusSum, SdfInstanceGpu[] instances, int instanceCount, SdfShapeGpu[] groupShapes)
+    /// <remarks>An instance's group, and so whether it stands in, shows in its packed group's first
+    /// shape and count, which <see cref="SameRadii"/> compares.</remarks>
+    private void SumRadii(double sceneRadiusSum, SdfInstance[] placed, SdfInstanceGpu[] instances, int instanceCount, SdfShapeGpu[] groupShapes, ReadOnlySpan<bool> standInGroups)
     {
         if (_radiusGroups.Length < instanceCount)
         {
             _radiusGroups = new Vector4[Math.Max(instanceCount, _radiusGroups.Length * 2)];
             _radiusWholes = new float[_radiusGroups.Length];
         }
-        var radiusSum = sceneRadiusSum;
-        long instanceItems = 0;
+        double radiusSum = sceneRadiusSum, detailedSum = sceneRadiusSum;
+        long instanceItems = 0, detailedItems = 0;
         for (var k = 0; k < instanceCount; k++)
         {
             ref readonly var instance = ref instances[k];
             var (first, shapes, scale, whole) = ((int)instance.Group.X, (int)instance.Group.Y, instance.Group.Z, instance.Group.W > 0.5f);
-            for (var s = 0; s < shapes; s++) radiusSum += InstanceShapeRadius(in groupShapes[first + s], in instance, scale, whole);
+            var standsIn = StandsIn(placed[k].Group, standInGroups);
+            for (var s = 0; s < shapes; s++)
+            {
+                var radius = InstanceShapeRadius(in groupShapes[first + s], in instance, scale, whole);
+                radiusSum += radius;
+                if (!standsIn) detailedSum += radius;
+            }
             instanceItems += shapes;
+            if (!standsIn) detailedItems += shapes;
             _radiusGroups[k] = instance.Group;
             _radiusWholes[k] = instance.Bounds.W;
         }
         (_sceneRadiusSum, _radiusSum, _instanceItems) = (sceneRadiusSum, radiusSum, instanceItems);
+        (_detailedRadiusSum, _detailedInstanceItems) = (detailedSum, detailedItems);
     }
 
     /// <summary>The cells of every item's and instance shape's box of cells on

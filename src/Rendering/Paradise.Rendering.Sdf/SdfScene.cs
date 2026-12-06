@@ -442,7 +442,35 @@ public sealed class SdfShapeGroup
 {
     /// <summary>The group's shapes in fold order, in the group's own space.</summary>
     public List<SdfShape> Shapes { get; } = [];
+
+    /// <summary>A simpler group the renderer draws in this one's place where an instance of it
+    /// covers few pixels; null draws this group at every size.</summary>
+    /// <remarks>
+    /// <para>Each frame, an instance of this group whose bounding sphere spans fewer than
+    /// <see cref="SdfStandIn.Pixels"/> pixels across, at its distance from the eye, is drawn as an
+    /// instance of <see cref="SdfStandIn.Group"/> with the same transform; a stand-in may name a
+    /// stand-in of its own, which takes over below its own threshold. Shadows, occlusion, reflections
+    /// and probes see the stand-in too. <see cref="SdfField"/>, which answers the host's queries,
+    /// always folds the groups the instances name.</para>
+    /// <para>The stand-in is the host's to make: a few shapes in the group's colors that cover
+    /// about what it covers, so that the swap is lost in a pixel or two of its outline.</para>
+    /// <para>A change of group packs the instance again, as a move would, and rebuilds the grid. So
+    /// that a moving camera does not rebuild it every frame, the renderer keeps its choice until the
+    /// eye has moved a tenth of the distance at which the nearest instance would change: an instance
+    /// may change up to about a tenth past its threshold. A camera that only turns changes nothing.</para>
+    /// <para>Grid cells are sized leaving out instances of any group that stands in for another, so
+    /// stand-ins, which are larger, do not widen the cells the detailed shapes near the eye are
+    /// listed in.</para>
+    /// </remarks>
+    public SdfStandIn? StandIn { get; set; }
 }
+
+/// <summary>Which group stands in for another's instances where they look small, and below what size.</summary>
+/// <param name="Group">An index into <see cref="SdfScene.Groups"/>, other than the group's own.</param>
+/// <param name="Pixels">The diameter, in pixels of the frame's height, below which an instance's
+/// bounding sphere draws the stand-in: its radius, blend margins included, over its distance from
+/// the eye, through the projection's vertical scale.</param>
+public readonly record struct SdfStandIn(int Group, float Pixels = 16f);
 
 /// <summary>A copy of a <see cref="SdfShapeGroup"/> placed in a scene.</summary>
 /// <param name="Group">An index into <see cref="SdfScene.Groups"/>.</param>

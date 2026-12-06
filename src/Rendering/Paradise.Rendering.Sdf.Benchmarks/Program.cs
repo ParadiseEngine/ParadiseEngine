@@ -29,15 +29,15 @@ if (options.Timestamps)
 
 Console.WriteLine($"{options.Backend}, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
 Console.WriteLine();
-Console.WriteLine("| Scene | Shapes | Instances | GPU ms | Scene ms | Probes ms | Ambient ms | Frame ms |");
-Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|");
+Console.WriteLine("| Scene | Shapes | Instances | Stand-ins | GPU ms | Scene ms | Probes ms | Ambient ms | Frame ms |");
+Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
 foreach (var bench in BenchScenes.All)
 {
     if (options.Only is { } only && !only.Any(o => bench.Name.Equals(o, StringComparison.OrdinalIgnoreCase)
         || (o.EndsWith('*') && bench.Name.StartsWith(o[..^1], StringComparison.OrdinalIgnoreCase)))) continue;
     var result = Measure(options, bench);
     Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-        $"| {bench.Name} | {result.Shapes} | {result.Instances} | {result.Gpu:0.00} | {result.Scene:0.00} | {result.Probes:0.00} | {result.Ambient:0.00} | {result.Frame:0.00} |"));
+        $"| {bench.Name} | {result.Shapes} | {result.Instances} | {result.StandIns} | {result.Gpu:0.00} | {result.Scene:0.00} | {result.Probes:0.00} | {result.Ambient:0.00} | {result.Frame:0.00} |"));
 }
 return 0;
 
@@ -48,6 +48,11 @@ static Result Measure(Options options, BenchScene bench)
     var scene = bench.Build(sdf.AspectRatio);
     if (options.Shadows is { } shadows) scene.Tracing = scene.Tracing with { Shadows = shadows };
     if (options.AmbientOcclusion is { } occlusion) scene.Tracing = scene.Tracing with { AmbientOcclusion = occlusion };
+    if (options.StandInPixels is { } standInPixels)
+    {
+        foreach (var group in scene.Groups)
+            if (group.StandIn is { } standIn) group.StandIn = standIn with { Pixels = standInPixels };
+    }
     var camera = scene.Camera;
     var placed = scene.Shapes.ToArray();
     var stood = scene.Instances.ToArray();
@@ -60,6 +65,7 @@ static Result Measure(Options options, BenchScene bench)
     var probePasses = new List<double>();
     var ambientPass = new List<double>();
     var frame = new List<double>();
+    var standIns = new List<double>();
     var clock = new Stopwatch();
     for (var i = 0; i < warmup + options.Frames; i++)
     {
@@ -85,6 +91,7 @@ static Result Measure(Options options, BenchScene bench)
             else if (names[p].StartsWith("Sdf.Probe", StringComparison.Ordinal)) probesMs += timings[p];
             else if (names[p] == "Sdf.Ambient") ambientMs += timings[p];
         }
+        standIns.Add(sdf.Pipeline.Find<SdfSceneFeature>()!.StandInCount);
         scenePass.Add(sceneMs);
         probePasses.Add(probesMs);
         ambientPass.Add(ambientMs);
@@ -103,7 +110,7 @@ static Result Measure(Options options, BenchScene bench)
         PngWriter.Write(png, new Paradise.Rendering.WebGPU.ColorReadback(pixels, width, height), backend.ColorFormat);
     }
     backend.DestroyBuffer(fence);
-    return new Result(scene.Shapes.Count, scene.Instances.Count, Median(gpu), Median(scenePass), Median(probePasses), Median(ambientPass), Median(frame));
+    return new Result(scene.Shapes.Count, scene.Instances.Count, (int)Median(standIns), Median(gpu), Median(scenePass), Median(probePasses), Median(ambientPass), Median(frame));
 }
 
 // webgpu-* pins Dawn to one native API, so Dawn over Vulkan and the native Vulkan backend can be told apart
@@ -143,11 +150,11 @@ static void Nudge(SdfScene scene, SdfShape[] placed, SdfInstance[] stood, int fr
     for (var i = stride / 2; i < stood.Length; i += stride) scene.Instances[i] = stood[i] with { Transform = stood[i].Transform * lift };
 }
 
-internal readonly record struct Result(int Shapes, int Instances, double Gpu, double Scene, double Probes, double Ambient, double Frame);
+internal readonly record struct Result(int Shapes, int Instances, int StandIns, double Gpu, double Scene, double Probes, double Ambient, double Frame);
 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
     string Backend = "webgpu", float Orbit = 0f, bool Moving = false, string? Features = null, int MovingStride = 1,
-    bool? Shadows = null, float? AmbientOcclusion = null)
+    bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null)
 {
     public static Options Parse(string[] args)
     {
@@ -170,6 +177,7 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--moving-share" => options with { MovingStride = Math.Max(1, (int)MathF.Round(1f / float.Parse(value, CultureInfo.InvariantCulture))) },
                 "--shadows" => options with { Shadows = bool.Parse(value) },
                 "--ao" => options with { AmbientOcclusion = float.Parse(value, CultureInfo.InvariantCulture) },
+                "--stand-in-pixels" => options with { StandInPixels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--backend" => options with
                 {
                     Backend = value.ToLowerInvariant() is "webgpu" or "webgpu-d3d12" or "webgpu-vulkan" or "webgpu-metal" or "vulkan"

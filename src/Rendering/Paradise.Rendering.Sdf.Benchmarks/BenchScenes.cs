@@ -65,22 +65,15 @@ internal static class BenchScenes
         new("crowd3072-clipped", aspect => Crowd(aspect, 3072, instanced: false, clipped: true)),
         new("crowd3072-instanced-clipped", aspect => Crowd(aspect, 3072, instanced: true, clipped: true)),
         new("crowd65536-instanced-clipped", aspect => Crowd(aspect, 65536, instanced: true, clipped: true)),
-        // #493 item 7: instances past a distance from the eye placed as one- or two-shape stand-ins.
-        new("crowd3072-instanced-proxy30", aspect => Crowd(aspect, 3072, instanced: true, proxyBeyond: 30f)),
-        new("crowd3072-instanced-proxyunused", aspect => Crowd(aspect, 3072, instanced: true, proxyBeyond: 1e6f)),
-        new("crowd3072-instanced-proxy60", aspect => Crowd(aspect, 3072, instanced: true, proxyBeyond: 60f)),
-        new("crowd3072-instanced-proxy15", aspect => Crowd(aspect, 3072, instanced: true, proxyBeyond: 15f)),
-        new("crowd3072-instanced-proxy0", aspect => Crowd(aspect, 3072, instanced: true, proxyBeyond: 0f)),
+        // #493 item 7: the instanced crowds with stand-ins for their five groups, from eye height, and
+        // the larger two also seen from above, where the far crowd fills the frame.
+        new("crowd3072-instanced-standins", aspect => Crowd(aspect, 3072, instanced: true, standIns: true)),
+        new("crowd16384-instanced-standins", aspect => Crowd(aspect, 16384, instanced: true, standIns: true)),
+        new("crowd65536-instanced-standins", aspect => Crowd(aspect, 65536, instanced: true, standIns: true)),
         new("crowd16384-instanced-aerial", aspect => Crowd(aspect, 16384, instanced: true, aerial: true)),
-        new("crowd16384-instanced-aerial-proxy60", aspect => Crowd(aspect, 16384, instanced: true, proxyBeyond: 60f, aerial: true)),
-        new("crowd16384-instanced-aerial-proxy0", aspect => Crowd(aspect, 16384, instanced: true, proxyBeyond: 0f, aerial: true)),
+        new("crowd16384-instanced-aerial-standins", aspect => Crowd(aspect, 16384, instanced: true, standIns: true, aerial: true)),
         new("crowd65536-instanced-aerial", aspect => Crowd(aspect, 65536, instanced: true, aerial: true)),
-        new("crowd65536-instanced-aerial-proxy60", aspect => Crowd(aspect, 65536, instanced: true, proxyBeyond: 60f, aerial: true)),
-        new("crowd65536-instanced-aerial-proxy0", aspect => Crowd(aspect, 65536, instanced: true, proxyBeyond: 0f, aerial: true)),
-        new("crowd16384-instanced-proxy30", aspect => Crowd(aspect, 16384, instanced: true, proxyBeyond: 30f)),
-        new("crowd16384-instanced-proxy0", aspect => Crowd(aspect, 16384, instanced: true, proxyBeyond: 0f)),
-        new("crowd65536-instanced-proxy30", aspect => Crowd(aspect, 65536, instanced: true, proxyBeyond: 30f)),
-        new("crowd65536-instanced-proxy0", aspect => Crowd(aspect, 65536, instanced: true, proxyBeyond: 0f)),
+        new("crowd65536-instanced-aerial-standins", aspect => Crowd(aspect, 65536, instanced: true, standIns: true, aerial: true)),
         new("lamps32", aspect => Lamps(Field(aspect, 64), 32, shadowed: 3)),
         new("lamps128", aspect => Lamps(Field(aspect, 64), 128, shadowed: 3)),
         // With the sun, as many lights as a scene may hold.
@@ -132,8 +125,9 @@ internal static class BenchScenes
     /// <summary>Count instances of three figures, a tree and a lamp post, about 20 shapes each,
     /// scattered over a ground plane two metres apart and seen from eye height at the edge, as a
     /// town square. Instanced, the scene places its five groups; otherwise every instance's shapes
-    /// are expanded into the scene's own list, as a host would without instancing.</summary>
-    private static SdfScene Crowd(float aspect, int count, bool instanced, bool clipped = false, float proxyBeyond = float.PositiveInfinity, bool aerial = false)
+    /// are expanded into the scene's own list, as a host would without instancing. With stand-ins,
+    /// each group names a simpler one to draw where its instances look small.</summary>
+    private static SdfScene Crowd(float aspect, int count, bool instanced, bool clipped = false, bool standIns = false, bool aerial = false)
     {
         var side = MathF.Sqrt(count) * 2f;
         var scene = NewScene(default);
@@ -147,7 +141,12 @@ internal static class BenchScenes
         scene.Lights.Add(Sun());
         scene.Shapes.Add(SdfShape.Plane() with { Material = s_ground });
         var groups = CrowdGroups();
-        if (!float.IsPositiveInfinity(proxyBeyond)) groups = [.. groups, .. StandIns()];
+        if (standIns)
+        {
+            var simple = StandIns();
+            for (var g = 0; g < simple.Length; g++) groups[g].StandIn = new SdfStandIn(groups.Length + g);
+            groups = [.. groups, .. simple];
+        }
         var random = new Random(394);
         for (var i = 0; i < count; i++)
         {
@@ -156,7 +155,6 @@ internal static class BenchScenes
             var scale = 0.85f + 0.3f * (float)random.NextDouble();
             var place = Matrix4x4.CreateScale(scale)
                 * Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau) * Matrix4x4.CreateTranslation(at);
-            if (Vector2.Distance(new Vector2(at.X, at.Z), new Vector2(eye.X, eye.Z)) > proxyBeyond) group += 5;
             if (instanced)
             {
                 scene.Instances.Add(new SdfInstance(group, place));
@@ -193,24 +191,38 @@ internal static class BenchScenes
         return farthest + 0.5f;
     }
 
-    /// <summary>Stand-ins for the crowd's five groups, in the same order: a figure as one capsule in
-    /// its shirt's color, a tree as its trunk and one crown, a lamp post as a pole and its lamp.</summary>
+    /// <summary>Stand-ins for the crowd's five groups, in the same order, in their colors and about
+    /// their outlines: a figure as its legs, body, arms and head, and a hat where it wears one; a
+    /// tree as its trunk and three crowns; a lamp post as its pole, lamp and cap.</summary>
     private static SdfShapeGroup[] StandIns()
     {
-        static SdfShapeGroup Figure(Vector3 shirt)
+        static SdfShapeGroup Figure(Vector3 shirt, bool hat)
         {
             var group = new SdfShapeGroup();
-            group.Shapes.Add(SdfShape.Capsule(Matrix4x4.CreateTranslation(0f, 0.9f, 0f), 0.2f, 0.6f) with { Material = new SdfMaterial(shirt, 0.8f) });
+            var skin = new SdfMaterial(new Vector3(0.85f, 0.65f, 0.5f), 0.6f);
+            var cloth = new SdfMaterial(shirt, 0.8f);
+            var dark = new SdfMaterial(new Vector3(0.15f, 0.15f, 0.2f), 0.7f);
+            var s = group.Shapes;
+            s.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 0.38f, 0.01f), new Vector3(0.17f, 0.38f, 0.09f), 0.07f) with { Material = dark });
+            s.Add(SdfShape.RoundCone(Matrix4x4.CreateTranslation(0f, 0.95f, 0f), 0.2f, 0.16f, 0.25f) with { Material = cloth, Smoothness = 0.08f });
+            s.Add(SdfShape.Capsule(Matrix4x4.CreateRotationZ(0.25f) * Matrix4x4.CreateTranslation(-0.28f, 1.0f, 0f), 0.06f, 0.29f) with { Material = cloth, Smoothness = 0.05f });
+            s.Add(SdfShape.Capsule(Matrix4x4.CreateRotationZ(-0.25f) * Matrix4x4.CreateTranslation(0.28f, 1.0f, 0f), 0.06f, 0.29f) with { Material = cloth, Smoothness = 0.05f });
+            s.Add(SdfShape.Sphere(new Vector3(0f, 1.57f, 0.01f), 0.16f) with { Material = skin, Smoothness = 0.06f });
+            if (hat) s.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 1.76f, 0f), 0.12f, 0.1f, 0.01f) with { Material = dark });
             return group;
         }
         var tree = new SdfShapeGroup();
+        var leaves = new SdfMaterial(new Vector3(0.25f, 0.55f, 0.2f), 0.8f);
         tree.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 1f, 0f), 0.12f, 1f, 0.03f) with { Material = new SdfMaterial(new Vector3(0.4f, 0.28f, 0.18f), 0.9f) });
-        tree.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 2.55f, 0f), 0.8f) with { Material = new SdfMaterial(new Vector3(0.25f, 0.55f, 0.2f), 0.8f), Smoothness = 0.25f });
+        tree.Shapes.Add(SdfShape.Sphere(new Vector3(0.2f, 2.3f, 0.15f), 0.62f) with { Material = leaves, Smoothness = 0.25f });
+        tree.Shapes.Add(SdfShape.Sphere(new Vector3(-0.22f, 2.4f, -0.12f), 0.6f) with { Material = leaves, Smoothness = 0.25f });
+        tree.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 2.85f, 0f), 0.45f) with { Material = leaves, Smoothness = 0.25f });
         var post = new SdfShapeGroup();
         var iron = new SdfMaterial(new Vector3(0.2f, 0.2f, 0.22f), 0.4f, 1f);
         post.Shapes.Add(SdfShape.Cylinder(Matrix4x4.CreateTranslation(0f, 1.5f, 0f), 0.06f, 1.5f) with { Material = iron });
         post.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 3.1f, 0f), new Vector3(0.14f, 0.18f, 0.14f), 0.02f) with { Material = new SdfMaterial(Vector3.One, 0.3f, 0f, new Vector3(4f, 3.4f, 2.4f)) });
-        return [Figure(new Vector3(0.8f, 0.25f, 0.2f)), Figure(new Vector3(0.2f, 0.4f, 0.8f)), Figure(new Vector3(0.9f, 0.8f, 0.3f)), tree, post];
+        post.Shapes.Add(SdfShape.RoundCone(Matrix4x4.CreateTranslation(0f, 3.32f, 0f), 0.18f, 0.03f, 0.12f) with { Material = iron, Smoothness = 0.03f });
+        return [Figure(new Vector3(0.8f, 0.25f, 0.2f), false), Figure(new Vector3(0.2f, 0.4f, 0.8f), true), Figure(new Vector3(0.9f, 0.8f, 0.3f), true), tree, post];
     }
 
     private static SdfShapeGroup[] CrowdGroups()

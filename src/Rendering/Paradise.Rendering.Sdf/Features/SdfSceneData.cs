@@ -29,6 +29,7 @@ internal sealed class SdfSceneData : IDisposable
     private readonly GrowingBuffer<SdfShapeGpu> _groupShapeBuffer;
     private readonly SdfGrid _grid = new();
     private readonly SdfGridGpu _gpuGrid;
+    private readonly SdfStandIns _standIns = new();
     private bool _gridDeclared;
     // Every instance's shapes, in instance and then group order: grown world spheres, list entries.
     private Vector4[] _instanceSpheres = [];
@@ -55,7 +56,7 @@ internal sealed class SdfSceneData : IDisposable
 
     /// <summary>Whether a scene's grid is built, and its lists pruned, on the GPU
     /// (<see cref="SdfGridGpu"/>). Off, the CPU builds it
-    /// (<see cref="SdfGrid.Build(SdfShapeGpu[], int, ReadOnlySpan{Vector4}, ReadOnlySpan{uint})"/>) and
+    /// (<see cref="SdfGrid.Build(SdfShapeGpu[], int, ReadOnlySpan{Vector4}, ReadOnlySpan{uint}, SdfInstance[], ReadOnlySpan{bool})"/>) and
     /// prunes a still scene's lists on a worker: the reference the tests hold the GPU's grid to.</summary>
     internal bool GpuGrid { get; set; } = true;
 
@@ -75,6 +76,9 @@ internal sealed class SdfSceneData : IDisposable
     public BufferHandle GroupShapeBuffer => _groupShapeBuffer.Handle;
     public ulong GroupShapeBytes => _groupShapeBuffer.Bytes;
     public int InstanceCount { get; private set; }
+
+    /// <summary>How many instances the frame draws as their groups' stand-ins.</summary>
+    public int StandInCount => _standIns.Count;
 
     /// <summary>Whether the frame folds through the grid: a scene of many shapes, or one with instances.</summary>
     public bool UsesGrid => ShapeCount > SdfGrid.MinShapes || InstanceCount > 0;
@@ -138,12 +142,13 @@ internal sealed class SdfSceneData : IDisposable
 
         var shapes = CollectionsMarshal.AsSpan(scene.Shapes);
         LightCount = scene.Lights.Count;
-        if (!_field.Holds(shapes, scene.Groups, CollectionsMarshal.AsSpan(scene.Instances)))
+        var instances = _standIns.Choose(scene, ctx.CameraPosition, scene.Camera.Projection, ctx.Height);
+        if (!_field.Holds(shapes, scene.Groups, instances))
         {
             StopPruning();
             PrunedListsUploaded = false;
             _pruneFailed = false;
-            PackShapes(shapes, scene);
+            PackShapes(shapes, scene.Groups, instances);
         }
         else if (UsesGrid && !_pruneFailed && (!_grid.Pruned || _pruning is not null))
         {
@@ -265,9 +270,9 @@ internal sealed class SdfSceneData : IDisposable
     /// <summary>Instances from which placing their shapes is split across threads.</summary>
     private const int ParallelPlacing = 1024;
 
-    private void PackShapes(ReadOnlySpan<SdfShape> shapes, SdfScene scene)
+    private void PackShapes(ReadOnlySpan<SdfShape> shapes, List<SdfShapeGroup> groups, ReadOnlySpan<SdfInstance> instances)
     {
-        _field.Set(shapes, scene.Groups, CollectionsMarshal.AsSpan(scene.Instances));
+        _field.Set(shapes, groups, instances);
         ShapeCount = _field.Count;
         InstanceCount = _field.InstanceCount;
         if (_field.Incremental)
@@ -289,7 +294,7 @@ internal sealed class SdfSceneData : IDisposable
         if (UsesGrid && GpuGrid)
         {
             var plan = _grid.PlanGpu(_field.Packed, _field.Count, _field.PlacedInstances, _field.PackedInstances, _field.InstanceCount, _field.PackedGroupShapes,
-                _field.Incremental, _field.ChangedShapes, _field.ChangedInstances);
+                _field.Incremental, _field.ChangedShapes, _field.ChangedInstances, _field.StandInGroups);
             _gridBuffer.Reserve(plan.Capacity);
             // The header and the kept list; the GPU writes the records and lists between and after.
             var data = _grid.Data;
@@ -299,7 +304,8 @@ internal sealed class SdfSceneData : IDisposable
         }
         else if (UsesGrid)
         {
-            _grid.Build(_field.Packed, _field.Count, _instanceSpheres.AsSpan(0, _instanceShapeCount), _instanceEntries.AsSpan(0, _instanceShapeCount));
+            _grid.Build(_field.Packed, _field.Count, _instanceSpheres.AsSpan(0, _instanceShapeCount), _instanceEntries.AsSpan(0, _instanceShapeCount),
+                _field.PlacedInstances, _field.StandInGroups);
         }
         else
         {
