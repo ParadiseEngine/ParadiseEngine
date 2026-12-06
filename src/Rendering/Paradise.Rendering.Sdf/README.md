@@ -176,8 +176,23 @@ scene, or when a blend radius or a bound changes, the frame packs everything. Wi
 | `crowd3072-instanced` | 10.6 | 14.6 → 12.3 | 14.3 → 12.4 | 13.5 → 13.8 |
 | `crowd65536-instanced` | 23.7 | 50.7 → 33.0 | 51.8 → 35.9 | 51.4 → 51.3 |
 
-The images are those of a full repack, byte for byte. In a copied crowd, chains of blends carry a
-move's margins far along the list, so at 10% moving most of a crowd's margins are found again.
+The images are those of a full repack, byte for byte. A shape's margin is the largest of its own
+and those blends carry to it, so a moved blend changes one only by carrying it more than it has,
+or by no longer carrying what was its largest; only those are found again. At 1% moving
+`crowd3072` finds 503 margins again for its 503 moved shapes, where it found 2,666.
+
+The switch `rendering.sdfParallelMargins` (`SdfField.ParallelMargins`, off by default) finds
+margins on several threads as well: the whole pass from 16,384 shapes, a slab of the scene a
+thread, each slab's blends from its own and then those near a slab's edge again from all; and, for
+many moved shapes, their packing and the margins of those that do not blend. The margins are the
+same either way, so it may be flipped between any two frames. It pays where the CPU bounds the
+frame, as far as free cores allow. `SdfField.Set` alone (`--cpu true`, i5-12400, ms; main, off, on):
+
+| Scene | all moving | 10% moving | 1% moving |
+| --- | --- | --- | --- |
+| `crowd3072` | 11.8, 11.2, 7.0 | 13.8, 7.5, 6.8 | 2.1, 1.0, 1.0 |
+| `street65536` | 7.5, 7.6, 4.9 | 2.5, 2.5, 1.7 | 0.53, 0.51, 0.53 |
+| `crowd512` | 1.8, 1.8, 1.8 | 1.9, 0.8, 0.8 | 0.26, 0.10, 0.10 |
 Images through the grid match the hierarchy's but at silhouettes, where a ray can land on one
 shape or its neighbor: 0.08% of `street4096`'s pixels moved more than 32 levels.
 
@@ -660,10 +675,11 @@ directly and by way of the ground.
 
 ## Extending the frame
 
-The frame is a `RenderPipeline` of eight features, in this order:
+The frame is a `RenderPipeline` of nine features, in this order:
 
 | Feature | Switch | Passes |
 | --- | --- | --- |
+| `SdfParallelMarginsFeature` | `rendering.sdfParallelMargins`, off by default | none: blend margins on several threads |
 | `SdfGiFeature` | `rendering.sdfGi` | `Sdf.ProbeTrace`, `Sdf.ProbeBlend` |
 | `SdfConeFeature` | `rendering.sdfCone` | `Sdf.Cone`, in grid scenes |
 | `SdfShadowMaskFeature` | `rendering.sdfShadowMask` | `Sdf.EyeDepth`, `Sdf.ShadowMask`, in scenes of 8 shapes or more, or that the grid serves, with one to three shadowed lights and `ShadowResolution` below full |
