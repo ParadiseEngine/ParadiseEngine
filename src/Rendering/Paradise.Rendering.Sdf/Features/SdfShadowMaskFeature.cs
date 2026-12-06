@@ -32,8 +32,9 @@ public sealed class SdfShadowMaskFeature : IRenderFeature
     private readonly SdfContext _ctx;
     // For the list or hierarchy, the grid and the instanced grid, as SdfSceneData.ProgramVariant picks;
     // the eye-depth pass's grid programs once more for the frames the cone prepass ran in ([3], [4]).
-    private readonly Variant[] _depth = new Variant[5];
-    private readonly Variant[] _mask = new Variant[3];
+    // Each built the first frame that runs it, as SdfSceneFeature builds its masked programs.
+    private readonly Variant?[] _depth = new Variant?[5];
+    private readonly Variant?[] _mask = new Variant?[3];
     private readonly GraphBinding[] _depthBindings = new GraphBinding[16];
     private readonly GraphBinding[] _maskBindings = new GraphBinding[16];
     private int _depthVariant;
@@ -43,25 +44,29 @@ public sealed class SdfShadowMaskFeature : IRenderFeature
     internal SdfShadowMaskFeature(SdfContext ctx)
     {
         _ctx = ctx;
-        for (var variant = 0; variant < 3; variant++)
-        {
-            var suffix = SdfSceneData.ProgramSuffix(variant);
-            _depth[variant] = CreateDepth("Shaders.sdfEyeDepth" + suffix, cone: false);
-            if (variant > 0) _depth[variant + 2] = CreateDepth("Shaders.sdfEyeDepth" + suffix + "Cone", cone: true);
-            var mask = SdfContext.LoadProgram("Shaders.sdfShadowMask" + suffix);
-            SdfUniformLayout.ValidateShapes(mask);
-            _mask[variant] = new Variant(ctx.Renderer.CreatePipeline(mask, SdfTargets.MaskTermsFormat, additionalColorFormats: s_extraFormats),
-                SdfContext.FindGroup(mask, 0));
-        }
         EnsureTargets();
     }
 
-    private Variant CreateDepth(string name, bool cone)
+    /// <summary>The eye-depth pass's program of field variant <paramref name="variant"/>, for the
+    /// frames the cone prepass ran in if <paramref name="cone"/>.</summary>
+    private Variant Depth(int variant, bool cone)
     {
-        var program = SdfContext.LoadProgram(name);
+        var index = cone ? variant + 2 : variant;
+        if (_depth[index] is { } built) return built;
+        var program = SdfContext.LoadProgram("Shaders.sdfEyeDepth" + SdfSceneData.ProgramSuffix(variant) + (cone ? "Cone" : ""));
         SdfUniformLayout.ValidateShapes(program);
         if (cone) SdfUniformLayout.ValidateCone(program);
-        return new Variant(_ctx.Renderer.CreatePipeline(program, SdfTargets.EyeDepthFormat), SdfContext.FindGroup(program, 0));
+        return _depth[index] = new Variant(_ctx.Renderer.CreatePipeline(program, SdfTargets.EyeDepthFormat), SdfContext.FindGroup(program, 0));
+    }
+
+    /// <summary>The mask pass's program of field variant <paramref name="variant"/>.</summary>
+    private Variant Mask(int variant)
+    {
+        if (_mask[variant] is { } built) return built;
+        var program = SdfContext.LoadProgram("Shaders.sdfShadowMask" + SdfSceneData.ProgramSuffix(variant));
+        SdfUniformLayout.ValidateShapes(program);
+        return _mask[variant] = new Variant(_ctx.Renderer.CreatePipeline(program, SdfTargets.MaskTermsFormat, additionalColorFormats: s_extraFormats),
+            SdfContext.FindGroup(program, 0));
     }
 
     public FeatureDefinition Definition => SdfFeatures.ShadowMask;
@@ -157,13 +162,13 @@ public sealed class SdfShadowMaskFeature : IRenderFeature
             cone ? GraphBinding.Texture(13, coneStarts) : GraphBinding.Texture(18, eyeDepth),
             GraphBinding.Buffer(14, _ctx.ConeUniforms, 0, SdfContext.ConeBytes),
         ];
-        var depth = _depth[_depthVariant];
+        var depth = Depth(variant, cone);
         graph.AddRasterPass("Sdf.EyeDepth", RenderPassEvent.BeforeShadows, offset: 2)
             .Color(0, eyeDepth, LoadOp.Clear, clear: new ColorRgba(-1f, -1f, -1f, -1f))
             .BindGroup(0, "SdfEyeDepth", depth.Layout, SdfContext.Declared(depth.Layout, offered, _depthBindings))
             .Record(this, RecordDepth);
         offered[7] = GraphBinding.Texture(18, eyeDepth);
-        var mask = _mask[_maskVariant];
+        var mask = Mask(variant);
         graph.AddRasterPass("Sdf.ShadowMask", RenderPassEvent.BeforeShadows, offset: 3)
             .Color(0, terms, LoadOp.Clear, clear: new ColorRgba(-1f, -1f, -1f, -1f))
             .Color(1, points, LoadOp.Clear, clear: default)
@@ -178,10 +183,10 @@ public sealed class SdfShadowMaskFeature : IRenderFeature
     }
 
     private static void RecordDepth(SdfShadowMaskFeature self, ref PassRecording pass, int _) =>
-        SdfContext.DrawFullscreen(ref pass, self._depth[self._depthVariant].Pipeline);
+        SdfContext.DrawFullscreen(ref pass, self._depth[self._depthVariant]!.Pipeline);
 
     private static void RecordMask(SdfShadowMaskFeature self, ref PassRecording pass, int _) =>
-        SdfContext.DrawFullscreen(ref pass, self._mask[self._maskVariant].Pipeline);
+        SdfContext.DrawFullscreen(ref pass, self._mask[self._maskVariant]!.Pipeline);
 
     public void Dispose()
     {

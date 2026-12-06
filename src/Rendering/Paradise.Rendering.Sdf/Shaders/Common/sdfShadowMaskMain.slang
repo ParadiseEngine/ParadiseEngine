@@ -44,15 +44,16 @@ Varyings vertexMain(uint vertexId : SV_VertexID)
 [shader("fragment")]
 MaskOutput fragmentMain(Varyings input)
 {
-    // The eye ray of the pixel the texel takes its surface from, as sdfSceneMain.slang traces it.
-    // Its NDC is the texel's moved by the derivatives of the texel's NDC, which is linear: exact
-    // whichever way the backend turns its framebuffer, and for a pixel clamped to the frame.
+    // The eye ray of the pixel the texel takes its surface from, as sdfSceneMain.slang traces it:
+    // the NDC of that pixel's middle in the frame. The mask is the frame divided by its scale and
+    // rounded up, so the texel's own NDC is not on the frame's pixel grid; only the sign of each
+    // axis is taken from it, which holds whichever way the backend turns its framebuffer.
     uint width;
     uint height;
     sdfEyeDepth.GetDimensions(width, height);
     int2 pixel = sdfMaskSamplePixel(int2(input.position.xy), int2((int)width, (int)height));
-    float2 shift = ((float2)pixel + 0.5 - input.position.xy * (float)sdfMaskScale()) / (float)sdfMaskScale();
-    float2 ndc = input.ndc + float2(ddx(input.ndc).x * shift.x, ddy(input.ndc).y * shift.y);
+    float2 across = ((float2)pixel + 0.5) / float2((float)width, (float)height) * 2.0 - 1.0;
+    float2 ndc = float2(ddx(input.ndc).x < 0.0 ? -across.x : across.x, ddy(input.ndc).y < 0.0 ? -across.y : across.y);
     float4 nearPoint = mul(sdfFrame.invViewProj, float4(ndc, 0.0, 1.0));
     float4 farPoint = mul(sdfFrame.invViewProj, float4(ndc, 1.0, 1.0));
     float3 origin = nearPoint.xyz / nearPoint.w;
