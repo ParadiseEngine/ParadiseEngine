@@ -5,6 +5,33 @@ using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Sdf;
 
+/// <summary>What a frame that planned the GPU grid did with it: patched it, left it, or built it, and why.</summary>
+internal enum SdfGridUpdate
+{
+    /// <summary>Patched where items moved.</summary>
+    Patched,
+    /// <summary>Left as it was: the plan moved no item.</summary>
+    Unmoved,
+    /// <summary>Nothing bounded: no cells to build.</summary>
+    Empty,
+    /// <summary>Built: the plan did not follow the last, as a new scene's or one packed whole does not.</summary>
+    Repacked,
+    /// <summary>Built: the last grid kept no whole lists, or its build was never recorded.</summary>
+    NoLists,
+    /// <summary>Built: an instance changed group, scale or, with an intersection, bounds.</summary>
+    Groups,
+    /// <summary>Built: a shape every list keeps changed.</summary>
+    KeptShape,
+    /// <summary>Built: the grid's box or cells changed.</summary>
+    Cells,
+    /// <summary>Built: the items, or where the lists start, changed.</summary>
+    Items,
+    /// <summary>Built: a buffer the patch writes grew.</summary>
+    Buffers,
+    /// <summary>Built: more than a patch takes moved.</summary>
+    TooMuch,
+}
+
 /// <summary>Builds a scene's grid of shape lists on the GPU (Shaders/sdfGridBuild.slang), so a scene
 /// that changes every frame no longer waits on the CPU to bin it: the CPU chooses the grid, writes
 /// its header and kept list and uploads the bounded items (<see cref="SdfGrid.PlanGpu"/>); one
@@ -16,7 +43,9 @@ namespace Paradise.Rendering.Sdf;
 /// what a build would have drawn.</para>
 /// <para>A patch needs the grid it changes: the same cells, kept shapes and items, buffers that did
 /// not grow, and the last build or patch recorded. A frame that changes the grid's cells, moves a
-/// shape every list keeps, or moves more than <see cref="MostPatched"/> of the items builds it.</para>
+/// shape every list keeps, or moves more than <see cref="MostPatched"/> of the items builds it. A
+/// plan that follows the last keeps the grid's box and cell width while it can, so items that walk
+/// or whose blend margins change are patched (<see cref="SdfGrid.PlanGpu"/>).</para>
 /// </remarks>
 internal sealed class SdfGridGpu : IDisposable
 {
@@ -91,6 +120,14 @@ internal sealed class SdfGridGpu : IDisposable
     /// <summary>Whether the last <see cref="Prepare"/> patched the grid rather than building it.</summary>
     internal bool Patched { get; private set; }
 
+    /// <summary>What the last <see cref="Prepare"/> did with the grid.</summary>
+    internal SdfGridUpdate LastUpdate { get; private set; }
+
+    private readonly long[] _updates = new long[Enum.GetValues<SdfGridUpdate>().Length];
+
+    /// <summary>How many times <see cref="Prepare"/> did <paramref name="update"/>, for tests and the benchmark.</summary>
+    internal long Updates(SdfGridUpdate update) => _updates[(int)update];
+
     /// <summary>The whole lists a scene that moves in part keeps beside the pruned ones, for tests.</summary>
     internal BufferHandle ListBuffer => _lists.Handle;
     internal ulong ListBytes => _lists.Bytes;
@@ -135,10 +172,19 @@ internal sealed class SdfGridGpu : IDisposable
             gridBuffer.Reserve(plan.Capacity);
             UploadHeader(grid, plan, gridBuffer);
             (Pending, Patched, _built) = (false, false, null);
+            Count(SdfGridUpdate.Empty);
             return;
         }
-        Patched = TryPatch(grid, plan, field, gridBuffer);
+        var update = TryPatch(grid, plan, field, gridBuffer);
+        Patched = update is SdfGridUpdate.Patched or SdfGridUpdate.Unmoved;
         if (!Patched) Build(grid, plan, field, gridBuffer);
+        Count(update);
+    }
+
+    private void Count(SdfGridUpdate update)
+    {
+        LastUpdate = update;
+        _updates[(int)update]++;
     }
 
     /// <summary>The header and the kept list; the GPU writes the records and lists between and after.</summary>
@@ -239,18 +285,22 @@ internal sealed class SdfGridGpu : IDisposable
         Pending = true;
     }
 
-    /// <summary>Stages a patch of the grid the last build laid out, if this frame's change allows one.</summary>
-    private bool TryPatch(SdfGrid grid, in SdfGrid.GpuPlan plan, SdfField field, SdfSceneData.GrowingBuffer<uint> gridBuffer)
+    /// <summary>Stages a patch of the grid the last build laid out, if this frame's change allows one:
+    /// <see cref="SdfGridUpdate.Patched"/> or <see cref="SdfGridUpdate.Unmoved"/>, or why it does not.</summary>
+    private SdfGridUpdate TryPatch(SdfGrid grid, in SdfGrid.GpuPlan plan, SdfField field, SdfSceneData.GrowingBuffer<uint> gridBuffer)
     {
-        if (_built is not { } built || Pending || !grid.Followed || !grid.KeptGroups || grid.MovedKept) return false;
-        if (built.Origin != grid.Origin || built.Cell != grid.Cell || built.Guard != grid.Guard || built.Dims != grid.Dims
-            || built.Items != plan.Items || built.SceneItems != plan.SceneItems || built.KeptStart != plan.KeptStart || built.PoolStart != plan.PoolStart
-            || built.SceneShapes != field.Count || built.Instances != field.InstanceCount) return false;
+        if (!grid.Followed) return SdfGridUpdate.Repacked;
+        if (_built is not { } built || Pending) return SdfGridUpdate.NoLists;
+        if (!grid.KeptGroups) return SdfGridUpdate.Groups;
+        if (grid.MovedKept) return SdfGridUpdate.KeptShape;
+        if (built.Origin != grid.Origin || built.Cell != grid.Cell || built.Guard != grid.Guard || built.Dims != grid.Dims) return SdfGridUpdate.Cells;
+        if (built.Items != plan.Items || built.SceneItems != plan.SceneItems || built.KeptStart != plan.KeptStart || built.PoolStart != plan.PoolStart
+            || built.SceneShapes != field.Count || built.Instances != field.InstanceCount) return SdfGridUpdate.Items;
         if (built.Grid != gridBuffer.Handle || built.Lists != _lists.Handle || built.Atomics != _atomics.Handle
-            || built.Scratch != _scratch.Handle || built.ItemBuffer != _items.Handle || _stagedItems != plan.SceneItems) return false;
+            || built.Scratch != _scratch.Handle || built.ItemBuffer != _items.Handle || _stagedItems != plan.SceneItems) return SdfGridUpdate.Buffers;
         var (moves, reached, staged) = MoveBounds(grid, plan, field);
-        if (moves == 0) return true;
-        if (moves > plan.Items / MostPatched || reached + staged + (long)MoveUints * moves > built.Room) return false;
+        if (moves == 0) return SdfGridUpdate.Unmoved;
+        if (moves > plan.Items / MostPatched || reached + staged + (long)MoveUints * moves > built.Room) return SdfGridUpdate.TooMuch;
 
         // Each moved item: its new sphere (the GPU places an instance's), the old one the GPU notes,
         // its item, its entry and whether it blends.
@@ -288,7 +338,7 @@ internal sealed class SdfGridGpu : IDisposable
         _renderer.UpdateBuffer(_params, 0, MemoryMarshal.CreateReadOnlySpan(ref _current, 1));
         _itemsCurrent = false;
         Pending = true;
-        return true;
+        return SdfGridUpdate.Patched;
     }
 
     private void WriteMove(int at, int item, Vector4 sphere, uint entry, uint blends)

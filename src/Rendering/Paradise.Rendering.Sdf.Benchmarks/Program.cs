@@ -56,6 +56,9 @@ static Result Measure(Options options, BenchScene bench)
     var camera = scene.Camera;
     var placed = scene.Shapes.ToArray();
     var stood = scene.Instances.ToArray();
+    var crowd = options.Walk is not null ? BenchScenes.CrowdOf(scene) : null;
+    var grid = sdf.SceneData.GpuBuild;
+    long[]? updatesAtStart = null;
     var fence = backend.CreateBuffer(new BufferDesc("SdfBenchFence", 4, BufferUsage.CopySrc | BufferUsage.Storage));
     void Idle() => backend.ReadbackBuffer(fence, 0, 4);
 
@@ -73,9 +76,11 @@ static Result Measure(Options options, BenchScene bench)
     for (var i = 0; i < warmup + options.Frames; i++)
     {
         var timed = i >= warmup;
+        if (i == warmup) updatesAtStart = GridUpdates(grid);
         backend.PassTimingEnabled = timed && options.Timestamps;
         Orbit(scene, camera, options.Orbit, i);
-        if (options.Moving) Nudge(scene, placed, stood, i, options.MovingStride);
+        if (crowd is not null) Walk(scene, placed, stood, crowd, i, options.MovingStride, options.Walk!.Value, options.WalkBounded);
+        else if (options.Moving) Nudge(scene, placed, stood, i, options.MovingStride);
         Idle();
         clock.Restart();
         sdf.RenderFrame(scene);
@@ -106,6 +111,8 @@ static Result Measure(Options options, BenchScene bench)
         frame.Add(finished);
     }
     backend.PassTimingEnabled = false;
+    if (updatesAtStart is not null && (options.Moving || crowd is not null || options.Orbit != 0f))
+        Console.WriteLine($"|   grid | {GridSummary(grid, updatesAtStart)} |");
     if (rendering.Count > 0) perPass["RenderFrame (CPU)"] = rendering;
     foreach (var (name, list) in perPass)
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"|   {name} | {Median(list):0.000} | {list.Count} |"));
@@ -161,11 +168,60 @@ static void Nudge(SdfScene scene, SdfShape[] placed, SdfInstance[] stood, int fr
     for (var i = stride / 2; i < stood.Length; i += stride) scene.Instances[i] = stood[i] with { Transform = stood[i].Transform * lift };
 }
 
+// With --walk, the crowd's figures walk that many metres a second, a frame being a 60th of one: every
+// stride-th figure, each its own way. With --walk-bounded true they turn back at the crowd's edges, so
+// that its bounds stay about as they were.
+static void Walk(SdfScene scene, SdfShape[] placed, SdfInstance[] stood, CrowdLayout crowd, int frame, int stride, float speed, bool bounded)
+{
+    var count = crowd.Standing.Length;
+    var offsets = new Vector3[count];
+    var walking = new bool[count];
+    for (var i = stride / 2; i < count; i += stride)
+    {
+        if (!crowd.Walks[i]) continue;
+        walking[i] = true;
+        var angle = unchecked((uint)i * 2654435761u) / (float)uint.MaxValue * MathF.Tau;
+        var at = crowd.Standing[i] + new Vector3(MathF.Cos(angle), 0f, MathF.Sin(angle)) * (speed * frame / 60f);
+        if (bounded) at = new Vector3(TurnBack(at.X, crowd.Half), 0f, TurnBack(at.Z, crowd.Half));
+        offsets[i] = at - crowd.Standing[i];
+    }
+    if (crowd.Owners.Length == 0)
+    {
+        for (var i = 0; i < count; i++)
+            if (walking[i]) scene.Instances[i] = stood[i] with { Transform = stood[i].Transform * Matrix4x4.CreateTranslation(offsets[i]) };
+        return;
+    }
+    for (var s = 0; s < crowd.Owners.Length; s++)
+    {
+        var owner = crowd.Owners[s];
+        if (owner >= 0 && walking[owner]) scene.Shapes[s] = placed[s] with { Transform = placed[s].Transform * Matrix4x4.CreateTranslation(offsets[owner]) };
+    }
+
+    // Folds a walk along one axis back into [-half, half], as a figure turning at the edge.
+    static float TurnBack(float x, float half)
+    {
+        var period = 4f * half;
+        var y = ((x + half) % period + period) % period;
+        return y <= 2f * half ? y - half : 3f * half - y;
+    }
+}
+
+static long[] GridUpdates(SdfGridGpu grid) => [.. Enum.GetValues<SdfGridUpdate>().Select(grid.Updates)];
+
+// What the GPU grid did over the timed frames: patched, left, or built and why.
+static string GridSummary(SdfGridGpu grid, long[] atStart)
+{
+    var now = GridUpdates(grid);
+    var parts = Enum.GetValues<SdfGridUpdate>().Where(u => now[(int)u] > atStart[(int)u])
+        .Select(u => $"{u.ToString().ToLowerInvariant()} {now[(int)u] - atStart[(int)u]}");
+    return string.Join(", ", parts.DefaultIfEmpty("not planned"));
+}
+
 internal readonly record struct Result(int Shapes, int Instances, int StandIns, double Gpu, double Scene, double Probes, double Ambient, double Frame);
 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
     string Backend = "webgpu", float Orbit = 0f, bool Moving = false, string? Features = null, int MovingStride = 1,
-    bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null, bool Passes = false)
+    bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null, bool Passes = false, float? Walk = null, bool WalkBounded = false)
 {
     public static Options Parse(string[] args)
     {
@@ -188,6 +244,8 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--moving-share" => options with { MovingStride = Math.Max(1, (int)MathF.Round(1f / float.Parse(value, CultureInfo.InvariantCulture))) },
                 "--shadows" => options with { Shadows = bool.Parse(value) },
                 "--passes" => options with { Passes = bool.Parse(value) },
+                "--walk" => options with { Walk = float.Parse(value, CultureInfo.InvariantCulture) },
+                "--walk-bounded" => options with { WalkBounded = bool.Parse(value) },
                 "--ao" => options with { AmbientOcclusion = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--stand-in-pixels" => options with { StandInPixels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--backend" => options with

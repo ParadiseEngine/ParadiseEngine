@@ -211,6 +211,26 @@ A second grid for the moving items alone, which every sample would look up as we
 first and dropped: the lookup cost every frame 6–12% of its GPU time, still frames included, and a
 blend between a moving shape and a still one needs the two lists merged in fold order.
 
+A moving scene keeps its grid's cells while it can (#493). A figure walking at a crowd's edge
+moved the grid's origin, and copied figures that walk change their neighbors' blend margins, so
+the sum of radii that sizes the cells; either built the whole grid. A plan that follows the last
+now keeps the last grid's box while the items stay inside it, pads a new one by 2% of each axis
+when one leaves, and keeps the cell width while the items' sizes ask for one within 2% of it. A
+still scene, and one that moves inside its bounds, keeps the exact fit, so its frames are
+byte-identical to before. Moving frames are exact on their cells, but rays step through other
+cells: on the walking crowds below, 0.23–0.40% of pixels moved more than 8 levels, along
+silhouettes and shadow edges. Frames built of 120 and GPU ms (Vulkan backend, RX 6900 XT,
+1920×1080, medians of 3 runs), figures walking at 1.4 m/s, before → after:
+
+| Scene | 1% walking | 10% walking |
+| --- | --- | --- |
+| `crowd3072` | 106 → 1 built, 13.41 → 11.24 | 120 → 1 built, 13.45 → 11.47 |
+| `crowd3072-instanced` | 88 → 1 built, 11.71 → 10.69 | 92 → 1 built, 11.60 → 10.77 |
+| `crowd65536-instanced` | 57 → 1 built, 21.4 or 29.1 → 21.2 | 65 → 1 built, 28.89 → 24.23 |
+
+With 57 of 120 frames built, the median of `crowd65536-instanced` at 1% falls among the patched
+frames (21.4 ms) or the built ones (29.1 ms) from run to run.
+
 ### Where eye rays start
 
 In a grid scene, rays that look far take many samples: 30 to 38 on average in the `street`

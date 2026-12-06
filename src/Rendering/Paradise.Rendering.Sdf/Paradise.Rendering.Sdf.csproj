@@ -35,6 +35,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Paradise.Rendering.Sdf.Test" />
+    <!-- The benchmark counts why frames build the GPU grid rather than patch it (SdfGridUpdate). -->
+    <InternalsVisibleTo Include="Paradise.Rendering.Sdf.Benchmarks" />
   </ItemGroup>
 
   <ItemGroup>
