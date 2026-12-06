@@ -441,6 +441,16 @@ Preserve these contracts:
   `a_walk_builds_the_grid_where_it_leaves_the_box_and_patches_margins_that_change` does the same
   after a walk out of the box and margins that change. The build stays within eight storage buffers a stage: a patch's
   moved items, stamps and staged entries share `gridScratch`.
+- Below `SdfShadowResolution.Full`, the shadow mask (`SdfShadowMaskFeature`) reads the field only
+  at surfaces the eye-depth pass found. `Sdf.EyeDepth` (`Common/sdfEyeDepthMain.slang`) writes each
+  pixel's hit distance to `SdfTargets.EyeDepth` (R32Float, bound at 18 as `sdfEyeDepth`, a name the
+  loader makes unfilterable). `Sdf.ShadowMask` marches each texel's shadows at the surface of the
+  pixel `sdfMaskSamplePixel` picks, and the `*Masked` scene programs shade from the eye depth
+  without marching. `sdfMaskSamplePixel` and `sdfReadShadowMask`'s weights must agree on which
+  pixel a texel holds, or shadow edges shift by a fraction of a texel (measured: twice the changed
+  pixels). The mask's scale travels in the frame uniforms' `occlusion.y`, which only those programs
+  read. Every field variant has an eye-depth program (and, for the grid ones, a cone twin), a mask
+  program, and the four masked scene programs.
 - A scene with instances (`SdfScene.Instances`) runs a third variant of each field program,
   `sdf*Instanced.slang`, which defines `SDF_GRID` and `SDF_INSTANCES` and adds the instances
   (binding 11, `SdfInstanceGpu`) and every group's packed shapes (binding 12) to its `*Grid`

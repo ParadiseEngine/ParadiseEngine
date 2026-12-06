@@ -53,16 +53,29 @@ public class SdfUniformLayoutTests
                 await Assert.That(program.UniformBlocks.Length).IsEqualTo(probes ? 3 : 2);
             }
         }
-        // The shadow mask pass, and the scene programs that read its mask.
-        var mask = Load("Shaders.sdfShadowMask");
-        SdfUniformLayout.ValidateShapes(mask);
-        await Assert.That(mask.UniformBlocks.Length).IsEqualTo(1);
-        foreach (var kind in (string[])["sdfScene", "sdfSceneReflections", "sdfSceneProbesReflections", "sdfSceneGBuffer"])
+        // The eye-depth and shadow mask passes, and the scene programs that read them.
+        foreach (var variant in (string[])["", "Grid", "Instanced"])
         {
-            var program = Load("Shaders." + kind + "Masked");
-            var probes = kind == "sdfSceneProbesReflections";
-            SdfUniformLayout.ValidateScene(program, probes);
-            await Assert.That(program.UniformBlocks.Length).IsEqualTo(probes ? 2 : 1);
+            var mask = Load("Shaders.sdfShadowMask" + variant);
+            SdfUniformLayout.ValidateShapes(mask);
+            await Assert.That(mask.UniformBlocks.Length).IsEqualTo(1);
+            var depth = Load("Shaders.sdfEyeDepth" + variant);
+            SdfUniformLayout.ValidateShapes(depth);
+            await Assert.That(depth.UniformBlocks.Length).IsEqualTo(1);
+            if (variant.Length > 0)
+            {
+                var coneDepth = Load("Shaders.sdfEyeDepth" + variant + "Cone");
+                SdfUniformLayout.ValidateShapes(coneDepth);
+                SdfUniformLayout.ValidateCone(coneDepth);
+                await Assert.That(coneDepth.UniformBlocks.Length).IsEqualTo(2);
+            }
+            foreach (var kind in (string[])["sdfScene", "sdfSceneReflections", "sdfSceneProbesReflections", "sdfSceneGBuffer"])
+            {
+                var program = Load("Shaders." + kind + variant + "Masked");
+                var probes = kind == "sdfSceneProbesReflections";
+                SdfUniformLayout.ValidateScene(program, probes);
+                await Assert.That(program.UniformBlocks.Length).IsEqualTo(probes ? 2 : 1);
+            }
         }
         // The frame, and the probes where the program lights from them; every other pass has
         // one block of its own.
@@ -124,6 +137,14 @@ public class SdfUniformLayoutTests
     [Arguments("Shaders.sdfSceneReflectionsMasked", false, false)]
     [Arguments("Shaders.sdfSceneProbesReflectionsMasked", true, false)]
     [Arguments("Shaders.sdfSceneGBufferMasked", false, false)]
+    [Arguments("Shaders.sdfSceneGridMasked", false, false)]
+    [Arguments("Shaders.sdfSceneReflectionsGridMasked", false, false)]
+    [Arguments("Shaders.sdfSceneProbesReflectionsGridMasked", true, false)]
+    [Arguments("Shaders.sdfSceneGBufferGridMasked", false, false)]
+    [Arguments("Shaders.sdfSceneInstancedMasked", false, false)]
+    [Arguments("Shaders.sdfSceneReflectionsInstancedMasked", false, false)]
+    [Arguments("Shaders.sdfSceneProbesReflectionsInstancedMasked", true, false)]
+    [Arguments("Shaders.sdfSceneGBufferInstancedMasked", false, false)]
     public async Task field_programs_bind_the_frame_and_shapes_and_the_probes_only_where_they_light_from_them(
         string name, bool probes, bool gBuffer)
     {
@@ -143,14 +164,14 @@ public class SdfUniformLayoutTests
         // their distances at 10. An instanced program adds the instances and their groups' shapes
         // at 11 and 12 to its grid twin's bindings. A cone program adds the cone prepass's starts and
         // its uniforms at 13 and 14 to its twin's, a masked one the shadow mask's three targets at 15
-        // to 17.
+        // to 17 and the eye depth it shades from at 18.
         await Assert.That(program.Layout.Groups.Length).IsEqualTo(1);
         var entries = program.Layout.Groups[0].Entries;
         uint[] expected =
         [
             0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. gBuffer ? [4u, 5u, 6u] : Array.Empty<uint>(), 7u, grid ? 9u : 8u,
             .. probes ? [10u] : Array.Empty<uint>(), .. instanced ? [11u, 12u] : Array.Empty<uint>(), .. cone ? [13u, 14u] : Array.Empty<uint>(),
-            .. masked ? [15u, 16u, 17u] : Array.Empty<uint>(),
+            .. masked ? [15u, 16u, 17u, 18u] : Array.Empty<uint>(),
         ];
         await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(expected)).IsTrue();
         await Assert.That(SdfUniformLayout.DeclaresLights(program)).IsTrue();
@@ -170,6 +191,7 @@ public class SdfUniformLayoutTests
         if (cone) await Assert.That(TypeAt(14)).IsEqualTo(BindingResourceType.UniformBuffer);
         foreach (var target in (uint[])[15u, 16u, 17u])
             if (masked) await Assert.That(TypeAt(target)).IsEqualTo(BindingResourceType.SampledTexture);
+        if (masked) await Assert.That(TypeAt(18)).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);
         if (gBuffer)
         {
             await Assert.That(TypeAt(4)).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);
@@ -197,14 +219,25 @@ public class SdfUniformLayoutTests
     }
 
     [Test]
-    public async Task the_shadow_mask_pass_reads_the_field_as_the_list_programs_do()
+    [Arguments("", false, false)]
+    [Arguments("Grid", true, false)]
+    [Arguments("Instanced", true, true)]
+    public async Task the_shadow_mask_and_eye_depth_passes_read_the_field_as_the_scene_programs_do(string variant, bool grid, bool instanced)
     {
-        var program = Load("Shaders.sdfShadowMask");
-        // The frame, the shapes, the lights and the hierarchy, as the scene's own program binds them:
-        // the mask runs only for scenes the grid does not serve.
-        var entries = program.Layout.Groups[0].Entries;
-        await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual([0u, 1u, 7u, 8u])).IsTrue();
-        await Assert.That(SdfUniformLayout.DeclaresHierarchy(program)).IsTrue();
+        // The frame, the shapes, the lights and the hierarchy or the grid, and the instances, as the
+        // scene's own program of that variant binds them; the mask then the eye depth at 18, the
+        // eye-depth pass of the frames the cone prepass ran in its starts and uniforms at 13 and 14.
+        uint[] field = [0u, 1u, 7u, grid ? 9u : 8u, .. instanced ? [11u, 12u] : Array.Empty<uint>()];
+        foreach (var (name, extra) in (ValueTuple<string, uint[]>[])
+            [("sdfShadowMask" + variant, [18u]), ("sdfEyeDepth" + variant, []), .. grid ? [("sdfEyeDepth" + variant + "Cone", [13u, 14u])] : Array.Empty<ValueTuple<string, uint[]>>()])
+        {
+            var program = Load("Shaders." + name);
+            var entries = program.Layout.Groups[0].Entries;
+            await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual([.. field, .. extra])).IsTrue();
+            await Assert.That(SdfUniformLayout.DeclaresHierarchy(program)).IsEqualTo(!grid);
+            if (extra.Contains(18u))
+                await Assert.That(entries.First(entry => entry.Binding == 18).Type).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);
+        }
     }
 
     [Test]

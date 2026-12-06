@@ -21,7 +21,7 @@ public static class SdfFeatures
 
     public static FeatureDefinition ShadowMask { get; } = new(
         "rendering.sdfShadowMask", true,
-        "March the SDF scene's soft shadows and ambient occlusion at half resolution, and blend them up for every pixel whose surface agrees with the texels around it; elsewhere, at silhouettes and creases, a pixel marches its own. Runs for scenes the grid does not serve, of at least 8 shapes and one to three shadowed lights, where it is faster; penumbrae and occlusion come out a little softer. Off, every pixel marches its own.");
+        "March the SDF scene's soft shadows and ambient occlusion at the resolution its tracing asks for (half by default), from where a pass of their own found the eye rays' surfaces, and blend them up for every pixel whose surface agrees with the texels around it; elsewhere, at silhouettes and creases, a pixel marches its own. Runs for scenes of at least 8 shapes, or that the grid serves, with one to three shadowed lights, where it is faster; penumbrae and occlusion come out a little softer. Off, every pixel marches its own.");
 
     public static FeatureDefinition Scene { get; } = new(
         "rendering.sdfScene", true,
@@ -90,13 +90,19 @@ public static class SdfTargets
     /// Declared only in frames the cone prepass runs in.</summary>
     public const string ConeStarts = "SdfConeStarts";
 
+    public const TextureFormat EyeDepthFormat = TextureFormat.R32Float;
+
+    /// <summary>How far along its eye ray each pixel hit, -1 where it reached the sky. Declared only
+    /// in frames the shadow mask runs in, whose mask and scene pass read it instead of marching.</summary>
+    public const string EyeDepth = "SdfEyeDepth";
+
     public const TextureFormat MaskTermsFormat = TextureFormat.Rgba16Float;
     public const TextureFormat MaskPointsFormat = TextureFormat.Rgba16Float;
     public const TextureFormat MaskNormalsFormat = TextureFormat.Rgba16Float;
 
-    /// <summary>The shadow mask, at half the frame's resolution: the shadows of the first three
-    /// shadowed lights in rgb and the ambient occlusion in alpha, negative where the texel's surface
-    /// needs none. Declared only in frames the shadow mask pass runs in, as are
+    /// <summary>The shadow mask, at the resolution the scene's tracing asks for: the shadows of the
+    /// first three shadowed lights in rgb and the ambient occlusion in alpha, negative where the
+    /// texel's surface needs none. Declared only in frames the shadow mask pass runs in, as are
     /// <see cref="MaskPoints"/> and <see cref="MaskNormals"/>.</summary>
     public const string MaskTerms = "SdfMaskTerms";
 
@@ -169,6 +175,10 @@ public static class SdfResults
     /// pass in the frames it runs, which the scene pass then reads with
     /// <see cref="MaskPoints"/> and <see cref="MaskNormals"/>.</summary>
     public const string MaskTerms = "Sdf.MaskTerms";
+
+    /// <summary>How far each pixel's eye ray went (<see cref="SdfTargets.EyeDepth"/>), published
+    /// with the shadow mask.</summary>
+    public const string EyeDepth = "Sdf.EyeDepth";
 
     /// <summary>The shadow mask's surface points (<see cref="SdfTargets.MaskPoints"/>).</summary>
     public const string MaskPoints = "Sdf.MaskPoints";

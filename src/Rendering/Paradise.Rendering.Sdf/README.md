@@ -441,44 +441,87 @@ Shadows, ambient occlusion and ambient light all read the field itself:
   It is not cosine-convolved.
 
 Shadows and occlusion are most of a small scene's frame. `SdfShadowMaskFeature`
-(`rendering.sdfShadowMask`, on by default) marches them at half resolution (#493):
+(`rendering.sdfShadowMask`, on by default) marches them at a lower resolution, which
+`SdfTracing.ShadowResolution` chooses (#493):
 
-- Before the scene pass, one texel for each 2x2 pixels traces the eye ray through their middle.
-  At the surface it hits, it marches the shadows of the first three shadowed lights and the
-  occlusion, and keeps where that surface lies and how it faces.
-- Each pixel takes those terms from the four texels around it, bilinearly weighted. It uses only
-  texels whose surface lies on its own surface's tangent plane and faces its way, and for each
-  shadow only the texels that marched it.
+| `ShadowResolution` | Shadows and occlusion marched |
+| --- | --- |
+| `Full` | at every pixel, as with the feature switched off |
+| `Half` (default) | once for every 2x2 pixels |
+| `Quarter` | once for every 4x4 pixels |
+
+Below `Full`, the frame runs two passes before the scene pass:
+
+- `Sdf.EyeDepth` marches every pixel's eye ray, from where the cone prepass let it start, and
+  writes how far it went (`SdfTargets.EyeDepth`).
+- `Sdf.ShadowMask` writes one texel for each square of pixels. It takes the surface of one of
+  them where the eye-depth pass found it, marches there the shadows of the first three shadowed
+  lights and the occlusion, and keeps where that surface lies and how it faces.
+
+The scene pass then shades where the eye-depth pass hit, without marching:
+
+- Each pixel takes the shadow and occlusion terms from the four texels around it, bilinearly
+  weighted. It uses only texels whose surface lies on its own surface's tangent plane and faces its
+  way, and for each shadow only the texels that marched it.
 - A term none of them gives, at a silhouette, a crease or the edge of a light's range, the pixel
   marches itself. So does a reflection, for everything it lights.
 
-Penumbrae and occlusion come out a texel softer, and a shadow's edge can move by a pixel:
-0.1–0.2% of the garden's pixels change by more than 8 levels, 1–1.6% on the fields of thin or
-many shapes.
+Penumbrae and occlusion come out a texel softer, and a shadow's edge can move by a pixel. Pixels
+changed by more than 8 levels, against every pixel marching its own:
 
-The mask runs only for scenes the grid does not serve, with at least 8 shapes and one to three
-shadowed lights. Elsewhere it cost more than it saved:
-
-- Marching a grid scene's eye rays again, even at half resolution, cost more than the shadows it
-  spared (`crowd3072` +16%, `street65536` +21%, in a version that ran it there).
-- With more shadowed lights than the mask holds, the scene pass still marches the rest at every
-  pixel (`lamps128` +13%).
-- In scenes of a few shapes the pass's own 0.15–0.2 ms is more than their shadows (`aa-torus` +30%).
-
-GPU ms, Vulkan backend, RX 6900 XT, `rendering.sdfShadowMask` off → on:
-
-| Scene | 1920×1080 | 3840×2160 |
+| Scenes | `Half` | `Quarter` |
 | --- | --- | --- |
-| `blended12` | 3.43 → 3.28 (−4%) | 11.81 → 10.52 (−11%) |
-| `shapes64` | 3.44 → 3.18 (−8%) | 11.78 → 10.13 (−14%) |
-| `garden` | 4.14 → 3.82 (−8%) | 14.44 → 12.35 (−15%) |
-| `garden-reflections` | 6.66 → 6.01 (−10%) | 22.42 → 18.15 (−19%) |
-| `garden-gi` | 5.44 → 4.89 (−10%) | |
-| `garden-all` | 7.53 → 6.85 (−9%) | |
-| `ground16` | 1.30 → 1.33 (+2%) | |
+| `garden`, `garden-reflections`, `garden-gi`, `blended12`, `ground16` | 0.08–0.3% | 0.2–0.5% |
+| `street4096` to `street65536` | 0.33–0.41% | 0.8–1.1% |
+| crowds | 0.5–0.8% | 1.5–2% |
+| `shapes64` to `shapes4096`, `thin64` | 0.3–1.2% | 0.8–3% |
 
-The scene pass runs programs of their own in the frames the mask runs in (`*Masked`), so a frame
-without it runs exactly the programs it always did.
+At `Quarter`, shadow edges on the ground seen at a grazing angle show steps a few pixels long.
+
+The mask runs for scenes of at least 8 shapes, or that the grid serves, with one to three shadowed
+lights. Elsewhere it cost more than it saved:
+
+- With more shadowed lights than the mask holds, the scene pass still marches the rest at every
+  pixel (`lamps128` +13%). Holding each texel's first lights by index instead cost more again
+  (`lamps32` +6%, `lamps128` +22%): these lamps reach 4 m, and the mask pass cost about what the
+  shadows did.
+- In scenes of a few shapes the passes' own cost is more than their shadows (`aa-torus` +30%).
+
+The eye-depth pass is what makes the mask pay in grid scenes. A version that marched the eye
+rays again for the mask, at half resolution, made `crowd3072` 16% slower and `street65536` 21%.
+
+GPU ms, Vulkan backend, RX 6900 XT. In the scenes the grid does not serve, `main` ran the earlier
+mask, which marched its own eye rays at half resolution:
+
+| Scene | main | `Half` | `Quarter` |
+| --- | ---: | ---: | ---: |
+| `ground16` | 1.34 | 1.34 | 1.14 (−15%) |
+| `blended12` | 3.31 | 2.77 (−16%) | 2.16 (−35%) |
+| `shapes64` | 3.19 | 3.24 (+2%) | 2.87 (−10%) |
+| `shapes256` | 4.10 | 3.97 (−3%) | 3.59 (−12%) |
+| `thin64` | 3.33 | 3.48 (+5%) | 3.29 (−1%) |
+| `garden` | 3.85 | 3.35 (−13%) | 2.66 (−31%) |
+| `garden-reflections` | 6.03 | 5.86 (−3%) | 5.09 (−16%) |
+| `garden-gi` | 4.93 | 4.16 (−16%) | 3.56 (−28%) |
+| `garden-all` | 6.89 | 6.69 (−3%) | 5.89 (−15%) |
+| `shapes4096` | 3.72 | 3.29 (−12%) | 3.15 (−15%) |
+| `street4096` | 3.91 | 3.42 (−13%) | 3.19 (−18%) |
+| `street16384` | 4.46 | 3.72 (−17%) | 3.39 (−24%) |
+| `street65536` | 5.22 | 4.16 (−20%) | 4.06 (−22%) |
+| `crowd60-grid` | 6.80 | 5.76 (−15%) | 5.11 (−25%) |
+| `crowd512` | 9.55 | 7.94 (−17%) | 7.39 (−23%) |
+| `crowd3072` | 10.85 | 9.78 (−10%) | 8.89 (−18%) |
+| `crowd3072-instanced` | 10.18 | 9.97 (−2%) | 9.20 (−10%) |
+| `crowd65536-instanced` | 20.42 | 20.25 (−1%) | 18.53 (−9%) |
+
+At 3840×2160: `garden` 12.41 → 10.50 → 8.26, `street65536` 14.42 → 10.36 → 9.50, `crowd3072`
+27.56 → 21.03 → 19.11, `crowd3072-instanced` 25.70 → 21.64 → 19.65.
+
+Instanced crowds gain least: the scene pass, shading from the eye depth, reads the instances again
+for each pixel's surface, which costs about what the mask saves at 1920×1080.
+
+The scene pass runs programs of their own in the frames the mask runs in (`*Masked`, for each
+field variant), so a frame without it runs exactly the programs it always did.
 
 Everything below is off until the scene enables it.
 
@@ -639,7 +682,7 @@ The frame is a `RenderPipeline` of nine features, in this order:
 | `SdfParallelMarginsFeature` | `rendering.sdfParallelMargins`, off by default | none: blend margins on several threads |
 | `SdfGiFeature` | `rendering.sdfGi` | `Sdf.ProbeTrace`, `Sdf.ProbeBlend` |
 | `SdfConeFeature` | `rendering.sdfCone` | `Sdf.Cone`, in grid scenes |
-| `SdfShadowMaskFeature` | `rendering.sdfShadowMask` | `Sdf.ShadowMask`, in scenes the grid does not serve, with 8 shapes or more and one to three shadowed lights |
+| `SdfShadowMaskFeature` | `rendering.sdfShadowMask` | `Sdf.EyeDepth`, `Sdf.ShadowMask`, in scenes of 8 shapes or more, or that the grid serves, with one to three shadowed lights and `ShadowResolution` below full |
 | `SdfSceneFeature` | `rendering.sdfScene` | `Sdf.Scene`, and `Sdf.Ambient` with probes and no reflections |
 | `SdfTemporalFeature` | `rendering.sdfTemporal` | `Sdf.Temporal` |
 | `SdfBloomFeature` | `rendering.sdfBloom` | `Sdf.Bloom.Bright`, `.Down`, `.Up` |

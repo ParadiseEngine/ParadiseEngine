@@ -1,3 +1,6 @@
+using System.Runtime.InteropServices;
+using Paradise.Rendering.Graph;
+
 namespace Paradise.Rendering.Sdf.Test;
 
 /// <summary>Renders through a real WebGPU device and compares pixels with the CPU field and
@@ -956,7 +959,7 @@ public class SdfRendererGpuTests
     }
 
     [Test]
-    public async Task the_shadow_mask_shades_as_each_pixel_s_own_shadows_and_runs_only_where_it_holds_them_all()
+    public async Task the_shadow_mask_shades_as_each_pixel_s_own_shadows_at_the_resolution_asked_and_runs_only_where_it_holds_them_all()
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
@@ -964,8 +967,171 @@ public class SdfRendererGpuTests
         using var renderer = new SdfRenderer(backend, switches, Size, Size);
         var mask = renderer.Pipeline.Find<SdfShadowMaskFeature>()!;
         var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
-        // Ground, a sphere, a box, a blended pair and three capsules lying down, under a shadowed
-        // sun and a shadowed lamp, with occlusion: penumbrae, contact shadows and creases.
+        var scene = MaskScene();
+
+        var masked = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsTrue();
+        await Assert.That(feature.UsedShadowMask).IsTrue();
+        await Assert.That(mask.Size).IsEqualTo(((Size + 1) / 2, (Size + 1) / 2));
+        await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.EyeDepth", "Sdf.ShadowMask", "Sdf.Scene", "Sdf.Composite"])).IsTrue();
+        switches.Set(SdfFeatures.ShadowMask.Id, false);
+        var own = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsFalse();
+        await Assert.That(feature.UsedShadowMask).IsFalse();
+        // The mask's shadows are those of the texels around a pixel: softer by a texel, no more. At
+        // 96 pixels a texel spans a capsule's width, so edges move more than in a full-size frame.
+        AssertNear(own, masked, 25, 2.5);
+
+        // Full resolution: every pixel its own, the image of the feature switched off.
+        switches.Set(SdfFeatures.ShadowMask.Id, true);
+        scene.Tracing = scene.Tracing with { ShadowResolution = SdfShadowResolution.Full };
+        var full = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsFalse();
+        await Assert.That(full.AsSpan().SequenceEqual(own)).IsTrue();
+
+        // A quarter: a texel for every 4x4 pixels, its edges a pixel or two further out.
+        scene.Tracing = scene.Tracing with { ShadowResolution = SdfShadowResolution.Quarter };
+        var quarter = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsTrue();
+        await Assert.That(mask.Size).IsEqualTo(((Size + 3) / 4, (Size + 3) / 4));
+        AssertNear(own, quarter, 12, 4.5);
+        scene.Tracing = scene.Tracing with { ShadowResolution = SdfShadowResolution.Half };
+
+        // A scene the grid serves runs it too, through the grid's programs.
+        var shapes = scene.Shapes.ToList();
+        TestFrame.WithFarShapes(scene);
+        switches.Set(SdfFeatures.ShadowMask.Id, false);
+        var gridOwn = TestFrame.Render(backend, renderer, scene);
+        switches.Set(SdfFeatures.ShadowMask.Id, true);
+        var gridMasked = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsTrue();
+        await Assert.That(feature.UsedGrid).IsTrue();
+        await Assert.That(feature.UsedShadowMask).IsTrue();
+        AssertNear(gridOwn, gridMasked, 25, 2.5);
+
+        // Off for a scene with more shadowed lights than it holds, and for one of fewer shapes than
+        // pay for it that the grid does not serve.
+        for (var i = 0; i < SdfShadowMaskFeature.MaskedLights; i++)
+            scene.Lights.Add(new SdfLight { Type = SdfLightType.Point, Position = new Vector3(i, 1f, -1f), Intensity = 1f, Range = 2f });
+        TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsFalse();
+        scene.Lights.RemoveRange(2, SdfShadowMaskFeature.MaskedLights);
+        scene.Shapes.Clear();
+        scene.Shapes.AddRange(shapes.Take(SdfShadowMaskFeature.MinShapes - 1));
+        TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsFalse();
+        scene.Shapes.Add(shapes[SdfShadowMaskFeature.MinShapes - 1]);
+        TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsTrue();
+    }
+
+    /// <summary>Copies the shadow mask's surface points into a buffer, after the mask pass.</summary>
+    private sealed class MaskPointsReadback : IRenderFeature
+    {
+        private readonly IRenderer _renderer;
+        private readonly ComputePipelineHandle _pipeline;
+        private readonly BindGroupLayoutDesc _layout;
+        private readonly (uint Width, uint Height) _size;
+
+        public MaskPointsReadback(IRenderer renderer, (uint Width, uint Height) size)
+        {
+            _renderer = renderer;
+            _size = size;
+            var program = ShaderProgramLoader.Load(typeof(SdfRendererGpuTests).Assembly, "Shaders.maskPointsFixture");
+            _layout = program.Layout.Groups[0];
+            _pipeline = renderer.CreateComputePipeline(program);
+            Points = renderer.CreateBuffer(new BufferDesc("Test.MaskPoints", Bytes, BufferUsage.Storage | BufferUsage.CopySrc));
+        }
+
+        public BufferHandle Points { get; }
+        public ulong Bytes => 16ul * _size.Width * _size.Height;
+        public FeatureDefinition Definition { get; } = new("test.sdfMaskPoints", true, "Copies the shadow mask's surface points.");
+        public FrameRequirements Requires => FrameRequirements.None;
+
+        public void Resize(uint width, uint height)
+        {
+        }
+
+        public void Setup(in FrameContext frame)
+        {
+            if (!frame.Blackboard.TryGet(SdfResults.MaskPoints, out var points)) return;
+            frame.Graph.AddComputePass("Test.MaskPoints", RenderPassEvent.BeforeShadows, offset: 4)
+                .BindGroup(0, "TestMaskPoints", _layout,
+                [
+                    GraphBinding.Texture(0, points),
+                    GraphBinding.TrackedBuffer(1, frame.Graph.ImportBuffer(Points), 0, Bytes, write: true),
+                ])
+                .NeverCull()
+                .Record(this, Record);
+        }
+
+        private static void Record(MaskPointsReadback self, ref PassRecording pass, int _)
+        {
+            pass.Encoder.SetComputePipeline(self._pipeline);
+            pass.SetBindGroup(0);
+            pass.Encoder.Dispatch(new DispatchCommand((self._size.Width + 7) / 8, (self._size.Height + 7) / 8, 1));
+        }
+
+        public void Dispose()
+        {
+            _renderer.DestroyComputePipeline(_pipeline);
+            _renderer.DestroyBuffer(Points);
+        }
+    }
+
+    [Test]
+    [Arguments(SdfShadowResolution.Half)]
+    [Arguments(SdfShadowResolution.Quarter)]
+    public async Task each_mask_texel_marches_at_the_surface_of_the_pixel_it_stands_for_in_a_frame_no_multiple_of_its_scale(SdfShadowResolution resolution)
+    {
+        // 99 pixels a side: the mask covers a pixel or three past the frame, so its texels are not
+        // on the frame's pixel grid. Ground and nothing else in view, the shapes that make the mask
+        // pay buried beneath it, so every texel's pixel hits the ground.
+        const uint size = 99;
+        using var backend = TestFrame.Backend(size);
+        if (backend is null) return;
+        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), size, size);
+        var mask = renderer.Pipeline.Find<SdfShadowMaskFeature>()!;
+        var scene = TestFrame.LinearScene(GroundCamera());
+        scene.Tracing = scene.Tracing with { ShadowResolution = resolution };
+        scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.6f) });
+        for (var i = 0; i < SdfShadowMaskFeature.MinShapes; i++)
+            scene.Shapes.Add(SdfShape.Sphere(new Vector3(i * 0.3f - 1f, -1f, 0f), 0.1f));
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(0.3f, 1f, 0.2f) });
+        var scale = SdfShadowMaskFeature.Scale(resolution);
+        var texels = (uint)(((int)size + scale - 1) / scale);
+        // The pipeline disposes it with the renderer.
+        var readback = new MaskPointsReadback(backend, (texels, texels));
+        renderer.Pipeline.Add(readback, SdfFeatureOrder.ShadowMask + 1);
+
+        TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsTrue();
+        await Assert.That(mask.Size).IsEqualTo((texels, texels));
+        var points = MemoryMarshal.Cast<byte, Vector4>(backend.ReadbackBuffer(readback.Points, 0, readback.Bytes).AsSpan()).ToArray();
+
+        // Each texel's point, from the camera, is where the CPU field hits through the middle of the
+        // pixel sdfMaskSamplePixel picks, within what half floats hold at this distance.
+        var field = new SdfField();
+        field.Set(CollectionsMarshal.AsSpan(scene.Shapes));
+        Matrix4x4.Invert(scene.Camera.View, out var cameraToWorld);
+        var worst = 0f;
+        for (var y = 0; y < texels; y++)
+        for (var x = 0; x < texels; x++)
+        {
+            var pixel = (X: Math.Min(x * scale + Math.Max(scale / 2 - 1, 0), (int)size - 1), Y: Math.Min(y * scale + Math.Max(scale / 2 - 1, 0), (int)size - 1));
+            await Assert.That(TestFrame.TryCpuHit(field, scene, size, TestFrame.PixelCenter(pixel.X, pixel.Y), out var hit)).IsTrue();
+            var texel = points[y * (int)texels + x];
+            await Assert.That(texel.W).IsEqualTo(1f);
+            worst = MathF.Max(worst, Vector3.Distance(new Vector3(texel.X, texel.Y, texel.Z) + cameraToWorld.Translation, hit));
+        }
+        // A pixel is 6/99 units across the ground; a texel off its pixel's ray by one is 0.06 out.
+        await Assert.That(worst).IsLessThan(0.02f);
+    }
+
+    /// <summary>Ground, a sphere, a box, a blended pair and three capsules lying down, under a
+    /// shadowed sun and a shadowed lamp, with occlusion: penumbrae, contact shadows and creases.</summary>
+    private static SdfScene MaskScene()
+    {
         var scene = TestFrame.LinearScene(GroundCamera());
         scene.Sky = scene.Sky with { AmbientIntensity = 0.3f };
         scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.6f) });
@@ -977,50 +1143,25 @@ public class SdfRendererGpuTests
             scene.Shapes.Add(SdfShape.Capsule(Matrix4x4.CreateRotationZ(1.2f) * Matrix4x4.CreateTranslation(-0.5f + 0.5f * i, 0.15f, 1.4f), 0.1f, 0.3f) with { Material = Matte(0.5f) });
         scene.Lights.Add(new SdfLight { Direction = new Vector3(0.3f, 1f, 0.2f), Intensity = 0.8f });
         scene.Lights.Add(new SdfLight { Type = SdfLightType.Point, Position = new Vector3(1f, 2f, 1f), Intensity = 4f, Range = 6f });
+        return scene;
+    }
 
-        var masked = TestFrame.Render(backend, renderer, scene);
-        await Assert.That(mask.Ran).IsTrue();
-        await Assert.That(feature.UsedShadowMask).IsTrue();
-        await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.ShadowMask", "Sdf.Scene", "Sdf.Composite"])).IsTrue();
-        switches.Set(SdfFeatures.ShadowMask.Id, false);
-        var own = TestFrame.Render(backend, renderer, scene);
-        await Assert.That(mask.Ran).IsFalse();
-        await Assert.That(feature.UsedShadowMask).IsFalse();
-
-        // The mask's shadows are those of the texels around a pixel: softer by a texel, no more. At
-        // 96 pixels a texel spans a capsule's width, so edges move more than in a full-size frame:
-        // 2.3% of these pixels by more than 16 levels, 1.5 levels on average.
+    /// <summary>Fails unless fewer than one pixel in <paramref name="share"/> of <paramref name="masked"/>
+    /// differs from <paramref name="own"/> by more than 16 levels, and the mean difference is under
+    /// <paramref name="mean"/> levels.</summary>
+    private static void AssertNear(byte[] own, byte[] masked, int share, double mean, uint size = Size)
+    {
         var (differing, total) = (0, 0L);
-        for (var y = 0; y < Size; y++)
-        for (var x = 0; x < Size; x++)
+        for (var y = 0; y < size; y++)
+        for (var x = 0; x < size; x++)
         {
-            var (a, b) = (TestFrame.Pixel(own, Size, x, y), TestFrame.Pixel(masked, Size, x, y));
+            var (a, b) = (TestFrame.Pixel(own, size, x, y), TestFrame.Pixel(masked, size, x, y));
             var difference = Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
             total += difference;
             if (difference > 16) differing++;
         }
-        if (differing >= (int)(Size * Size) / 25 || total >= 2.5 * Size * Size)
-            Assert.Fail($"{differing} pixels differ by more than 16 levels, {(double)total / (Size * Size):0.00} on average.");
-
-        // Off for a scene with more shadowed lights than it holds, for one the grid serves, and for
-        // one of fewer shapes than pay for it.
-        switches.Set(SdfFeatures.ShadowMask.Id, true);
-        for (var i = 0; i < SdfShadowMaskFeature.MaskedLights; i++)
-            scene.Lights.Add(new SdfLight { Type = SdfLightType.Point, Position = new Vector3(i, 1f, -1f), Intensity = 1f, Range = 2f });
-        TestFrame.Render(backend, renderer, scene);
-        await Assert.That(mask.Ran).IsFalse();
-        scene.Lights.RemoveRange(2, SdfShadowMaskFeature.MaskedLights);
-        var shapes = scene.Shapes.ToList();
-        TestFrame.Render(backend, renderer, TestFrame.WithFarShapes(scene));
-        await Assert.That(mask.Ran).IsFalse();
-        await Assert.That(feature.UsedShadowMask).IsFalse();
-        scene.Shapes.Clear();
-        scene.Shapes.AddRange(shapes.Take(SdfShadowMaskFeature.MinShapes - 1));
-        TestFrame.Render(backend, renderer, scene);
-        await Assert.That(mask.Ran).IsFalse();
-        scene.Shapes.Add(shapes[SdfShadowMaskFeature.MinShapes - 1]);
-        TestFrame.Render(backend, renderer, scene);
-        await Assert.That(mask.Ran).IsTrue();
+        if (differing >= (int)(size * size) / share || total >= mean * size * size)
+            Assert.Fail($"{differing} pixels differ by more than 16 levels, {(double)total / (size * size):0.00} on average.");
     }
 
     [Test]
