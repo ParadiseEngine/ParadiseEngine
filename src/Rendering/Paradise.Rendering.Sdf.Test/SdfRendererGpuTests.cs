@@ -399,7 +399,7 @@ public class SdfRendererGpuTests
     }
 
     [Test]
-    public async Task a_scene_moved_in_part_uploads_and_builds_what_a_new_renderer_does()
+    public async Task a_scene_moved_in_part_uploads_and_builds_what_a_new_renderer_does_on_its_grid()
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
@@ -430,7 +430,9 @@ public class SdfRendererGpuTests
             await Assert.That(moving.SceneData.PackedInPart).IsTrue();
         }
 
+        // A moving scene keeps its grid's box and cells while it can, so a new renderer builds on them.
         using var fresh = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        fresh.SceneData.Grid.PlanOnGridOf(moving.SceneData.Grid);
         var redrawn = TestFrame.Render(backend, fresh, scene);
         await Assert.That(fresh.SceneData.PackedInPart).IsFalse();
         var (a, b) = (moving.SceneData, fresh.SceneData);
@@ -465,10 +467,44 @@ public class SdfRendererGpuTests
         }
     }
 
+    /// <summary>The grid <paramref name="moving"/> patched is the grid a new renderer builds on the same
+    /// cells: every record and pruned list, every cell's count and whole list, and the image.</summary>
+    private static void AssertBuiltOnItsGrid(IReadbackRenderer backend, SdfRenderer moving, SdfScene scene, byte[] drawn)
+    {
+        using var fresh = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        fresh.SceneData.GpuBuild.AlwaysKeepsLists = true;
+        fresh.SceneData.Grid.PlanOnGridOf(moving.SceneData.Grid);
+        var redrawn = TestFrame.Render(backend, fresh, scene);
+        AssertSameGrid(backend, moving.SceneData, fresh.SceneData);
+        if (!drawn.SequenceEqual(redrawn)) Assert.Fail("The images differ.");
+
+        // The whole lists the patches keep, which the next patches start from, are those a build
+        // keeps: each cell's count of items, and its list.
+        var build = moving.SceneData.GpuBuild;
+        if (!build.KeepsLists) Assert.Fail("The patched grid keeps no whole lists.");
+        uint[] Uints(BufferHandle buffer, ulong bytes) => System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(buffer, 0, bytes)).ToArray();
+        var (gridA, gridB) = (GridData(backend, moving.SceneData), GridData(backend, fresh.SceneData));
+        var cellCount = (int)(gridB[0] * gridB[1] * gridB[2]);
+        var (countsA, countsB) = (Uints(build.CountBuffer, (ulong)cellCount * sizeof(uint)), Uints(fresh.SceneData.GpuBuild.CountBuffer, (ulong)cellCount * sizeof(uint)));
+        var (listsA, listsB) = (Uints(build.ListBuffer, build.ListBytes), Uints(fresh.SceneData.GpuBuild.ListBuffer, fresh.SceneData.GpuBuild.ListBytes));
+        var kept = (int)gridB[3];
+        var listed = 0;
+        for (var c = 0; c < cellCount; c++)
+        {
+            if (countsA[c] != countsB[c]) Assert.Fail($"Cell {c}: {countsA[c]} items, a build counts {countsB[c]}.");
+            if (countsB[c] == 0) continue;
+            listed++;
+            var record = SdfGrid.HeaderUints + SdfGrid.CellUints * c;
+            var length = (int)countsB[c] + kept;
+            if (!listsA.AsSpan((int)gridA[record], length).SequenceEqual(listsB.AsSpan((int)gridB[record], length))) Assert.Fail($"Cell {c}: the whole lists differ.");
+        }
+        if (listed <= 1000) Assert.Fail($"Only {listed} cells listed.");
+    }
+
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task a_grid_patched_where_items_moved_is_the_grid_a_new_renderer_builds(bool smallArena)
+    public async Task a_grid_patched_where_items_moved_is_the_grid_a_new_renderer_builds_on_its_cells(bool smallArena)
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
@@ -511,33 +547,74 @@ public class SdfRendererGpuTests
         await Assert.That(patched).IsGreaterThanOrEqualTo(4);
         if (smallArena) await Assert.That(overflowed).IsGreaterThan(0);
         else await Assert.That(overflowed).IsEqualTo(0);
+        AssertBuiltOnItsGrid(backend, moving, scene, drawn);
+    }
 
-        using var fresh = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
-        fresh.SceneData.GpuBuild.AlwaysKeepsLists = true;
-        var redrawn = TestFrame.Render(backend, fresh, scene);
-        AssertSameGrid(backend, moving.SceneData, fresh.SceneData);
-        await Assert.That(drawn.SequenceEqual(redrawn)).IsTrue();
+    [Test]
+    public async Task a_walk_builds_the_grid_where_it_leaves_the_box_and_patches_margins_that_change()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        var scene = SdfGridTests.Mixed(out var side);
+        scene.Camera = TestFrame.Perspective(new Vector3(0f, 8f, side * 0.6f), Vector3.Zero, far: 200f);
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
+        // A walker past the field's edge, alone in setting its bounds there.
+        scene.Instances.Add(new SdfInstance(1, Matrix4x4.CreateTranslation(side * 0.5f + 2f, 0f, 0f)));
+        var walker = scene.Instances.Count - 1;
+        using var moving = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var build = moving.SceneData.GpuBuild;
+        TestFrame.Render(backend, moving, scene);
+        await Assert.That(build.LastUpdate).IsEqualTo(SdfGridUpdate.Repacked);
 
-        // The whole lists the patches keep, which the next patches start from, are those a build
-        // keeps: each cell's count of items, and its list.
-        await Assert.That(build.KeepsLists).IsTrue();
-        uint[] Uints(BufferHandle buffer, ulong bytes) => System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(buffer, 0, bytes)).ToArray();
-        var (gridA, gridB) = (GridData(backend, moving.SceneData), GridData(backend, fresh.SceneData));
-        var cellCount = (int)(gridB[0] * gridB[1] * gridB[2]);
-        var (countsA, countsB) = (Uints(build.CountBuffer, (ulong)cellCount * sizeof(uint)), Uints(fresh.SceneData.GpuBuild.CountBuffer, (ulong)cellCount * sizeof(uint)));
-        var (listsA, listsB) = (Uints(build.ListBuffer, build.ListBytes), Uints(fresh.SceneData.GpuBuild.ListBuffer, fresh.SceneData.GpuBuild.ListBytes));
-        var kept = (int)gridB[3];
-        var listed = 0;
-        for (var c = 0; c < cellCount; c++)
+        // Still, the scene plans no grid.
+        var planned = Enum.GetValues<SdfGridUpdate>().Sum(build.Updates);
+        TestFrame.Render(backend, moving, scene);
+        await Assert.That(Enum.GetValues<SdfGridUpdate>().Sum(build.Updates)).IsEqualTo(planned);
+
+        // Each frame the walker walks out, and a wide blend inside the field steps beside a hard
+        // shape before it in the list and away again, which changes the hard shape's margin and the
+        // radii's sum. The twin field tells which frames did.
+        bool Inner(int i) => scene.Shapes[i].Operation == SdfOperation.Union && scene.Shapes[i].Transform.Translation.Length() < side * 0.3f;
+        var twin = new SdfField();
+        twin.Set(scene);
+        var hard = Enumerable.Range(1, scene.Shapes.Count - 3).First(i => Inner(i) && scene.Shapes[i].Smoothness == 0f && twin.Packed[i].Cull.X == 0f);
+        var blend = Enumerable.Range(hard + 1, scene.Shapes.Count - 3 - hard).First(i => Inner(i) && scene.Shapes[i].Smoothness > 0.1f);
+        var (away, beside) = (scene.Shapes[blend].Transform, scene.Shapes[blend].Transform * Matrix4x4.CreateTranslation(
+            scene.Shapes[hard].Transform.Translation + new Vector3(0.6f, 0f, 0f) - scene.Shapes[blend].Transform.Translation));
+        int boxes = 0, patched = 0, margins = 0;
+        byte[] drawn = [];
+        for (var frame = 0; frame < 12; frame++)
         {
-            if (countsA[c] != countsB[c]) Assert.Fail($"Cell {c}: {countsA[c]} items, a build counts {countsB[c]}.");
-            if (countsB[c] == 0) continue;
-            listed++;
-            var record = SdfGrid.HeaderUints + SdfGrid.CellUints * c;
-            var length = (int)countsB[c] + kept;
-            if (!listsA.AsSpan((int)gridA[record], length).SequenceEqual(listsB.AsSpan((int)gridB[record], length))) Assert.Fail($"Cell {c}: the whole lists differ.");
+            scene.Instances[walker] = scene.Instances[walker] with { Transform = scene.Instances[walker].Transform * Matrix4x4.CreateTranslation(0.25f, 0f, 0f) };
+            scene.Shapes[blend] = scene.Shapes[blend] with { Transform = frame % 2 == 0 ? beside : away };
+            twin.Set(scene);
+            if (twin.Incremental && twin.ChangedShapes.Contains(hard)) margins++;
+            var origin = moving.SceneData.Grid.Origin;
+            drawn = TestFrame.Render(backend, moving, scene);
+            await Assert.That(moving.SceneData.PackedInPart).IsTrue();
+            switch (build.LastUpdate)
+            {
+                case SdfGridUpdate.Patched:
+                    patched++;
+                    break;
+                // The first frame that moves builds the whole lists patches start from; the walker
+                // has left the still scene's exact box, so it pads a new one.
+                case SdfGridUpdate.NoLists when frame == 0:
+                case SdfGridUpdate.Cells:
+                    // Left the box: a new one, padded around the items.
+                    boxes++;
+                    await Assert.That(moving.SceneData.Grid.Origin).IsNotEqualTo(origin);
+                    break;
+                default:
+                    Assert.Fail($"Frame {frame}: the grid did {build.LastUpdate}.");
+                    break;
+            }
         }
-        await Assert.That(listed).IsGreaterThan(1000);
+        await Assert.That(margins).IsGreaterThanOrEqualTo(6);
+        await Assert.That(boxes).IsGreaterThanOrEqualTo(2);
+        await Assert.That(boxes).IsLessThanOrEqualTo(4);
+        await Assert.That(patched).IsEqualTo(12 - boxes);
+        AssertBuiltOnItsGrid(backend, moving, scene, drawn);
     }
 
     [Test]

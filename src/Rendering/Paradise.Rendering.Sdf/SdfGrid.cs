@@ -342,10 +342,12 @@ internal sealed class SdfGrid
     /// (<see cref="Data"/> up to the lists); the GPU places the instances' shapes and builds the rest
     /// from them and the scene's items, which <see cref="CopyItems"/> hands it.</summary>
     /// <remarks>
-    /// <para>As <see cref="Build(SdfShapeGpu[], int, ReadOnlySpan{Vector4}, ReadOnlySpan{uint}, SdfInstance[], ReadOnlySpan{bool})"/>
-    /// chooses it, to the bit: the instances' shapes are placed as the CPU build places them, on the
+    /// <para>A plan that does not follow the last chooses it as <see cref="Build(SdfShapeGpu[], int, ReadOnlySpan{Vector4}, ReadOnlySpan{uint}, SdfInstance[], ReadOnlySpan{bool})"/>
+    /// does, to the bit: the instances' shapes are placed as the CPU build places them, on the
     /// fly, for their bounds and boxes of cells, and their radii summed in list order. None of them is
-    /// stored or uploaded; the GPU places them again for its build.</para>
+    /// stored or uploaded; the GPU places them again for its build. One that follows it keeps the
+    /// last grid's box and cell width while the scene's items allow (<see cref="Steady"/>), so that
+    /// the GPU can patch the grid rather than build it.</para>
     /// <para>The cells widen past <see cref="MaxCells"/>, and while the bounded capacity would pass
     /// <see cref="MaxUints"/>: on bounds, so a little sooner than the CPU build, which counts.</para>
     /// </remarks>
@@ -410,16 +412,19 @@ internal sealed class SdfGrid
             });
         }
         for (var k = 0; k < instanceCount; k++) (min, max) = (Vector3.Min(min, instanceBounds[k].Min), Vector3.Max(max, instanceBounds[k].Max));
-        var sameRadii = follows && SameRadii(sceneRadiusSum, instances, changedInstances);
+        var keptGroups = follows && SameGroups(instances, changedInstances);
+        var sameRadii = keptGroups && BitConverter.DoubleToInt64Bits(sceneRadiusSum) == BitConverter.DoubleToInt64Bits(_sceneRadiusSum);
         if (!sameRadii) SumRadii(sceneRadiusSum, placed, instances, instanceCount, groupShapes, standInGroups);
-        (Followed, KeptGroups) = (follows, sameRadii);
+        (Followed, KeptGroups) = (follows, keptGroups);
         var items = sceneItems + _instanceItems;
         if (items == 0)
         {
+            _box = null;
             Empty();
             return new GpuPlan(0, 0, 0, HeaderUints, Length, Length);
         }
         var cell = CellOf(new Sizing(_radiusSum, items, _detailedRadiusSum, sceneItems + _detailedInstanceItems));
+        (min, max, cell) = Steady(follows, min, max, cell);
         float guard;
         Vector3 origin;
         (int X, int Y, int Z) dims;
@@ -427,12 +432,12 @@ internal sealed class SdfGrid
         long listed;
         while (true)
         {
-            (origin, cell, guard, dims) = Fit(min, max, cell);
+            (origin, cell, guard, dims) = _plannedOn ?? Fit(min, max, cell);
             var cellCount = dims.X * dims.Y * dims.Z;
             var boxes = Boxes((origin, cell, guard, dims), sceneItems, placed, instances, instanceCount, groupShapes, changedInstances);
             listed = Math.Min(cellCount, boxes);
             capacity = HeaderUints + (long)CellUints * cellCount + _kept.Count + boxes + listed * _kept.Count;
-            if (capacity <= MaxUints || cellCount == 1) break;
+            if (capacity <= MaxUints || cellCount == 1 || _plannedOn is not null) break;
             cell *= 1.25f;
         }
         (_planned, _plannedShapes, _plannedInstances) = (true, count, instanceCount);
@@ -536,11 +541,12 @@ internal sealed class SdfGrid
         return bounds;
     }
 
-    /// <summary>Whether the radii sum as the last plan's did: the scene's to the bit, and the
-    /// changed instances' terms each the same.</summary>
-    private bool SameRadii(double sceneRadiusSum, SdfInstanceGpu[] instances, ReadOnlySpan<int> changedInstances)
+    /// <summary>Whether the changed instances' terms in the radii's sum are each the last plan's:
+    /// they kept their groups, scales and, for a group with an intersection, bounds' radii.</summary>
+    /// <remarks>The scene's own items may change their radii, as blend margins do when copied shapes
+    /// move: the GPU patches those, marking the cells of the old sphere and the new.</remarks>
+    private bool SameGroups(SdfInstanceGpu[] instances, ReadOnlySpan<int> changedInstances)
     {
-        if (BitConverter.DoubleToInt64Bits(sceneRadiusSum) != BitConverter.DoubleToInt64Bits(_sceneRadiusSum)) return false;
         foreach (var k in changedInstances)
         {
             if (!instances[k].Group.Equals(_radiusGroups[k])) return false;
@@ -550,9 +556,9 @@ internal sealed class SdfGrid
     }
 
     /// <summary>The radii of the instances' shapes summed in list order after the scene's, as
-    /// Collect sums them, and each instance's terms kept for <see cref="SameRadii"/>.</summary>
+    /// Collect sums them, and each instance's terms kept for <see cref="SameGroups"/>.</summary>
     /// <remarks>An instance's group, and so whether it stands in, shows in its packed group's first
-    /// shape and count, which <see cref="SameRadii"/> compares.</remarks>
+    /// shape and count, which <see cref="SameGroups"/> compares.</remarks>
     private void SumRadii(double sceneRadiusSum, SdfInstance[] placed, SdfInstanceGpu[] instances, int instanceCount, SdfShapeGpu[] groupShapes, ReadOnlySpan<bool> standInGroups)
     {
         if (_radiusGroups.Length < instanceCount)
@@ -580,6 +586,70 @@ internal sealed class SdfGrid
         }
         (_sceneRadiusSum, _radiusSum, _instanceItems) = (sceneRadiusSum, radiusSum, instanceItems);
         (_detailedRadiusSum, _detailedInstanceItems) = (detailedSum, detailedItems);
+    }
+
+    /// <summary>A moving scene's grid box leaves this share of the items' bounds free on each side of
+    /// every axis, so that items walking out from its edge cross it only now and then.</summary>
+    /// <remarks>Measured on the benchmark's crowds with a hundredth of the figures walking at 1.4 m/s,
+    /// an unpadded box moved with them on 48–77% of frames, each a build of the whole grid (#493).
+    /// Past <see cref="MaxCells"/> the box's volume sizes the cells, so a padded box widens them by
+    /// about the pad: a scene that has not moved in part, or has moved only inside its bounds, keeps
+    /// its exact box.</remarks>
+    private const float BoxPad = 0.02f;
+
+    /// <summary>How far the cell width the items' sizes ask for may drift, as a share, from the one a
+    /// moving scene's grid was sized from, before its cells are sized again.</summary>
+    /// <remarks>Copied shapes that walk change their neighbours' blend margins, and with them the radii's
+    /// sum, on most frames: compared to the bit, the copied crowd of 3,072 figures built its grid on
+    /// 88–100% of frames (#493).</remarks>
+    private const float CellDrift = 0.02f;
+
+    // The box the last plan's grid was fitted to, and the cell width the items' sizes asked of it.
+    private (Vector3 Min, Vector3 Max)? _box;
+    private float _sizedCell;
+
+    // The grid the plans are made on, whatever the items: a reference on another plan's grid, for tests.
+    private (Vector3 Origin, float Cell, float Guard, (int X, int Y, int Z) Dims)? _plannedOn;
+
+    /// <summary>Makes every plan from now on lay its items out on the grid of
+    /// <paramref name="other"/>, for tests: a build on the grid a patched one has, to compare it with.</summary>
+    internal void PlanOnGridOf(SdfGrid other) => _plannedOn = (other.Origin, other.Cell, other.Guard, other.Dims);
+
+    /// <summary>The bounds and cell width to fit the grid to. A plan that does not follow the last
+    /// fits the items' bounds and sizes exactly, as <see cref="Build(SdfShapeGpu[], int, ReadOnlySpan{Vector4}, ReadOnlySpan{uint}, SdfInstance[], ReadOnlySpan{bool})"/>
+    /// does; one that follows it keeps the last box while the bounds lie inside it and within twice
+    /// its pad of each side, else pads them by <see cref="BoxPad"/>, and keeps the last cell width
+    /// while the sizes ask for one within <see cref="CellDrift"/> of it.</summary>
+    /// <remarks>A scene that starts to move in part keeps its exact box until an item leaves it.</remarks>
+    private (Vector3 Min, Vector3 Max, float Cell) Steady(bool follows, Vector3 min, Vector3 max, float cell)
+    {
+        if (!follows || _box is not { } box)
+        {
+            (_box, _sizedCell) = ((min, max), cell);
+            return (min, max, cell);
+        }
+        if (MathF.Abs(cell / _sizedCell - 1f) < CellDrift) cell = _sizedCell;
+        else _sizedCell = cell;
+        if (!Holds(box, min, max))
+        {
+            var pad = Pad(min, max);
+            box = (min - pad, max + pad);
+            _box = box;
+        }
+        return (box.Min, box.Max, cell);
+    }
+
+    private static Vector3 Pad(Vector3 min, Vector3 max) => (max - min) * BoxPad + new Vector3(1e-3f);
+
+    /// <summary>Whether bounds lie inside a box and within twice its pad of each of its sides: no
+    /// looser than the box padded around them would be.</summary>
+    private static bool Holds((Vector3 Min, Vector3 Max) box, Vector3 min, Vector3 max)
+    {
+        var (low, high) = (min - box.Min, box.Max - max);
+        var inside = Vector3.Min(low, high);
+        var loose = Vector3.Max(low, high);
+        var room = 2f * Pad(box.Min, box.Max);
+        return inside.X >= 0f && inside.Y >= 0f && inside.Z >= 0f && loose.X <= room.X && loose.Y <= room.Y && loose.Z <= room.Z;
     }
 
     /// <summary>The cells of every item's and instance shape's box of cells on
