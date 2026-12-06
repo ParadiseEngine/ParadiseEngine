@@ -875,7 +875,7 @@ public class SdfRendererGpuTests
     }
 
     [Test]
-    public async Task the_shadow_mask_shades_as_each_pixel_s_own_shadows_and_runs_only_where_it_holds_them_all()
+    public async Task the_shadow_mask_shades_as_each_pixel_s_own_shadows_at_the_resolution_asked_and_runs_only_where_it_holds_them_all()
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
@@ -900,15 +900,64 @@ public class SdfRendererGpuTests
         var masked = TestFrame.Render(backend, renderer, scene);
         await Assert.That(mask.Ran).IsTrue();
         await Assert.That(feature.UsedShadowMask).IsTrue();
-        await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.ShadowMask", "Sdf.Scene", "Sdf.Composite"])).IsTrue();
+        await Assert.That(mask.Size).IsEqualTo(((Size + 1) / 2, (Size + 1) / 2));
+        await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.EyeDepth", "Sdf.ShadowMask", "Sdf.Scene", "Sdf.Composite"])).IsTrue();
         switches.Set(SdfFeatures.ShadowMask.Id, false);
         var own = TestFrame.Render(backend, renderer, scene);
         await Assert.That(mask.Ran).IsFalse();
         await Assert.That(feature.UsedShadowMask).IsFalse();
-
         // The mask's shadows are those of the texels around a pixel: softer by a texel, no more. At
-        // 96 pixels a texel spans a capsule's width, so edges move more than in a full-size frame:
-        // 2.3% of these pixels by more than 16 levels, 1.5 levels on average.
+        // 96 pixels a texel spans a capsule's width, so edges move more than in a full-size frame.
+        AssertNear(own, masked, 25, 2.5);
+
+        // Full resolution: every pixel its own, the image of the feature switched off.
+        switches.Set(SdfFeatures.ShadowMask.Id, true);
+        scene.Tracing = scene.Tracing with { ShadowResolution = SdfShadowResolution.Full };
+        var full = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsFalse();
+        await Assert.That(full.AsSpan().SequenceEqual(own)).IsTrue();
+
+        // A quarter: a texel for every 4x4 pixels, its edges a pixel or two further out.
+        scene.Tracing = scene.Tracing with { ShadowResolution = SdfShadowResolution.Quarter };
+        var quarter = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsTrue();
+        await Assert.That(mask.Size).IsEqualTo(((Size + 3) / 4, (Size + 3) / 4));
+        AssertNear(own, quarter, 12, 4.5);
+        scene.Tracing = scene.Tracing with { ShadowResolution = SdfShadowResolution.Half };
+
+        // A scene the grid serves runs it too, through the grid's programs.
+        var shapes = scene.Shapes.ToList();
+        TestFrame.WithFarShapes(scene);
+        switches.Set(SdfFeatures.ShadowMask.Id, false);
+        var gridOwn = TestFrame.Render(backend, renderer, scene);
+        switches.Set(SdfFeatures.ShadowMask.Id, true);
+        var gridMasked = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsTrue();
+        await Assert.That(feature.UsedGrid).IsTrue();
+        await Assert.That(feature.UsedShadowMask).IsTrue();
+        AssertNear(gridOwn, gridMasked, 25, 2.5);
+
+        // Off for a scene with more shadowed lights than it holds, and for one of fewer shapes than
+        // pay for it that the grid does not serve.
+        for (var i = 0; i < SdfShadowMaskFeature.MaskedLights; i++)
+            scene.Lights.Add(new SdfLight { Type = SdfLightType.Point, Position = new Vector3(i, 1f, -1f), Intensity = 1f, Range = 2f });
+        TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsFalse();
+        scene.Lights.RemoveRange(2, SdfShadowMaskFeature.MaskedLights);
+        scene.Shapes.Clear();
+        scene.Shapes.AddRange(shapes.Take(SdfShadowMaskFeature.MinShapes - 1));
+        TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsFalse();
+        scene.Shapes.Add(shapes[SdfShadowMaskFeature.MinShapes - 1]);
+        TestFrame.Render(backend, renderer, scene);
+        await Assert.That(mask.Ran).IsTrue();
+    }
+
+    /// <summary>Fails unless fewer than one pixel in <paramref name="share"/> of <paramref name="masked"/>
+    /// differs from <paramref name="own"/> by more than 16 levels, and the mean difference is under
+    /// <paramref name="mean"/> levels.</summary>
+    private static void AssertNear(byte[] own, byte[] masked, int share, double mean)
+    {
         var (differing, total) = (0, 0L);
         for (var y = 0; y < Size; y++)
         for (var x = 0; x < Size; x++)
@@ -918,28 +967,8 @@ public class SdfRendererGpuTests
             total += difference;
             if (difference > 16) differing++;
         }
-        if (differing >= (int)(Size * Size) / 25 || total >= 2.5 * Size * Size)
+        if (differing >= (int)(Size * Size) / share || total >= mean * Size * Size)
             Assert.Fail($"{differing} pixels differ by more than 16 levels, {(double)total / (Size * Size):0.00} on average.");
-
-        // Off for a scene with more shadowed lights than it holds, for one the grid serves, and for
-        // one of fewer shapes than pay for it.
-        switches.Set(SdfFeatures.ShadowMask.Id, true);
-        for (var i = 0; i < SdfShadowMaskFeature.MaskedLights; i++)
-            scene.Lights.Add(new SdfLight { Type = SdfLightType.Point, Position = new Vector3(i, 1f, -1f), Intensity = 1f, Range = 2f });
-        TestFrame.Render(backend, renderer, scene);
-        await Assert.That(mask.Ran).IsFalse();
-        scene.Lights.RemoveRange(2, SdfShadowMaskFeature.MaskedLights);
-        var shapes = scene.Shapes.ToList();
-        TestFrame.Render(backend, renderer, TestFrame.WithFarShapes(scene));
-        await Assert.That(mask.Ran).IsFalse();
-        await Assert.That(feature.UsedShadowMask).IsFalse();
-        scene.Shapes.Clear();
-        scene.Shapes.AddRange(shapes.Take(SdfShadowMaskFeature.MinShapes - 1));
-        TestFrame.Render(backend, renderer, scene);
-        await Assert.That(mask.Ran).IsFalse();
-        scene.Shapes.Add(shapes[SdfShadowMaskFeature.MinShapes - 1]);
-        TestFrame.Render(backend, renderer, scene);
-        await Assert.That(mask.Ran).IsTrue();
     }
 
     [Test]

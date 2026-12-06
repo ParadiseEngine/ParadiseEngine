@@ -24,6 +24,7 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--moving true` | false | moves every shape and instance a little each frame, outside the timing, so the renderer packs the scene again as it would one whose shapes all move; without it a frame whose shapes did not change skips that |
 | `--moving-share F` | 1 | with `--moving true`, moves only every (1/F)th shape and instance, for scenes that move in part |
 | `--shadows false`, `--ao F` | the scene's | override `Tracing.Shadows` and `Tracing.AmbientOcclusion`, for what shadows and AO cost |
+| `--shadow-resolution R` | the scene's | sets `Tracing.ShadowResolution`: `full`, `half` or `quarter` |
 | `--stand-in-pixels P` | the scene's | sets `SdfStandIn.Pixels` of every group's stand-in; 0 draws every instance as its own group |
 | `--backend vulkan` | webgpu | renders through the native Vulkan backend instead of Dawn; `webgpu-d3d12`, `webgpu-vulkan` and `webgpu-metal` pin Dawn to one native API |
 | `--features LIST` | | switches features for the run, as `FeatureOverrides.Parse` reads them: `-rendering.sdfCone` marches every eye ray from the eye |

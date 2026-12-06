@@ -196,6 +196,19 @@ public sealed record SdfSky
     public float AmbientIntensity { get; init; } = 1f;
 }
 
+/// <summary>The resolution soft shadows and ambient occlusion are marched at (<see cref="SdfTracing.ShadowResolution"/>).</summary>
+public enum SdfShadowResolution
+{
+    /// <summary>Every pixel marches its own.</summary>
+    Full,
+
+    /// <summary>Once for every 2x2 pixels.</summary>
+    Half,
+
+    /// <summary>Once for every 4x4 pixels.</summary>
+    Quarter,
+}
+
 /// <summary>Sphere-tracing budgets and the distance-field lighting terms.</summary>
 public sealed record SdfTracing
 {
@@ -212,6 +225,13 @@ public sealed record SdfTracing
 
     /// <summary>Penumbra sharpness: larger values give harder shadow edges.</summary>
     public float ShadowSharpness { get; init; } = 16f;
+
+    /// <summary>The resolution the eye rays' soft shadows and ambient occlusion are marched at, where
+    /// the shadow mask runs (<see cref="SdfFeatures.ShadowMask"/>).</summary>
+    /// <remarks>Below <see cref="SdfShadowResolution.Full"/> they are marched once for each square of
+    /// pixels and blended up for every pixel whose surface agrees with the texels around it; at
+    /// silhouettes and creases a pixel marches its own. Lower is faster and softer.</remarks>
+    public SdfShadowResolution ShadowResolution { get; init; } = SdfShadowResolution.Half;
 
     /// <summary>Strength of distance-field ambient occlusion in [0, 1].</summary>
     public float AmbientOcclusion { get; init; } = 1f;

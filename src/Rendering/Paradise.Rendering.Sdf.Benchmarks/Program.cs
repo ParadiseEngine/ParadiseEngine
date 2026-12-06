@@ -48,6 +48,7 @@ static Result Measure(Options options, BenchScene bench)
     var scene = bench.Build(sdf.AspectRatio);
     if (options.Shadows is { } shadows) scene.Tracing = scene.Tracing with { Shadows = shadows };
     if (options.AmbientOcclusion is { } occlusion) scene.Tracing = scene.Tracing with { AmbientOcclusion = occlusion };
+    if (options.ShadowResolution is { } resolution) scene.Tracing = scene.Tracing with { ShadowResolution = resolution };
     if (options.StandInPixels is { } standInPixels)
     {
         foreach (var group in scene.Groups)
@@ -165,7 +166,7 @@ internal readonly record struct Result(int Shapes, int Instances, int StandIns, 
 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
     string Backend = "webgpu", float Orbit = 0f, bool Moving = false, string? Features = null, int MovingStride = 1,
-    bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null, bool Passes = false)
+    bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null, bool Passes = false, SdfShadowResolution? ShadowResolution = null)
 {
     public static Options Parse(string[] args)
     {
@@ -189,6 +190,7 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--shadows" => options with { Shadows = bool.Parse(value) },
                 "--passes" => options with { Passes = bool.Parse(value) },
                 "--ao" => options with { AmbientOcclusion = float.Parse(value, CultureInfo.InvariantCulture) },
+                "--shadow-resolution" => options with { ShadowResolution = Enum.Parse<SdfShadowResolution>(value, ignoreCase: true) },
                 "--stand-in-pixels" => options with { StandInPixels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--backend" => options with
                 {

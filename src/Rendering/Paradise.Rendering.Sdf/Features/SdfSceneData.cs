@@ -463,7 +463,9 @@ internal sealed class SdfSceneData : IDisposable
         };
     }
 
-    /// <summary>Ambient occlusion's reach, or 0 where occlusion has no strength.</summary>
+    /// <summary>Ambient occlusion's reach, or 0 where occlusion has no strength; then the side, in
+    /// pixels, of the square each texel of the shadow mask stands for, which only the mask's
+    /// programs read.</summary>
     /// <remarks>The eye ray's selection widens by the reach, so a long one would make every sample
     /// dearer for nothing in a frame without occlusion. Occlusion never runs at zero strength, so
     /// the shader never divides by the zero. A second component for the selection alone would be
@@ -471,7 +473,7 @@ internal sealed class SdfSceneData : IDisposable
     private static Vector4 OcclusionReach(SdfTracing tracing)
     {
         var reach = float.IsFinite(tracing.AmbientOcclusionReach) ? Math.Clamp(tracing.AmbientOcclusionReach, 1e-4f, 1e4f) : 0.13f;
-        return new Vector4(tracing.AmbientOcclusion > 0f ? reach : 0f, 0f, 0f, 0f);
+        return new Vector4(tracing.AmbientOcclusion > 0f ? reach : 0f, SdfShadowMaskFeature.Scale(tracing.ShadowResolution), 0f, 0f);
     }
 
     private static float FinitePositive(float value) => float.IsFinite(value) ? MathF.Max(value, 0f) : 0f;

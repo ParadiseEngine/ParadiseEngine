@@ -30,6 +30,9 @@ public static class ShaderProgramLoader
     // Where the SDF scene pass's eye rays may start, a texel per tile (R32Float, which is not
     // filterable by default; textureLoad only).
     private const string SdfConeStartsTextureName = "sdfConeStarts";
+    // How far along its eye ray each pixel hit, which the SDF shadow mask and scene pass shade from
+    // (R32Float, textureLoad only).
+    private const string SdfEyeDepthTextureName = "sdfEyeDepth";
 
     /// <summary>Load <paramref name="logicalNamePrefix"/>.wgsl + .reflection.json from
     /// <paramref name="assembly"/>. Returns a <see cref="ShaderProgramDesc"/> with one
@@ -200,7 +203,7 @@ public static class ShaderProgramLoader
                     binding.Index, defaultVisibility, BindingResourceType.DepthTextureArray),
                 "resource" when p.Name == PrepassDepthTextureName => new BindGroupLayoutEntryDesc(
                     binding.Index, defaultVisibility, BindingResourceType.UnfilterableFloatTexture),
-                "resource" when p.Name is CaptureDepthTextureName or HistoryDepthTextureName or SdfDepthTextureName or SdfConeStartsTextureName => new BindGroupLayoutEntryDesc(
+                "resource" when p.Name is CaptureDepthTextureName or HistoryDepthTextureName or SdfDepthTextureName or SdfConeStartsTextureName or SdfEyeDepthTextureName => new BindGroupLayoutEntryDesc(
                     binding.Index, defaultVisibility, BindingResourceType.UnfilterableFloatTexture),
                 // WTexture2D / RWTexture2D → WGSL texture_storage_2d<format, access>. The
                 // [format("...")] attribute is REQUIRED: without it slangc silently defaults the

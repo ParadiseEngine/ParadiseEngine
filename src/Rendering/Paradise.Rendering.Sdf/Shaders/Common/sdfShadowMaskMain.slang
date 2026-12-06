@@ -1,15 +1,18 @@
-// The shadow mask pass (SdfShadowMaskFeature): at half the frame's resolution, each pixel traces
-// the eye ray through the middle of its 2x2 pixels as the scene pass traces its own, and at the
-// surface it hits marches the shadows of the first SDF_MASK_LIGHTS shadowed lights and the
-// ambient occlusion, which the scene pass's *Masked programs then read for the pixels around it
-// (sdfReadShadowMask in sdfSceneMain.slang). A term the texel's surface needs none of, a light
-// facing away from it or out of range, is written negative.
+// The shadow mask pass (SdfShadowMaskFeature): one texel for every square of sdfMaskScale() pixels
+// a side. Each texel takes the surface of one of its pixels (sdfMaskSamplePixel), where the
+// eye-depth pass (sdfEyeDepthMain.slang) found it, and marches the shadows of the first
+// SDF_MASK_LIGHTS shadowed lights and the ambient occlusion there, which the scene pass's *Masked
+// programs then read for the pixels around it (sdfReadShadowMask in sdfSceneMain.slang). A term
+// the texel's surface needs none of, a light facing away from it or out of range, is written
+// negative.
 //
-// Only scenes the grid does not serve run it (sdfShadowMask.slang): in a grid scene marching the
-// eye rays again, even at half resolution, cost more than the shadows it saved.
+// Included by one entry file per field variant: sdfShadowMask, *Grid and *Instanced.
 
 #define SDF_SHADOW_MASK_PASS 1
 #include "sdfField.slang"
+
+// How far along its eye ray each pixel hit, -1 for the sky.
+[[vk::binding(18, 0)]] Texture2D<float> sdfEyeDepth;
 
 struct Varyings
 {
@@ -41,9 +44,17 @@ Varyings vertexMain(uint vertexId : SV_VertexID)
 [shader("fragment")]
 MaskOutput fragmentMain(Varyings input)
 {
-    // The eye ray as sdfSceneMain.slang traces it.
-    float4 nearPoint = mul(sdfFrame.invViewProj, float4(input.ndc, 0.0, 1.0));
-    float4 farPoint = mul(sdfFrame.invViewProj, float4(input.ndc, 1.0, 1.0));
+    // The eye ray of the pixel the texel takes its surface from, as sdfSceneMain.slang traces it.
+    // Its NDC is the texel's moved by the derivatives of the texel's NDC, which is linear: exact
+    // whichever way the backend turns its framebuffer, and for a pixel clamped to the frame.
+    uint width;
+    uint height;
+    sdfEyeDepth.GetDimensions(width, height);
+    int2 pixel = sdfMaskSamplePixel(int2(input.position.xy), int2((int)width, (int)height));
+    float2 shift = ((float2)pixel + 0.5 - input.position.xy * (float)sdfMaskScale()) / (float)sdfMaskScale();
+    float2 ndc = input.ndc + float2(ddx(input.ndc).x * shift.x, ddy(input.ndc).y * shift.y);
+    float4 nearPoint = mul(sdfFrame.invViewProj, float4(ndc, 0.0, 1.0));
+    float4 farPoint = mul(sdfFrame.invViewProj, float4(ndc, 1.0, 1.0));
     float3 origin = nearPoint.xyz / nearPoint.w;
     float3 span = farPoint.xyz / farPoint.w - origin;
     float spanLength = length(span);
@@ -53,27 +64,14 @@ MaskOutput fragmentMain(Varyings input)
     sdfSelectCandidates(origin, direction, maxDistance,
         2.0 * sdfFrame.occlusion.x + 4.5 * max(epsilon, 1e-4), 4.5 * epsilon, epsilon, epsilon);
 
-    int maxSteps = (int)sdfFrame.counts.z;
-    float t = 0.0;
-    bool hit = false;
-    for (int i = 0; i < maxSteps; i++)
-    {
-        gRayT = t;
-        float clearance = sceneDistance(origin + direction * t);
-        if (clearance < epsilon * (1.0 + t))
-        {
-            hit = true;
-            break;
-        }
-        t = sdfAdvance(t, clearance);
-        if (t > maxDistance) break;
-    }
+    float t = sdfEyeDepth.Load(int3(pixel, 0));
 
     MaskOutput output;
     output.terms = float4(-1.0, -1.0, -1.0, -1.0);
     output.surfacePoint = float4(0.0, 0.0, 0.0, 0.0);
     output.surfaceNormal = float4(0.0, 0.0, 0.0, 0.0);
-    if (!hit) return output;
+    if (t < 0.0) return output;
+    gRayT = t;
 
     gPlanesFrom = 0.0;
     float3 p = origin + direction * t;
