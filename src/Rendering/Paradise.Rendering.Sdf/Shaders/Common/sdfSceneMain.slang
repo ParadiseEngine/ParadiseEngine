@@ -76,6 +76,7 @@ struct Varyings
     float2 ndc : TEXCOORD0;
 };
 
+#ifndef SDF_FALLBACK_PASS
 struct SceneOutput
 {
     float4 color : SV_Target0;
@@ -86,8 +87,18 @@ struct SceneOutput
     float4 toIrradiance : SV_Target1;
     float4 toSharp : SV_Target2;
 #endif
+#ifdef SDF_DEFER_FALLBACK
+    // The pixel's slot in the fallback pass's list, plus one, or 0 for a pixel it does not shade:
+    // where the resolve pass (sdfSceneFallbackResolve.slang) writes what that pass shaded.
+#ifdef SDF_GBUFFER
+    float fallbackSlot : SV_Target3;
+#else
+    float fallbackSlot : SV_Target1;
+#endif
+#endif
     float depth : SV_Depth;
 };
+#endif
 
 #ifdef SDF_GBUFFER
 // shadeSurface's ambient weights, through occlusion, for the targets.
@@ -95,17 +106,18 @@ static float3 gToIrradiance = float3(0.0, 0.0, 0.0);
 static float3 gToSharp = float3(0.0, 0.0, 0.0);
 #endif
 
-[shader("vertex")]
-Varyings vertexMain(uint vertexId : SV_VertexID)
+#ifdef SDF_SHADOW_MASK
+// The eye ray's surface's occlusion, from the mask where it gives it, marched otherwise.
+float sdfMaskedOcclusion(float3 p, float3 normal)
 {
-    // Fullscreen triangle: p in {0,2}, clip = p*2-1 in {-1,3}; clip xy is also the NDC the
-    // fragment unprojects.
-    float2 p = float2((vertexId << 1) & 2, vertexId & 2);
-    Varyings output;
-    output.position = float4(p * 2.0 - 1.0, 0.0, 1.0);
-    output.ndc = p * 2.0 - 1.0;
-    return output;
+    if ((gMaskValid & 8u) != 0u) return gMask.w;
+#ifdef SDF_DEFER_FALLBACK
+    // The fallback pass shades the pixel again, marching this.
+    if (sdfDefersFallback()) return 1.0;
+#endif
+    return ambientOcclusion(p, normal);
 }
+#endif
 
 float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, float bias)
 {
@@ -131,7 +143,7 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
     float occlusion = 1.0;
     if (ambient && sdfFrame.trace.z > 0.0)
 #ifdef SDF_SHADOW_MASK
-        occlusion = lerp(1.0, (gMaskValid & 8u) != 0u ? gMask.w : ambientOcclusion(p, normal), sdfFrame.trace.z);
+        occlusion = lerp(1.0, sdfMaskedOcclusion(p, normal), sdfFrame.trace.z);
 #else
         occlusion = lerp(1.0, ambientOcclusion(p, normal), sdfFrame.trace.z);
 #endif
@@ -140,6 +152,11 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
 #ifdef SDF_SHADOW_MASK
     // The mask is the eye ray's surface's: a reflection's marches its own.
     gMaskValid = 0u;
+#ifdef SDF_DEFER_FALLBACK
+    // And so does a reflection's of a pixel that needed nothing marched: only the eye ray's
+    // surface goes to the fallback pass.
+    if (gFallback == 0) gFallback = -1;
+#endif
 #endif
     if (!ambient && !traced) return color;
 
@@ -171,11 +188,23 @@ float3 shadeSurface(float3 p, float3 normal, float3 view, SdfSurface surface, fl
     return color + (toIrradiance * irradiance + toSharp * sharp) * occlusion;
 }
 
-[shader("fragment")]
-SceneOutput fragmentMain(Varyings input)
+// What the scene pass writes at a pixel, without the fragment's semantics, so the fallback pass's
+// compute program can return it too: WGSL takes a semantic as a location there, and two clash.
+struct SdfScenePixel
 {
-    float4 nearPoint = mul(sdfFrame.invViewProj, float4(input.ndc, 0.0, 1.0));
-    float4 farPoint = mul(sdfFrame.invViewProj, float4(input.ndc, 1.0, 1.0));
+    float4 color;
+#ifdef SDF_GBUFFER
+    float4 toIrradiance;
+    float4 toSharp;
+#endif
+    float depth;
+};
+
+// The pixel whose center is at position, through ndc: what the scene pass writes there.
+SdfScenePixel sdfScenePixel(float2 ndc, float2 position)
+{
+    float4 nearPoint = mul(sdfFrame.invViewProj, float4(ndc, 0.0, 1.0));
+    float4 farPoint = mul(sdfFrame.invViewProj, float4(ndc, 1.0, 1.0));
     float3 origin = nearPoint.xyz / nearPoint.w;
     float3 span = farPoint.xyz / farPoint.w - origin;
     float spanLength = length(span);
@@ -194,7 +223,7 @@ SceneOutput fragmentMain(Varyings input)
     // The hit threshold grows with distance like a pixel's footprint, so far surfaces converge
     // in as few steps as near ones.
 #ifdef SDF_SHADOW_MASK
-    float t = sdfEyeDepth.Load(int3(int2(input.position.xy), 0));
+    float t = sdfEyeDepth.Load(int3(int2(position), 0));
     bool hit = t >= 0.0;
     t = max(t, 0.0);
     gRayT = t;
@@ -204,7 +233,7 @@ SceneOutput fragmentMain(Varyings input)
 #ifdef SDF_CONE
     // The tile's beam stayed clear of every surface this far along every ray of the tile. One that
     // reached the far end leaves the ray sky without a sample.
-    t = sdfConeStarts.Load(int3(int2(sdfConeTile(input.ndc, float2((float)sdfCone.width, (float)sdfCone.height))), 0));
+    t = sdfConeStarts.Load(int3(int2(sdfConeTile(ndc, float2((float)sdfCone.width, (float)sdfCone.height))), 0));
     if (t > maxDistance) maxSteps = 0;
 #endif
     bool hit = false;
@@ -222,7 +251,7 @@ SceneOutput fragmentMain(Varyings input)
     }
 #endif
 
-    SceneOutput output;
+    SdfScenePixel output;
     if (!hit)
     {
         // The sky sits just past the farthest point the ray traced, so it is fogged like a
@@ -243,7 +272,7 @@ SceneOutput fragmentMain(Varyings input)
     float3 normal;
     SdfSurface surface = sceneSurfaceNormal(p, normal);
 #ifdef SDF_SHADOW_MASK
-    sdfReadShadowMask(input.position.xy, p, normal, threshold);
+    sdfReadShadowMask(position, p, normal, threshold);
 #endif
     // Lifted past the hit threshold so shadow and occlusion rays do not start inside it.
     float3 color = shadeSurface(p, normal, -direction, surface, 2.0 * threshold + 1e-3);
@@ -262,3 +291,81 @@ SceneOutput fragmentMain(Varyings input)
     output.depth = clamp(clip.z / clip.w, 0.0, 0.99999994);
     return output;
 }
+
+#ifndef SDF_FALLBACK_PASS
+[shader("vertex")]
+Varyings vertexMain(uint vertexId : SV_VertexID)
+{
+    // Fullscreen triangle: p in {0,2}, clip = p*2-1 in {-1,3}; clip xy is also the NDC the
+    // fragment unprojects.
+    float2 p = float2((vertexId << 1) & 2, vertexId & 2);
+    Varyings output;
+    output.position = float4(p * 2.0 - 1.0, 0.0, 1.0);
+    output.ndc = p * 2.0 - 1.0;
+    return output;
+}
+
+[shader("fragment")]
+SceneOutput fragmentMain(Varyings input)
+{
+#ifdef SDF_DEFER_FALLBACK
+    gFallbackEntry = uint4((uint)input.position.x, (uint)input.position.y, asuint(input.ndc.x), asuint(input.ndc.y));
+#endif
+    SdfScenePixel pixel = sdfScenePixel(input.ndc, input.position.xy);
+    SceneOutput output;
+    output.color = pixel.color;
+#ifdef SDF_GBUFFER
+    output.toIrradiance = pixel.toIrradiance;
+    output.toSharp = pixel.toSharp;
+#endif
+#ifdef SDF_DEFER_FALLBACK
+    output.fallbackSlot = (float)gFallbackSlot;
+#endif
+    output.depth = pixel.depth;
+    return output;
+}
+#else
+// The fallback pass (the *Fallback entry files): the pixels the masked scene pass listed, shaded
+// again with the terms the mask did not give them marched. It writes what it shades to
+// sdfFallbackResults, a texel each in list order, which the resolve pass then writes over what the
+// scene pass wrote: a storage texture of its own, so the HDR target needs no storage usage, which
+// can cost a render target its compression.
+#include "sdfFallback.slang"
+[[vk::binding(19, 0)]] RWStructuredBuffer<Atomic<uint>> sdfFallbackCount;
+[[vk::binding(20, 0)]] RWStructuredBuffer<uint4> sdfFallbackPixels;
+// A listed pixel's color, and the G-buffer program's two ambient targets after it (sdfFallbackTexel).
+[[vk::binding(21, 0)]] [format("rgba16f")] WTexture2D<float4> sdfFallbackResults;
+
+// The groups the fallback pass dispatches (SdfSceneFeature.FallbackGroups), each thread shading
+// every such-th listed pixel: the list's length is known only on the GPU. No thread waits on
+// another, so the pass is valid where WGSL asks barriers to sit in uniform control flow.
+static const uint SDF_FALLBACK_GROUPS = 256u;
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void fallbackMain(uint3 id : SV_DispatchThreadID)
+{
+    uint capacity;
+    uint stride;
+    sdfFallbackPixels.GetDimensions(capacity, stride);
+    uint count = min(sdfFallbackCount[0].load(), capacity);
+    for (uint i = id.x; i < count; i += SDF_FALLBACK_GROUPS * 64u)
+    {
+        uint4 entry = sdfFallbackPixels[i];
+        SdfScenePixel output = sdfScenePixel(asfloat(entry.zw), float2(entry.xy) + 0.5);
+        sdfFallbackResults.Store(sdfFallbackTexel(i * SDF_FALLBACK_RESULTS), output.color);
+#ifdef SDF_GBUFFER
+        sdfFallbackResults.Store(sdfFallbackTexel(i * SDF_FALLBACK_RESULTS + 1u), output.toIrradiance);
+        sdfFallbackResults.Store(sdfFallbackTexel(i * SDF_FALLBACK_RESULTS + 2u), output.toSharp);
+#endif
+    }
+}
+
+// After fallbackMain: the list empty for the next frame's scene pass.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void fallbackResetMain(uint3 id : SV_DispatchThreadID)
+{
+    sdfFallbackCount[0].store(0u);
+}
+#endif

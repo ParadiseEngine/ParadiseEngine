@@ -76,6 +76,14 @@ public class SdfUniformLayoutTests
                 SdfUniformLayout.ValidateScene(program, probes);
                 await Assert.That(program.UniformBlocks.Length).IsEqualTo(probes ? 2 : 1);
             }
+            // The fallback pass after the grid's masked sky and G-buffer programs.
+            if (variant.Length == 0) continue;
+            foreach (var kind in (string[])["sdfScene", "sdfSceneGBuffer"])
+            {
+                var fallback = Load("Shaders." + kind + variant + "Fallback");
+                SdfUniformLayout.ValidateScene(fallback, probes: false);
+                await Assert.That(fallback.UniformBlocks.Length).IsEqualTo(1);
+            }
         }
         // The frame, and the probes where the program lights from them; every other pass has
         // one block of its own.
@@ -155,6 +163,8 @@ public class SdfUniformLayoutTests
         var variant = cone ? unmasked[..^"Cone".Length] : unmasked;
         var instanced = variant.EndsWith("Instanced", StringComparison.Ordinal);
         var grid = instanced || variant.EndsWith("Grid", StringComparison.Ordinal);
+        // The grid's masked programs that leave what the mask lacks to the fallback pass.
+        var defers = masked && grid && !name.Contains("Reflections", StringComparison.Ordinal);
 
         // The same bindings in every pass that reads the field, so they share the scene's
         // buffers; a program without probes declares nothing of them, only the ambient pass
@@ -164,14 +174,15 @@ public class SdfUniformLayoutTests
         // their distances at 10. An instanced program adds the instances and their groups' shapes
         // at 11 and 12 to its grid twin's bindings. A cone program adds the cone prepass's starts and
         // its uniforms at 13 and 14 to its twin's, a masked one the shadow mask's three targets at 15
-        // to 17 and the eye depth it shades from at 18.
+        // to 17 and the eye depth it shades from at 18, and a masked grid program without
+        // reflections the fallback pass's count and list at 19 and 20.
         await Assert.That(program.Layout.Groups.Length).IsEqualTo(1);
         var entries = program.Layout.Groups[0].Entries;
         uint[] expected =
         [
             0u, 1u, .. probes ? [2u, 3u] : Array.Empty<uint>(), .. gBuffer ? [4u, 5u, 6u] : Array.Empty<uint>(), 7u, grid ? 9u : 8u,
             .. probes ? [10u] : Array.Empty<uint>(), .. instanced ? [11u, 12u] : Array.Empty<uint>(), .. cone ? [13u, 14u] : Array.Empty<uint>(),
-            .. masked ? [15u, 16u, 17u, 18u] : Array.Empty<uint>(),
+            .. masked ? [15u, 16u, 17u, 18u] : Array.Empty<uint>(), .. defers ? [19u, 20u] : Array.Empty<uint>(),
         ];
         await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(expected)).IsTrue();
         await Assert.That(SdfUniformLayout.DeclaresLights(program)).IsTrue();
@@ -192,12 +203,48 @@ public class SdfUniformLayoutTests
         foreach (var target in (uint[])[15u, 16u, 17u])
             if (masked) await Assert.That(TypeAt(target)).IsEqualTo(BindingResourceType.SampledTexture);
         if (masked) await Assert.That(TypeAt(18)).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);
+        if (defers) await Assert.That(TypeAt(19)).IsEqualTo(BindingResourceType.StorageBuffer);
+        if (defers) await Assert.That(TypeAt(20)).IsEqualTo(BindingResourceType.StorageBuffer);
         if (gBuffer)
         {
             await Assert.That(TypeAt(4)).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);
             await Assert.That(TypeAt(5)).IsEqualTo(BindingResourceType.SampledTexture);
             await Assert.That(TypeAt(6)).IsEqualTo(BindingResourceType.SampledTexture);
         }
+    }
+
+    [Test]
+    [Arguments("Shaders.sdfSceneGridFallback", false)]
+    [Arguments("Shaders.sdfSceneInstancedFallback", true)]
+    [Arguments("Shaders.sdfSceneGBufferGridFallback", false)]
+    [Arguments("Shaders.sdfSceneGBufferInstancedFallback", true)]
+    public async Task the_fallback_pass_reads_what_its_masked_program_reads_and_writes_what_it_shades_to_a_texture_of_its_own(string name, bool instanced)
+    {
+        // Its masked program's bindings, the list it reads at 19 and 20, then what it shades for each
+        // listed pixel at 21: a storage texture of its own, not the targets, which it does not bind.
+        var program = Load(name);
+        var entries = program.Layout.Groups[0].Entries;
+        uint[] expected = [0u, 1u, 7u, 9u, .. instanced ? [11u, 12u] : Array.Empty<uint>(), 15u, 16u, 17u, 18u, 19u, 20u, 21u];
+        await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual(expected)).IsTrue();
+        await Assert.That(SdfUniformLayout.DeclaresHierarchy(program)).IsFalse();
+        foreach (var binding in (uint[])[19u, 20u])
+            await Assert.That(entries.First(entry => entry.Binding == binding).Type).IsEqualTo(BindingResourceType.StorageBuffer);
+        var results = entries.First(entry => entry.Binding == 21);
+        await Assert.That(results.Type).IsEqualTo(BindingResourceType.StorageTexture);
+        await Assert.That(results.StorageFormat).IsEqualTo(SdfTargets.HdrFormat);
+    }
+
+    [Test]
+    [Arguments("Shaders.sdfSceneFallbackResolve")]
+    [Arguments("Shaders.sdfSceneGBufferFallbackResolve")]
+    public async Task the_fallback_resolve_reads_what_the_fallback_pass_shaded_and_each_pixel_s_slot(string name)
+    {
+        // What the fallback pass shaded at 21, and each pixel's slot at 22: R32Float, which only an
+        // unfilterable layout accepts.
+        var entries = Load(name).Layout.Groups[0].Entries;
+        await Assert.That(entries.Select(entry => entry.Binding).SequenceEqual([21u, 22u])).IsTrue();
+        await Assert.That(entries[0].Type).IsEqualTo(BindingResourceType.SampledTexture);
+        await Assert.That(entries[1].Type).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);
     }
 
     [Test]
