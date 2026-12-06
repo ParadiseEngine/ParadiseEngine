@@ -22,7 +22,9 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--timestamps false` | true | times frames by wall clock only |
 | `--orbit D` | 0 | circles the camera D degrees a frame about the vertical axis through the origin, for moving views |
 | `--moving true` | false | moves every shape and instance a little each frame, outside the timing, so the renderer packs the scene again as it would one whose shapes all move; without it a frame whose shapes did not change skips that |
-| `--moving-share F` | 1 | with `--moving true`, moves only every (1/F)th shape and instance, for scenes that move in part |
+| `--moving-share F` | 1 | with `--moving true`, moves only every (1/F)th shape and instance, for scenes that move in part; with `--walk`, walks only every (1/F)th figure |
+| `--walk S` | | in the crowd scenes, the figures walk S metres a second (a frame being a 60th of one), each its own way, outside the timing; trees and posts stand |
+| `--walk-bounded true` | false | with `--walk`, the figures turn back at the crowd's edges, so its bounds stay about as they were |
 | `--shadows false`, `--ao F` | the scene's | override `Tracing.Shadows` and `Tracing.AmbientOcclusion`, for what shadows and AO cost |
 | `--shadow-resolution R` | the scene's | sets `Tracing.ShadowResolution`: `full`, `half` or `quarter` |
 | `--stand-in-pixels P` | the scene's | sets `SdfStandIn.Pixels` of every group's stand-in; 0 draws every instance as its own group |
@@ -30,6 +32,8 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--features LIST` | | switches features for the run, as `FeatureOverrides.Parse` reads them: `-rendering.sdfCone` marches every eye ray from the eye |
 | `--passes true` | false | prints each pass's median GPU ms under the scene, and the median time `RenderFrame` itself takes on the CPU |
 | `--diff A B` | | compares the frames two `--out` runs saved, and writes the difference beside B |
+
+With `--moving`, `--walk` or `--orbit`, a `grid` line under the scene counts what the timed frames did with the GPU grid: patched it, left it unmoved, or built it and why (`SdfGridUpdate`).
 
 Each frame starts and ends with the GPU idle. **Frame ms** is the wall time between, the median
 over the timed frames; **GPU ms** sums the passes' timestamps, **Scene ms** is `Sdf.Scene`

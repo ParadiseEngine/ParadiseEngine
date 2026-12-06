@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Paradise.Rendering.Sdf.Benchmarks;
 
@@ -7,9 +8,22 @@ namespace Paradise.Rendering.Sdf.Benchmarks;
 /// hundred to converge before their image means anything.</param>
 internal sealed record BenchScene(string Name, Func<float, SdfScene> Build, int MinimumWarmup = 0);
 
+/// <summary>Where a crowd scene's figures stand, for <c>--walk</c>.</summary>
+/// <param name="Owners">Each scene shape's place in the crowd, or -1 for one of none; empty where
+/// the crowd is placed as instances, each instance being its place.</param>
+/// <param name="Standing">Where each place stands.</param>
+/// <param name="Walks">Whether each place is a figure, which walks, rather than a tree or a post.</param>
+/// <param name="Half">Half the side of the square the crowd stands on.</param>
+internal sealed record CrowdLayout(int[] Owners, Vector3[] Standing, bool[] Walks, float Half);
+
 /// <summary>The scenes the README's Cost section names, and the ones issues compare images on.</summary>
 internal static class BenchScenes
 {
+    private static readonly ConditionalWeakTable<SdfScene, CrowdLayout> s_crowds = [];
+
+    /// <summary>Where the figures of a crowd scene stand, or null for a scene of no crowd.</summary>
+    public static CrowdLayout? CrowdOf(SdfScene scene) => s_crowds.TryGetValue(scene, out var crowd) ? crowd : null;
+
     /// <summary>Animation time the garden is frozen at.</summary>
     private const float GardenTime = 3f;
 
@@ -148,10 +162,14 @@ internal static class BenchScenes
             groups = [.. groups, .. simple];
         }
         var random = new Random(394);
+        var owners = new List<int> { -1 };
+        var standing = new Vector3[count];
+        var walks = new bool[count];
         for (var i = 0; i < count; i++)
         {
             var at = new Vector3(((float)random.NextDouble() - 0.5f) * side, 0f, ((float)random.NextDouble() - 0.5f) * side);
             var group = i % 7 < 5 ? i % 3 : 3 + i % 2;
+            (standing[i], walks[i]) = (at, group < 3);
             var scale = 0.85f + 0.3f * (float)random.NextDouble();
             var place = Matrix4x4.CreateScale(scale)
                 * Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau) * Matrix4x4.CreateTranslation(at);
@@ -162,10 +180,15 @@ internal static class BenchScenes
             else
             {
                 // A copy keeps its blend radii in world units, where an instance scales them.
-                foreach (var shape in groups[group].Shapes) scene.Shapes.Add(shape with { Transform = shape.Transform * place });
+                foreach (var shape in groups[group].Shapes)
+                {
+                    scene.Shapes.Add(shape with { Transform = shape.Transform * place });
+                    owners.Add(i);
+                }
             }
         }
         if (instanced) scene.Groups.AddRange(groups);
+        s_crowds.AddOrUpdate(scene, new CrowdLayout(instanced ? [] : [.. owners], standing, walks, 0.5f * side));
         return scene;
     }
 

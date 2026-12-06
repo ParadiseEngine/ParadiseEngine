@@ -165,7 +165,7 @@ public class SdfStandInTests
     }
 
     [Test]
-    public async Task a_plan_after_instances_change_to_and_from_stand_ins_is_the_plan_of_the_whole_scene()
+    public async Task a_plan_after_instances_change_to_and_from_stand_ins_is_the_plan_of_the_whole_scene_on_its_grid()
     {
         var scene = SdfGridTests.Mixed(out _);
         var standIn = new SdfShapeGroup();
@@ -192,9 +192,15 @@ public class SdfStandInTests
             var plan = Plan(field, grid, field.Incremental);
             await Assert.That(grid.Followed).IsTrue();
 
+            // The plan keeps its cells while the sizes ask for about the same, and is the whole
+            // scene's on them.
             var freshField = new SdfField();
             freshField.Set(scene);
+            var exact = new SdfGrid();
+            Plan(freshField, exact, false);
+            await Assert.That(grid.Cell / exact.Cell).IsEqualTo(1f).Within(0.02f);
             var fresh = new SdfGrid();
+            fresh.PlanOnGridOf(grid);
             await Assert.That(plan).IsEqualTo(Plan(freshField, fresh, false));
             await Assert.That(grid.Data[..SdfGrid.HeaderUints].SequenceEqual(fresh.Data[..SdfGrid.HeaderUints])).IsTrue();
         }

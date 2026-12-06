@@ -287,14 +287,50 @@ public class SdfGridTests
         await Assert.That(after).IsLessThan(before * 9 / 10);
     }
 
+    private static SdfGrid.GpuPlan Plan(SdfField field, SdfGrid grid, bool changed) => grid.PlanGpu(field.Packed, field.Count, field.PlacedInstances,
+        field.PackedInstances, field.InstanceCount, field.PackedGroupShapes, changed, field.ChangedShapes, field.ChangedInstances);
+
+    /// <summary>A plan of the scene as a new renderer makes it: not following another.</summary>
+    private static (SdfGrid Grid, SdfGrid.GpuPlan Plan) NewPlan(SdfScene scene)
+    {
+        var field = new SdfField();
+        field.Set(scene);
+        var grid = new SdfGrid();
+        return (grid, Plan(field, grid, false));
+    }
+
+    /// <summary>The bounds of the items' grown spheres, the scene's and the instances' shapes, as a plan finds them.</summary>
+    private static (Vector3 Min, Vector3 Max) ItemBounds(SdfScene scene)
+    {
+        var field = new SdfField();
+        field.Set(scene);
+        var grid = new SdfGrid();
+        var plan = Plan(field, grid, false);
+        var (min, max) = (new Vector3(float.PositiveInfinity), new Vector3(float.NegativeInfinity));
+        void Add(Vector4 sphere)
+        {
+            var center = new Vector3(sphere.X, sphere.Y, sphere.Z);
+            (min, max) = (Vector3.Min(min, center - new Vector3(sphere.W)), Vector3.Max(max, center + new Vector3(sphere.W)));
+        }
+        for (var i = 0; i < plan.SceneItems; i++) Add(grid.Item(i).Sphere);
+        foreach (var sphere in Place(field).Spheres) Add(sphere);
+        return (min, max);
+    }
+
+    /// <summary>Whether the grid's cells, less their guard, hold the bounds.</summary>
+    private static bool Holds(SdfGrid grid, (Vector3 Min, Vector3 Max) bounds)
+    {
+        var low = grid.Origin + new Vector3(grid.Guard - 1e-3f);
+        var high = grid.Origin + new Vector3(grid.Dims.X, grid.Dims.Y, grid.Dims.Z) * grid.Cell - new Vector3(grid.Guard - 1e-3f);
+        return bounds.Min.X >= low.X && bounds.Min.Y >= low.Y && bounds.Min.Z >= low.Z && bounds.Max.X <= high.X && bounds.Max.Y <= high.Y && bounds.Max.Z <= high.Z;
+    }
+
     [Test]
-    public async Task a_plan_after_a_change_in_part_is_the_plan_of_the_whole_scene()
+    public async Task a_plan_after_a_change_in_part_is_the_plan_of_the_whole_scene_on_its_grid()
     {
         var scene = Mixed(out var side);
         var field = new SdfField();
         var grid = new SdfGrid();
-        static SdfGrid.GpuPlan Plan(SdfField f, SdfGrid g, bool changed) => g.PlanGpu(f.Packed, f.Count, f.PlacedInstances, f.PackedInstances, f.InstanceCount,
-            f.PackedGroupShapes, changed, f.ChangedShapes, f.ChangedInstances);
         field.Set(scene);
         Plan(field, grid, false);
         var random = new Random(9);
@@ -316,9 +352,21 @@ public class SdfGridTests
             var plan = Plan(field, grid, field.Incremental);
             if (grid.Followed) followed++;
 
+            // A plan that does not follow the last is a new renderer's; one that does may keep the
+            // last grid, which still holds every item.
+            var (exact, exactPlan) = NewPlan(scene);
+            if (!grid.Followed)
+            {
+                await Assert.That(plan).IsEqualTo(exactPlan);
+                await Assert.That(grid.Data[..SdfGrid.HeaderUints].SequenceEqual(exact.Data[..SdfGrid.HeaderUints])).IsTrue();
+            }
+            await Assert.That(Holds(grid, ItemBounds(scene))).IsTrue();
+
+            // On that grid, it is the plan of the whole scene.
             var freshField = new SdfField();
             freshField.Set(scene);
             var fresh = new SdfGrid();
+            fresh.PlanOnGridOf(grid);
             var expected = Plan(freshField, fresh, false);
             await Assert.That(plan).IsEqualTo(expected);
             // The header and the kept list, which the CPU writes; the GPU writes the records between.
@@ -331,6 +379,101 @@ public class SdfGridTests
                 .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(freshItems.AsSpan()))).IsTrue();
         }
         await Assert.That(followed).IsGreaterThan(18);
+    }
+
+    [Test]
+    public async Task a_moving_scene_keeps_its_grid_until_an_item_leaves_the_padded_box()
+    {
+        var scene = Mixed(out var side);
+        // A walker past the field's edge, alone in setting its bounds there.
+        scene.Instances.Add(new SdfInstance(1, Matrix4x4.CreateTranslation(side * 0.5f + 2f, 0f, 0f)));
+        var walker = scene.Instances.Count - 1;
+        var field = new SdfField();
+        var grid = new SdfGrid();
+        field.Set(scene);
+        Plan(field, grid, false);
+        byte[] Header() => System.Runtime.InteropServices.MemoryMarshal.AsBytes(grid.Data[..SdfGrid.HeaderUints]).ToArray();
+
+        // Moved within its bounds, it keeps the exact grid a new renderer plans: a still scene's.
+        var random = new Random(5);
+        for (var m = 0; m < 6; m++)
+        {
+            var k = random.Next(walker);
+            if (scene.Instances[k].Transform.Translation.Length() > side * 0.3f) continue;
+            scene.Instances[k] = scene.Instances[k] with { Transform = scene.Instances[k].Transform * Matrix4x4.CreateTranslation(0.3f, 0f, 0.2f) };
+        }
+        field.Set(scene);
+        Plan(field, grid, field.Incremental);
+        await Assert.That(grid.Followed).IsTrue();
+        await Assert.That(Header().SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(NewPlan(scene).Grid.Data[..SdfGrid.HeaderUints]).ToArray())).IsTrue();
+
+        // Walking out, it fits a box padded around the items the first time the walker leaves the
+        // last one, and keeps it while the walker stays inside.
+        int fitted = 0, kept = 0;
+        for (var step = 0; step < 12; step++)
+        {
+            scene.Instances[walker] = scene.Instances[walker] with { Transform = scene.Instances[walker].Transform * Matrix4x4.CreateTranslation(0.25f, 0f, 0f) };
+            var before = Header();
+            field.Set(scene);
+            Plan(field, grid, field.Incremental);
+            await Assert.That(grid.Followed).IsTrue();
+            var bounds = ItemBounds(scene);
+            await Assert.That(Holds(grid, bounds)).IsTrue();
+            if (Header().SequenceEqual(before))
+            {
+                kept++;
+                continue;
+            }
+            fitted++;
+            var pad = (bounds.Max - bounds.Min) * 0.02f + new Vector3(1e-3f);
+            var low = grid.Origin + new Vector3(grid.Guard);
+            await Assert.That(Vector3.Distance(low, bounds.Min - pad)).IsLessThan(1e-3f);
+            // The walker's shapes keep their radii: the cells are as wide as a new plan's.
+            await Assert.That(grid.Cell).IsEqualTo(NewPlan(scene).Grid.Cell);
+        }
+        await Assert.That(fitted).IsGreaterThanOrEqualTo(2);
+        await Assert.That(fitted).IsLessThanOrEqualTo(4);
+        await Assert.That(kept).IsGreaterThanOrEqualTo(8);
+
+        // Back where it stood, the box is looser than one padded around the items: fitted again.
+        scene.Instances[walker] = scene.Instances[walker] with { Transform = scene.Instances[walker].Transform * Matrix4x4.CreateTranslation(-3f, 0f, 0f) };
+        var wide = Header();
+        field.Set(scene);
+        Plan(field, grid, field.Incremental);
+        await Assert.That(Header().SequenceEqual(wide)).IsFalse();
+        var back = ItemBounds(scene);
+        await Assert.That(Holds(grid, back)).IsTrue();
+        var backPad = (back.Max.X - back.Min.X) * 0.02f + 1e-3f;
+        await Assert.That(grid.Origin.X + grid.Dims.X * grid.Cell - grid.Guard).IsLessThanOrEqualTo(back.Max.X + backPad + grid.Cell);
+    }
+
+    [Test]
+    public async Task blend_margins_that_change_as_shapes_move_keep_the_grid_s_cells()
+    {
+        var scene = Mixed(out var side);
+        var field = new SdfField();
+        var grid = new SdfGrid();
+        field.Set(scene);
+        Plan(field, grid, false);
+        var header = grid.Data[..SdfGrid.HeaderUints].ToArray();
+
+        // A wide blend carried beside a hard shape before it in the list, inside the field: the
+        // hard shape takes a margin from it, and its grown sphere, so the radii's sum, changes.
+        bool Inner(int i) => scene.Shapes[i].Operation == SdfOperation.Union && scene.Shapes[i].Transform.Translation.Length() < side * 0.3f;
+        var hard = Enumerable.Range(1, scene.Shapes.Count - 3).First(i => Inner(i) && scene.Shapes[i].Smoothness == 0f && field.Packed[i].Cull.X == 0f);
+        var blend = Enumerable.Range(hard + 1, scene.Shapes.Count - 3 - hard).First(i => Inner(i) && scene.Shapes[i].Smoothness > 0.1f);
+        var beside = scene.Shapes[hard].Transform.Translation + new Vector3(0.6f, 0f, 0f) - scene.Shapes[blend].Transform.Translation;
+        scene.Shapes[blend] = scene.Shapes[blend] with { Transform = scene.Shapes[blend].Transform * Matrix4x4.CreateTranslation(beside) };
+        field.Set(scene);
+        await Assert.That(field.Incremental).IsTrue();
+        await Assert.That(field.ChangedShapes.Contains(hard)).IsTrue();
+
+        Plan(field, grid, true);
+        await Assert.That(grid.Followed && grid.KeptGroups).IsTrue();
+        await Assert.That(grid.MovedItems.Length).IsGreaterThanOrEqualTo(2);
+        await Assert.That(grid.Data[..SdfGrid.HeaderUints].SequenceEqual(header)).IsTrue();
+        // A new plan sizes its cells from the new sum.
+        await Assert.That(NewPlan(scene).Grid.Cell).IsNotEqualTo(grid.Cell);
     }
 
     [Test]
