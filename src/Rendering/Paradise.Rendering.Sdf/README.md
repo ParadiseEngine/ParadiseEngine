@@ -165,8 +165,8 @@ margins it changes. Only a shape before a moved blend, near where the blend was 
 can change, and through it the shapes before it. They come out as the whole pass finds them, to
 the bit. The frame uploads only those shapes and instances. It plans the grid by updating the
 bounds, the radii's sum and each item's box of cells for what moved, and uploads only the moved
-items; the GPU still rebuilds the grid. Past an eighth of the scene, or when a blend radius or a
-bound changes, the frame packs everything. With `--moving-share` (Vulkan backend, RX 6900 XT,
+items; the GPU patches the grid rather than building it again (below). Past an eighth of the
+scene, or when a blend radius or a bound changes, the frame packs everything. With `--moving-share` (Vulkan backend, RX 6900 XT,
 1920×1080; ms/frame, before → after):
 
 | Scene | still | 1% moving | 10% moving | all moving |
@@ -180,6 +180,36 @@ The images are those of a full repack, byte for byte. In a copied crowd, chains 
 move's margins far along the list, so at 10% moving most of a crowd's margins are found again.
 Images through the grid match the hierarchy's but at silhouettes, where a ray can land on one
 shape or its neighbor: 0.08% of `street4096`'s pixels moved more than 32 levels.
+
+On the GPU too, a frame that moves part of the scene lists again only the cells its moved items
+reached or reach (#493). A scene that moves in part keeps every cell's whole list, before
+pruning, in a buffer of its own beside the pruned one, at the same place, and each listed cell's
+slot leaves room for a few more entries. A patch notes where each moved item was, places it
+anew, and marks the cells either sphere reaches; each marked cell keeps the entries of its whole
+list that did not move, merges in the moved items that reach it now, in fold order, and prunes
+the result. A list that outgrows its slot, or a cell that had none, takes a new one from an arena
+past the lists, and where a cell turns empty or listed the empty cells' clearance is counted
+again. Every list comes out entry for entry as a build would make it, so the frame draws the same
+image. When the arena runs out, the build's passes, which a patch also dispatches and which return
+at once otherwise, build the grid again in the same frame; a frame whose grid changes its cells,
+which moves a plane or an intersection, or which moves more than an eighth of the items builds it
+too. Keeping the whole lists doubles the grid's memory, for scenes that move in part only.
+
+GPU ms, Vulkan backend, RX 6900 XT, 1920×1080, building every frame → patching:
+
+| Scene | still | 1% moving | 10% moving | all moving |
+| --- | --- | --- | --- | --- |
+| `street65536` | 5.19 | 6.58 → 5.48 | 6.63 → 6.17 | 6.58 → 6.60 |
+| `crowd3072` | 10.80 | 13.35 → 11.33 | 13.33 → 12.47 | 13.38 → 13.43 |
+| `crowd3072-instanced` | 10.15 | 11.82 → 10.48 | 11.83 → 10.84 | 11.85 → 11.88 |
+| `crowd65536-instanced` | 20.29 | 27.87 → 21.06 | 27.91 → 23.62 | 27.87 → 27.83 |
+
+The images are byte-identical to building every frame. A patch costs 0.3–0.8 ms at 1% moving,
+where the build took 1.4–7.6 ms; about 0.15 ms of it is the build's passes returning at once.
+
+A second grid for the moving items alone, which every sample would look up as well, was measured
+first and dropped: the lookup cost every frame 6–12% of its GPU time, still frames included, and a
+blend between a moving shape and a still one needs the two lists merged in fold order.
 
 ### Where eye rays start
 

@@ -119,6 +119,9 @@ internal sealed class SdfSceneData : IDisposable
     /// <summary>The grid the last upload built; empty for a scene the grid does not serve.</summary>
     internal SdfGrid Grid => _grid;
 
+    /// <summary>The GPU's build of the grid, for tests.</summary>
+    internal SdfGridGpu GpuBuild => _gpuGrid;
+
     public int ShapeCount { get; private set; }
     public int LightCount { get; private set; }
 
@@ -295,12 +298,7 @@ internal sealed class SdfSceneData : IDisposable
         {
             var plan = _grid.PlanGpu(_field.Packed, _field.Count, _field.PlacedInstances, _field.PackedInstances, _field.InstanceCount, _field.PackedGroupShapes,
                 _field.Incremental, _field.ChangedShapes, _field.ChangedInstances, _field.StandInGroups);
-            _gridBuffer.Reserve(plan.Capacity);
-            // The header and the kept list; the GPU writes the records and lists between and after.
-            var data = _grid.Data;
-            _renderer.UpdateBuffer(_gridBuffer.Handle, 0, data[..SdfGrid.HeaderUints]);
-            if (data.Length > plan.KeptStart) _renderer.UpdateBuffer(_gridBuffer.Handle, (ulong)plan.KeptStart * sizeof(uint), data[plan.KeptStart..]);
-            _gpuGrid.Prepare(_grid, plan, _field.PackedInstances, _field.InstanceCount);
+            _gpuGrid.Prepare(_grid, plan, _field, _gridBuffer);
         }
         else if (UsesGrid)
         {

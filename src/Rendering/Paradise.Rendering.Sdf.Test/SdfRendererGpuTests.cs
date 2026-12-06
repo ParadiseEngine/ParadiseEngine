@@ -439,20 +439,105 @@ public class SdfRendererGpuTests
         await Assert.That(backend.ReadbackBuffer(a.ShapeBuffer, 0, shapeBytes).SequenceEqual(backend.ReadbackBuffer(b.ShapeBuffer, 0, shapeBytes))).IsTrue();
         await Assert.That(backend.ReadbackBuffer(a.InstanceBuffer, 0, instanceBytes).SequenceEqual(backend.ReadbackBuffer(b.InstanceBuffer, 0, instanceBytes))).IsTrue();
 
-        // The same grid: header and records, and every listed cell's list. Past them, a grown buffer
-        // holds what earlier frames left.
-        uint[] Grid(SdfSceneData data) => System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(data.GridBuffer, 0, data.GridBytes)).ToArray();
-        var (gridA, gridB) = (Grid(a), Grid(b));
+        AssertSameGrid(backend, a, b);
+        await Assert.That(drawn.SequenceEqual(redrawn)).IsTrue();
+    }
+
+    private static uint[] GridData(IReadbackRenderer backend, SdfSceneData data) =>
+        System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(data.GridBuffer, 0, data.GridBytes)).ToArray();
+
+    /// <summary>The same grid: header and records, and every listed cell's list, entry for entry. A
+    /// patched cell's list may lie elsewhere in the buffer, so a listed cell's start is not compared.</summary>
+    private static void AssertSameGrid(IReadbackRenderer backend, SdfSceneData a, SdfSceneData b)
+    {
+        var (gridA, gridB) = (GridData(backend, a), GridData(backend, b));
+        if (!gridA.AsSpan(0, SdfGrid.HeaderUints).SequenceEqual(gridB.AsSpan(0, SdfGrid.HeaderUints))) Assert.Fail("The headers differ.");
         var cells = (int)(gridB[0] * gridB[1] * gridB[2]);
-        var records = SdfGrid.HeaderUints + SdfGrid.CellUints * cells;
-        await Assert.That(gridA.AsSpan(0, records).SequenceEqual(gridB.AsSpan(0, records))).IsTrue();
+        var keptStart = gridB[10];
         for (var c = 0; c < cells; c++)
         {
             var record = SdfGrid.HeaderUints + SdfGrid.CellUints * c;
-            var (start, length) = ((int)gridB[record], (int)gridB[record + 1]);
-            if (!gridA.AsSpan(start, length).SequenceEqual(gridB.AsSpan(start, length))) Assert.Fail($"Cell {c}: the lists differ.");
+            var listed = gridB[record] != keptStart;
+            if (listed != (gridA[record] != keptStart) || !gridA.AsSpan(record + 1, 3).SequenceEqual(gridB.AsSpan(record + 1, 3)))
+                Assert.Fail($"Cell {c}: the records differ.");
+            var (startA, startB, length) = ((int)gridA[record], (int)gridB[record], (int)gridB[record + 1]);
+            if (!gridA.AsSpan(startA, length).SequenceEqual(gridB.AsSpan(startB, length))) Assert.Fail($"Cell {c}: the lists differ.");
         }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task a_grid_patched_where_items_moved_is_the_grid_a_new_renderer_builds(bool smallArena)
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        var scene = SdfGridTests.Mixed(out var side);
+        scene.Camera = TestFrame.Perspective(new Vector3(0f, 8f, side * 0.6f), Vector3.Zero, far: 200f);
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
+        using var moving = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        var build = moving.SceneData.GpuBuild;
+        // An arena too small for any list: every patch that needs it runs out and builds the grid.
+        if (smallArena) build.ArenaOverride = 8;
+        TestFrame.Render(backend, moving, scene);
+
+        // Each frame nudges a few hard shapes inside the field and carries a few instances across
+        // cells, so that cells empty and fill; the grid's cells stay as they were, so it patches.
+        var random = new Random(493);
+        var hard = Enumerable.Range(1, scene.Shapes.Count - 3)
+            .Where(i => scene.Shapes[i].Smoothness == 0f && scene.Shapes[i].Operation == SdfOperation.Union && scene.Shapes[i].Transform.Translation.Length() < side * 0.3f)
+            .ToArray();
+        var inner = Enumerable.Range(0, scene.Instances.Count).Where(k => scene.Instances[k].Transform.Translation.Length() < side * 0.3f).ToArray();
+        int patched = 0, overflowed = 0;
+        byte[] drawn = [];
+        for (var frame = 0; frame < 8; frame++)
+        {
+            for (var m = 0; m < 6; m++)
+            {
+                var i = hard[random.Next(hard.Length)];
+                scene.Shapes[i] = scene.Shapes[i] with { Transform = scene.Shapes[i].Transform * Matrix4x4.CreateTranslation(0.02f * (random.NextSingle() - 0.5f), 0f, 0.02f * (random.NextSingle() - 0.5f)) };
+            }
+            for (var m = 0; m < 4; m++)
+            {
+                var k = inner[random.Next(inner.Length)];
+                scene.Instances[k] = scene.Instances[k] with { Transform = scene.Instances[k].Transform * Matrix4x4.CreateTranslation(0.6f, 0f, 0.3f) };
+            }
+            drawn = TestFrame.Render(backend, moving, scene);
+            if (!build.Patched) continue;
+            patched++;
+            var cells = moving.SceneData.Grid.Dims.X * moving.SceneData.Grid.Dims.Y * moving.SceneData.Grid.Dims.Z;
+            if (BitConverter.ToUInt32(backend.ReadbackBuffer(build.CountBuffer, (ulong)(4 * cells + 3) * sizeof(uint), sizeof(uint))) != 0) overflowed++;
+        }
+        await Assert.That(patched).IsGreaterThanOrEqualTo(4);
+        if (smallArena) await Assert.That(overflowed).IsGreaterThan(0);
+        else await Assert.That(overflowed).IsEqualTo(0);
+
+        using var fresh = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        fresh.SceneData.GpuBuild.AlwaysKeepsLists = true;
+        var redrawn = TestFrame.Render(backend, fresh, scene);
+        AssertSameGrid(backend, moving.SceneData, fresh.SceneData);
         await Assert.That(drawn.SequenceEqual(redrawn)).IsTrue();
+
+        // The whole lists the patches keep, which the next patches start from, are those a build
+        // keeps: each cell's count of items, and its list.
+        await Assert.That(build.KeepsLists).IsTrue();
+        uint[] Uints(BufferHandle buffer, ulong bytes) => System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(buffer, 0, bytes)).ToArray();
+        var (gridA, gridB) = (GridData(backend, moving.SceneData), GridData(backend, fresh.SceneData));
+        var cellCount = (int)(gridB[0] * gridB[1] * gridB[2]);
+        var (countsA, countsB) = (Uints(build.CountBuffer, (ulong)cellCount * sizeof(uint)), Uints(fresh.SceneData.GpuBuild.CountBuffer, (ulong)cellCount * sizeof(uint)));
+        var (listsA, listsB) = (Uints(build.ListBuffer, build.ListBytes), Uints(fresh.SceneData.GpuBuild.ListBuffer, fresh.SceneData.GpuBuild.ListBytes));
+        var kept = (int)gridB[3];
+        var listed = 0;
+        for (var c = 0; c < cellCount; c++)
+        {
+            if (countsA[c] != countsB[c]) Assert.Fail($"Cell {c}: {countsA[c]} items, a build counts {countsB[c]}.");
+            if (countsB[c] == 0) continue;
+            listed++;
+            var record = SdfGrid.HeaderUints + SdfGrid.CellUints * c;
+            var length = (int)countsB[c] + kept;
+            if (!listsA.AsSpan((int)gridA[record], length).SequenceEqual(listsB.AsSpan((int)gridB[record], length))) Assert.Fail($"Cell {c}: the whole lists differ.");
+        }
+        await Assert.That(listed).IsGreaterThan(1000);
     }
 
     [Test]
