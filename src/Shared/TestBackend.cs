@@ -17,25 +17,30 @@ internal static class TestBackend
     public static bool IsVulkan =>
         string.Equals(Environment.GetEnvironmentVariable(EnvironmentVariable), "vulkan", StringComparison.OrdinalIgnoreCase);
 
+    // Every Dawn renderer a suite creates compiles the same programs: one cache compiles each once a
+    // process. On D3D12, whose compiler takes seconds a large program, that is most of a suite's time.
+    private static readonly WebGpuPipelineCache s_pipelineCache = new();
+    private static readonly WebGpuRendererOptions s_webGpu = new() { PipelineCache = s_pipelineCache };
+
     /// <summary>A headless renderer with the selected backend's default capabilities.</summary>
     public static IReadbackRenderer CreateHeadless(uint width, uint height, ILogger? logger = null) =>
         IsVulkan
             ? Vulkan(new VulkanRendererOptions(), width, height, logger)
-            : WebGpuRenderer.CreateHeadless(width, height, logger);
+            : WebGpuRenderer.CreateHeadless(s_webGpu, width, height, logger);
 
     /// <summary>A headless renderer that offers multi-draw indirect where the backend can: Dawn behind its unsafe-API
     /// switch, Vulkan always.</summary>
     public static IReadbackRenderer CreateHeadlessMultiDraw(uint width, uint height, ILogger? logger = null) =>
         IsVulkan
             ? Vulkan(new VulkanRendererOptions(), width, height, logger)
-            : WebGpuRenderer.CreateHeadless(new WebGpuRendererOptions { AllowUnsafeApis = true }, width, height, logger);
+            : WebGpuRenderer.CreateHeadless(s_webGpu with { AllowUnsafeApis = true }, width, height, logger);
 
     /// <summary>A headless renderer with only the capabilities Dawn offers by default, so a frame's command stream is
     /// the same on either backend.</summary>
     public static IReadbackRenderer CreateHeadlessBaseline(uint width, uint height, ILogger? logger = null) =>
         IsVulkan
             ? Vulkan(new VulkanRendererOptions { DisabledFeatures = WebGpuEquivalent }, width, height, logger)
-            : WebGpuRenderer.CreateHeadless(width, height, logger);
+            : WebGpuRenderer.CreateHeadless(s_webGpu, width, height, logger);
 
     /// <summary>The Vulkan features Dawn lacks by default.</summary>
     public const VulkanFeatures WebGpuEquivalent = VulkanFeatures.MultiDrawIndirect | VulkanFeatures.MultiDrawIndirectCount

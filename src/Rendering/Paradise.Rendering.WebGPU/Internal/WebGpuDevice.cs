@@ -9,7 +9,6 @@ using WgDevice = WebGpuSharp.Device;
 using WgQueue = WebGpuSharp.Queue;
 using WgSurface = WebGpuSharp.Surface;
 using WgRequestAdapterOptions = WebGpuSharp.RequestAdapterOptions;
-using WgDeviceDescriptor = WebGpuSharp.DeviceDescriptor;
 using WgPowerPreference = WebGpuSharp.PowerPreference;
 using WgFeatureLevel = WebGpuSharp.FeatureLevel;
 using WgShaderModule = WebGpuSharp.ShaderModule;
@@ -119,12 +118,16 @@ internal sealed partial class WebGpuDevice : IDisposable
 
     private bool _disposed;
 
-    private WebGpuDevice(WgInstance instance, WgAdapter adapter, WgDevice device, WgQueue queue)
+    // Where Dawn's callbacks for this device find its logger and pipeline cache (DawnDevice).
+    private readonly nint _callbackSink;
+
+    private WebGpuDevice(WgInstance instance, WgAdapter adapter, WgDevice device, WgQueue queue, nint callbackSink)
     {
         Instance = instance;
         Adapter = adapter;
         Device = device;
         Queue = queue;
+        _callbackSink = callbackSink;
     }
 
     internal static WebGpuSharp.BackendType NativeBackend(WebGpuBackend backend) => backend switch
@@ -137,7 +140,8 @@ internal sealed partial class WebGpuDevice : IDisposable
     };
 
     public static WebGpuDevice Create(WgInstance instance, WgSurface? compatibleSurface, ILogger? logger = null,
-        WebGpuSharp.BackendType backendType = WebGpuSharp.BackendType.Undefined, bool allowUnsafeApis = false)
+        WebGpuSharp.BackendType backendType = WebGpuSharp.BackendType.Undefined, bool allowUnsafeApis = false,
+        IWebGpuPipelineCache? pipelineCache = null)
     {
         const ulong AdapterTimeoutNs = 10_000_000_000UL; // 10s — generous for cold first-run on CI
 
@@ -184,26 +188,6 @@ internal sealed partial class WebGpuDevice : IDisposable
         // Dawn offers multi-draw only behind allow_unsafe_apis, so the adapter lists it only on such an instance.
         var supportsMultiDraw = allowUnsafeApis && adapter.HasFeature(DawnNative.MultiDrawIndirect);
 
-        // Dawn may invoke these callbacks on foreign threads; the captured logger's sinks must
-        // be thread-safe. Capturing it lets each host route device diagnostics independently.
-        var log = logger ?? NullLogger.Instance;
-        var deviceDesc = new WgDeviceDescriptor
-        {
-            Label = "Paradise.Rendering.WebGPU",
-            UncapturedErrorCallback = (type, message) =>
-            {
-                if (!log.IsEnabled(LogLevel.Error)) return;
-                var text = message.Length == 0 ? "(no message)" : System.Text.Encoding.UTF8.GetString(message);
-                LogUncapturedError(log, type, text);
-            },
-            DeviceLostCallback = (reason, message) =>
-            {
-                if (reason == WebGpuSharp.DeviceLostReason.Destroyed) return;
-                if (!log.IsEnabled(LogLevel.Critical)) return;
-                var text = message.Length == 0 ? "(no message)" : System.Text.Encoding.UTF8.GetString(message);
-                LogDeviceLost(log, reason, text);
-            },
-        };
         var features = new System.Collections.Generic.List<WgFeatureName>(6);
         if (compression.HasFlag(TextureCompressionFormats.Bc)) features.Add(WgFeatureName.TextureCompressionBC);
         if (compression.HasFlag(TextureCompressionFormats.Etc2)) features.Add(WgFeatureName.TextureCompressionETC2);
@@ -211,13 +195,14 @@ internal sealed partial class WebGpuDevice : IDisposable
         if (supportsTimestamps) features.Add(WgFeatureName.TimestampQuery);
         if (supportsIndirectFirstInstance) features.Add(WgFeatureName.IndirectFirstInstance);
         if (supportsMultiDraw) features.Add(DawnNative.MultiDrawIndirect);
-        if (features.Count > 0) deviceDesc.RequiredFeatures = features.ToArray();
 
-        var device = adapter.RequestDeviceSync(in deviceDesc, AdapterTimeoutNs)
-            ?? throw new InvalidOperationException("WebGPU device creation failed.");
+        // Dawn may invoke the device's callbacks on foreign threads; the logger's sinks must be
+        // thread-safe. Each device logs to its own, so each host routes device diagnostics itself.
+        var sink = new DawnDevice.Sink(logger ?? NullLogger.Instance, pipelineCache);
+        var (device, sinkId) = DawnDevice.Request(instance, adapter, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(features), sink, AdapterTimeoutNs);
 
         var queue = device.GetQueue();
-        var result = new WebGpuDevice(instance, adapter, device, queue)
+        var result = new WebGpuDevice(instance, adapter, device, queue, sinkId)
         {
             TextureCompression = compression,
             SupportsTimestampQuery = supportsTimestamps,
@@ -933,19 +918,24 @@ internal sealed partial class WebGpuDevice : IDisposable
         // wrapper still owns the native handle; releasing that borrowed handle would double-free it.
         WebGpuSharp.Marshalling.WebGPUMarshal.GetHandle(Device).Destroy();
         GC.KeepAlive(Device);
+        DawnDevice.Release(_callbackSink);
     }
 
-    // Both arrive from Dawn on a foreign thread. Their callers decode the UTF-8 message only
+    // These arrive from Dawn on a foreign thread. Their callers decode the UTF-8 message only
     // after an explicit IsEnabled check, because the decode — not the formatting — is what costs
     // something here, and [LoggerMessage] can only guard the latter.
 
     [LoggerMessage(EventId = 61, Level = LogLevel.Error, Message = "{ErrorType}: {Text}")]
-    private static partial void LogUncapturedError(ILogger logger, WebGpuSharp.ErrorType errorType, string text);
+    internal static partial void LogUncapturedError(ILogger logger, WebGpuSharp.ErrorType errorType, string text);
 
     /// <remarks>Critical, not Error: an uncaptured error is one bad call, a lost device is the end
     /// of rendering on this device.</remarks>
     [LoggerMessage(EventId = 62, Level = LogLevel.Critical, Message = "device lost ({Reason}): {Text}")]
-    private static partial void LogDeviceLost(ILogger logger, WebGpuSharp.DeviceLostReason reason, string text);
+    internal static partial void LogDeviceLost(ILogger logger, WebGpuSharp.DeviceLostReason reason, string text);
+
+    /// <remarks>Logged once a device: Dawn compiles what the cache could not give it.</remarks>
+    [LoggerMessage(EventId = 63, Level = LogLevel.Warning, Message = "the pipeline cache failed; Dawn compiles without it")]
+    internal static partial void LogPipelineCacheFailed(ILogger logger, Exception error);
 }
 
 /// <summary>Stores a native texture and its default full view.</summary>

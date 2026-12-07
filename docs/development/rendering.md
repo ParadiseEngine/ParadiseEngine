@@ -593,6 +593,16 @@ Preserve these contracts:
   features Dawn lacks by default, so both backends record the same streams. `PARADISE_RENDER_BACKEND=vulkan`
   runs the PBR and SDF GPU suites on Vulkan; the pixel goldens stay Dawn's, and the parity tests compare
   the two backends on the same device.
+- `WebGpuDevice` requests Dawn's device through the C API (`Internal/DawnDevice.cs`), not WebGPUSharp's
+  `RequestDeviceSync`: WebGPUSharp 0.5.8 casts its descriptor's error and device-lost callbacks to delegate
+  types they are not, so neither ever reached the logger. Uncaptured errors log as event 61 and a lost device
+  as 62, from Dawn's threads. Keep the request there when WebGPUSharp is updated, unless its callbacks are
+  fixed and its descriptor takes chained structs.
+- `WebGpuRendererOptions.PipelineCache` (`IWebGpuPipelineCache`, chained as Dawn's
+  `DawnCacheDeviceDescriptor`) keeps what Dawn compiled. The WebGPUSharp build of Dawn has no DXC, so its
+  D3D12 backend compiles with FXC, several seconds for each large SDF program, and the SDF renderer builds
+  its programs up front: a cold start on D3D12 takes minutes. `TestBackend` shares one
+  `WebGpuPipelineCache` across a test process; the SDF benchmark keeps one on disk (`--pipeline-cache`).
 
 ### Profiling
 
