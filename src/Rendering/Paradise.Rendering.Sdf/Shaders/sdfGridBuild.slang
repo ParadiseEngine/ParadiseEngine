@@ -248,6 +248,13 @@ void countItems(uint3 id : SV_DispatchThreadID)
 
 groupshared uint s_scan[SDF_SCAN_BLOCK];
 
+// Thread t of the scan's 256 takes values t, t + 256, t + 512 and t + 768. Its loops run that fixed
+// count and test the value inside: FXC, which compiles Dawn's D3D12 shaders, rejects a barrier in a
+// loop it can't prove uniform, and a loop from the thread's index nested in the barrier's makes it
+// so (X3663). Dawn then leaves the pipeline invalid and the grid unwritten.
+static const uint SDF_SCAN_THREADS = 256u;
+static const uint SDF_SCAN_EACH = SDF_SCAN_BLOCK / SDF_SCAN_THREADS;
+
 // An exclusive sum over s_scan's 1024 values, by 256 threads; returns the block's total.
 uint sdfScanShared(uint thread)
 {
@@ -256,11 +263,15 @@ uint sdfScanShared(uint thread)
     for (uint d = SDF_SCAN_BLOCK >> 1; d > 0u; d >>= 1)
     {
         GroupMemoryBarrierWithGroupSync();
-        for (uint k = thread; k < d; k += 256u)
+        for (uint e = 0u; e < SDF_SCAN_EACH; e++)
         {
-            uint a = offset * (2u * k + 1u) - 1u;
-            uint b = offset * (2u * k + 2u) - 1u;
-            s_scan[b] += s_scan[a];
+            uint k = thread + e * SDF_SCAN_THREADS;
+            if (k < d)
+            {
+                uint a = offset * (2u * k + 1u) - 1u;
+                uint b = offset * (2u * k + 2u) - 1u;
+                s_scan[b] += s_scan[a];
+            }
         }
         offset <<= 1;
     }
@@ -272,13 +283,17 @@ uint sdfScanShared(uint thread)
     {
         offset >>= 1;
         GroupMemoryBarrierWithGroupSync();
-        for (uint k = thread; k < d; k += 256u)
+        for (uint e = 0u; e < SDF_SCAN_EACH; e++)
         {
-            uint a = offset * (2u * k + 1u) - 1u;
-            uint b = offset * (2u * k + 2u) - 1u;
-            uint t = s_scan[a];
-            s_scan[a] = s_scan[b];
-            s_scan[b] += t;
+            uint k = thread + e * SDF_SCAN_THREADS;
+            if (k < d)
+            {
+                uint a = offset * (2u * k + 1u) - 1u;
+                uint b = offset * (2u * k + 2u) - 1u;
+                uint t = s_scan[a];
+                s_scan[a] = s_scan[b];
+                s_scan[b] += t;
+            }
         }
     }
     GroupMemoryBarrierWithGroupSync();
@@ -296,15 +311,17 @@ void scanLocal(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
     bool builds = sdfBuilds();
     uint thread = local.x;
     uint first = group.x * SDF_SCAN_BLOCK;
-    for (uint k = thread; k < SDF_SCAN_BLOCK; k += 256u)
+    for (uint e = 0u; e < SDF_SCAN_EACH; e++)
     {
+        uint k = thread + e * SDF_SCAN_THREADS;
         uint c = first + k;
         s_scan[k] = sdfSlotSize(builds && c < sdfCells() ? gridAtomics[sdfCountAt(c)].load() : 0u);
     }
     uint total = sdfScanShared(thread);
     if (!builds) return;
-    for (uint k = thread; k < SDF_SCAN_BLOCK; k += 256u)
+    for (uint e = 0u; e < SDF_SCAN_EACH; e++)
     {
+        uint k = thread + e * SDF_SCAN_THREADS;
         uint c = first + k;
         if (c < sdfCells()) gridScratch[sdfStartAt(c)] = s_scan[k];
     }
@@ -319,12 +336,18 @@ void scanBlocks(uint3 local : SV_GroupThreadID)
     bool builds = sdfBuilds();
     uint thread = local.x;
     uint blocks = (sdfCells() + SDF_SCAN_BLOCK - 1u) / SDF_SCAN_BLOCK;
-    for (uint k = thread; k < SDF_SCAN_BLOCK; k += 256u)
+    for (uint e = 0u; e < SDF_SCAN_EACH; e++)
+    {
+        uint k = thread + e * SDF_SCAN_THREADS;
         s_scan[k] = builds && k < blocks ? gridScratch[sdfBlockAt(k)] : 0u;
+    }
     sdfScanShared(thread);
     if (!builds) return;
-    for (uint k = thread; k < blocks; k += 256u)
-        gridScratch[sdfBlockAt(k)] = s_scan[k];
+    for (uint e = 0u; e < SDF_SCAN_EACH; e++)
+    {
+        uint k = thread + e * SDF_SCAN_THREADS;
+        if (k < blocks) gridScratch[sdfBlockAt(k)] = s_scan[k];
+    }
 }
 
 [shader("compute")]

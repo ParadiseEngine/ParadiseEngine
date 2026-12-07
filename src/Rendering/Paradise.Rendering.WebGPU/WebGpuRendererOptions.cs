@@ -14,4 +14,10 @@ public sealed record WebGpuRendererOptions
     /// <remarks>Off by default and a host's explicit choice: the toggle also lifts Dawn's guards on every
     /// other API it calls unsafe, which are experimental and not validated as strictly.</remarks>
     public bool AllowUnsafeApis { get; init; }
+
+    /// <summary>Where Dawn keeps the shaders and pipelines it compiled, and looks for them before compiling;
+    /// none by default.</summary>
+    /// <remarks>One <see cref="WebGpuPipelineCache"/> shared by a process's renderers compiles each program once.
+    /// A host that keeps the cache across runs implements <see cref="IWebGpuPipelineCache"/> over its own storage.</remarks>
+    public IWebGpuPipelineCache? PipelineCache { get; init; }
 }

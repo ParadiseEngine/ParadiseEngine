@@ -30,7 +30,7 @@ if (options.Cpu)
 }
 if (options.Timestamps)
 {
-    using var probe = CreateBackend(options.Backend, 16, 16);
+    using var probe = CreateBackend(options, 16, 16);
     if (!probe.SupportsPassTiming)
         throw new InvalidOperationException("No pass timestamps: build with -p:ParadiseProfiling=true on an adapter with timestamp queries, or pass --timestamps false.");
 }
@@ -51,7 +51,7 @@ return 0;
 
 static Result Measure(Options options, BenchScene bench)
 {
-    using var backend = CreateBackend(options.Backend, options.Width, options.Height);
+    using var backend = CreateBackend(options, options.Width, options.Height);
     using var sdf = new SdfRenderer(backend, new FeatureSwitches(FeatureOverrides.Parse(options.Features)), options.Width, options.Height);
     var scene = bench.Build(sdf.AspectRatio);
     if (options.Shadows is { } shadows) scene.Tracing = scene.Tracing with { Shadows = shadows };
@@ -182,16 +182,31 @@ static int MeasureField(Options options)
 }
 
 // webgpu-* pins Dawn to one native API, so Dawn over Vulkan and the native Vulkan backend can be told apart
-// on one driver.
-static IReadbackRenderer CreateBackend(string backend, uint width, uint height) => backend switch
+// on one driver. Dawn keeps what it compiles in --pipeline-cache, so only a run's first scene of a kind
+// waits for its compiler.
+static IReadbackRenderer CreateBackend(Options options, uint width, uint height)
 {
-    "webgpu" => WebGpuRenderer.CreateHeadless(width, height),
-    "webgpu-d3d12" => WebGpuRenderer.CreateHeadlessWithBackend(WebGpuBackend.Direct3D12, width, height),
-    "webgpu-vulkan" => WebGpuRenderer.CreateHeadlessWithBackend(WebGpuBackend.Vulkan, width, height),
-    "webgpu-metal" => WebGpuRenderer.CreateHeadlessWithBackend(WebGpuBackend.Metal, width, height),
-    "vulkan" => VulkanRenderer.CreateHeadless(width, height),
-    _ => throw new ArgumentException($"Unknown backend '{backend}'."),
-};
+    if (options.Backend == "vulkan") return VulkanRenderer.CreateHeadless(width, height);
+    var webGpu = new WebGpuRendererOptions
+    {
+        Backend = options.Backend switch
+        {
+            "webgpu" => WebGpuBackend.Default,
+            "webgpu-d3d12" => WebGpuBackend.Direct3D12,
+            "webgpu-vulkan" => WebGpuBackend.Vulkan,
+            "webgpu-metal" => WebGpuBackend.Metal,
+            _ => throw new ArgumentException($"Unknown backend '{options.Backend}'."),
+        },
+        PipelineCache = PipelineCache(options.PipelineCache),
+    };
+    return WebGpuRenderer.CreateHeadless(webGpu, width, height);
+}
+
+static IWebGpuPipelineCache? PipelineCache(string directory)
+{
+    if (directory.Equals("none", StringComparison.OrdinalIgnoreCase)) return null;
+    return DirectoryPipelineCache.For(directory);
+}
 
 // --orbit turns the world about its vertical axis by that many degrees a frame, so the camera
 // circles it: a moving view for temporal anti-aliasing, with the same scene.
@@ -272,8 +287,11 @@ internal readonly record struct Result(int Shapes, int Instances, int StandIns, 
 internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, string[]? Only, string? OutDirectory, bool Timestamps = true,
     string Backend = "webgpu", float Orbit = 0f, bool Moving = false, string? Features = null, int MovingStride = 1,
     bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null, bool Passes = false, float? Walk = null, bool WalkBounded = false,
-    SdfShadowResolution? ShadowResolution = null, bool Cpu = false)
+    SdfShadowResolution? ShadowResolution = null, bool Cpu = false, string? PipelineCacheDirectory = null)
 {
+    /// <summary>The directory Dawn's compiled programs are kept in, or <c>none</c>.</summary>
+    public string PipelineCache => PipelineCacheDirectory ?? DirectoryPipelineCache.DefaultDirectory;
+
     public static Options Parse(string[] args)
     {
         if (args.Length % 2 != 0)
@@ -301,6 +319,7 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--ao" => options with { AmbientOcclusion = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--shadow-resolution" => options with { ShadowResolution = Enum.Parse<SdfShadowResolution>(value, ignoreCase: true) },
                 "--stand-in-pixels" => options with { StandInPixels = float.Parse(value, CultureInfo.InvariantCulture) },
+                "--pipeline-cache" => options with { PipelineCacheDirectory = value },
                 "--backend" => options with
                 {
                     Backend = value.ToLowerInvariant() is "webgpu" or "webgpu-d3d12" or "webgpu-vulkan" or "webgpu-metal" or "vulkan"

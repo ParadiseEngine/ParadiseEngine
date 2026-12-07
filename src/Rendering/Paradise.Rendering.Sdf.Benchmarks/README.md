@@ -29,6 +29,7 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--shadow-resolution R` | the scene's | sets `Tracing.ShadowResolution`: `full`, `half` or `quarter` |
 | `--stand-in-pixels P` | the scene's | sets `SdfStandIn.Pixels` of every group's stand-in; 0 draws every instance as its own group |
 | `--backend vulkan` | webgpu | renders through the native Vulkan backend instead of Dawn; `webgpu-d3d12`, `webgpu-vulkan` and `webgpu-metal` pin Dawn to one native API |
+| `--pipeline-cache DIR` | a directory under the temp path | where Dawn keeps the shaders and pipelines it compiled, for later runs; `none` compiles every renderer's from scratch. On Dawn's D3D12 backend a grid scene's first run spends minutes in FXC, later runs seconds |
 | `--features LIST` | | switches features for the run, as `FeatureOverrides.Parse` reads them: `-rendering.sdfCone` marches every eye ray from the eye |
 | `--passes true` | false | prints each pass's median GPU ms under the scene, and the median time `RenderFrame` itself takes on the CPU |
 | `--diff A B` | | compares the frames two `--out` runs saved, and writes the difference beside B |

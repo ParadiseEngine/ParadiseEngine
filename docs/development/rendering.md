@@ -298,6 +298,13 @@ Preserve these contracts:
   rather than raster `pbrCore.slang`; inspect `obj/…/shaders/<name>.reflection.json` bind groups.
 - Layout entries must include compute visibility. Name-based overrides inherit the file default.
   Dawn can report a dropped dispatch asynchronously; verify a compute pass with a changed image.
+- Keep barriers in control flow FXC can prove uniform: Dawn's D3D12 backend compiles through FXC.
+  A loop that holds a barrier, and any loop nested in it, runs a count that is the same for every
+  thread and tests a thread's index inside with `if`, not in its condition, `continue` or `break`
+  (see `sdfScanShared` in `sdfGridBuild.slang`). FXC rejects anything else (X3663). Dawn reports that
+  as a validation error rather than an exception, and the pipeline's dispatches then do nothing:
+  every grid scene drew dark on D3D12 until the scan was rewritten. Vulkan and lavapipe accept the
+  same WGSL. `SdfComputeProgramTests` builds every SDF compute entry point under an error scope.
 - Declare compute dependencies through `AddComputePass`, `GraphBinding.StorageTexture` (write),
   `ImportBuffer` and `GraphBinding.TrackedBuffer(..., write:)`. Private outputs with no readers
   are culled. Reading last frame's atlas needs no writer in the current frame.
@@ -546,7 +553,8 @@ Preserve these contracts:
   by; a narrower band lets a ray that starts inside the threshold, or grazes into it, miss a
   plane that picking hits.
 - The selection is a module-scope array written with a dynamic index. That path is verified on
-  Dawn over Vulkan and Metal and on naga over OpenGL, not on Dawn's D3D12 backend.
+  Dawn over Vulkan, D3D12 (an RX 6900 XT's driver, within 0.2% of pixels of the Vulkan backend) and
+  Metal, and on naga over OpenGL.
 - Shapes take similarity transforms only. A new primitive must return a true distance, or at
   least never overestimate it: the marcher steps by the value it is given.
 - The scene pass writes `SV_Depth` for every pixel, 1 for sky, under `CompareFunction.Always`.
@@ -585,6 +593,16 @@ Preserve these contracts:
   features Dawn lacks by default, so both backends record the same streams. `PARADISE_RENDER_BACKEND=vulkan`
   runs the PBR and SDF GPU suites on Vulkan; the pixel goldens stay Dawn's, and the parity tests compare
   the two backends on the same device.
+- `WebGpuDevice` requests Dawn's device through the C API (`Internal/DawnDevice.cs`), not WebGPUSharp's
+  `RequestDeviceSync`: WebGPUSharp 0.5.8 casts its descriptor's error and device-lost callbacks to delegate
+  types they are not, so neither ever reached the logger. Uncaptured errors log as event 61 and a lost device
+  as 62, from Dawn's threads. Keep the request there when WebGPUSharp is updated, unless its callbacks are
+  fixed and its descriptor takes chained structs.
+- `WebGpuRendererOptions.PipelineCache` (`IWebGpuPipelineCache`, chained as Dawn's
+  `DawnCacheDeviceDescriptor`) keeps what Dawn compiled. The WebGPUSharp build of Dawn has no DXC, so its
+  D3D12 backend compiles with FXC, several seconds for each large SDF program, and the SDF renderer builds
+  its programs up front: a cold start on D3D12 takes minutes. `TestBackend` shares one
+  `WebGpuPipelineCache` across a test process; the SDF benchmark keeps one on disk (`--pipeline-cache`).
 
 ### Profiling
 

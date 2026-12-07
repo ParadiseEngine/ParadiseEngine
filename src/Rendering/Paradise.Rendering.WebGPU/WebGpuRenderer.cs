@@ -107,21 +107,22 @@ public sealed class WebGpuRenderer : IReadbackRenderer
     /// <remarks>Explicit backends never fall back to another API; use <see cref="WebGpuBackend.Default"/> for Dawn's platform selection.</remarks>
     public static WebGpuRenderer CreateWithBackend(in SurfaceDescriptor surface, WebGpuBackend backend,
         bool allowCapture = false, ILogger? logger = null) =>
-        new(in surface, backend, allowCapture, allowUnsafeApis: false, logger);
+        new(in surface, backend, allowCapture, allowUnsafeApis: false, pipelineCache: null, logger);
 
     /// <summary>Creates a renderer as <paramref name="options"/> describe.</summary>
     public static WebGpuRenderer Create(in SurfaceDescriptor surface, WebGpuRendererOptions options, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return new(in surface, options.Backend, options.AllowCapture, options.AllowUnsafeApis, logger);
+        return new(in surface, options.Backend, options.AllowCapture, options.AllowUnsafeApis, options.PipelineCache, logger);
     }
 
     private WebGpuRenderer(in SurfaceDescriptor surface, WebGpuBackend backend, bool allowCapture, ILogger? logger)
-        : this(in surface, backend, allowCapture, allowUnsafeApis: false, logger)
+        : this(in surface, backend, allowCapture, allowUnsafeApis: false, pipelineCache: null, logger)
     {
     }
 
-    private WebGpuRenderer(in SurfaceDescriptor surface, WebGpuBackend backend, bool allowCapture, bool allowUnsafeApis, ILogger? logger)
+    private WebGpuRenderer(in SurfaceDescriptor surface, WebGpuBackend backend, bool allowCapture, bool allowUnsafeApis,
+        IWebGpuPipelineCache? pipelineCache, ILogger? logger)
     {
         var backendType = WebGpuDevice.NativeBackend(backend);
         var log = logger ?? NullLogger.Instance;
@@ -134,13 +135,13 @@ public sealed class WebGpuRenderer : IReadbackRenderer
         // Everything after this line asks the target and never asks which kind it is.
         if (surface.Platform == SurfacePlatform.Headless)
         {
-            _device = WebGpuDevice.Create(instance, compatibleSurface: null, log, backendType, allowUnsafeApis);
+            _device = WebGpuDevice.Create(instance, compatibleSurface: null, log, backendType, allowUnsafeApis, pipelineCache);
             _target = new OffscreenTarget(_device, surface.Width, surface.Height);
         }
         else
         {
             var nativeSurface = SurfaceFactory.Create(instance, surface);
-            _device = WebGpuDevice.Create(instance, nativeSurface, log, backendType, allowUnsafeApis);
+            _device = WebGpuDevice.Create(instance, nativeSurface, log, backendType, allowUnsafeApis, pipelineCache);
             _target = new SurfaceTarget(
                 new SurfaceState(_device, nativeSurface, surface.Width, surface.Height, allowCapture));
         }
