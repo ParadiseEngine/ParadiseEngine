@@ -45,3 +45,10 @@ float4 fragmentMain(FragmentInput input) : SV_Target
 {
     return shadePbr(input);
 }
+
+// fragmentMain for a material that is not alpha-masked: no discard (#506 item 8).
+[shader("fragment")]
+float4 fragmentMainUnmasked(FragmentInput input) : SV_Target
+{
+    return shadePbrUnmasked(input);
+}

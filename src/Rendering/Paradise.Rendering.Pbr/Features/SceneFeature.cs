@@ -161,7 +161,8 @@ public sealed partial class SceneFeature : IRenderFeature
     private readonly struct ShadedPipelines(PbrContext ctx) : IGpuGroupPipelines
     {
         public PipelineHandle Pipeline(in GpuDrawGroup group) =>
-            ctx.Programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing);
+            // The GPU-driven path takes no cutout material (PbrFrameData.GpuEligible).
+            ctx.Programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing, masked: false);
     }
 
     private void DeclareGpuMaterialReads(FrameGraph graph, FrameGraph.PassBuilder pass)
@@ -311,8 +312,9 @@ public sealed partial class SceneFeature : IRenderFeature
                     $"Material program {programId} is rigid-only, but it is assigned to a skinned primitive. " +
                     "Custom material programs do not support the skinned vertex path (v1).");
             var facing = materials.FacingOf(draw);
+            var masked = materials.IsCutout(primitive.MaterialId);
             var pipeline = count > 1 ? batch.Pipeline
-                : skinned ? ctx.Programs.GetSkinned(blend, facing) : ctx.Programs.Get(programId, blend, facing);
+                : skinned ? ctx.Programs.GetSkinned(blend, facing, masked) : ctx.Programs.Get(programId, blend, facing, masked);
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);

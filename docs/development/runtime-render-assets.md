@@ -79,7 +79,10 @@ caller-owned. PBR alpha modes preserve blending and conservative coverage classi
 prepass and the shadow casters too, so SSAO, contact shadows and shadows see the cutout. A custom
 program that resolves its surface through the stock path cuts out in the main pass only; its depth
 passes still draw full triangles, as they bind the stock material layout. Loaders map the source's
-`alphaCutoff` and `doubleSided` onto the description.
+`alphaCutoff` and `doubleSided` onto the description. The stock opaque pipelines of a material that
+is not masked use `fragmentMainUnmasked`, which resolves the surface through
+`resolvePbrSurfaceUnmasked` and holds no `discard`: a `discard` anywhere in a fragment shader can
+cost early depth testing even where it never runs (#506 item 8). The color is the same.
 
 ## Cooked geometry
 

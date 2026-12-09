@@ -118,7 +118,7 @@ public sealed class InstancingFeature : IRenderFeature
                 }
                 // A run shares one primitive and one winding, so one material and one facing.
                 batches[first] = new InstanceBatch(count, _ctx.Programs.GetInstancedPipeline(
-                    programId, primitive.Skinned, blend, _ctx.Materials.FacingOf(bucket[first])));
+                    programId, primitive.Skinned, blend, _ctx.Materials.FacingOf(bucket[first]), _ctx.Materials.IsCutout(primitive.MaterialId)));
             }
             first += count;
         }

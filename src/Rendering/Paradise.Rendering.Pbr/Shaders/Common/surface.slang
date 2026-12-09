@@ -44,9 +44,10 @@ struct PbrSurface
     float3 emissive;  // HDR, added after lighting (blooms in composite)
 };
 
-/// The stock surface path: sample the five material textures, apply the procedural override, and
-/// resolve the normal map before the lighting call.
-PbrSurface resolvePbrSurface(FragmentInput input)
+/// The stock surface path without the alpha-mask cutout: what <c>resolvePbrSurface</c> resolves,
+/// for a material that is not alpha-masked. Its fragment shaders can keep early depth testing,
+/// which a <c>discard</c> anywhere in the shader may turn off even where it never runs (#506 item 8).
+PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
 {
     PbrSurface surface;
 
@@ -83,6 +84,15 @@ PbrSurface resolvePbrSurface(FragmentInput input)
 
     surface.emissive = emissiveTexture.Sample(baseColorSampler, input.texcoord).rgb * material.emissiveFactor.rgb
                      + procEmissive;
+
+    return surface;
+}
+
+/// The stock surface path: sample the five material textures, apply the procedural override, and
+/// resolve the normal map before the lighting call.
+PbrSurface resolvePbrSurface(FragmentInput input)
+{
+    PbrSurface surface = resolvePbrSurfaceUnmasked(input);
 
     // Last, after every implicit-derivative sample: an alpha-masked material's cutout, the same
     // test its depth and shadow passes make.
