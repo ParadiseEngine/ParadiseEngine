@@ -1,0 +1,160 @@
+using System.Globalization;
+
+namespace Paradise.Rendering.Pbr.Benchmarks;
+
+/// <summary>Scene features the stress scene can turn on, each the way a shipped game would: <c>--with</c> names them.</summary>
+[Flags]
+internal enum SceneFeatures
+{
+    None = 0,
+    Ssao = 1 << 0,
+    SoftShadows = 1 << 1,
+    ContactShadows = 1 << 2,
+    Taa = 1 << 3,
+    Bloom = 1 << 4,
+    Gi = 1 << 5,
+    Ssr = 1 << 6,
+    RayTracedAo = 1 << 7,
+    Fog = 1 << 8,
+    Regroup = 1 << 9,
+
+    /// <summary>Everything a game ships with; <see cref="Regroup"/> is a draw-order choice, not a feature, and stays out.</summary>
+    All = Ssao | SoftShadows | ContactShadows | Taa | Bloom | Gi | Ssr | RayTracedAo | Fog,
+}
+
+/// <summary>The command line. Options come in pairs, <c>--name value</c>.</summary>
+internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uint Height, int Frames, int Warmup, int Moving, string? Only = null)
+{
+    private static readonly (string Name, SceneFeatures Feature)[] s_featureNames =
+    [
+        ("ssao", SceneFeatures.Ssao),
+        ("soft-shadows", SceneFeatures.SoftShadows),
+        ("contact-shadows", SceneFeatures.ContactShadows),
+        ("taa", SceneFeatures.Taa),
+        ("bloom", SceneFeatures.Bloom),
+        ("gi", SceneFeatures.Gi),
+        ("ssr", SceneFeatures.Ssr),
+        ("rtao", SceneFeatures.RayTracedAo),
+        ("fog", SceneFeatures.Fog),
+        ("regroup", SceneFeatures.Regroup),
+        ("all", SceneFeatures.All),
+    ];
+
+    public string[] Backends { get; init; } = [global::Backends.Dawn];
+
+    /// <summary>Engine switches, as <c>FeatureOverrides.Parse</c> reads them.</summary>
+    public string? Features { get; init; }
+
+    public SceneFeatures With { get; init; }
+
+    public bool DepthPriming { get; init; } = true;
+
+    /// <summary>Point lights whose range reaches the visible field.</summary>
+    public int PointLights { get; init; }
+
+    /// <summary>Point lights behind the camera, whose range reaches no visible pixel.</summary>
+    public int OffScreenLights { get; init; }
+
+    /// <summary>How many of <see cref="PointLights"/> cast shadows.</summary>
+    public int ShadowedLights { get; init; }
+
+    /// <summary><c>PbrGi.ProbesPerFrame</c> with <c>--with gi</c>; 0, the renderer's default, traces the whole volume each frame.</summary>
+    public int GiProbesPerFrame { get; init; }
+
+    /// <summary>Prints each pass's median GPU time and each CPU phase's median.</summary>
+    public bool Passes { get; init; }
+
+    /// <summary>A pass name, or a CPU phase as <c>cpu.Compile</c>, whose time is printed for every measured frame.</summary>
+    public string? Series { get; init; }
+
+    /// <summary>Measures each configuration this many times, each with a renderer of its own.</summary>
+    public int Repeat { get; init; } = 1;
+
+    /// <summary>Saves each configuration's last frame here.</summary>
+    public string? OutDirectory { get; init; }
+
+    public static IReadOnlyList<string> FeatureNames => [.. s_featureNames.Select(f => f.Name)];
+
+    public string Describe()
+    {
+        var parts = new List<string>();
+        foreach (var (name, feature) in s_featureNames)
+        {
+            if (feature != SceneFeatures.All && (With & feature) == feature) parts.Add(name);
+        }
+        if (!DepthPriming) parts.Add("no depth priming");
+        if (PointLights > 0) parts.Add($"{PointLights} point lights in view{(ShadowedLights > 0 ? $" ({ShadowedLights} shadowed)" : "")}");
+        if (OffScreenLights > 0) parts.Add($"{OffScreenLights} point lights off screen");
+        if ((With & SceneFeatures.Gi) != 0) parts.Add(GiProbesPerFrame > 0 ? $"{GiProbesPerFrame} probes a frame" : "whole probe volume each frame");
+        if (Features is not null) parts.Add($"switches {Features}");
+        return parts.Count == 0 ? "one shadowed sun, nothing else" : "one shadowed sun, " + string.Join(", ", parts);
+    }
+
+    public static Options Parse(string[] args)
+    {
+        if (args.Length % 2 != 0)
+            throw new ArgumentException($"Option '{args[^1]}' has no value.");
+        var options = new Options([12_500, 25_000, 50_000], 200, 1280, 720, 60, 10, 0);
+        for (var i = 0; i < args.Length; i += 2)
+        {
+            var value = args[i + 1];
+            options = args[i] switch
+            {
+                "--instances" => options with { InstanceCounts = [.. value.Split(',').Select(v => int.Parse(v, CultureInfo.InvariantCulture))] },
+                "--meshes" => options with { Meshes = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--frames" => options with { Frames = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--warmup" => options with { Warmup = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--moving" => options with { Moving = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--only" => options with { Only = value },
+                "--backend" => options with { Backends = ParseBackends(value) },
+                "--size" => options with
+                {
+                    Width = uint.Parse(value.Split('x')[0], CultureInfo.InvariantCulture),
+                    Height = uint.Parse(value.Split('x')[1], CultureInfo.InvariantCulture),
+                },
+                "--features" => options with { Features = value },
+                "--with" => options with { With = options.With | ParseFeatures(value) },
+                "--depth-priming" => options with { DepthPriming = bool.Parse(value) },
+                "--point-lights" => options with { PointLights = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--off-screen-lights" => options with { OffScreenLights = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--shadowed-lights" => options with { ShadowedLights = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--gi-probes-per-frame" => options with { GiProbesPerFrame = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--passes" => options with { Passes = bool.Parse(value) },
+                "--series" => options with { Series = value },
+                "--repeat" => options with { Repeat = Math.Max(1, int.Parse(value, CultureInfo.InvariantCulture)) },
+                "--out" => options with { OutDirectory = value },
+                _ => throw new ArgumentException($"Unknown option '{args[i]}'."),
+            };
+        }
+        if (options.ShadowedLights > options.PointLights)
+            throw new ArgumentException("--shadowed-lights counts among --point-lights, so it cannot exceed them.");
+        // The sun takes one of the scene's light slots.
+        if (1 + options.PointLights + options.OffScreenLights > FrameUniformsGpu.MaxSceneLights)
+            throw new ArgumentException($"At most {FrameUniformsGpu.MaxSceneLights - 1} point lights fit beside the sun.");
+        return options;
+    }
+
+    private static SceneFeatures ParseFeatures(string value)
+    {
+        var features = SceneFeatures.None;
+        foreach (var name in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var found = Array.FindIndex(s_featureNames, f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (found < 0)
+                throw new ArgumentException($"Unknown feature '{name}' in --with; use {string.Join(", ", FeatureNames)}.");
+            features |= s_featureNames[found].Feature;
+        }
+        return features;
+    }
+
+    private static string[] ParseBackends(string value)
+    {
+        var backends = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var backend in backends)
+        {
+            if (Array.IndexOf(global::Backends.All, backend) < 0)
+                throw new ArgumentException($"Unknown backend '{backend}'; use {string.Join(", ", global::Backends.All)}.");
+        }
+        return backends;
+    }
+}

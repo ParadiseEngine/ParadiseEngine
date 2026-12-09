@@ -4,7 +4,9 @@ Measures `PbrRenderer` on a large instanced scene, comparing the CPU path with t
 (`PbrVisibilitySettings.GpuDriven`), with and without occlusion and multi-draw (#457). The scene has a
 ground plane and up to 50,000 instances of 200 meshes, each with three levels of detail, using eight
 materials and lit by a shadowing sun with four cascades. It renders headless at 1280x720, on Dawn or on the
-native Vulkan backend (#479).
+native Vulkan backend (#479). Options turn on the features a game ships with (SSAO, soft and contact
+shadows, TAA, bloom, probe GI, SSR, ray-traced AO, fog), add point lights, and break each row down by
+pass and CPU phase, so a change to the renderer can be measured where it lands (#506).
 
 ```sh
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks
@@ -24,6 +26,18 @@ Options:
 | `--size` | Resolution, `WxH` | `1280x720` |
 | `--only` | Run only configurations whose name contains this text | all |
 | `--backend` | Comma-separated backends: `dawn` (Dawn's default API), `dawn-vulkan`, `dawn-d3d12`, `dawn-metal`, `vulkan` (the native backend) | `dawn` |
+| `--with` | Comma-separated scene features to turn on: `ssao`, `soft-shadows`, `contact-shadows`, `taa`, `bloom`, `gi`, `ssr`, `rtao`, `fog`, `regroup` (`PbrInstancing.PackAndRegroup`), or `all`, which is every one but `regroup`. May be given more than once | none |
+| `--depth-priming` | `PbrVisibility.DepthPrimingEnabled` | `true` |
+| `--point-lights` | Point lights reaching the visible field, on a grid 20–100 m ahead of the camera | `0` |
+| `--shadowed-lights` | How many of `--point-lights` cast shadows | `0` |
+| `--off-screen-lights` | Point lights behind the camera, whose range reaches no visible pixel | `0` |
+| `--gi-probes-per-frame` | `PbrGi.ProbesPerFrame` with `--with gi`; `0` traces the whole volume every frame | `0` |
+| `--features` | Engine switches for the run, as `FeatureOverrides.Parse` reads them, such as `-rendering.depthNormalPrepass` | none |
+| `--passes` | `true` prints, under the table, each pass's median GPU ms and each CPU phase's median ms for every row | `false` |
+| `--series` | A pass name (`Main`), or a CPU phase as `cpu.Compile`, whose time is printed for every measured frame under its row | none |
+| `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
+| `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
+| `--diff A B` | Compares the frames two `--out` runs saved, pixel by pixel, and writes the difference beside B. Given alone | |
 
 Every frame starts with the GPU idle. Each column is a median over the measured frames:
 
@@ -34,6 +48,23 @@ Every frame starts with the GPU idle. Each column is a median over the measured 
 | Frame | Wall time until the GPU has finished |
 | GPU passes | The sum of the passes' GPU timestamps |
 | Scene calls, Shadow calls | Draw calls in the main pass and in the shadow views |
+
+With `--passes true`, a second table gives each pass's median GPU ms, one column per row of the first
+table (passes of the same name in a frame are summed, and a frame that skips a pass counts it as zero),
+and a third the median of each `PbrRenderer.LastCpuTimings` phase: `Partition` (scene extraction and
+CPU culling), `TraceBuild`, `Setup` (feature setup and pass declaration), `Compile` (graph compile,
+which records the draws), `Upload` and `Submit`. On Dawn's Metal backend compare passes one by one:
+their sum is not the frame's there (#487). GPU pass times can be disturbed for a few runs at a time, so
+measure a change with `--repeat`, read `--series` for the pass it touches, and take the before and after
+close together.
+
+To check that a change leaves the image alone, save the frames before and after it and compare them:
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --frames 20 --warmup 20 --only "CPU path" --backend vulkan --with all --point-lights 48 --passes true --out before
+# change the renderer, then the same command with --out after, and
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --diff before after
+```
 
 `ParadiseProfiling` is what turns on the CPU phase timings, and Dawn's timestamps; the Vulkan backend
 times passes in every build. The GPU-driven rows need an adapter with indirect first instance, without
