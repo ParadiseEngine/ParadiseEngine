@@ -97,6 +97,10 @@ float3 evaluateDirectLight(
     }
 
     float NdotL = saturate(min(sizeA + dot(N, L), 1.0));
+    // Nothing of the light reaches this point: the sum below is zero whatever the BRDF and the
+    // shadows say, so skip both shadow lookups (#506 item 2).
+    if (attenuation <= 0.0 || NdotL <= 0.0)
+        return float3(0.0, 0.0, 0.0);
     float NdotV = max(dot(N, V), 0.0);
     float3 H = normalize(V + L);
     // Match Godot's non-physical light units: Lambert omits 1/pi; specular retains pi scaled by
