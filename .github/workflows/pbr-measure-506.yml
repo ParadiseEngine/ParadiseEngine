@@ -1,0 +1,39 @@
+# TEMPORARY, do not merge: measures the #506 changes on the macOS runner's GPU (Dawn on Metal).
+# Opened as a draft pull request only so that this workflow runs; it is closed once the numbers are read.
+name: PBR measurement (#506)
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/pbr-measure-506.yml', '.github/scripts/pbr-measure-506.sh']
+
+jobs:
+  measure:
+    runs-on: macos-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Cache slangc
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages/_slang
+          key: slang-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/slang/slang.manifest.json') }}
+          restore-keys: |
+            slang-${{ runner.os }}-${{ runner.arch }}-
+      - name: Measure
+        run: bash .github/scripts/pbr-measure-506.sh
+        env:
+          PARADISE_GPU_TIMEOUT_SECONDS: "600"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pbr-measure-506
+          path: results/
