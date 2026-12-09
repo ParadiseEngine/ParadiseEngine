@@ -101,6 +101,11 @@ internal sealed class GpuScene : IDisposable
     private Matrix4x4[] _previous = [];
     private bool[] _dirty = [];
     private bool[] _previousDirty = [];
+    // Each slot's world box, its mesh's bounds through its model, kept from the last change to either, so
+    // the store's bounds after a move are a reduction over these instead of eight transformed corners for
+    // every live instance (#506 item 7).
+    private Vector3[] _boxMin = [];
+    private Vector3[] _boxMax = [];
     private readonly List<int> _unsetLevels = [];
     private uint[] _unset = [];
     private readonly List<int> _dirtySlots = [];
@@ -273,12 +278,17 @@ internal sealed class GpuScene : IDisposable
         ref var draw = ref _draws[slot];
         ref var record = ref _records[slot];
         var model = instance.Model;
-        var mirrored = model.GetDeterminant() < 0f;
-        var mesh = MeshIndexOf(instance.Mesh);
-        var flags = Live | (mirrored ? Mirrored : 0u);
         var lodBias = LodSelection.Finite(instance.LodBias);
         var highlight = new Vector4(instance.Highlight, 0f,
             instance.GiMode == PbrGiMode.Disabled ? 1f : 0f, instance.ReceivesDecals ? 0f : 1f);
+        // Most instances change nothing from one frame to the next: with the same mesh and model, the
+        // mesh index and the mirroring flag are what they were, so skip finding them (#506 item 7).
+        if (record.Mesh != uint.MaxValue && ReferenceEquals(_meshes[record.Mesh]?.Mesh, instance.Mesh)
+            && draw.Model == model && record.LodBias.Equals(lodBias) && draw.Highlight == highlight)
+            return;
+        var mirrored = model.GetDeterminant() < 0f;
+        var mesh = MeshIndexOf(instance.Mesh);
+        var flags = Live | (mirrored ? Mirrored : 0u);
         var placed = record.Mesh != uint.MaxValue;
         var moved = placed && draw.Model != model;
         if (placed && record.Mesh == (uint)mesh && record.Flags == flags && record.LodBias.Equals(lodBias)
@@ -303,6 +313,7 @@ internal sealed class GpuScene : IDisposable
             draw.NormalMatrix = PbrMath.NormalMatrix(model);
             _boundsDirty = true;
         }
+        WorldBox(_meshes[mesh]!, draw.Model, out _boxMin[slot], out _boxMax[slot]);
         draw.Highlight = highlight;
         record.Mesh = (uint)mesh;
         record.Flags = flags;
@@ -402,6 +413,8 @@ internal sealed class GpuScene : IDisposable
         Array.Resize(ref _previous, capacity);
         Array.Resize(ref _dirty, capacity);
         Array.Resize(ref _previousDirty, capacity);
+        Array.Resize(ref _boxMin, capacity);
+        Array.Resize(ref _boxMax, capacity);
     }
 
     private void RebuildGroups(MaterialResourceCache materials)
@@ -692,21 +705,28 @@ internal sealed class GpuScene : IDisposable
         for (var slot = 0; slot < _slotCount; slot++)
         {
             if (_instances[slot] is null) continue;
-            var entry = _meshes[_records[slot].Mesh]!;
-            ref readonly var model = ref _draws[slot].Model;
-            for (var c = 0; c < 8; c++)
-            {
-                var corner = new Vector3(
-                    (c & 1) == 0 ? entry.Min.X : entry.Max.X,
-                    (c & 2) == 0 ? entry.Min.Y : entry.Max.Y,
-                    (c & 4) == 0 ? entry.Min.Z : entry.Max.Z);
-                var world = Vector3.Transform(corner, model);
-                min = Vector3.Min(min, world);
-                max = Vector3.Max(max, world);
-            }
+            min = Vector3.Min(min, _boxMin[slot]);
+            max = Vector3.Max(max, _boxMax[slot]);
         }
         _worldMin = min;
         _worldMax = max;
+    }
+
+    /// <summary>The box around a mesh entry's eight bound corners through a model transform.</summary>
+    private static void WorldBox(MeshEntry entry, in Matrix4x4 model, out Vector3 min, out Vector3 max)
+    {
+        min = new Vector3(float.MaxValue);
+        max = new Vector3(float.MinValue);
+        for (var c = 0; c < 8; c++)
+        {
+            var corner = new Vector3(
+                (c & 1) == 0 ? entry.Min.X : entry.Max.X,
+                (c & 2) == 0 ? entry.Min.Y : entry.Max.Y,
+                (c & 4) == 0 ? entry.Min.Z : entry.Max.Z);
+            var world = Vector3.Transform(corner, model);
+            min = Vector3.Min(min, world);
+            max = Vector3.Max(max, world);
+        }
     }
 
     private void DestroySlotBuffers()
