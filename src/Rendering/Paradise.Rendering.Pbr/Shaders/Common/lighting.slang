@@ -52,6 +52,9 @@ struct FrameUniforms
     float4 shadowViewDepth[MaxShadowViews]; // xy light near/far, z perspective flag, w viewport resolution
     float4x4 viewProj;
     float4 contactShadowSettings; // x length, y thickness, z steps, w strength (zero disables)
+    // Slot bitmasks, word i>>5 and bit i&31 for sceneLights[i]: xy the lights no froxel mask
+    // holds (directional), zw every live slot (i < scene light count).
+    uint4 lightMasks;
 };
 
 [[vk::binding(0, 1)]]

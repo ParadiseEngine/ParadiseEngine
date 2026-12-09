@@ -213,12 +213,10 @@ float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
     float2 envAb = envBrdfAb(roughness, clamp(dot(N, V), 0.0001, 1.0));
     float3 energyComp = energyCompensation(F0, envAb.x + envAb.y);
 
-    // Direct lighting. Forward+: point/spot lights are skipped unless their bit is set in
-    // this fragment's froxel mask (directional lights always shade). The mask defaults to
-    // all-ones when clustering is disabled (clusterParams.x < 1).
-    int sceneLightCount = min((int)frame.ambientEquator.w, MaxSceneLights);
-    uint clusterMask0 = 0xffffffffu;
-    uint clusterMask1 = 0xffffffffu;
+    // Direct lighting. Forward+: point/spot lights shade only where their bit is set in this
+    // fragment's froxel mask; directional lights (lightMasks.xy) always shade. Without clustering
+    // (clusterParams.x < 1) every live slot (lightMasks.zw) shades.
+    uint2 lightMask = frame.lightMasks.zw;
     if (frame.clusterParams.x >= 1.0)
     {
         int tilesX = (int)frame.clusterParams.x;
@@ -231,15 +229,25 @@ float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
         float viewZ = max(dot(input.worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), nearZ);
         int slice = clamp((int)(log(viewZ / nearZ) / log(farZ / nearZ) * (float)zSlices), 0, zSlices - 1);
         int froxel = ((slice * tilesY + tileY) * tilesX + tileX) * 2;
-        clusterMask0 = clusterMasks[froxel];
-        clusterMask1 = clusterMasks[froxel + 1];
+        uint2 clustered = uint2(clusterMasks[froxel], clusterMasks[froxel + 1]);
+        lightMask = (clustered & frame.lightMasks.zw) | frame.lightMasks.xy;
     }
+    // Visit only the set bits, lowest first: the sum keeps scene order, so the image is the one a
+    // loop over every slot that tests its bit draws, without that loop's cost per absent light.
     float3 Lo = float3(0.0, 0.0, 0.0);
-    for (int i = 0; i < sceneLightCount; i++)
+    while (any(lightMask != uint2(0u, 0u)))
     {
-        uint maskWord = ((uint)i >> 5) == 0u ? clusterMask0 : clusterMask1;
-        if (frame.sceneLights[i].positionAndType.w >= 0.5 && (maskWord & (1u << ((uint)i & 31u))) == 0u)
-            continue;
+        int i;
+        if (lightMask.x != 0u)
+        {
+            i = (int)firstbitlow(lightMask.x);
+            lightMask.x &= lightMask.x - 1u;
+        }
+        else
+        {
+            i = 32 + (int)firstbitlow(lightMask.y);
+            lightMask.y &= lightMask.y - 1u;
+        }
         Lo += evaluateDirectLight(
             frame.sceneLights[i],
             i,
@@ -346,15 +354,14 @@ float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
         // control flow — the module fails to compile and Dawn drops the whole frame. The LUT has
         // one mip, so the explicit level costs nothing.
         float3 prefiltered = skySpecularLut.SampleLevel(skySpecularSampler, float2(R.y * 0.5 + 0.5, vHalf), 0.0).rgb;
-        for (int li = 0; li < sceneLightCount; li++)
+        // The sun is the lowest directional slot.
+        uint2 directional = frame.lightMasks.xy;
+        if (any(directional != uint2(0u, 0u)))
         {
-            if (frame.sceneLights[li].positionAndType.w < 0.5)
-            {
-                float cosToSun = dot(R, normalize(frame.sceneLights[li].directionAndRange.xyz));
-                prefiltered += skySpecularLut.SampleLevel(skySpecularSampler,
-                    float2(cosToSun * 0.5 + 0.5, 0.5 + vHalf), 0.0).rgb * 4.0;
-                break;
-            }
+            int li = directional.x != 0u ? (int)firstbitlow(directional.x) : 32 + (int)firstbitlow(directional.y);
+            float cosToSun = dot(R, normalize(frame.sceneLights[li].directionAndRange.xyz));
+            prefiltered += skySpecularLut.SampleLevel(skySpecularSampler,
+                float2(cosToSun * 0.5 + 0.5, 0.5 + vHalf), 0.0).rgb * 4.0;
         }
         // Godot's indirect-specular combine (scene_forward_clustered.glsl): the split-sum pair
         // with the cheap-luminance f90 and the multiscatter energy compensation (envAb/energyComp
