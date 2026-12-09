@@ -75,6 +75,47 @@ public class VisibilityTests
     }
 
     [Test]
+    public async Task the_box_test_keeps_every_box_a_corner_by_corner_test_keeps_and_drops_the_same_ones()
+    {
+        var random = new Random(506);
+        var projection = PbrMath.Perspective(MathF.PI / 3f, 16f / 9f, 0.1f, 200f);
+        int kept = 0, dropped = 0, disagreements = 0;
+        for (var i = 0; i < 20000; i++)
+        {
+            var min = new Vector3((float)random.NextDouble() - 1f, (float)random.NextDouble() - 1f, (float)random.NextDouble() - 1f);
+            var max = min + new Vector3(0.01f + (float)random.NextDouble() * 2f, 0.01f + (float)random.NextDouble() * 2f, 0.01f + (float)random.NextDouble() * 2f);
+            var transform = Matrix4x4.CreateScale(0.1f + (float)random.NextDouble() * 5f, 0.1f + (float)random.NextDouble() * 5f, 0.1f + (float)random.NextDouble() * 5f)
+                * Matrix4x4.CreateFromYawPitchRoll((float)random.NextDouble() * MathF.Tau, (float)random.NextDouble() * MathF.Tau, (float)random.NextDouble() * MathF.Tau)
+                * Matrix4x4.CreateTranslation((float)random.NextDouble() * 160f - 80f, (float)random.NextDouble() * 80f - 40f, 20f - (float)random.NextDouble() * 240f)
+                * (i % 2 == 0 ? projection : PbrMath.ReverseDepth(projection));
+            var byCorners = CornerByCorner(min, max, transform);
+            var byBox = Visibility.IntersectsFrustum(min, max, transform);
+            if (byCorners && !byBox) throw new InvalidOperationException($"Box {min}..{max} was dropped where its corners keep it.");
+            if (byCorners != byBox) disagreements++;
+            if (byBox) kept++;
+            else dropped++;
+        }
+        await Assert.That(kept).IsGreaterThan(1000);
+        await Assert.That(dropped).IsGreaterThan(1000);
+        // Only boxes within the tolerance of a plane can differ, the box test keeping them.
+        await Assert.That(disagreements).IsLessThan(10);
+
+        static bool CornerByCorner(Vector3 min, Vector3 max, in Matrix4x4 transform)
+        {
+            var outside = 63;
+            for (var i = 0; i < 8; i++)
+            {
+                var corner = new Vector3((i & 1) == 0 ? min.X : max.X, (i & 2) == 0 ? min.Y : max.Y, (i & 4) == 0 ? min.Z : max.Z);
+                var p = Vector4.Transform(new Vector4(corner, 1f), transform);
+                var epsilon = MathF.Max(1f, MathF.Abs(p.W)) * 1e-5f;
+                outside &= (p.X < -p.W - epsilon ? 1 : 0) | (p.X > p.W + epsilon ? 2 : 0) | (p.Y < -p.W - epsilon ? 4 : 0)
+                    | (p.Y > p.W + epsilon ? 8 : 0) | (p.Z < -epsilon ? 16 : 0) | (p.Z > p.W + epsilon ? 32 : 0);
+            }
+            return outside == 0;
+        }
+    }
+
+    [Test]
     public async Task farthest_depth_reduction_preserves_holes_and_partial_edge_tiles()
     {
         var depth = Enumerable.Repeat(0.7f, 17 * 11).ToArray();
