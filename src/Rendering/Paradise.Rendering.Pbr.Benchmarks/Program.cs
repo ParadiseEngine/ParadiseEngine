@@ -172,12 +172,21 @@ static Result? Measure(Options options, string backendName, Configuration config
     {
         if (wanted.StartsWith("cpu.", StringComparison.OrdinalIgnoreCase))
         {
+            // Options has checked the phase's name.
             var phase = Array.FindIndex(CpuPhases.Names, n => n.Equals(wanted[4..], StringComparison.OrdinalIgnoreCase));
-            seriesValues = phase >= 0 ? [.. phases[CpuPhases.Names[phase]]] : [];
+            seriesValues = [.. phases[CpuPhases.Names[phase]]];
+        }
+        else if (passes.TryGetValue(wanted, out var values))
+        {
+            seriesValues = values;
         }
         else
         {
-            seriesValues = passes.TryGetValue(wanted, out var values) ? values : [];
+            // A misspelt pass would otherwise print an empty series, the same as a pass that never ran.
+            Console.WriteLine(passOrder.Count == 0
+                ? $"  --series: no pass timings were read, so there is no '{wanted}' to print."
+                : $"  --series: no pass named '{wanted}' ran; the passes were {string.Join(", ", passOrder)}.");
+            seriesValues = [];
         }
     }
     return new Result(Median(engine), Median(submit), Median(frame), gpu.Count > 0 ? Median(gpu) : null,
