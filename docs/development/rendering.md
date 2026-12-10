@@ -319,6 +319,10 @@ Preserve these contracts:
 - Forward+ `lightCull.slang` stays independent of `lighting.slang`: one thread per froxel tests
   view-space light spheres without atomics. Upload slice boundaries because WGSL `pow` and
   `MathF.Pow` may differ by an ULP and change boundary masks.
+- The scene pass visits only the set bits of a fragment's light set, lowest first with `firstbitlow`
+  (as `probeTrace.slang` does): the froxel mask, ANDed with the live slots and ORed with the
+  directional ones (`frame.lightMasks`, filled by `FrameLightingFeature`). Ascending order keeps
+  the floating-point sum of the loop over every slot it replaced, so the image does not change.
 - Orthographic froxels keep constant tile XY bounds across depth; perspective tiles expand.
   Both use `ViewDepthMapping`: `viewXY = origin(ndc) + depth * slope(ndc)`, with coefficients
   derived once from the validated projection and uploaded as two `float4`s. CPU and GPU binning

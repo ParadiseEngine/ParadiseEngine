@@ -126,6 +126,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 _ => throw new ArgumentException($"Unknown option '{args[i]}'."),
             };
         }
+        if (options.Series is { } series && series.StartsWith("cpu.", StringComparison.OrdinalIgnoreCase)
+            && !CpuPhases.Names.Any(name => name.Equals(series[4..], StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException($"Unknown CPU phase '{series[4..]}' in --series; use cpu. and one of {string.Join(", ", CpuPhases.Names)}.");
         if (options.ShadowedLights > options.PointLights)
             throw new ArgumentException("--shadowed-lights counts among --point-lights, so it cannot exceed them.");
         // The sun takes one of the scene's light slots.

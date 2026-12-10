@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Paradise.Rendering.WebGPU;
 
@@ -489,6 +490,72 @@ public class LightCullingTests
         await Assert.That(moved).IsEqualTo(expected).Within(0.01);
         await Assert.That(moved).IsGreaterThan(1.0);
     }
+
+    /// <summary>The scene pass visits the set bits of its light set, so the frame must name the
+    /// directional slots (shaded everywhere, never binned) and every live slot, in both mask words.</summary>
+    [Test]
+    [Arguments(41)]
+    [Arguments(64)]
+    [Arguments(70)]
+    public async Task the_frame_names_its_directional_and_live_light_slots(int count)
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var buffer = backend.Buffers.Single(entry => entry.Value.Name == "PbrFrameUniforms").Key;
+        var scene = BuildScene(pbr, lights: count);
+        int[] directional = [1, 40, 63];
+        foreach (var slot in directional)
+            if (slot < count) scene.Lights[slot] = new PbrLight { Type = PbrLightType.Directional, Direction = Vector3.UnitY, Intensity = 0.1f };
+        scene.Lights[2] = scene.Lights[2] with { Type = PbrLightType.Spot };
+        pbr.RenderFrame(scene);
+
+        var masks = MemoryMarshal.Read<LightSlotMasksGpu>(backend.BufferData[buffer].AsSpan(LightMasksOffset()));
+        var live = Math.Min(count, FrameUniformsGpu.MaxSceneLights);
+        var expectedLive = live == 64 ? ulong.MaxValue : (1ul << live) - 1;
+        var expectedDirectional = 0ul;
+        foreach (var slot in directional)
+            if (slot < count) expectedDirectional |= 1ul << slot;
+        await Assert.That(masks.Directional0 | ((ulong)masks.Directional1 << 32)).IsEqualTo(expectedDirectional);
+        await Assert.That(masks.Live0 | ((ulong)masks.Live1 << 32)).IsEqualTo(expectedLive);
+    }
+
+    /// <summary>Directional lights are in no froxel mask: binned, the scene pass adds them to the set
+    /// it visits, in either mask word and between binned lights, and draws what unbinned shading does.</summary>
+    [Test]
+    public async Task directional_lights_between_binned_ones_shade_the_same_with_culling_on_and_off()
+    {
+        using var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        var switches = new FeatureSwitches();
+        using var pbr = new PbrRenderer(backend, switches, Size, Size);
+        var scene = BuildScene(pbr, lights: 60);
+        var sun = new PbrLight { Type = PbrLightType.Directional, Direction = Vector3.Normalize(new Vector3(0.3f, 1f, 0.2f)), Intensity = 0.15f };
+        var withoutSuns = scene.Lights.ToArray();
+        scene.Lights[5] = sun;
+        scene.Lights[45] = sun with { Direction = Vector3.Normalize(new Vector3(-0.4f, 1f, 0.1f)), Color = new Vector3(0.5f, 0.6f, 1f) };
+
+        pbr.RenderFrame(scene);
+        var on = backend.ReadbackColor(out _, out _).ToArray();
+        switches.Set(PbrFeatures.LightCulling.Id, false);
+        pbr.RenderFrame(scene);
+        var off = backend.ReadbackColor(out _, out _).ToArray();
+        switches.Set(PbrFeatures.LightCulling.Id, true);
+        scene.Lights.Clear();
+        scene.Lights.AddRange(withoutSuns);
+        scene.Lights[5] = scene.Lights[5] with { Intensity = 0 };
+        scene.Lights[45] = scene.Lights[45] with { Intensity = 0 };
+        pbr.RenderFrame(scene);
+        var unlitBySuns = backend.ReadbackColor(out _, out _).ToArray();
+
+        await Assert.That(on.AsSpan().SequenceEqual(off)).IsTrue();
+        // Not vacuous: the suns light the picture, so a set that dropped them would differ.
+        await Assert.That(on.AsSpan().SequenceEqual(unlitBySuns)).IsFalse();
+    }
+
+    private static FrameUniformsGpu s_layout;
+
+    private static int LightMasksOffset() => (int)Unsafe.ByteOffset(
+        ref Unsafe.As<FrameUniformsGpu, byte>(ref s_layout), ref Unsafe.As<LightSlotMasksGpu, byte>(ref s_layout.LightMasks));
 
     private static FeatureSwitches Never()
     {

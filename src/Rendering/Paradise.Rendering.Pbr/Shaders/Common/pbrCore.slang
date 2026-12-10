@@ -56,4 +56,10 @@ float4 shadePbr(FragmentInput input)
     return shadeSurface(input, resolvePbrSurface(input));
 }
 
+/// <c>shadePbr</c> for a material that is not alpha-masked: the same color, with no <c>discard</c>.
+float4 shadePbrUnmasked(FragmentInput input)
+{
+    return shadeSurface(input, resolvePbrSurfaceUnmasked(input));
+}
+
 #endif // PARADISE_PBR_CORE_SLANG

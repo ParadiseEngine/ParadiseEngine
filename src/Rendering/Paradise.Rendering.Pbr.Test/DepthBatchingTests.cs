@@ -128,6 +128,47 @@ public class DepthBatchingTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task point_light_faces_skip_casters_beyond_its_range_and_draw_the_same_shadows(bool instancing)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        var switches = new FeatureSwitches();
+        switches.Set(PbrFeatures.Instancing.Id, instancing);
+        using var pbr = new PbrRenderer(backend, switches, Size, Size);
+        var scene = Scene();
+        scene.Ssao = new PbrSsao { Enabled = false };
+        var (vertices, indices) = Procedural.UnitCube();
+        var material = pbr.Materials.AddDefaultMaterial(new Vector4(0.8f, 0.8f, 0.8f, 1));
+        var mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]);
+        scene.Instances.Add(new PbrInstance { Mesh = mesh, Model = Matrix4x4.CreateScale(12, 0.1f, 12) });
+        // Near the light, straddling the faces' corners and edges, and far beyond its range.
+        foreach (var at in new[] { new Vector3(0.8f, 0.6f, 0.4f), new Vector3(-1.2f, 0.5f, 1.1f), new Vector3(1.6f, 0.3f, -1.4f),
+            new Vector3(40, 0.5f, 0), new Vector3(-30, 0.5f, 25) })
+            scene.Instances.Add(new PbrInstance { Mesh = mesh, Model = Matrix4x4.CreateScale(0.5f) * Matrix4x4.CreateTranslation(at) });
+        scene.Lights.Add(new PbrLight
+        {
+            Type = PbrLightType.Point, Position = new Vector3(0, 1.5f, 0), Range = 3, Intensity = 6, CastsShadows = true,
+        });
+        var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
+        pbr.RenderFrame(scene);
+        // Both far boxes are outside all six faces; the ground and the near boxes are inside some of them.
+        await Assert.That(shadows.CulledDrawCount).IsGreaterThanOrEqualTo(12);
+        var withoutCornerBox = shadows.CulledDrawCount;
+        // Past the +X face's far corner (x 2..4, 3.1..4.5 above the light): each of that face's planes keeps
+        // one of its corners, so the face's own test draws it, but it misses the cube the faces lie in, so
+        // all six faces skip it where the plane tests alone would skip five.
+        scene.Instances.Add(new PbrInstance { Mesh = mesh, Model = Matrix4x4.CreateScale(2, 1.4f, 0.5f) * Matrix4x4.CreateTranslation(3, 5.3f, 0) });
+        pbr.RenderFrame(scene);
+        var culled = backend.ReadbackColor(out _, out _).ToArray();
+        await Assert.That(shadows.CulledDrawCount).IsEqualTo(withoutCornerBox + 6);
+        shadows.CasterCullingEnabled = false;
+        pbr.RenderFrame(scene);
+        await Assert.That(culled.SequenceEqual(backend.ReadbackColor(out _, out _))).IsTrue();
+    }
+
+    [Test]
     public async Task light_frustum_culling_keeps_mutable_skinned_and_unknown_bounds()
     {
         using var backend = Backend();

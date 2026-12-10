@@ -46,6 +46,37 @@ public class GeometryLifecycleTests
         await Assert.That(backend.ResourceCount).IsEqualTo(0);
     }
 
+    /// <summary>A frame checks each mesh once however many instances share it, but checks it again every frame:
+    /// a shared mesh whose geometry was released since the last frame is still caught, as a visible mesh and as a
+    /// GI proxy, and a frame that threw leaves nothing behind that would let the next one skip a check.</summary>
+    [Test]
+    public async Task a_mesh_shared_by_many_instances_is_checked_again_each_frame()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var (vertices, indices) = Procedural.UnitCube();
+        var material = pbr.Materials.AddDefaultMaterial(Vector4.One);
+        var shared = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]);
+        var doomed = pbr.UploadPrimitive(vertices, indices, material);
+        var released = new PbrMesh([doomed]);
+        var scene = new PbrScene();
+        for (var i = 0; i < 8; i++)
+            scene.Instances.Add(new PbrInstance { Mesh = shared, GiMesh = released, Model = Matrix4x4.CreateTranslation(i, 0, 0) });
+        pbr.RenderFrame(scene);
+        pbr.RenderFrame(scene);
+
+        await Assert.That(pbr.ReleasePrimitive(doomed)).IsTrue();
+        await Assert.That(() => pbr.RenderFrame(scene)).Throws<ObjectDisposedException>();
+        foreach (var instance in scene.Instances) instance.GiMesh = null;
+        scene.Instances.Add(new PbrInstance { Mesh = released });
+        await Assert.That(() => pbr.RenderFrame(scene)).Throws<ObjectDisposedException>();
+        scene.Instances.RemoveAt(scene.Instances.Count - 1);
+        scene.GiGeometry.Instances.Add(new PbrInstance { Mesh = shared, GiMesh = released });
+        await Assert.That(() => pbr.RenderFrame(scene)).Throws<ObjectDisposedException>();
+        scene.GiGeometry.Instances.Clear();
+        pbr.RenderFrame(scene);
+    }
+
     [Test]
     public async Task foreign_or_rewritten_handles_cannot_release_another_upload()
     {

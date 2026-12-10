@@ -315,17 +315,38 @@ public sealed partial class PbrRenderer : IDisposable
         ObjectDisposedException.ThrowIf(ownership.Released, primitive);
     }
 
+    // The meshes and GI proxies this frame has validated: instances share meshes, and each needs checking once
+    // a frame (a mesh's primitives can change between frames). Emptied after each frame, so they keep nothing alive.
+    private readonly HashSet<PbrMesh> _validatedMeshes = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<PbrMesh> _validatedProxies = new(ReferenceEqualityComparer.Instance);
+
     private void ValidateGeometry(PbrScene scene)
     {
-        foreach (var instance in scene.Instances)
+        try
         {
-            foreach (var primitive in instance.Mesh.Primitives) ValidateGeometry(primitive);
-            ValidateLods(instance.Mesh);
-            if (instance.GiMesh is { } proxy)
-                foreach (var primitive in proxy.Primitives) ValidateGeometry(primitive);
+            foreach (var instance in scene.Instances)
+            {
+                var mesh = instance.Mesh;
+                if (_validatedMeshes.Add(mesh))
+                {
+                    foreach (var primitive in mesh.Primitives) ValidateGeometry(primitive);
+                    ValidateLods(mesh);
+                }
+                if (instance.GiMesh is { } proxy) ValidateProxy(proxy);
+            }
+            foreach (var instance in scene.GiGeometry.Instances) ValidateProxy(instance.GiMesh ?? instance.Mesh);
         }
-        foreach (var instance in scene.GiGeometry.Instances)
-            foreach (var primitive in (instance.GiMesh ?? instance.Mesh).Primitives) ValidateGeometry(primitive);
+        finally
+        {
+            _validatedMeshes.Clear();
+            _validatedProxies.Clear();
+        }
+    }
+
+    private void ValidateProxy(PbrMesh proxy)
+    {
+        if (!_validatedProxies.Add(proxy)) return;
+        foreach (var primitive in proxy.Primitives) ValidateGeometry(primitive);
     }
 
     private void ValidateLods(PbrMesh mesh)

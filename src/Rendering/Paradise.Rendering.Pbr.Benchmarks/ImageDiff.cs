@@ -42,7 +42,11 @@ internal static class ImageDiff
         {
             var name = Path.GetFileNameWithoutExtension(path);
             var other = Path.Combine(after, name + ".raw");
-            if (!File.Exists(other)) continue;
+            if (!File.Exists(other))
+            {
+                Console.WriteLine($"| {name} | missing in B | | | |");
+                continue;
+            }
             var (a, width, height) = ReadRaw(path);
             var (b, otherWidth, otherHeight) = ReadRaw(other);
             if (width != otherWidth || height != otherHeight)
@@ -71,6 +75,11 @@ internal static class ImageDiff
                 $"| {name} | {over2} ({over2 / total:P2}) | {over8} ({over8 / total:P2}) | {over32} ({over32 / total:P2}) | {max} |"));
             using var png = File.Create(Path.Combine(after, name + ".diff.png"));
             PngWriter.WriteRgba(png, diff, width, height);
+        }
+        foreach (var path in Directory.GetFiles(after, "*.raw").Order(StringComparer.Ordinal))
+        {
+            var name = Path.GetFileNameWithoutExtension(path);
+            if (!File.Exists(Path.Combine(before, name + ".raw"))) Console.WriteLine($"| {name} | missing in A | | | |");
         }
         return 0;
     }

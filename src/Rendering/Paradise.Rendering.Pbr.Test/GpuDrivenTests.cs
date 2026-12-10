@@ -272,6 +272,51 @@ public class GpuDrivenTests
         await Assert.That(feature.UploadedInstances).IsEqualTo(0);
     }
 
+    [Test]
+    public async Task world_bounds_follow_moves_that_grow_and_shrink_them_and_removals()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var fixture = Scene(pbr);
+        var scene = fixture.Scene;
+        scene.Visibility.GpuDriven = true;
+        var store = pbr.Pipeline.Find<GpuDrivenFeature>()!.Scene;
+
+        async Task Check()
+        {
+            Render(backend, pbr, scene);
+            var min = new Vector3(float.MaxValue);
+            var max = new Vector3(float.MinValue);
+            foreach (var instance in pbr.FrameForTest.GpuInstances)
+            {
+                var (low, high) = MeshBounds(instance.Mesh);
+                for (var c = 0; c < 8; c++)
+                {
+                    var corner = new Vector3((c & 1) == 0 ? low.X : high.X, (c & 2) == 0 ? low.Y : high.Y, (c & 4) == 0 ? low.Z : high.Z);
+                    var world = Vector3.Transform(corner, instance.Model);
+                    min = Vector3.Min(min, world);
+                    max = Vector3.Max(max, world);
+                }
+            }
+            await Assert.That(store.TryGetWorldBounds(out var storedMin, out var storedMax)).IsTrue();
+            await Assert.That(storedMin).IsEqualTo(min);
+            await Assert.That(storedMax).IsEqualTo(max);
+        }
+
+        await Check().ConfigureAwait(false);
+        var far = pbr.FrameForTest.GpuInstances[^1];
+        var placed = far.Model;
+        far.Model = Matrix4x4.CreateScale(2f) * Matrix4x4.CreateTranslation(0, 3f, -200f);
+        await Check().ConfigureAwait(false);
+        far.Model = placed;
+        await Check().ConfigureAwait(false);
+        scene.Instances.Remove(far);
+        await Check().ConfigureAwait(false);
+        scene.Instances.Add(far);
+        await Check().ConfigureAwait(false);
+    }
+
     /// <summary>Each slot's levels of detail as the GPU left them: the camera's in bits 0-7, the shadow casters' in 8-15.</summary>
     internal static uint[] LodStates(IReadbackRenderer backend, GpuScene store) =>
         MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(store.LodStateBuffer, 0, (ulong)store.SlotCount * sizeof(uint))).ToArray();

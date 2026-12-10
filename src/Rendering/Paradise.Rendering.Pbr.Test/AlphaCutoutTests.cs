@@ -146,4 +146,45 @@ public class AlphaCutoutTests
         await Assert.That(pbr.Materials.IsCutout(blended)).IsFalse();
         await Assert.That(new PbrMaterialDesc().AlphaCutoff).IsEqualTo(0.5f);
     }
+
+    /// <summary>A discard anywhere in a fragment shader may cost early depth testing, so the stock opaque
+    /// pipelines of a material with no cutout use the entry without one; masked and blended pipelines
+    /// keep the cutout, and the pipelines a frame binds follow its materials.</summary>
+    [Test]
+    public async Task only_masked_materials_keep_the_cutout_in_their_scene_pipelines()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var programs = new MaterialPrograms(backend);
+        string? Entry(PipelineHandle pipeline) => backend.PipelineFragmentEntry[pipeline];
+
+        await Assert.That(Entry(programs.Get(0, BlendMode.Opaque, default, masked: false))).IsEqualTo(MaterialPrograms.UnmaskedEntry);
+        await Assert.That(Entry(programs.Get(0, BlendMode.Opaque, default, masked: true))).IsEqualTo("fragmentMain");
+        await Assert.That(Entry(programs.GetSkinned(BlendMode.Opaque, default, masked: false))).IsEqualTo(MaterialPrograms.UnmaskedEntry);
+        await Assert.That(Entry(programs.GetSkinned(BlendMode.Opaque, default, masked: true))).IsEqualTo("fragmentMain");
+        await Assert.That(Entry(programs.GetInstancedPipeline(0, false, BlendMode.Opaque, default, masked: false))).IsEqualTo(MaterialPrograms.UnmaskedEntry);
+        await Assert.That(Entry(programs.GetInstancedPipeline(0, false, BlendMode.Opaque, default, masked: true))).IsEqualTo("fragmentMain");
+        // Blending keeps the cutout (a masked material with transmission blends), as one pipeline either way.
+        var blended = programs.Get(0, BlendMode.AlphaBlend, default, masked: false);
+        await Assert.That(Entry(blended)).IsEqualTo("fragmentMain");
+        await Assert.That(programs.Get(0, BlendMode.AlphaBlend, default, masked: true)).IsEqualTo(blended);
+
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var (vertices, indices) = Procedural.UnitCube();
+        var scene = new PbrScene();
+        foreach (var material in new[]
+        {
+            pbr.Materials.AddMaterial(new PbrMaterialDesc { AlphaMode = PbrAlphaMode.Mask }),
+            pbr.Materials.AddMaterial(new PbrMaterialDesc()),
+        })
+        {
+            var mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]);
+            for (var i = 0; i < 3; i++)
+                scene.Instances.Add(new PbrInstance { Mesh = mesh, Model = Matrix4x4.CreateTranslation(i * 2f, 0, -6) });
+        }
+        var before = backend.PipelineFragmentEntry.Keys.ToHashSet();
+        pbr.RenderFrame(scene);
+        var created = backend.PipelineFragmentEntry.Where(entry => !before.Contains(entry.Key)).Select(entry => entry.Value).ToList();
+        await Assert.That(created).Contains(MaterialPrograms.UnmaskedEntry);
+        await Assert.That(created).Contains("fragmentMain");
+    }
 }
