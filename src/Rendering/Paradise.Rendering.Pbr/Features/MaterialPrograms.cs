@@ -243,8 +243,17 @@ internal sealed class MaterialPrograms : IDisposable
             depthWriteEnabled: blend == BlendMode.Opaque, depthCompare: PbrTargets.NearerDepth,
             vertexEntryPoint: vertexEntry, fragmentEntryPoint: fragmentEntry, cullMode: facing.Cull, frontFace: facing.FrontFace);
         _instancedPipelines.Add((programId, skinned, blend, facing, masked), pipeline);
+        WarmSingleDrawTwin(programId, skinned, blend, facing, masked);
         return pipeline;
     }
+
+    /// <summary>Compiles the single-draw pipeline a batch of this kind falls back to.</summary>
+    /// <remarks>A batch that frustum culling or the draw order leaves with one draw is drawn without
+    /// instancing. Left to <see cref="Get"/>, that pipeline would be compiled the first time it happens,
+    /// which a scene whose renderables come and go may reach only after minutes of play: a compile in
+    /// the middle of a frame, with the allocations and native objects it brings.</remarks>
+    private void WarmSingleDrawTwin(int programId, bool skinned, BlendMode blend, Facing facing, bool masked) =>
+        _ = skinned ? GetSkinned(blend, facing, masked) : Get(programId, blend, facing, masked);
 
     private CustomProgram GetCustom(int programId)
     {
@@ -319,6 +328,10 @@ internal sealed class MaterialPrograms : IDisposable
         pipeline = _renderer.CreateDepthOnlyPipeline(transformOnly, TextureFormat.Depth32Float, vertexLayouts,
             PbrTargets.NearerDepth, entry, facing.Cull, frontFace: facing.FrontFace);
         _depthPrimePipelines.Add((instanced, skinned, facing), pipeline);
+
+        // An instanced batch left with one draw primes through the single-draw twin: compile it now, for the
+        // reason WarmSingleDrawTwin gives.
+        if (instanced) _ = GetDepthPrime(instanced: false, skinned, facing);
         return pipeline;
     }
 

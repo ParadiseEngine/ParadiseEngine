@@ -162,6 +162,48 @@ What the numbers show:
 - On the native backend, light binning runs on the async compute queue. This scene's only light is the
   directional sun, which binning skips, so the overlap doesn't show in these totals.
 
+### AMD RX 6900 XT, native Windows: the changes of #506
+
+The same host (Adrenalin driver 32.0.21045.29003, Vulkan driver 26.11.2), at 12,500 instances on the CPU path:
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --frames 60 --warmup 30 --only "CPU path" --passes true --backend dawn-d3d12,vulkan
+```
+
+plus the options in each table. Before and after ran in turn, ABBA twice after a warm-up run, so each side
+has four runs; each figure is the median of the four. Dawn's D3D12 pass times come in steps of about
+0.066 ms, so read its per-pass changes to that step; the Vulkan backend's are exact to the microsecond.
+
+`--with regroup` (`PbrInstancing.PackAndRegroup`) cuts scene calls from 8,259 to 1,591. Before → after:
+
+| Backend | Path | Submit ms | Frame ms | Main.DepthPrime ms | Setup ms |
+|---|---|---:|---:|---:|---:|
+| Dawn (D3D12) | CPU path | 15.35 → 5.58 | 26.92 → 17.57 | 0.590 → 0.524 | 1.65 → 2.40 |
+| Vulkan | CPU path | 2.86 → 1.44 | 13.50 → 11.89 | 0.570 → 0.548 | 1.52 → 2.18 |
+| Dawn (D3D12) | CPU path, occlusion | 23.05 → 11.58 | 35.98 → 25.06 | 0.590 → 0.655 | 2.34 → 3.18 |
+| Vulkan | CPU path, occlusion | 3.94 → 2.34 | 15.98 → 14.71 | 0.569 → 0.546 | 2.34 → 3.13 |
+
+The main pass's GPU time, before → after each change, with the CPU path / CPU path with occlusion:
+
+| Change | Options | Dawn (D3D12) ms | Vulkan ms |
+|---|---|---:|---:|
+| Light loop over the set bits (item 1) | `--point-lights 4 --off-screen-lights 48` | 3.80 → 1.38 / 3.80 → 1.38 | 1.854 → 0.993 / 1.843 → 0.991 |
+| | `--point-lights 48` | 4.00 → 2.10 / 4.00 → 2.10 | 2.050 → 1.497 / 2.040 → 1.494 |
+| Early return in `evaluateDirectLight` (item 2) | `--with soft-shadows,contact-shadows --point-lights 16 --shadowed-lights 4` | 6.10 → 5.31 / 6.10 → 5.31 | 3.072 → 2.675 / 3.064 → 2.667 |
+| Opaque pipelines without `discard` (item 8) | none | 1.31 → 0.79 / 1.31 → 0.79 | 0.898 → 0.744 / 0.895 → 0.735 |
+| | `--depth-priming false` | 1.64 → 0.92 / 1.64 → 0.98 | 1.137 → 0.802 / 1.135 → 0.799 |
+
+- **Regrouping** cuts Submit by 40–64% on both backends and shortens the frame by 8–35%, at 0.7–0.8 ms
+  more Setup. On WSL2 under Dozen, regrouping with occlusion doubled `Main.DepthPrime` (0.80 → 1.64 ms) and
+  took Submit to about 920 ms (#506, step B); that doesn't happen here: the depth prime is 4% faster on
+  Vulkan, and on D3D12 within a timestamp step either way.
+- **Every item is faster on both backends and both rows**, and no before and after runs overlap. Item 2 saves
+  13% of the main pass on both. #506 asked for this check because, in the shadow filter, a 16-entry offset
+  array kept across both loops and a run-time tap count each measured slower on this GPU under Dozen (the
+  comment at `Shaders/Common/lighting.slang:257-258`); neither is an early return like item 2's.
+- These shader changes move Frame by less than 8% here, since this scene spends 2–9 ms on the GPU against
+  11–68 ms of frame. Engine, Submit and every other pass are unchanged by them.
+
 ### AMD RX 6900 XT, WSL2 (Dozen): Dawn and the Vulkan backend
 
 The same machine under WSL2, where Mesa's Dozen (27.0.0-devel) offers Vulkan 1.2.368 over D3D12; the native

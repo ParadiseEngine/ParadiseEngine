@@ -323,4 +323,21 @@ public class MaterialResourceLifecycleTests
         await Assert.That(() => programs.Register(materials, shader, "vertexMain", "fragmentMain", options))
             .Throws<ObjectDisposedException>();
     }
+
+    [Test]
+    public async Task an_instanced_pipeline_is_compiled_with_the_single_draw_twin_a_batch_of_one_falls_back_to()
+    {
+        var renderer = new ResourceTrackingRenderer();
+        using var programs = new MaterialPrograms(renderer);
+
+        var instanced = programs.GetInstancedPipeline(0, false, BlendMode.Opaque, default);
+        await Assert.That(renderer.Pipelines.Count).IsEqualTo(2);
+        await Assert.That(programs.Get(0, BlendMode.Opaque, default)).IsNotEqualTo(instanced);
+        await Assert.That(renderer.Pipelines.Count).IsEqualTo(2);
+
+        var primeInstanced = programs.GetDepthPrime(instanced: true, skinned: false, default);
+        await Assert.That(renderer.Pipelines.Count).IsEqualTo(4);
+        await Assert.That(programs.GetDepthPrime(instanced: false, skinned: false, default)).IsNotEqualTo(primeInstanced);
+        await Assert.That(renderer.Pipelines.Count).IsEqualTo(4);
+    }
 }

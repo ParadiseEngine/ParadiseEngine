@@ -61,6 +61,17 @@ internal sealed class BenchmarkGame(BenchmarkOptions options, IFileSystem conten
     private readonly AllocationLedger.Phase _animate = ledger.Get("present: animate scene settings");
     private readonly AllocationLedger.Phase _render = ledger.Get("present: PbrRenderer.RenderFrame (total)");
 
+    /// <summary>The warm-up burst's state, shared by the two threads: <see cref="BurstIdle"/>, then
+    /// <see cref="BurstRequested"/> once the first complete frame is drawn, then <see cref="BurstDone"/>.</summary>
+    private int _burst;
+
+    /// <summary>The complete frame by which the burst has been drawn; 0 until the render thread sees it done.</summary>
+    private int _burstDrawn;
+
+    private const int BurstIdle = 0;
+    private const int BurstRequested = 1;
+    private const int BurstDone = 2;
+
     public BenchmarkOptions Options { get; } = options;
     public IFileSystem Content { get; } = content;
     public AllocationLedger Ledger { get; } = ledger;
@@ -73,6 +84,10 @@ internal sealed class BenchmarkGame(BenchmarkOptions options, IFileSystem conten
     public PbrRenderer? Renderer { get; private set; }
     public int CompleteFrames { get; private set; }
     public int LastInstanceCount { get; private set; }
+
+    /// <summary>Whether measuring may start: without churn always; with churn once the warm-up burst has been
+    /// drawn and two more frames have passed, so the frame that retires its instances is behind us too.</summary>
+    public bool BurstSettled => Options.Churn == 0 || (_burstDrawn > 0 && CompleteFrames >= _burstDrawn + 2);
 
     public IHostSimulation CreateSimulation(HostContext context) => new Simulation(this, context);
 
@@ -132,6 +147,13 @@ internal sealed class BenchmarkGame(BenchmarkOptions options, IFileSystem conten
             var churn = _game.Options.Churn;
             if (churn > 0)
             {
+                // A frame sees at most one new key per slot, however many ticks it spans, so replacing every
+                // entity once during warm-up takes the scene builder's pool and the renderer's per-instance
+                // storage to the most a frame can ever ask of them. Otherwise the threaded host, whose frames
+                // sometimes span two ticks, grows them inside the measured window.
+                if (Interlocked.CompareExchange(ref _game._burst, BurstDone, BurstRequested) == BurstRequested)
+                    churn = _entities.Length;
+
                 var started = AllocationLedger.Now();
                 for (var i = 0; i < churn; i++)
                 {
@@ -173,7 +195,6 @@ internal sealed class BenchmarkGame(BenchmarkOptions options, IFileSystem conten
 
     private sealed class Presentation : IHostPresentation
     {
-        private const long PropKeys = 1L << 40;
 
         private readonly BenchmarkGame _game;
         private readonly IRenderer _backend;
@@ -244,7 +265,7 @@ internal sealed class BenchmarkGame(BenchmarkOptions options, IFileSystem conten
                     var props = _showcase.Props;
                     for (var i = 0; i < props.Count; i++)
                     {
-                        var instance = _scene.Add(PropKeys + i, props[i].Mesh, props[i].Model);
+                        var instance = _scene.Add(PropKey(i), props[i].Mesh, props[i].Model);
                         instance.GiMode = props[i].GiMode;
                     }
                 }
@@ -272,8 +293,17 @@ internal sealed class BenchmarkGame(BenchmarkOptions options, IFileSystem conten
             _game.LastInstanceCount = _scene.Scene.Instances.Count;
             if (_scene.Skipped != 0 || _scene.Scene.Instances.Count != _expected) return;
             _game.CompleteFrames++;
+            if (_game.CompleteFrames == 1) Interlocked.CompareExchange(ref _game._burst, BurstRequested, BurstIdle);
+
+            // The tick that ran the burst publishes its snapshot right after, so the next frame draws it at
+            // the latest.
+            else if (_game._burstDrawn == 0 && Volatile.Read(ref _game._burst) == BurstDone) _game._burstDrawn = _game.CompleteFrames + 1;
             _game.CompleteFrame?.Invoke(_game.CompleteFrames);
         }
+
+        /// <summary>A prop's key. Entity keys are <c>Version &lt;&lt; 32 | Id</c> with a 24-bit version, never
+        /// negative, so negative keys can't meet them however often churn reuses an entity.</summary>
+        private static long PropKey(int index) => -1L - index;
 
         public Task CaptureAsync(string path) => Task.CompletedTask;
 
