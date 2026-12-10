@@ -47,7 +47,7 @@ void RunCooperative()
 {
     using var host = CooperativeHost.Start(game, new HeadlessWindowPlatform(), hostOptions, switches, NullLogger.Instance);
     var deadline = Stopwatch.StartNew();
-    while (game.CompleteFrames < options.WarmupFrames)
+    while (game.CompleteFrames < options.WarmupFrames || !game.BurstSettled)
     {
         if (!host.Frame()) throw new InvalidOperationException("The host stopped during warm-up.", host.Failure);
         if (deadline.Elapsed > TimeSpan.FromMinutes(2)) throw new TimeoutException($"Only {game.CompleteFrames} complete frames in two minutes.");
@@ -67,17 +67,24 @@ void RunCooperative()
 
 void RunThreaded()
 {
-    var last = options.WarmupFrames + options.Frames;
+    var last = -1;
     game.CompleteFrame += complete =>
     {
-        if (complete == options.WarmupFrames) window.Begin();
+        if (last < 0)
+        {
+            if (complete < options.WarmupFrames || !game.BurstSettled) return;
+            window.Begin();
+            last = complete + options.Frames;
+        }
         else if (complete == last)
         {
             window.End(options.Frames);
             game.Window!.RequestClose();
         }
     };
-    if (ParadiseHost.Run(game, new HeadlessWindowPlatform(), hostOptions, switches, NullLogger.Instance) != 0)
-        throw new InvalidOperationException("The threaded host failed.");
+
+    // The host logs why it failed and returns nonzero; the log is the only place the exception shows.
+    if (ParadiseHost.Run(game, new HeadlessWindowPlatform(), hostOptions, switches, ErrorLogger.Instance) != 0)
+        throw new InvalidOperationException("The threaded host failed; its error is above.");
     if (!window.Ended) throw new InvalidOperationException($"The run ended after {game.CompleteFrames} complete frames.");
 }

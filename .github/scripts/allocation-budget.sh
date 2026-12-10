@@ -13,6 +13,9 @@ for framework in net11.0; do
   "${benchmark[@]}" --budget 0
   "${benchmark[@]}" --budget 0 --workload showcase --entities 64
   "${benchmark[@]}" --budget 0 --entities 256 --churn 16
+  # Every entity replaced every tick, so entity versions pass 256 within the run: the showcase's own
+  # keys must never meet an entity's.
+  "${benchmark[@]}" --budget 0 --workload showcase --entities 64 --churn 64
   if [[ "${WITH_GPU:-}" == 1 ]]; then
     gpu=(--budget 0 --backend webgpu --width 320 --height 180 --warmup 30 --frames 120)
     "${benchmark[@]}" "${gpu[@]}"

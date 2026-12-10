@@ -28,7 +28,7 @@ dotnet run -c Release --project src/Runtime/Paradise.Runtime.Benchmarks -f net11
 | `--backend null\|webgpu` | `null` | `null` drops every upload and stream, isolating the engine; `webgpu` renders offscreen on Dawn |
 | `--host cooperative\|threaded` | `cooperative` | `cooperative` runs exactly one simulation tick per frame (lockstep); `threaded` runs simulation at 60 Hz on its own thread |
 | `--entities N` | 9 | Spinning ECS entities, each a renderable |
-| `--churn N` | 0 | Entities despawned and replaced each tick, as projectiles or effects are |
+| `--churn N` | 0 | Entities despawned and replaced each tick, as projectiles or effects are. After the first complete frame, one tick replaces every entity, and measuring starts only once that frame is drawn: a frame of the threaded host may span several ticks, and this takes the scene builder's pool and the renderer's per-instance storage to the most any frame can need |
 | `--record-updates` | off | Showcase only: animate two lights, depth-of-field focus and exposure by replacing them with `with`, as the samples do, instead of assigning their properties in place |
 | `--frames N`, `--warmup N` | 1200, 300 | Measured frames, and complete frames before measuring |
 | `--width N`, `--height N` | 1280, 720 | Frame size |

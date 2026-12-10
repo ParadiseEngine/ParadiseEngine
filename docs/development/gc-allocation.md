@@ -73,7 +73,8 @@ measure 0 within ±6 B/frame over 16,200 frames, and stack-sampled traces show n
 ## Keeping it at zero
 
 `allocation-budget.sh` runs on the Linux CI lane whenever the benchmark is built. It runs the reference,
-showcase and churn workloads on the null backend, and the reference and showcase-with-churn workloads on
+showcase and churn workloads on the null backend, the showcase replacing every entity every tick (so
+entity versions pass 256, where an entity's key used to meet a prop's), and the reference and showcase-with-churn workloads on
 lavapipe, all at `--budget 0`. The budget is checked against every measured frame, not their average, so
 an allocation on one frame in a thousand fails too. A failure prints the report, which names the phase or render feature that
 allocated. `PbrCompositionTests.steady_spawn_churn_allocates_nothing` pins the builder on its own.
