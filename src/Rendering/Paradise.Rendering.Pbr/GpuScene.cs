@@ -291,9 +291,8 @@ internal sealed class GpuScene : IDisposable
         var flags = Live | (mirrored ? Mirrored : 0u);
         var placed = record.Mesh != uint.MaxValue;
         var moved = placed && draw.Model != model;
-        if (placed && record.Mesh == (uint)mesh && record.Flags == flags && record.LodBias.Equals(lodBias)
-            && !moved && draw.Highlight == highlight)
-            return;
+        // Past the check above, the slot is new or its model, LOD bias or highlight changed: an instance's
+        // mesh is fixed, and a placed slot keeps its mesh entry alive, so nothing here can skip the update.
 
         if (record.Mesh != (uint)mesh || record.Flags != flags)
         {
