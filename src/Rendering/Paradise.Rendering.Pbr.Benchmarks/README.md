@@ -194,10 +194,12 @@ The main pass's GPU time, before → after each change, with the CPU path / CPU 
 | | `--depth-priming false` | 1.64 → 0.92 / 1.64 → 0.98 | 1.137 → 0.802 / 1.135 → 0.799 |
 
 - **Regrouping** cuts Submit by 40–64% on both backends and shortens the frame by 8–35%, at 0.7–0.8 ms
-  more Setup. The depth prime doesn't double as it does under Dozen (below): it is 4% faster on Vulkan, and on
-  D3D12 within a timestamp step either way.
-- **Every item is faster on both backends and both rows**, and no before and after runs overlap. Item 2,
-  whose shadow-filter counterpart measured slower on this GPU class, saves 13% of the main pass on both.
+  more Setup. On WSL2 under Dozen, regrouping with occlusion doubled `Main.DepthPrime` (0.80 → 1.64 ms) and
+  took Submit to about 920 ms (#506, step B); that doesn't happen here: the depth prime is 4% faster on
+  Vulkan, and on D3D12 within a timestamp step either way.
+- **Every item is faster on both backends and both rows**, and no before and after runs overlap. Item 2 saves
+  13% of the main pass on both, although the similar branching in the shadow filter measured slower on this
+  GPU class (the comment at `Shaders/Common/lighting.slang:257-258`).
 - These shader changes move Frame by less than 8% here, since this scene spends 2–9 ms on the GPU against
   11–68 ms of frame. Engine, Submit and every other pass are unchanged by them.
 
