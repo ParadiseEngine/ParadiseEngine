@@ -57,8 +57,26 @@ public struct AmbientShArray
     private Vector4 _element0;
 }
 
-/// <summary>Mirror of pbr.slang <c>FrameUniforms</c> (49600 B).</summary>
-[StructLayout(LayoutKind.Explicit, Size = 49600)]
+/// <summary>Mirror of lighting.slang <c>FrameUniforms.lightMasks</c>: which scene light slots the scene pass
+/// visits. Bit i of the pair (low word first) is <c>sceneLights[i]</c>.</summary>
+[StructLayout(LayoutKind.Sequential, Size = 16)]
+public struct LightSlotMasksGpu
+{
+    /// <summary>Directional lights, which no froxel mask holds and every fragment shades (bits 0..31).</summary>
+    public uint Directional0;
+
+    /// <summary>Directional lights, bits 32..63.</summary>
+    public uint Directional1;
+
+    /// <summary>Every live slot, below the scene light count (bits 0..31).</summary>
+    public uint Live0;
+
+    /// <summary>Every live slot, bits 32..63.</summary>
+    public uint Live1;
+}
+
+/// <summary>Mirror of pbr.slang <c>FrameUniforms</c> (49616 B).</summary>
+[StructLayout(LayoutKind.Explicit, Size = 49616)]
 public struct FrameUniformsGpu
 {
     public const int MaxSceneLights = 64;
@@ -86,6 +104,7 @@ public struct FrameUniformsGpu
     [FieldOffset(43376)] public ShadowVectorArray ShadowViewDepth;
     [FieldOffset(49520)] public Matrix4x4 ViewProj;
     [FieldOffset(49584)] public Vector4 ContactShadowSettings;
+    [FieldOffset(49600)] public LightSlotMasksGpu LightMasks;
     [FieldOffset(31024)] public Matrix4x4 InvViewProj;         // depth → world for screen-space effects
 }
 

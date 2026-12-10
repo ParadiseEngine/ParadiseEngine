@@ -32,6 +32,7 @@ public static class UniformLayoutValidator
             .Field("shadowViewDepth", ref frame.ShadowViewDepth)
             .Field("viewProj", ref frame.ViewProj)
             .Field("contactShadowSettings", ref frame.ContactShadowSettings)
+            .Field("lightMasks", ref frame.LightMasks)
             .End();
 
         var material = default(MaterialUniformsGpu);

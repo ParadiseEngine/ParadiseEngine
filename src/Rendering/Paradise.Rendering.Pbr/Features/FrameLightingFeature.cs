@@ -97,12 +97,23 @@ public sealed class FrameLightingFeature : IRenderFeature
                 frame.AmbientSh[i] = new Vector4(sh[i], 0f);
             }
         }
+        // The shader visits the set bits of these masks, not every slot: a directional light is in
+        // every fragment's set, a point or spot light only where its froxel bit is set.
+        ulong directional = 0, live = 0;
         for (var i = 0; i < scene.Lights.Count && i < FrameUniformsGpu.MaxSceneLights; i++)
         {
             var source = scene.Lights[i];
             frame.Lights[i] = source.ToGpu();
             frame.Lights[i].SpotAngles.W = source.CastsShadows ? Math.Clamp(source.ShadowStrength, 0, 1) : 0;
+            live |= 1ul << i;
+            // The shader's own test for a directional light, so the two cannot disagree.
+            if (frame.Lights[i].PositionAndType.W < 0.5f) directional |= 1ul << i;
         }
+        frame.LightMasks = new LightSlotMasksGpu
+        {
+            Directional0 = (uint)directional, Directional1 = (uint)(directional >> 32),
+            Live0 = (uint)live, Live1 = (uint)(live >> 32),
+        };
 
         // Compact view indices address matrices and tile metadata together; physical atlas
         // allocation can move without changing a light's identity or its cube-face order.
