@@ -153,9 +153,16 @@ public class DepthBatchingTests
         });
         var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
         pbr.RenderFrame(scene);
-        var culled = backend.ReadbackColor(out _, out _).ToArray();
         // Both far boxes are outside all six faces; the ground and the near boxes are inside some of them.
         await Assert.That(shadows.CulledDrawCount).IsGreaterThanOrEqualTo(12);
+        var withoutCornerBox = shadows.CulledDrawCount;
+        // Past the +X face's far corner (x 2..4, 3.1..4.5 above the light): each of that face's planes keeps
+        // one of its corners, so the face's own test draws it, but it misses the cube the faces lie in, so
+        // all six faces skip it where the plane tests alone would skip five.
+        scene.Instances.Add(new PbrInstance { Mesh = mesh, Model = Matrix4x4.CreateScale(2, 1.4f, 0.5f) * Matrix4x4.CreateTranslation(3, 5.3f, 0) });
+        pbr.RenderFrame(scene);
+        var culled = backend.ReadbackColor(out _, out _).ToArray();
+        await Assert.That(shadows.CulledDrawCount).IsEqualTo(withoutCornerBox + 6);
         shadows.CasterCullingEnabled = false;
         pbr.RenderFrame(scene);
         await Assert.That(culled.SequenceEqual(backend.ReadbackColor(out _, out _))).IsTrue();
