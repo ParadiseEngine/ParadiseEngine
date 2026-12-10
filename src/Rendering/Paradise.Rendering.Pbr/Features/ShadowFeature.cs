@@ -46,6 +46,18 @@ public sealed class ShadowFeature : IRenderFeature
     // Retained in the light record for custom shaders; built-ins use per-view texel sizes.
     private readonly float[] _texelWorld = new float[FrameUniformsGpu.MaxSceneLights];
 
+    // Point lights' casters (#506 item 4). Every face of a point light lies inside the cube of
+    // half-size its far plane around the light, so a caster whose world box misses that cube is
+    // outside all six. The light's first face lists the casters left, and its faces test only those,
+    // where each face would test every caster of the frame. World boxes are computed once a frame.
+    private int[] _lightCasters = [];
+    private int _lightCasterCount;
+    private int _lightCastersCulled;
+    private int _listedLight = -1;
+    private Vector3[] _casterMin = [];
+    private Vector3[] _casterMax = [];
+    private bool _casterBoundsReady;
+
     internal ShadowFeature(PbrContext ctx)
     {
         _ctx = ctx;
@@ -165,6 +177,8 @@ public sealed class ShadowFeature : IRenderFeature
 
         _stagedDraws = 0;
         _instances.Count = 0;
+        _listedLight = -1;
+        _casterBoundsReady = false;
         var array = frame.Graph.Texture(PbrTargets.ShadowArray);
         frame.Blackboard.Publish(ShadowFrameData.Key, new ShadowFrameData(
             array, Sampler, _atlasSize, BlurTexels, CascadeBlend,
@@ -294,8 +308,11 @@ public sealed class ShadowFeature : IRenderFeature
         var activePipeline = -1;
         var boundMaterial = -1;
         var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
-        for (var i = 0; i < CasterCount; i++)
+        var listed = PointLightCasters(item, out var candidates);
+        var count = listed ? candidates.Length : CasterCount;
+        for (var n = 0; n < count; n++)
         {
+            var i = listed ? candidates[n] : n;
             var draw = Caster(i);
             if (!draw.CastsShadow) continue;
             var primitive = draw.Primitive;
@@ -340,6 +357,93 @@ public sealed class ShadowFeature : IRenderFeature
     private FrameDraw Caster(int index) =>
         index < _ctx.Opaque.Count ? _ctx.Opaque[index] : _ctx.Frame.ShadowsOnly[index - _ctx.Opaque.Count];
 
+    /// <summary>For a point light's face, the casters whose world box reaches the cube the light's faces
+    /// lie in, in caster order; false for any other view, which tests every caster.</summary>
+    private bool PointLightCasters(in ShadowView item, out ReadOnlySpan<int> candidates)
+    {
+        candidates = default;
+        var light = _ctx.Scene.Lights[item.LightIndex];
+        if (!CasterCullingEnabled || light.Type != PbrLightType.Point) return false;
+        if (_listedLight != item.LightIndex) ListLightCasters(item.LightIndex, light.Position, MathF.Max(light.Range, 1f));
+        // A caster left off the list is outside each of the light's faces, as CasterVisible would find.
+        CulledDrawCount += _lightCastersCulled;
+        candidates = _lightCasters.AsSpan(0, _lightCasterCount);
+        return true;
+    }
+
+    private void ListLightCasters(int lightIndex, Vector3 position, float far)
+    {
+        var count = CasterCount;
+        EnsureCasterBounds(count);
+        if (_lightCasters.Length < count) _lightCasters = new int[DrawBufferCapacity.Grow(_lightCasters.Length, count)];
+        // Generous for rounding in the world boxes and in the faces' own matrices.
+        var pad = 1e-3f * far + 1e-5f * (MathF.Abs(position.X) + MathF.Abs(position.Y) + MathF.Abs(position.Z));
+        var low = position - new Vector3(far + pad);
+        var high = position + new Vector3(far + pad);
+        var listed = 0;
+        var culled = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var min = _casterMin[i];
+            var max = _casterMax[i];
+            // NaN bounds mark a caster every face must test: its box is unknown or untrustworthy.
+            if (float.IsNaN(min.X) || (max.X >= low.X && max.Y >= low.Y && max.Z >= low.Z
+                && min.X <= high.X && min.Y <= high.Y && min.Z <= high.Z))
+            {
+                _lightCasters[listed++] = i;
+            }
+            else if (Caster(i).CastsShadow)
+            {
+                culled++;
+            }
+        }
+        _lightCasterCount = listed;
+        _lightCastersCulled = culled;
+        _listedLight = lightIndex;
+    }
+
+    /// <summary>Each caster's world box, from its object box and model transform; NaN for one
+    /// <see cref="CasterVisible"/> never culls, or whose transform is not affine.</summary>
+    private void EnsureCasterBounds(int count)
+    {
+        if (_casterBoundsReady) return;
+        _casterBoundsReady = true;
+        if (_casterMin.Length < count)
+        {
+            var capacity = DrawBufferCapacity.Grow(_casterMin.Length, count);
+            _casterMin = new Vector3[capacity];
+            _casterMax = new Vector3[capacity];
+        }
+        var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
+        for (var i = 0; i < count; i++)
+        {
+            var draw = Caster(i);
+            var primitive = draw.Primitive;
+            var m = objects[draw.ObjectIndex].Model;
+            var localMin = primitive.LocalMin;
+            var localMax = primitive.LocalMax;
+            if (primitive.Skinned || primitive.Dynamic || (localMin == default && localMax == default)
+                || !(localMin.X <= localMax.X && localMin.Y <= localMax.Y && localMin.Z <= localMax.Z)
+                || m.M14 != 0f || m.M24 != 0f || m.M34 != 0f || m.M44 != 1f)
+            {
+                _casterMin[i] = _casterMax[i] = new Vector3(float.NaN);
+                continue;
+            }
+            var center = Vector3.Transform((localMin + localMax) * 0.5f, m);
+            var half = (localMax - localMin) * 0.5f;
+            var extent = new Vector3(
+                MathF.Abs(m.M11) * half.X + MathF.Abs(m.M21) * half.Y + MathF.Abs(m.M31) * half.Z,
+                MathF.Abs(m.M12) * half.X + MathF.Abs(m.M22) * half.Y + MathF.Abs(m.M32) * half.Z,
+                MathF.Abs(m.M13) * half.X + MathF.Abs(m.M23) * half.Y + MathF.Abs(m.M33) * half.Z);
+            var min = center - extent;
+            var max = center + extent;
+            // Infinite or NaN boxes (a degenerate model) stay on every face's list.
+            if (!float.IsFinite(min.X + min.Y + min.Z + max.X + max.Y + max.Z)) min = max = new Vector3(float.NaN);
+            _casterMin[i] = min;
+            _casterMax[i] = max;
+        }
+    }
+
     private bool CasterVisible(PbrPrimitive primitive, in Matrix4x4 lightMvp)
     {
         // This pass always uses the common caster vertex shader, even for custom materials.
@@ -368,8 +472,11 @@ public sealed class ShadowFeature : IRenderFeature
         _batches.Clear(CasterCount);
         var item = _views[view];
         var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
-        for (var i = 0; i < CasterCount; i++)
+        var listed = PointLightCasters(item, out var candidates);
+        var count = listed ? candidates.Length : CasterCount;
+        for (var n = 0; n < count; n++)
         {
+            var i = listed ? candidates[n] : n;
             var draw = Caster(i);
             if (!draw.CastsShadow) continue;
             ref readonly var data = ref objects[draw.ObjectIndex];

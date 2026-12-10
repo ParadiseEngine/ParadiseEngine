@@ -73,6 +73,13 @@ bilinear comparisons from sampling neighboring lights. The fixed 384-view metada
 budget remains. The shadow draw ring grows geometrically before recording to fit admitted views
 multiplied by opaque casters, independently of the main draw ring, and retains its capacity.
 
+On the CPU path each view tests every rigid caster's bounds against its frustum
+(`CasterCullingEnabled`), except a point light's six faces: they lie inside the cube of half-size
+the light's range around it, so the light's first face lists the casters whose world box reaches
+that cube, and its faces test only those. In the benchmark's 12,500-instance field with four
+shadowed point lights this cut graph compile from 28 ms to 6 ms (#506 item 4). Casters left off the
+list count in `CulledDrawCount` for every face, as casters each face rejects do.
+
 ## Filtering and contact shadows
 
 `SoftShadows` enables 16 rotated Poisson blocker-search taps followed by 16 comparison taps.
