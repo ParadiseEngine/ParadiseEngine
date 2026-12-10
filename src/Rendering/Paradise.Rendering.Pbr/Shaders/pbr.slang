@@ -65,6 +65,14 @@ float4 fragmentMain(FragmentInput input) : SV_Target
     return shadePbr(input);
 }
 
+// fragmentMain for an opaque material that is not alpha-masked: no discard, so early depth testing
+// stays on (#506 item 8).
+[shader("fragment")]
+float4 fragmentMainUnmasked(FragmentInput input) : SV_Target
+{
+    return shadePbrUnmasked(input);
+}
+
 // For non-sRGB-only surfaces (e.g. D3D12 swapchains): encode in-shader.
 [shader("fragment")]
 float4 fragmentMainSrgb(FragmentInput input) : SV_Target

@@ -18,6 +18,7 @@ internal sealed class ResourceTrackingRenderer : IRenderer
     public Dictionary<PipelineHandle, int> DestroyedPipelines { get; } = [];
     public Dictionary<PipelineHandle, CullMode> PipelineCull { get; } = [];
     public Dictionary<PipelineHandle, FrontFace> PipelineFrontFace { get; } = [];
+    public Dictionary<PipelineHandle, string?> PipelineFragmentEntry { get; } = [];
     public Dictionary<ComputePipelineHandle, ShaderProgramDesc> ComputePipelines { get; } = [];
     public string? FailNextBufferName { get; set; }
     public bool FailNextBindGroup { get; set; }
@@ -157,6 +158,7 @@ internal sealed class ResourceTrackingRenderer : IRenderer
         Pipelines.Add(handle, program);
         PipelineCull.Add(handle, cullMode);
         PipelineFrontFace.Add(handle, frontFace);
+        PipelineFragmentEntry.Add(handle, fragmentEntryPoint);
         return handle;
     }
 

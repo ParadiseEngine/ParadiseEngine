@@ -6,11 +6,13 @@ internal sealed class MaterialPrograms : IDisposable
 {
     private readonly IRenderer _renderer;
     // Cull is part of every key: a single-sided material needs its own back-face-culling variant.
-    private readonly Dictionary<(int ProgramId, BlendMode Blend, Facing Facing), PipelineHandle> _pipelines = new();
-    private readonly Dictionary<(int ProgramId, bool Skinned, BlendMode Blend, Facing Facing), PipelineHandle> _instancedPipelines = [];
+    // Masked too: the built-in opaque pipelines of a material without an alpha cutout use a fragment
+    // entry with no discard (UnmaskedEntry).
+    private readonly Dictionary<(int ProgramId, BlendMode Blend, Facing Facing, bool Masked), PipelineHandle> _pipelines = new();
+    private readonly Dictionary<(int ProgramId, bool Skinned, BlendMode Blend, Facing Facing, bool Masked), PipelineHandle> _instancedPipelines = [];
     // Skinned twins of the built-in pipelines, built lazily so a scene with nothing skinned never
     // compiles them.
-    private readonly Dictionary<(BlendMode Blend, Facing Facing), PipelineHandle> _skinnedPipelines = new();
+    private readonly Dictionary<(BlendMode Blend, Facing Facing, bool Masked), PipelineHandle> _skinnedPipelines = new();
     private readonly Dictionary<(bool Instanced, bool Skinned, Facing Facing), PipelineHandle> _depthPrimePipelines = [];
     // Game-registered material programs (Register): index + 1 = programId; 0 is the built-in PBR
     // program. Each entry stores the MERGED desc (custom modules over the built-in pipeline
@@ -209,26 +211,38 @@ internal sealed class MaterialPrograms : IDisposable
     private static bool SameVertexLayout(VertexBufferLayoutDesc first, VertexBufferLayoutDesc second) =>
         first.Stride == second.Stride && first.StepMode == second.StepMode && first.Attributes.SequenceEqual(second.Attributes);
 
-    public (ShaderProgramDesc Program, string VertexEntry, string FragmentEntry) GetInstanced(int programId, bool skinned)
+    /// <summary>The built-in fragment entry for a pipeline: without the cutout's <c>discard</c> where nothing
+    /// can be cut out, an opaque pipeline whose material is not alpha-masked (#506 item 8). A <c>discard</c>
+    /// the shader holds may turn early depth testing off even where it never runs; the image is the same.</summary>
+    private static string BuiltInFragmentEntry(BlendMode blend, bool masked) =>
+        blend == BlendMode.Opaque && !masked ? UnmaskedEntry : "fragmentMain";
+
+    internal const string UnmaskedEntry = "fragmentMainUnmasked";
+
+    public (ShaderProgramDesc Program, string VertexEntry, string FragmentEntry) GetInstanced(int programId, bool skinned,
+        BlendMode blend = BlendMode.Opaque, bool masked = true)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (programId == 0) return (Instanced, skinned ? "vertexMainSkinned" : "vertexMain", "fragmentMain");
+        if (programId == 0) return (Instanced, skinned ? "vertexMainSkinned" : "vertexMain", BuiltInFragmentEntry(blend, masked));
         var custom = GetCustom(programId);
         if (skinned || custom.InstancedProgram is null)
             throw new ArgumentException($"Material program {programId} does not support this instanced vertex path.", nameof(programId));
         return (custom.InstancedProgram!, custom.InstancedVertexEntry!, custom.InstancedFragmentEntry!);
     }
 
-    public PipelineHandle GetInstancedPipeline(int programId, bool skinned, BlendMode blend, Facing facing)
+    /// <param name="masked">Whether the material cuts out by alpha (<see cref="MaterialResourceCache.IsCutout"/>).</param>
+    public PipelineHandle GetInstancedPipeline(int programId, bool skinned, BlendMode blend, Facing facing, bool masked = true)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_instancedPipelines.TryGetValue((programId, skinned, blend, facing), out var pipeline)) return pipeline;
-        var (program, vertexEntry, fragmentEntry) = GetInstanced(programId, skinned);
+        // Only the built-in program's opaque pipelines have an unmasked twin.
+        masked |= programId != 0 || blend != BlendMode.Opaque;
+        if (_instancedPipelines.TryGetValue((programId, skinned, blend, facing, masked), out var pipeline)) return pipeline;
+        var (program, vertexEntry, fragmentEntry) = GetInstanced(programId, skinned, blend, masked);
         pipeline = _renderer.CreatePipeline(program, PbrTargets.HdrFormat,
             depthStencilFormat: TextureFormat.Depth32Float, blend: blend,
             depthWriteEnabled: blend == BlendMode.Opaque, depthCompare: PbrTargets.NearerDepth,
             vertexEntryPoint: vertexEntry, fragmentEntryPoint: fragmentEntry, cullMode: facing.Cull, frontFace: facing.FrontFace);
-        _instancedPipelines.Add((programId, skinned, blend, facing), pipeline);
+        _instancedPipelines.Add((programId, skinned, blend, facing, masked), pipeline);
         return pipeline;
     }
 
@@ -239,13 +253,15 @@ internal sealed class MaterialPrograms : IDisposable
         return custom;
     }
 
-    public PipelineHandle Get(int programId, BlendMode blend, Facing facing)
+    /// <param name="masked">Whether the material cuts out by alpha (<see cref="MaterialResourceCache.IsCutout"/>).</param>
+    public PipelineHandle Get(int programId, BlendMode blend, Facing facing, bool masked = true)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_pipelines.TryGetValue((programId, blend, facing), out var pipeline)) return pipeline;
+        masked |= programId != 0 || blend != BlendMode.Opaque;
+        if (_pipelines.TryGetValue((programId, blend, facing, masked), out var pipeline)) return pipeline;
         var custom = programId == 0 ? null : GetCustom(programId);
         var (program, vertexEntry, fragmentEntry) = custom is null
-            ? (BuiltIn, "vertexMain", "fragmentMain")
+            ? (BuiltIn, "vertexMain", BuiltInFragmentEntry(blend, masked))
             : (custom.Program, custom.VertexEntry, custom.FragmentEntry);
         pipeline = _renderer.CreatePipeline(
             program,
@@ -258,17 +274,18 @@ internal sealed class MaterialPrograms : IDisposable
             vertexEntryPoint: vertexEntry,
             cullMode: facing.Cull,
             frontFace: facing.FrontFace);
-        _pipelines[(programId, blend, facing)] = pipeline;
+        _pipelines[(programId, blend, facing, masked)] = pipeline;
         return pipeline;
     }
 
     /// <summary>The skinned twin of <see cref="Get"/>. Identical except for the vertex entry
     /// point — which also selects its 20-float vertex layout, since the two are reflected
     /// together.</summary>
-    public PipelineHandle GetSkinned(BlendMode blend, Facing facing)
+    public PipelineHandle GetSkinned(BlendMode blend, Facing facing, bool masked = true)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_skinnedPipelines.TryGetValue((blend, facing), out var pipeline)) return pipeline;
+        masked |= blend != BlendMode.Opaque;
+        if (_skinnedPipelines.TryGetValue((blend, facing, masked), out var pipeline)) return pipeline;
         pipeline = _renderer.CreatePipeline(
             BuiltIn,
             PbrTargets.HdrFormat,
@@ -276,11 +293,11 @@ internal sealed class MaterialPrograms : IDisposable
             blend: blend,
             depthWriteEnabled: blend == BlendMode.Opaque,
             depthCompare: PbrTargets.NearerDepth,
-            fragmentEntryPoint: "fragmentMain",
+            fragmentEntryPoint: BuiltInFragmentEntry(blend, masked),
             vertexEntryPoint: "vertexMainSkinned",
             cullMode: facing.Cull,
             frontFace: facing.FrontFace);
-        _skinnedPipelines[(blend, facing)] = pipeline;
+        _skinnedPipelines[(blend, facing, masked)] = pipeline;
         return pipeline;
     }
 
