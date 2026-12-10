@@ -11,21 +11,32 @@ public static class Visibility
     public const float DepthBias = 0.00002f;
 
     /// <summary>Reject only when all eight corners lie outside the same WebGPU clip plane.</summary>
+    /// <remarks>The box is a parallelepiped in clip space, its center plus or minus three half-edges, so
+    /// the corner farthest inside a plane lies at the center's signed distance plus the half-edges'
+    /// absolute ones: no corner is transformed (#506 item 9). Each plane keeps the box unless that
+    /// farthest corner is outside by more than 1e-5 of the largest |w| a corner can have, which keeps
+    /// at least every box that testing the corners one by one would.</remarks>
     public static bool IntersectsFrustum(Vector3 min, Vector3 max, in Matrix4x4 transform)
     {
         if (!Valid(min, max)) return true;
-        var outside = 63;
-        for (var i = 0; i < 8; i++)
-        {
-            var p = Vector4.Transform(new Vector4(Corner(min, max, i), 1f), transform);
-            if (!Finite(p)) return true;
-            var epsilon = MathF.Max(1f, MathF.Abs(p.W)) * 1e-5f;
-            var mask = (p.X < -p.W - epsilon ? 1 : 0) | (p.X > p.W + epsilon ? 2 : 0)
-                | (p.Y < -p.W - epsilon ? 4 : 0) | (p.Y > p.W + epsilon ? 8 : 0)
-                | (p.Z < -epsilon ? 16 : 0) | (p.Z > p.W + epsilon ? 32 : 0);
-            outside &= mask;
-        }
-        return outside == 0;
+        var c = Vector4.Transform(new Vector4((min + max) * 0.5f, 1f), transform);
+        var half = (max - min) * 0.5f;
+        var x = new Vector4(transform.M11, transform.M12, transform.M13, transform.M14) * half.X;
+        var y = new Vector4(transform.M21, transform.M22, transform.M23, transform.M24) * half.Y;
+        var z = new Vector4(transform.M31, transform.M32, transform.M33, transform.M34) * half.Z;
+        if (!Finite(c) || !Finite(x) || !Finite(y) || !Finite(z)) return true;
+        var epsilon = MathF.Max(1f, MathF.Abs(c.W) + MathF.Abs(x.W) + MathF.Abs(y.W) + MathF.Abs(z.W)) * 1e-5f;
+        return !(Outside(c.X + c.W, x.X + x.W, y.X + y.W, z.X + z.W, epsilon)
+            || Outside(c.W - c.X, x.W - x.X, y.W - y.X, z.W - z.X, epsilon)
+            || Outside(c.Y + c.W, x.Y + x.W, y.Y + y.W, z.Y + z.W, epsilon)
+            || Outside(c.W - c.Y, x.W - x.Y, y.W - y.Y, z.W - z.Y, epsilon)
+            || Outside(c.Z, x.Z, y.Z, z.Z, epsilon)
+            || Outside(c.W - c.Z, x.W - x.Z, y.W - y.Z, z.W - z.Z, epsilon));
+
+        // Whether every corner is on the outer side of a plane: the center's signed distance to it,
+        // plus how far the half-edges can carry a corner inward, still short of -epsilon.
+        static bool Outside(float center, float edgeX, float edgeY, float edgeZ, float epsilon) =>
+            center + MathF.Abs(edgeX) + MathF.Abs(edgeY) + MathF.Abs(edgeZ) < -epsilon;
     }
 
     /// <summary>Project a box in front of the near plane to an expanded pixel rectangle and nearest depth.</summary>

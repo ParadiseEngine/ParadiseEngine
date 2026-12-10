@@ -12,8 +12,9 @@ be enabled. Both default to enabled; the scene's occlusion setting defaults to f
 Switch changes take effect at the next frame, including removal of previously computed
 visibility. The features are available through `renderer.Pipeline.Find<T>()`.
 
-Frustum culling tests the eight transformed local bounds corners against the six WebGPU
-clip planes. It skips camera and normal/depth prepass draws, keeping the full scene for
+Frustum culling tests the local bounds, transformed to clip space, against the six WebGPU
+clip planes: a plane rejects the box when its corner farthest inside is still outside, found from
+the transformed center and half-edges without transforming each corner (#506 item 9). It skips camera and normal/depth prepass draws, keeping the full scene for
 shadow maps and probe/ray-traced lighting. Transparent draws retain their original
 back-to-front sorting and all draws retain their uniform-ring slots.
 
