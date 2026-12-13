@@ -2,7 +2,7 @@ namespace Paradise.Rendering.Pbr.Benchmarks;
 
 /// <summary>A named workload for one group of the optimization items in #517: the options it runs with,
 /// the items it measures, and which figures those items should move.</summary>
-/// <remarks>Options given after <c>--scenario</c> are read after the scenario's own, so they override them.</remarks>
+/// <remarks>The command line's other options are read after the scenario's own, so they override them; <c>--with</c> adds to them.</remarks>
 internal sealed record Scenario(string Name, string Items, string Read, string[] Arguments);
 
 internal static class Scenarios
@@ -10,12 +10,12 @@ internal static class Scenarios
     public static readonly Scenario[] All =
     [
         new("lights",
-            "lights beyond 64 (#369), lights per froxel",
-            "Main, Lights.Bin and the other light passes, cpu.Setup",
+            "lights beyond 64 (#369)",
+            "Main, LightCull.Bin, cpu.Setup",
             ["--instances", "12500", "--only", "CPU path", "--point-lights", "40", "--spot-lights", "8", "--off-screen-lights", "15", "--passes", "true"]),
         new("shadows",
             "shadow caching, shadow update budget, caster culling by receivers",
-            "the Shadow passes, Shadow calls, cpu.Compile; a static scene is what caching saves most on",
+            "Shadow.Atlas, Shadow calls, cpu.Compile; a static scene is what caching saves most on",
             ["--instances", "12500", "--only", "CPU path", "--point-lights", "8", "--shadowed-lights", "8", "--spot-lights", "8", "--shadowed-spot-lights", "8", "--passes", "true"]),
         new("shadows-moving",
             "shadow caching, shadow update budget",
@@ -31,8 +31,9 @@ internal static class Scenarios
             ["--instances", "12500,50000", "--only", "CPU path", "--passes", "true"]),
         new("skinning",
             "skinning once per frame, compact skinned vertices, morph targets",
-            "the passes that draw the characters: Prepass, Main.DepthPrime, Shadow, MotionVectors and Main",
-            ["--instances", "12500", "--skinned", "400", "--with", "ssao,taa", "--only", "CPU path", "--passes", "true"]),
+            "the passes that draw the characters, each skinning them again: Shadow.Atlas, Prepass.DepthNormal, MotionVectors.Geometry, "
+            + "Main.DepthPrime and Main; the field is left out, so they time the characters alone",
+            ["--instances", "0", "--skinned", "1000", "--with", "ssao,taa", "--only", "CPU path", "--passes", "true"]),
         new("transparency",
             "order-independent transparency, refraction, dithered fade",
             "Main (the transparent draws are in it), cpu.Compile, Scene calls",

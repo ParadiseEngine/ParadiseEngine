@@ -17,8 +17,8 @@ internal sealed class Characters(PbrInstance[] instances)
     {
         for (var c = 0; c < instances.Length; c++)
         {
-            var bend = 0.05f * MathF.Sin(seconds * 2.3f + c * 0.37f);
-            var twist = 0.03f * MathF.Cos(seconds * 1.7f + c * 0.61f);
+            var bend = 0.02f * MathF.Sin(seconds * 2.3f + c * 0.37f);
+            var twist = 0.015f * MathF.Cos(seconds * 1.7f + c * 0.61f);
             var parent = Matrix4x4.Identity;
             for (var j = 0; j < _palette.Length; j++)
             {

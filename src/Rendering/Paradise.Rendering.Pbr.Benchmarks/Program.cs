@@ -122,7 +122,7 @@ static Result? Measure(Options options, string backendName, Configuration config
     }
     catch (Exception error) when (error is AdapterUnavailableException or VulkanUnavailableException or DllNotFoundException)
     {
-        Console.WriteLine($"| {instanceCount} | {Backends.Label(backendName)} | {configuration.Name} | unavailable: {error.Message} | | | | | |");
+        Console.WriteLine($"| {instanceCount} | {Backends.Label(backendName)} | {configuration.Name} | unavailable: {error.Message} | | | | | | |");
         return null;
     }
     using var _ = backend;
@@ -134,7 +134,7 @@ static Result? Measure(Options options, string backendName, Configuration config
     };
     if (missing is not null)
     {
-        Console.WriteLine($"| {instanceCount} | {Backends.Label(backendName)} | {configuration.Name} | {missing} not offered by this adapter | | | | | |");
+        Console.WriteLine($"| {instanceCount} | {Backends.Label(backendName)} | {configuration.Name} | {missing} not offered by this adapter | | | | | | |");
         return null;
     }
     var started = Stopwatch.StartNew();
