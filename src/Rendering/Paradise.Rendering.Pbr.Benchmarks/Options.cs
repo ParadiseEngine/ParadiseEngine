@@ -58,6 +58,21 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>How many of <see cref="PointLights"/> cast shadows.</summary>
     public int ShadowedLights { get; init; }
 
+    /// <summary>Spot lights pointing down onto the visible field.</summary>
+    public int SpotLights { get; init; }
+
+    /// <summary>How many of <see cref="SpotLights"/> cast shadows.</summary>
+    public int ShadowedSpotLights { get; init; }
+
+    /// <summary>Skinned characters in the near field, each posed every frame through a palette of its own.</summary>
+    public int Skinned { get; init; }
+
+    /// <summary>Alpha-blended instances in the near field.</summary>
+    public int Transparent { get; init; }
+
+    /// <summary>Small objects, 5 to 20 cm across, scattered over the whole field.</summary>
+    public int Debris { get; init; }
+
     /// <summary><c>PbrGi.ProbesPerFrame</c> with <c>--with gi</c>; 0, the renderer's default, traces the whole volume each frame.</summary>
     public int GiProbesPerFrame { get; init; }
 
@@ -85,6 +100,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (!DepthPriming) parts.Add("no depth priming");
         if (PointLights > 0) parts.Add($"{PointLights} point lights in view{(ShadowedLights > 0 ? $" ({ShadowedLights} shadowed)" : "")}");
         if (OffScreenLights > 0) parts.Add($"{OffScreenLights} point lights off screen");
+        if (SpotLights > 0) parts.Add($"{SpotLights} spot lights in view{(ShadowedSpotLights > 0 ? $" ({ShadowedSpotLights} shadowed)" : "")}");
+        if (Skinned > 0) parts.Add($"{Skinned} skinned characters of {StressScene.CharacterJoints} joints");
+        if (Transparent > 0) parts.Add($"{Transparent} transparent instances");
+        if (Debris > 0) parts.Add($"{Debris} small objects");
         if ((With & SceneFeatures.Gi) != 0) parts.Add(GiProbesPerFrame > 0 ? $"{GiProbesPerFrame} probes a frame" : "whole probe volume each frame");
         if (Features is not null) parts.Add($"switches {Features}");
         return parts.Count == 0 ? "one shadowed sun, nothing else" : "one shadowed sun, " + string.Join(", ", parts);
@@ -118,6 +137,11 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--point-lights" => options with { PointLights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--off-screen-lights" => options with { OffScreenLights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--shadowed-lights" => options with { ShadowedLights = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--spot-lights" => options with { SpotLights = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--shadowed-spot-lights" => options with { ShadowedSpotLights = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--skinned" => options with { Skinned = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--transparent" => options with { Transparent = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--debris" => options with { Debris = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--gi-probes-per-frame" => options with { GiProbesPerFrame = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--passes" => options with { Passes = bool.Parse(value) },
                 "--series" => options with { Series = value },
@@ -131,9 +155,11 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
             throw new ArgumentException($"Unknown CPU phase '{series[4..]}' in --series; use cpu. and one of {string.Join(", ", CpuPhases.Names)}.");
         if (options.ShadowedLights > options.PointLights)
             throw new ArgumentException("--shadowed-lights counts among --point-lights, so it cannot exceed them.");
+        if (options.ShadowedSpotLights > options.SpotLights)
+            throw new ArgumentException("--shadowed-spot-lights counts among --spot-lights, so it cannot exceed them.");
         // The sun takes one of the scene's light slots.
-        if (1 + options.PointLights + options.OffScreenLights > FrameUniformsGpu.MaxSceneLights)
-            throw new ArgumentException($"At most {FrameUniformsGpu.MaxSceneLights - 1} point lights fit beside the sun.");
+        if (1 + options.PointLights + options.OffScreenLights + options.SpotLights > FrameUniformsGpu.MaxSceneLights)
+            throw new ArgumentException($"At most {FrameUniformsGpu.MaxSceneLights - 1} point and spot lights fit beside the sun.");
         return options;
     }
 

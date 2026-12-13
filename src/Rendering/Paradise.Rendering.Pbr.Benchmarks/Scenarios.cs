@@ -1,0 +1,72 @@
+namespace Paradise.Rendering.Pbr.Benchmarks;
+
+/// <summary>A named workload for one group of the optimization items in #517: the options it runs with,
+/// the items it measures, and which figures those items should move.</summary>
+/// <remarks>Options given after <c>--scenario</c> are read after the scenario's own, so they override them.</remarks>
+internal sealed record Scenario(string Name, string Items, string Read, string[] Arguments);
+
+internal static class Scenarios
+{
+    public static readonly Scenario[] All =
+    [
+        new("lights",
+            "lights beyond 64 (#369), lights per froxel",
+            "Main, Lights.Bin and the other light passes, cpu.Setup",
+            ["--instances", "12500", "--only", "CPU path", "--point-lights", "40", "--spot-lights", "8", "--off-screen-lights", "15", "--passes", "true"]),
+        new("shadows",
+            "shadow caching, shadow update budget, caster culling by receivers",
+            "the Shadow passes, Shadow calls, cpu.Compile; a static scene is what caching saves most on",
+            ["--instances", "12500", "--only", "CPU path", "--point-lights", "8", "--shadowed-lights", "8", "--spot-lights", "8", "--shadowed-spot-lights", "8", "--passes", "true"]),
+        new("shadows-moving",
+            "shadow caching, shadow update budget",
+            "as shadows, with 500 casters moving every frame: what caching has to keep redrawing",
+            ["--instances", "12500", "--only", "CPU path", "--point-lights", "8", "--shadowed-lights", "8", "--spot-lights", "8", "--shadowed-spot-lights", "8", "--moving", "500", "--passes", "true"]),
+        new("culling",
+            "spatial index for CPU culling, screen-size culling",
+            "cpu.Partition and cpu.Compile, Scene and Shadow calls, Engine",
+            ["--instances", "50000", "--debris", "50000", "--moving", "1000", "--only", "CPU path", "--passes", "true"]),
+        new("recording",
+            "parallel command recording",
+            "cpu.Compile and Submit, which recording on worker threads divides",
+            ["--instances", "12500,50000", "--only", "CPU path", "--passes", "true"]),
+        new("skinning",
+            "skinning once per frame, compact skinned vertices, morph targets",
+            "the passes that draw the characters: Prepass, Main.DepthPrime, Shadow, MotionVectors and Main",
+            ["--instances", "12500", "--skinned", "400", "--with", "ssao,taa", "--only", "CPU path", "--passes", "true"]),
+        new("transparency",
+            "order-independent transparency, refraction, dithered fade",
+            "Main (the transparent draws are in it), cpu.Compile, Scene calls",
+            ["--instances", "12500", "--transparent", "2000", "--only", "CPU path", "--passes", "true"]),
+        new("mixed",
+            "occlusion for CPU-path draws in GPU-driven frames (#466), meshlets and cluster culling",
+            "how much of the GPU-driven rows the characters and transparent instances, left on the CPU path, still cost",
+            ["--instances", "50000", "--skinned", "200", "--transparent", "500", "--only", "GPU-driven", "--passes", "true"]),
+        new("startup",
+            "persistent Vulkan pipeline cache, Dawn pipeline cache on desktop, pipeline warm-up",
+            "Start: the renderer's creation and its first frame, with every feature compiling its pipelines",
+            ["--instances", "12500", "--with", "all", "--point-lights", "16", "--shadowed-lights", "4", "--skinned", "50", "--transparent", "50",
+             "--frames", "10", "--warmup", "0", "--only", "CPU path", "--repeat", "3"]),
+        new("memory",
+            "compact vertex formats, 16-bit indices",
+            "the geometry line: vertex and index bytes of every primitive the scene uploaded",
+            ["--instances", "12500", "--skinned", "100", "--frames", "5", "--warmup", "1", "--only", "CPU path"]),
+    ];
+
+    public static Scenario Find(string name) =>
+        Array.Find(All, s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+        ?? throw new ArgumentException($"Unknown scenario '{name}'; use all, or one of {string.Join(", ", All.Select(s => s.Name))}.");
+
+    /// <summary>Splits <c>--scenario a,b</c> out of the command line: the scenarios it names, in order
+    /// (every one for <c>all</c>), and the rest of the arguments.</summary>
+    public static (Scenario[] Scenarios, string[] Others) Extract(string[] args)
+    {
+        var index = Array.IndexOf(args, "--scenario");
+        if (index < 0) return ([], args);
+        if (index + 1 >= args.Length) throw new ArgumentException("Option '--scenario' has no value.");
+        var names = args[index + 1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var scenarios = names.Length == 1 && names[0].Equals("all", StringComparison.OrdinalIgnoreCase)
+            ? All
+            : [.. names.Select(Find)];
+        return (scenarios, [.. args[..index], .. args[(index + 2)..]]);
+    }
+}

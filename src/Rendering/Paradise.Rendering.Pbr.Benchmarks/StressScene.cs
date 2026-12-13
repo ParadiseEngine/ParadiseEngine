@@ -3,12 +3,19 @@ using System.Numerics;
 namespace Paradise.Rendering.Pbr.Benchmarks;
 
 /// <summary>The stress scene: a ground plane and instances of displaced spheres at three tessellations
-/// over eight shared materials, scattered over a 400 m square under a shadowing sun.</summary>
+/// over eight shared materials, scattered over a 400 m square under a shadowing sun. Options add the
+/// workloads the #517 items act on: spot lights, skinned characters, transparent instances and debris.</summary>
 internal static class StressScene
 {
+    /// <summary>Joints in each skinned character, a chain up its body.</summary>
+    public const int CharacterJoints = 16;
+
+    public const float CharacterHeight = 1.8f;
+    // The ground is a unit cube scaled to half a metre high and lowered a metre.
+    private const float GroundTop = -0.75f;
     private static readonly Vector3 s_eye = new(0, 14, 160);
 
-    public static PbrScene Build(PbrRenderer pbr, Options options, int instanceCount)
+    public static StressSceneContent Build(PbrRenderer pbr, Options options, int instanceCount)
     {
         var random = new Random(457);
         var materials = Enumerable.Range(0, 8).Select(i => pbr.Materials.AddMaterial(new PbrMaterialDesc
@@ -57,8 +64,130 @@ internal static class StressScene
             });
         }
         AddPointLights(scene, options);
+        AddSpotLights(scene, options);
+        AddDebris(pbr, scene, options, materials[3]);
+        AddTransparent(pbr, scene, options, random);
+        var characters = AddCharacters(pbr, scene, options, materials[5]);
         ApplyFeatures(pbr, scene, options);
-        return scene;
+        return new StressSceneContent(scene, characters, GeometryBytes(scene));
+    }
+
+    /// <summary>Spot lights 6 m above the ground on a grid 25–95 m ahead of the camera, each pointing
+    /// straight down at the instances below it.</summary>
+    private static void AddSpotLights(PbrScene scene, Options options)
+    {
+        var count = options.SpotLights;
+        if (count == 0) return;
+        var columns = (int)MathF.Ceiling(MathF.Sqrt(count));
+        var rows = (count + columns - 1) / columns;
+        for (var i = 0; i < count; i++)
+        {
+            var column = i % columns;
+            var row = i / columns;
+            // Half a cell off the point lights' grid, so a spot light never sits on a point light.
+            var x = columns == 1 ? 5f : -25f + 50f * column / (columns - 1);
+            var z = rows == 1 ? 100f : 135f - 70f * row / (rows - 1);
+            scene.Lights.Add(new PbrLight
+            {
+                Type = PbrLightType.Spot,
+                Position = new Vector3(x, 6f, z),
+                Direction = Vector3.UnitY,
+                Color = new Vector3(1f, 0.92f, 0.8f),
+                Intensity = 6f,
+                Range = 14f,
+                SpotOuterDegrees = 40f,
+                SpotInnerDegrees = 30f,
+                CastsShadows = i < options.ShadowedSpotLights,
+                SoftShadows = i < options.ShadowedSpotLights && (options.With & SceneFeatures.SoftShadows) != 0,
+            });
+        }
+    }
+
+    /// <summary>Small objects over the whole field, which project to a pixel or less beyond a few tens of metres.</summary>
+    private static void AddDebris(PbrRenderer pbr, PbrScene scene, Options options, int material)
+    {
+        if (options.Debris == 0) return;
+        var random = new Random(517);
+        var (vertices, indices) = Sphere(6, 12, new Vector4(3, 2, 0, 0.2f));
+        var mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]);
+        for (var i = 0; i < options.Debris; i++)
+        {
+            var size = 0.025f + (float)random.NextDouble() * 0.075f;
+            scene.Instances.Add(new PbrInstance
+            {
+                Mesh = mesh,
+                Model = Matrix4x4.CreateScale(size)
+                    * Matrix4x4.CreateTranslation((float)random.NextDouble() * 400f - 200f, GroundTop + size, (float)random.NextDouble() * 400f - 200f),
+            });
+        }
+    }
+
+    /// <summary>Alpha-blended spheres in the near field, 30–130 m ahead of the camera, where they overlap each other and the opaque instances.</summary>
+    private static void AddTransparent(PbrRenderer pbr, PbrScene scene, Options options, Random random)
+    {
+        if (options.Transparent == 0) return;
+        var meshes = Enumerable.Range(0, 4).Select(i =>
+        {
+            var material = pbr.Materials.AddMaterial(new PbrMaterialDesc
+            {
+                Name = $"glass{i}",
+                BaseColorFactor = new Vector4(0.4f + 0.15f * i, 0.7f, 0.9f - 0.15f * i, 0.35f),
+                RoughnessFactor = 0.15f,
+                AlphaMode = PbrAlphaMode.Blend,
+            });
+            var (vertices, indices) = Sphere(16, 32, new Vector4(2 + i, 1 + i, 0, 0.1f));
+            return new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]);
+        }).ToArray();
+        for (var i = 0; i < options.Transparent; i++)
+        {
+            var scale = 0.5f + (float)random.NextDouble();
+            scene.Instances.Add(new PbrInstance
+            {
+                Mesh = meshes[i % meshes.Length],
+                Model = Matrix4x4.CreateScale(scale)
+                    * Matrix4x4.CreateTranslation((float)random.NextDouble() * 80f - 40f, scale * 1.5f, 30f + (float)random.NextDouble() * 100f),
+            });
+        }
+    }
+
+    /// <summary>Skinned characters on a grid 30–130 m ahead of the camera, each with a palette of its own.</summary>
+    private static Characters? AddCharacters(PbrRenderer pbr, PbrScene scene, Options options, int material)
+    {
+        if (options.Skinned == 0) return null;
+        var (vertices, jointsWeights, indices) = Character();
+        var mesh = new PbrMesh([pbr.UploadSkinnedPrimitive(vertices, jointsWeights, indices, material)]);
+        var columns = (int)MathF.Ceiling(MathF.Sqrt(options.Skinned));
+        var rows = (options.Skinned + columns - 1) / columns;
+        var instances = new PbrInstance[options.Skinned];
+        for (var i = 0; i < instances.Length; i++)
+        {
+            var x = columns == 1 ? 0f : -40f + 80f * (i % columns) / (columns - 1);
+            var z = rows == 1 ? 80f : 130f - 100f * (i / columns) / (rows - 1);
+            instances[i] = new PbrInstance
+            {
+                Mesh = mesh,
+                Model = Matrix4x4.CreateRotationY(i * 0.7f) * Matrix4x4.CreateTranslation(x, GroundTop, z),
+                JointOffset = i * CharacterJoints,
+                GiMode = PbrGiMode.Dynamic,
+            };
+            scene.Instances.Add(instances[i]);
+        }
+        var characters = new Characters(instances);
+        characters.Pose(pbr, 0f);
+        return characters;
+    }
+
+    /// <summary>Bytes of vertex and index data the scene's distinct primitives hold.</summary>
+    private static (long Vertices, long Indices) GeometryBytes(PbrScene scene)
+    {
+        var primitives = new HashSet<PbrPrimitive>(ReferenceEqualityComparer.Instance);
+        foreach (var instance in scene.Instances)
+        {
+            foreach (var primitive in instance.Mesh.Primitives) primitives.Add(primitive);
+            foreach (var lod in instance.Mesh.Lods)
+                foreach (var primitive in lod.Primitives) primitives.Add(primitive);
+        }
+        return (primitives.Sum(p => (long)p.VertexByteLength), primitives.Sum(p => (long)p.IndexByteLength));
     }
 
     /// <summary>Point lights 2 m above the ground on a grid: in view, between 20 and 100 m ahead of the camera,
@@ -117,6 +246,33 @@ internal static class StressScene
             var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
             gi.Settings = new PbrGi { Enabled = true, ProbesPerFrame = options.GiProbesPerFrame };
         }
+    }
+
+    /// <summary>A capsule-like body 1.8 m tall of 96 rings by 48 segments (4,753 vertices), weighted to a chain
+    /// of <see cref="CharacterJoints"/> joints up its height, two joints a vertex.</summary>
+    private static (float[] Vertices, float[] JointsWeights, uint[] Indices) Character()
+    {
+        const int rings = 96;
+        const int segments = 48;
+        var (vertices, indices) = Sphere(rings, segments, new Vector4(5, 3, 0, 0.06f));
+        var count = vertices.Length / 12;
+        var jointsWeights = new float[count * 8];
+        for (var v = 0; v < count; v++)
+        {
+            // Stretch the unit sphere into a body standing on the ground.
+            vertices[v * 12] *= 0.35f;
+            vertices[v * 12 + 2] *= 0.25f;
+            var y = (vertices[v * 12 + 1] + 1f) * 0.5f * CharacterHeight;
+            vertices[v * 12 + 1] = y;
+            var along = Math.Clamp(y / CharacterHeight * (CharacterJoints - 1), 0f, CharacterJoints - 1);
+            var lower = Math.Min((int)along, CharacterJoints - 2);
+            var blend = along - lower;
+            jointsWeights[v * 8] = lower;
+            jointsWeights[v * 8 + 1] = lower + 1;
+            jointsWeights[v * 8 + 4] = 1f - blend;
+            jointsWeights[v * 8 + 5] = blend;
+        }
+        return (vertices, jointsWeights, indices);
     }
 
     /// <summary>A sphere of <paramref name="rings"/> by <paramref name="segments"/> quads with its radius rippled by

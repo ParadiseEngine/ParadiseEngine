@@ -14,59 +14,89 @@ using Paradise.Rendering.WebGPU;
 // the frame to the driver, Frame is until the GPU is done, and GPU passes sums the passes' timestamps.
 // --backend runs the same frames on Dawn and on the native Vulkan backend (#479). --with turns on the
 // scene features a game ships with, --passes breaks each row down by pass and CPU phase, and --out and
-// --diff check that a change leaves the image alone (#506).
+// --diff check that a change leaves the image alone (#506). --scenario runs the workloads the
+// optimization items of #517 act on, each with the options that measure them.
 if (args.Length == 3 && args[0] == "--diff")
 {
     return ImageDiff.Run(args[1], args[2]);
 }
 
-var options = Options.Parse(args);
-var configurations = new[]
+var (scenarios, others) = Scenarios.Extract(args);
+if (scenarios.Length == 0)
 {
-    new Configuration("CPU path", GpuDriven: false, Occlusion: false, MultiDraw: false),
-    new Configuration("CPU path, occlusion", GpuDriven: false, Occlusion: true, MultiDraw: false),
-    new Configuration("GPU-driven", GpuDriven: true, Occlusion: false, MultiDraw: false),
-    new Configuration("GPU-driven, occlusion", GpuDriven: true, Occlusion: true, MultiDraw: false),
-    new Configuration("GPU-driven, multi-draw", GpuDriven: true, Occlusion: false, MultiDraw: true),
-    new Configuration("GPU-driven, occlusion, multi-draw", GpuDriven: true, Occlusion: true, MultiDraw: true),
-};
-
-Console.WriteLine($"{options.Meshes} meshes x 3 levels, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
-Console.WriteLine(options.Moving > 0 ? $"{options.Moving} instances move every frame." : "Static scene.");
-Console.WriteLine($"Scene: {options.Describe()}.");
-Console.WriteLine();
-foreach (var backend in options.Backends)
-{
-    if (DescribeBackend(backend, options) is { } description) Console.WriteLine($"{Backends.Label(backend)}: {description}");
+    Run(Options.Parse(others));
+    return 0;
 }
-Console.WriteLine();
-Console.WriteLine("| Instances | Backend | Path | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls |");
-Console.WriteLine("|---:|---|---|---:|---:|---:|---:|---:|---:|");
-var runs = new List<(string Label, Result Result)>();
-foreach (var instances in options.InstanceCounts)
+foreach (var scenario in scenarios)
 {
-    foreach (var configuration in configurations)
+    var options = Options.Parse([.. scenario.Arguments, .. others]);
+    Console.WriteLine($"## Scenario {scenario.Name}");
+    Console.WriteLine();
+    Console.WriteLine($"Measures (#517): {scenario.Items}.");
+    Console.WriteLine($"Read: {scenario.Read}.");
+    Console.WriteLine();
+    Run(options);
+    Console.WriteLine();
+}
+return 0;
+
+static void Run(Options options)
+{
+    Configuration[] configurations =
+    [
+        new("CPU path", GpuDriven: false, Occlusion: false, MultiDraw: false),
+        new("CPU path, occlusion", GpuDriven: false, Occlusion: true, MultiDraw: false),
+        new("GPU-driven", GpuDriven: true, Occlusion: false, MultiDraw: false),
+        new("GPU-driven, occlusion", GpuDriven: true, Occlusion: true, MultiDraw: false),
+        new("GPU-driven, multi-draw", GpuDriven: true, Occlusion: false, MultiDraw: true),
+        new("GPU-driven, occlusion, multi-draw", GpuDriven: true, Occlusion: true, MultiDraw: true),
+    ];
+
+    Console.WriteLine($"{options.Meshes} meshes x 3 levels, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
+    Console.WriteLine(options.Moving > 0 ? $"{options.Moving} instances move every frame." : "Static scene.");
+    Console.WriteLine($"Scene: {options.Describe()}.");
+    Console.WriteLine();
+    foreach (var backend in options.Backends)
     {
-        if (options.Only is { } only && !configuration.Name.Contains(only, StringComparison.OrdinalIgnoreCase)) continue;
-        foreach (var backend in options.Backends)
+        if (DescribeBackend(backend, options) is { } description) Console.WriteLine($"{Backends.Label(backend)}: {description}");
+    }
+    Console.WriteLine();
+    Console.WriteLine("| Instances | Backend | Path | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls | Start ms |");
+    Console.WriteLine("|---:|---|---|---:|---:|---:|---:|---:|---:|---:|");
+    var runs = new List<(string Label, Result Result)>();
+    var geometry = new HashSet<(long Vertices, long Indices)>();
+    foreach (var instances in options.InstanceCounts)
+    {
+        foreach (var configuration in configurations)
         {
-            for (var run = 1; run <= options.Repeat; run++)
+            if (options.Only is { } only && !configuration.Name.Contains(only, StringComparison.OrdinalIgnoreCase)) continue;
+            foreach (var backend in options.Backends)
             {
-                var path = options.Repeat > 1 ? $"{configuration.Name} (run {run})" : configuration.Name;
-                var result = Measure(options, backend, configuration, instances, run);
-                if (result is null) continue;
-                var r = result;
-                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                    $"| {instances} | {Backends.Label(backend)} | {path} | {r.Engine:0.00} | {r.Submit:0.00} | {r.Frame:0.00} | {(r.GpuPasses is { } gpu ? gpu.ToString("0.00", CultureInfo.InvariantCulture) : "n/a")} | {r.SceneDraws} | {r.ShadowDraws} |"));
-                if (r.Series is { } series)
-                    Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {options.Series} each frame, ms: {string.Join(' ', series.Select(v => v.ToString("0.000", CultureInfo.InvariantCulture)))}"));
-                runs.Add(($"{instances}, {Backends.Label(backend)}, {path}", r));
+                for (var run = 1; run <= options.Repeat; run++)
+                {
+                    var path = options.Repeat > 1 ? $"{configuration.Name} (run {run})" : configuration.Name;
+                    var result = Measure(options, backend, configuration, instances, run);
+                    if (result is null) continue;
+                    var r = result;
+                    Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                        $"| {instances} | {Backends.Label(backend)} | {path} | {r.Engine:0.00} | {r.Submit:0.00} | {r.Frame:0.00} | {(r.GpuPasses is { } gpu ? gpu.ToString("0.00", CultureInfo.InvariantCulture) : "n/a")} | {r.SceneDraws} | {r.ShadowDraws} | {r.Start:0.0} |"));
+                    if (r.Series is { } series)
+                        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {options.Series} each frame, ms: {string.Join(' ', series.Select(v => v.ToString("0.000", CultureInfo.InvariantCulture)))}"));
+                    runs.Add(($"{instances}, {Backends.Label(backend)}, {path}", r));
+                    geometry.Add(r.GeometryBytes);
+                }
             }
         }
     }
+    if (geometry.Count > 0)
+    {
+        Console.WriteLine();
+        // The same for every path and backend; it changes with the scene's content and the vertex formats.
+        foreach (var (vertices, indices) in geometry)
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Geometry: {vertices / 1048576.0:0.00} MiB of vertices, {indices / 1048576.0:0.00} MiB of indices."));
+    }
+    if (options.Passes && runs.Count > 0) PrintBreakdown(runs);
 }
-if (options.Passes && runs.Count > 0) PrintBreakdown(runs);
-return 0;
 
 static string? DescribeBackend(string backend, Options options)
 {
@@ -107,8 +137,11 @@ static Result? Measure(Options options, string backendName, Configuration config
         Console.WriteLine($"| {instanceCount} | {Backends.Label(backendName)} | {configuration.Name} | {missing} not offered by this adapter | | | | | |");
         return null;
     }
+    var started = Stopwatch.StartNew();
     using var pbr = new PbrRenderer(backend, new FeatureSwitches(FeatureOverrides.Parse(options.Features)), options.Width, options.Height);
-    var scene = StressScene.Build(pbr, options, instanceCount);
+    var creation = started.Elapsed.TotalMilliseconds;
+    var content = StressScene.Build(pbr, options, instanceCount);
+    var scene = content.Scene;
     scene.Visibility.GpuDriven = configuration.GpuDriven;
     scene.Visibility.OcclusionEnabled = configuration.Occlusion;
     var fence = backend.CreateBuffer(new BufferDesc("StressFence", 4, BufferUsage.CopySrc | BufferUsage.Storage));
@@ -126,13 +159,15 @@ static Result? Measure(Options options, string backendName, Configuration config
     var passes = new Dictionary<string, double[]>();
     var passOrder = new List<string>();
     var clock = new Stopwatch();
+    var start = 0.0;
     for (var i = 0; i < options.Warmup + options.Frames; i++)
     {
         for (var m = 0; m < options.Moving; m++)
         {
-            var instance = scene.Instances[1 + random.Next(scene.Instances.Count - 1)];
+            var instance = scene.Instances[1 + random.Next(instanceCount)];
             instance.Model *= Matrix4x4.CreateTranslation(0.01f, 0f, 0f);
         }
+        content.Characters?.Pose(pbr, i / 60f);
         var timed = i >= options.Warmup && backend.SupportsPassTiming;
         backend.PassTimingEnabled = timed;
         Idle();
@@ -140,6 +175,7 @@ static Result? Measure(Options options, string backendName, Configuration config
         pbr.RenderFrame(scene);
         Idle();
         var finished = clock.Elapsed.TotalMilliseconds;
+        if (i == 0) start = creation + finished;
         if (i < options.Warmup) continue;
         var t = pbr.LastCpuTimings;
         engine.Add(t.Partition + t.TraceBuild + t.Setup + t.Compile + t.Upload);
@@ -193,7 +229,7 @@ static Result? Measure(Options options, string backendName, Configuration config
         pbr.Pipeline.Find<InstancingFeature>()!.DrawCalls, pbr.Pipeline.Find<ShadowFeature>()!.DrawCalls,
         [.. passOrder.Select(name => (name, Median([.. passes[name]])))],
         [.. CpuPhases.Names.Select(name => (name, Median(phases[name])))],
-        seriesValues);
+        seriesValues, start, content.GeometryBytes);
 }
 
 // One column a measured row: each pass's median GPU ms, then each CPU phase's median. On Dawn's Metal
@@ -296,5 +332,8 @@ internal static class Backends
     }
 }
 
+/// <param name="Start">Creating the renderer and its first frame until the GPU is done, scene upload excluded: what pipeline
+/// caches and warm-up shorten.</param>
 internal sealed record Result(double Engine, double Submit, double Frame, double? GpuPasses, int SceneDraws, int ShadowDraws,
-    (string Name, double Ms)[] Passes, (string Name, double Ms)[] CpuPhases, double[]? Series);
+    (string Name, double Ms)[] Passes, (string Name, double Ms)[] CpuPhases, double[]? Series, double Start,
+    (long Vertices, long Indices) GeometryBytes);
