@@ -58,6 +58,7 @@ public sealed unsafe partial class VulkanRenderer
         {
             var timed = BeginTimings(commands);
             Execute(in stream, ref commands, backbuffer, timed);
+            CopyTimings(commands);
             captures = RecordCaptures(commands, backbuffer);
             if (_target.PresentSignal.IsNotNull) TransitionForPresent(commands, backbuffer);
             _device.Api.vkEndCommandBuffer(commands).CheckResult();
