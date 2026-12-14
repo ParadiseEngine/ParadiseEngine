@@ -66,7 +66,10 @@ public class PassMatrixBaselineTests
                         yield return new Case(shadows, ssao, capture, bloom);
     }
 
+    // Alone: a renderer per case makes 24 first frames, and on the hosted Metal runner, beside three other GPU tests,
+    // a frame's pacing wait passed its five seconds (#537).
     [Test]
+    [NotInParallel]
     public async Task pass_matrix_matches_the_committed_baseline()
     {
         var backend = TryCreateHeadlessOrSkip();
