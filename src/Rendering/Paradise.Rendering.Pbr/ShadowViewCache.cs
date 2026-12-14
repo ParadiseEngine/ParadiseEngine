@@ -51,13 +51,20 @@ public record struct ShadowCacheStatistics
 /// <remarks>
 /// <para>Each local view (a spot light, or one face of a point light) owns a slot by light index and face. A
 /// valid slot remembers the tile and projection it was last drawn with; its tile holds exactly what drawing the
-/// view would give with the casters of the last submitted frame (the baseline). Each frame the casters are
-/// compared with the baseline once: every caster that moved, appeared, left or changed its primitive adds the box
-/// it had and the box it has to a list of dirty boxes. A view is kept when its slot is valid, its tile and
-/// projection are unchanged, no GPU-driven caster can reach it, no caster lacks a box, and no dirty box meets its
-/// frustum: then every caster that can leave a fragment in the tile is the one that drew it, unchanged.</para>
+/// view would give with the casters of the last submitted frame (the baseline). A view is a candidate to keep
+/// when its slot is valid, its tile and projection are unchanged, no GPU-driven caster can reach it and no caster
+/// lacks a box; it is kept when no caster that moved, appeared, left or changed its primitive since the baseline
+/// reaches its frustum, where it was or where it is: then every caster that can leave a fragment in the tile is
+/// the one that drew it, unchanged.</para>
+/// <para>The comparison costs once a frame, whatever the number of views (#533). Each caster is compared with the
+/// baseline's caster at the same position as it is added, while the lists line up, and only the positions that
+/// changed are listed; the rest of a shifted list is matched by identity. The changed casters' boxes are then
+/// tested against the candidates alone, and the walk stops as soon as every candidate is reached: when most
+/// casters move, every view is redrawn after a few of them, and a frame with no candidate compares nothing. A view
+/// is kept only when the walk went through every change.</para>
 /// <para>A view counts as drawn only once its frame was submitted with the atlas pass recorded; a slot whose view
-/// is redrawn, or not planned, is invalidated at once, and the baseline advances only on submitted frames.</para>
+/// is redrawn, or not planned, is invalidated at once. Every submitted frame's casters become the baseline, whether
+/// or not they were compared, since every view it drew holds them and every view it kept was compared.</para>
 /// </remarks>
 internal sealed class ShadowViewCache
 {
@@ -88,6 +95,27 @@ internal sealed class ShadowViewCache
         public Vector3 Max;
     }
 
+    // A view that passed every test but the casters': kept unless a changed caster reaches it.
+    private struct Candidate
+    {
+        public int View;
+        public int Slot;
+        public ShadowAtlasTile Tile;
+        public Matrix4x4 Vp;
+        public bool Reached;
+    }
+
+    // Consecutive candidates of one light, with the world box their frusta lie in.
+    private struct Group
+    {
+        public int Light;
+        public int First;
+        public int Count;
+        public int Remaining;
+        public Vector3 Low;
+        public Vector3 High;
+    }
+
     private readonly record struct CasterKey(PbrInstance Instance, PbrPrimitive Primitive);
 
     private sealed class CasterKeyComparer : IEqualityComparer<CasterKey>
@@ -107,6 +135,12 @@ internal sealed class ShadowViewCache
     private int _pendingCount;
     private bool _frameOpen;
 
+    private readonly Candidate[] _candidates = new Candidate[FrameUniformsGpu.MaxShadowViews];
+    private readonly Group[] _groups = new Group[FrameUniformsGpu.MaxShadowViews];
+    private int _candidateCount;
+    private int _groupCount;
+    private int _remaining;
+
     private CasterState[] _current = [];
     private CasterState[] _committed = [];
     private int _currentCount;
@@ -116,21 +150,27 @@ internal sealed class ShadowViewCache
     private int _committedHigh;
     private bool _committedValid;
     private bool _tracking;
-    private bool _unbounded;
+    // Whether a caster without a box to trust is in this frame's list, or was in the baseline's.
+    private bool _currentUnbounded;
+    private bool _committedUnbounded;
 
-    private Vector3[] _dirtyMin = [];
-    private Vector3[] _dirtyMax = [];
-    private int _dirtyCount;
+    // Positions below the shift whose caster is the baseline's at the same position with another model.
+    private int[] _changed = [];
+    private int _changedCount;
+    // The first position where the lists stop lining up, or -1 where they line up throughout.
+    private int _shiftStart = -1;
     private readonly Dictionary<CasterKey, int> _committedIndex = new(CasterKeyComparer.Instance);
     private bool[] _matched = [];
+    private int _comparedBoxes;
 
-    // The dirty boxes that meet the region of the light last asked about: its views test only these.
-    private int[] _near = [];
-    private int _nearCount;
-    private int _nearLight = -1;
+    /// <summary>Boxes of changed casters this frame's candidates were tested against: where changed casters are
+    /// and were, up to the one that left no candidate to reach.</summary>
+    public int ComparedBoxes => _comparedBoxes;
 
-    /// <summary>Dirty boxes this frame: where changed casters are and were.</summary>
-    public int DirtyBoxes => _dirtyCount;
+    /// <summary>Views <see cref="ResolveCasters"/> decides, in the order <see cref="Plan"/> deferred them.</summary>
+    public int CandidateCount => _candidateCount;
+
+    private bool Unbounded => _currentUnbounded || (_committedValid && _committedUnbounded);
 
     /// <summary>Forgets every kept tile and the caster baseline, as when the atlas is cleared whole or recreated.</summary>
     public void Invalidate()
@@ -142,8 +182,11 @@ internal sealed class ShadowViewCache
         Array.Clear(_current, 0, _currentHigh);
         Array.Clear(_committed, 0, _committedHigh);
         _currentCount = _committedCount = _currentHigh = _committedHigh = 0;
-        _dirtyCount = 0;
-        _nearLight = -1;
+        _currentUnbounded = _committedUnbounded = false;
+        _changedCount = 0;
+        _shiftStart = -1;
+        _candidateCount = _groupCount = _remaining = 0;
+        _comparedBoxes = 0;
     }
 
     /// <summary>Starts a frame's plan; every slot the frame does not plan is invalidated by <see cref="EndPlan"/>.</summary>
@@ -152,10 +195,11 @@ internal sealed class ShadowViewCache
         Array.Clear(_planned);
         _pendingCount = 0;
         _frameOpen = true;
-        _nearLight = -1;
+        _candidateCount = _groupCount = _remaining = 0;
+        _comparedBoxes = 0;
     }
 
-    /// <summary>Starts this frame's caster list, compared with the baseline by <see cref="CompareCasters"/>.</summary>
+    /// <summary>Starts this frame's caster list, compared with the baseline as <see cref="AddCaster"/> fills it.</summary>
     public void BeginCasters(int capacity)
     {
         if (_current.Length < capacity)
@@ -165,117 +209,94 @@ internal sealed class ShadowViewCache
             _current = grown;
         }
         _currentCount = 0;
+        _changedCount = 0;
+        _shiftStart = -1;
+        _currentUnbounded = false;
         _tracking = true;
     }
 
-    /// <summary>Adds a caster that draws into shadow views this frame, with its world box, NaN when it has none to trust.</summary>
+    /// <summary>Adds a caster that draws into shadow views this frame, with its world box, NaN when it has none to
+    /// trust, and compares it with the baseline's caster at the same position while the two lists line up.</summary>
     public void AddCaster(PbrInstance instance, PbrPrimitive primitive, in Matrix4x4 model, Vector3 min, Vector3 max)
     {
-        ref var state = ref _current[_currentCount++];
+        var position = _currentCount++;
+        ref var state = ref _current[position];
         state.Instance = instance;
         state.Primitive = primitive;
         state.Model = model;
         state.Min = min;
         state.Max = max;
+        if (float.IsNaN(min.X)) _currentUnbounded = true;
+        // Without a baseline nothing is kept, so there is nothing to compare.
+        if (_shiftStart >= 0 || !_committedValid) return;
+        if (position >= _committedCount)
+        {
+            _shiftStart = position;
+            return;
+        }
+        ref readonly var then = ref _committed[position];
+        if (!ReferenceEquals(instance, then.Instance) || !ReferenceEquals(primitive, then.Primitive))
+        {
+            _shiftStart = position;
+            return;
+        }
+        if (model == then.Model) return;
+        if (_changed.Length == _changedCount) Array.Resize(ref _changed, DrawBufferCapacity.Grow(_changed.Length, _changedCount + 1));
+        _changed[_changedCount++] = position;
     }
 
-    /// <summary>Lists where the casters changed since the baseline: the boxes every changed caster had and has.</summary>
-    public void CompareCasters()
+    /// <summary>Ends this frame's caster list.</summary>
+    public void EndCasters()
     {
         if (_currentHigh > _currentCount) Array.Clear(_current, _currentCount, _currentHigh - _currentCount);
         _currentHigh = _currentCount;
-        _dirtyCount = 0;
-        _unbounded = false;
-        for (var i = 0; i < _currentCount && !_unbounded; i++)
-            if (float.IsNaN(_current[i].Min.X)) _unbounded = true;
-        // Without a baseline no slot is valid, so every view is drawn whatever this finds.
-        if (!_committedValid || _unbounded) return;
-        var aligned = Math.Min(_currentCount, _committedCount);
-        var start = 0;
-        for (; start < aligned; start++)
-        {
-            ref readonly var now = ref _current[start];
-            ref readonly var then = ref _committed[start];
-            if (!ReferenceEquals(now.Instance, then.Instance) || !ReferenceEquals(now.Primitive, then.Primitive)) break;
-            if (now.Model != then.Model) Changed(in then, in now);
-        }
-        if (start < _currentCount || start < _committedCount) MatchShifted(start);
+        // Casters past the end of a shorter list left.
+        if (_committedValid && _shiftStart < 0 && _currentCount < _committedCount) _shiftStart = _currentCount;
     }
 
-    // Casters added, removed or reordered: match the rest by identity rather than by position.
-    private void MatchShifted(int start)
-    {
-        if (_matched.Length < _committedCount) _matched = new bool[DrawBufferCapacity.Grow(_matched.Length, _committedCount)];
-        Array.Clear(_matched, start, _committedCount - start);
-        for (var i = start; i < _committedCount; i++)
-            _committedIndex.TryAdd(new CasterKey(_committed[i].Instance, _committed[i].Primitive), i);
-        for (var i = start; i < _currentCount; i++)
-        {
-            ref readonly var now = ref _current[i];
-            if (_committedIndex.TryGetValue(new CasterKey(now.Instance, now.Primitive), out var then) && !_matched[then])
-            {
-                _matched[then] = true;
-                if (now.Model != _committed[then].Model) Changed(in _committed[then], in now);
-            }
-            else
-            {
-                AddDirty(now.Min, now.Max);
-            }
-        }
-        for (var i = start; i < _committedCount; i++)
-            if (!_matched[i]) AddDirty(_committed[i].Min, _committed[i].Max);
-        _committedIndex.Clear();
-    }
-
-    private void Changed(in CasterState then, in CasterState now)
-    {
-        AddDirty(then.Min, then.Max);
-        AddDirty(now.Min, now.Max);
-    }
-
-    private void AddDirty(Vector3 min, Vector3 max)
-    {
-        if (float.IsNaN(min.X))
-        {
-            _unbounded = true;
-            return;
-        }
-        if (_dirtyMin.Length == _dirtyCount)
-        {
-            var capacity = DrawBufferCapacity.Grow(_dirtyMin.Length, _dirtyCount + 1);
-            Array.Resize(ref _dirtyMin, capacity);
-            Array.Resize(ref _dirtyMax, capacity);
-        }
-        _dirtyMin[_dirtyCount] = min;
-        _dirtyMax[_dirtyCount] = max;
-        _dirtyCount++;
-    }
-
-    /// <summary>Whether <paramref name="view"/> keeps its tile this frame, and if not, why it is drawn.</summary>
-    /// <param name="lightViews">Every view of the view's light this frame, whose frusta bound where its dirty boxes are looked for.</param>
+    /// <summary>Why <paramref name="view"/> is drawn this frame, or null when only the casters can decide: then it is
+    /// a candidate, which <see cref="ResolveCasters"/> keeps or redraws.</summary>
+    /// <param name="index">The view's index in the frame's views, handed back by <see cref="Keeps"/>.</param>
     /// <param name="gpuReaches">Whether GPU-driven casters may reach the view this frame.</param>
-    /// <returns>Null when the view keeps its tile; otherwise the cause, and the slot is invalidated until the frame is submitted.</returns>
-    public ShadowRedrawCause? Plan(in ShadowView view, ReadOnlySpan<ShadowView> lightViews, bool gpuReaches)
+    /// <remarks>A drawn view's slot is invalidated until the frame is submitted.</remarks>
+    public ShadowRedrawCause? Plan(in ShadowView view, int index, bool gpuReaches)
     {
         var slot = view.LightIndex * FacesPerLight + view.Face;
         _planned[slot] = true;
-        ref var entry = ref _entries[slot];
+        ref readonly var entry = ref _entries[slot];
         ShadowRedrawCause? cause =
-            !entry.Valid ? ShadowRedrawCause.Unkept
+            !entry.Valid || !_committedValid ? ShadowRedrawCause.Unkept
             : entry.Tile != view.Tile ? ShadowRedrawCause.Tile
             : entry.Vp != view.Vp ? ShadowRedrawCause.Light
             : entry.Volatile || gpuReaches ? ShadowRedrawCause.GpuDriven
-            : _unbounded ? ShadowRedrawCause.Deforming
-            : DirtyReaches(view, lightViews) ? ShadowRedrawCause.Casters
+            : Unbounded ? ShadowRedrawCause.Deforming
             : null;
-        if (cause is null) return null;
-        entry.Valid = false;
-        _pending[_pendingCount++] = new Pending
-        {
-            Slot = slot,
-            Entry = new Entry { Valid = true, Volatile = gpuReaches, Tile = view.Tile, Vp = view.Vp },
-        };
+        if (cause is null) AddCandidate(in view, index, slot);
+        else Drawn(slot, view.Tile, view.Vp, gpuReaches);
         return cause;
+    }
+
+    /// <summary>Candidate <paramref name="k"/>: whether it keeps its tile, and its index in the frame's views.</summary>
+    public bool Keeps(int k, out int view)
+    {
+        ref readonly var candidate = ref _candidates[k];
+        view = candidate.View;
+        return !candidate.Reached;
+    }
+
+    /// <summary>Walks the casters that changed since the baseline, testing the boxes they had and have against the
+    /// candidates, until none is left to reach; the candidates reached are drawn, the others kept.</summary>
+    public void ResolveCasters()
+    {
+        if (_remaining == 0) return;
+        for (var g = 0; g < _groupCount; g++) Pad(ref _groups[g]);
+        for (var k = 0; k < _changedCount; k++)
+        {
+            ref readonly var then = ref _committed[_changed[k]];
+            ref readonly var now = ref _current[_changed[k]];
+            if (Reaches(then.Min, then.Max) || Reaches(now.Min, now.Max)) return;
+        }
+        if (_shiftStart >= 0) MatchShifted(_shiftStart);
     }
 
     /// <summary>Invalidates every slot this frame did not plan: another view may draw over its old tile.</summary>
@@ -283,60 +304,6 @@ internal sealed class ShadowViewCache
     {
         for (var slot = 0; slot < Slots; slot++)
             if (!_planned[slot]) _entries[slot].Valid = false;
-    }
-
-    private bool DirtyReaches(in ShadowView view, ReadOnlySpan<ShadowView> lightViews)
-    {
-        if (_dirtyCount == 0) return false;
-        if (_nearLight != view.LightIndex) CollectNear(view.LightIndex, lightViews);
-        for (var n = 0; n < _nearCount; n++)
-        {
-            var i = _near[n];
-            if (Visibility.IntersectsFrustum(_dirtyMin[i], _dirtyMax[i], view.Vp)) return true;
-        }
-        return false;
-    }
-
-    // The dirty boxes that meet the world box of the light's frusta, so each of its views tests only those.
-    private void CollectNear(int light, ReadOnlySpan<ShadowView> lightViews)
-    {
-        _nearLight = light;
-        _nearCount = 0;
-        var low = new Vector3(float.PositiveInfinity);
-        var high = new Vector3(float.NegativeInfinity);
-        foreach (var view in lightViews)
-        {
-            if (!Matrix4x4.Invert(view.Vp, out var inverse))
-            {
-                low = new Vector3(float.NegativeInfinity);
-                high = new Vector3(float.PositiveInfinity);
-                break;
-            }
-            for (var c = 0; c < 8; c++)
-            {
-                var corner = Vector4.Transform(new Vector4((c & 1) == 0 ? -1f : 1f, (c & 2) == 0 ? -1f : 1f, (c & 4) == 0 ? 0f : 1f, 1f), inverse);
-                var point = new Vector3(corner.X, corner.Y, corner.Z) / corner.W;
-                low = Vector3.Min(low, point);
-                high = Vector3.Max(high, point);
-            }
-        }
-        // Generous for the rounding of the inverse; the frustum test that follows is the exact one.
-        var pad = (high - low) * 1e-3f + new Vector3(1e-3f);
-        if (!float.IsFinite(pad.X + pad.Y + pad.Z))
-        {
-            low = new Vector3(float.NegativeInfinity);
-            high = new Vector3(float.PositiveInfinity);
-        }
-        low -= pad;
-        high += pad;
-        if (_near.Length < _dirtyCount) _near = new int[DrawBufferCapacity.Grow(_near.Length, _dirtyCount)];
-        for (var i = 0; i < _dirtyCount; i++)
-        {
-            var min = _dirtyMin[i];
-            var max = _dirtyMax[i];
-            if (max.X >= low.X && max.Y >= low.Y && max.Z >= low.Z && min.X <= high.X && min.Y <= high.Y && min.Z <= high.Z)
-                _near[_nearCount++] = i;
-        }
     }
 
     /// <summary>Commits the frame: the views it drew count as drawn when it was submitted with the atlas pass
@@ -354,8 +321,121 @@ internal sealed class ShadowViewCache
         (_current, _committed) = (_committed, _current);
         (_currentHigh, _committedHigh) = (_committedHigh, _currentHigh);
         _committedCount = _currentCount;
+        _committedUnbounded = _currentUnbounded;
         _currentCount = 0;
         _committedValid = true;
+    }
+
+    private void Drawn(int slot, ShadowAtlasTile tile, in Matrix4x4 vp, bool gpuReaches)
+    {
+        _entries[slot].Valid = false;
+        _pending[_pendingCount++] = new Pending
+        {
+            Slot = slot,
+            Entry = new Entry { Valid = true, Volatile = gpuReaches, Tile = tile, Vp = vp },
+        };
+    }
+
+    private void AddCandidate(in ShadowView view, int index, int slot)
+    {
+        if (_groupCount == 0 || _groups[_groupCount - 1].Light != view.LightIndex)
+        {
+            _groups[_groupCount++] = new Group
+            {
+                Light = view.LightIndex,
+                First = _candidateCount,
+                Low = new Vector3(float.PositiveInfinity),
+                High = new Vector3(float.NegativeInfinity),
+            };
+        }
+        ref var group = ref _groups[_groupCount - 1];
+        group.Count++;
+        group.Remaining++;
+        Extend(ref group, view.Vp);
+        _candidates[_candidateCount++] = new Candidate { View = index, Slot = slot, Tile = view.Tile, Vp = view.Vp };
+        _remaining++;
+    }
+
+    // Grows the group's box over the corners of a frustum; a frustum that does not invert reaches everywhere.
+    private static void Extend(ref Group group, in Matrix4x4 vp)
+    {
+        if (!Matrix4x4.Invert(vp, out var inverse))
+        {
+            group.Low = new Vector3(float.NegativeInfinity);
+            group.High = new Vector3(float.PositiveInfinity);
+            return;
+        }
+        for (var c = 0; c < 8; c++)
+        {
+            var corner = Vector4.Transform(new Vector4((c & 1) == 0 ? -1f : 1f, (c & 2) == 0 ? -1f : 1f, (c & 4) == 0 ? 0f : 1f, 1f), inverse);
+            var point = new Vector3(corner.X, corner.Y, corner.Z) / corner.W;
+            group.Low = Vector3.Min(group.Low, point);
+            group.High = Vector3.Max(group.High, point);
+        }
+    }
+
+    // Generous for the rounding of the inverse; the frustum test that follows is the exact one.
+    private static void Pad(ref Group group)
+    {
+        var pad = (group.High - group.Low) * 1e-3f + new Vector3(1e-3f);
+        if (!float.IsFinite(pad.X + pad.Y + pad.Z))
+        {
+            group.Low = new Vector3(float.NegativeInfinity);
+            group.High = new Vector3(float.PositiveInfinity);
+            return;
+        }
+        group.Low -= pad;
+        group.High += pad;
+    }
+
+    // Draws every candidate the box reaches; true once no candidate is left.
+    private bool Reaches(Vector3 min, Vector3 max)
+    {
+        _comparedBoxes++;
+        for (var g = 0; g < _groupCount; g++)
+        {
+            ref var group = ref _groups[g];
+            if (group.Remaining == 0) continue;
+            if (max.X < group.Low.X || max.Y < group.Low.Y || max.Z < group.Low.Z
+                || min.X > group.High.X || min.Y > group.High.Y || min.Z > group.High.Z) continue;
+            for (var k = group.First; k < group.First + group.Count; k++)
+            {
+                ref var candidate = ref _candidates[k];
+                if (candidate.Reached || !Visibility.IntersectsFrustum(min, max, candidate.Vp)) continue;
+                candidate.Reached = true;
+                group.Remaining--;
+                _remaining--;
+                Drawn(candidate.Slot, candidate.Tile, in candidate.Vp, gpuReaches: false);
+            }
+        }
+        return _remaining == 0;
+    }
+
+    // Casters added, removed or reordered: match the rest by identity rather than by position.
+    private void MatchShifted(int start)
+    {
+        if (_matched.Length < _committedCount) _matched = new bool[DrawBufferCapacity.Grow(_matched.Length, _committedCount)];
+        Array.Clear(_matched, start, _committedCount - start);
+        for (var i = start; i < _committedCount; i++)
+            _committedIndex.TryAdd(new CasterKey(_committed[i].Instance, _committed[i].Primitive), i);
+        var done = false;
+        for (var i = start; i < _currentCount && !done; i++)
+        {
+            ref readonly var now = ref _current[i];
+            if (_committedIndex.TryGetValue(new CasterKey(now.Instance, now.Primitive), out var then) && !_matched[then])
+            {
+                _matched[then] = true;
+                if (now.Model != _committed[then].Model)
+                    done = Reaches(_committed[then].Min, _committed[then].Max) || Reaches(now.Min, now.Max);
+            }
+            else
+            {
+                done = Reaches(now.Min, now.Max);
+            }
+        }
+        for (var i = start; i < _committedCount && !done; i++)
+            if (!_matched[i]) done = Reaches(_committed[i].Min, _committed[i].Max);
+        _committedIndex.Clear();
     }
 }
 

@@ -336,11 +336,16 @@ public sealed class ShadowFeature : IRenderFeature
                 Redraw(i, ShadowRedrawCause.Cascade);
                 continue;
             }
-            var light = view.LightIndex;
             var gpuReaches = _gpu.Active && Visibility.IntersectsFrustum(_gpu.WorldMin, _gpu.WorldMax, view.Vp);
-            if (_cache.Plan(in view, views.Slice(_firstView[light], _viewCount[light]), gpuReaches) is { } cause)
+            // Null: only the casters decide, once every view has been planned.
+            if (_cache.Plan(in view, i, gpuReaches) is { } cause) Redraw(i, cause);
+        }
+        _cache.ResolveCasters();
+        for (var k = 0; k < _cache.CandidateCount; k++)
+        {
+            if (!_cache.Keeps(k, out var i))
             {
-                Redraw(i, cause);
+                Redraw(i, ShadowRedrawCause.Casters);
                 continue;
             }
             _redraw[i] = false;
@@ -363,7 +368,7 @@ public sealed class ShadowFeature : IRenderFeature
             if (!draw.CastsShadow) continue;
             _cache.AddCaster(draw.Instance, draw.Primitive, in objects[draw.ObjectIndex].Model, _casterMin[i], _casterMax[i]);
         }
-        _cache.CompareCasters();
+        _cache.EndCasters();
     }
 
     private void Redraw(int view, ShadowRedrawCause cause)

@@ -322,6 +322,71 @@ public class ShadowCacheTests
         pair.Frame();
     }
 
+    [Test]
+    public async Task a_churn_that_reaches_every_view_redraws_them_and_the_frame_after_it_keeps_them_again()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pair = new Pair(backend, Room.Build);
+        // Forty small boxes over the floor, in reach of both lights.
+        pair.Change(room =>
+        {
+            for (var i = 0; i < 40; i++)
+                room.Scene.Instances.Add(new PbrInstance
+                {
+                    Mesh = room.Box,
+                    Model = Matrix4x4.CreateScale(0.2f) * Matrix4x4.CreateTranslation(i % 8 * 0.6f - 2, 0.1f + i / 8 * 0.3f, i / 8 * 0.5f - 1),
+                });
+        });
+        pair.Frame();
+        pair.Frame();
+
+        // Every caster but the floor moves, every frame: the comparison stops at the first boxes that reach each
+        // view, and whatever it did not look at is drawn anyway.
+        for (var frame = 0; frame < 3; frame++)
+        {
+            var step = Matrix4x4.CreateTranslation(0.05f, 0, frame % 2 == 0 ? 0.03f : -0.03f);
+            pair.Change(room =>
+            {
+                foreach (var instance in room.Scene.Instances.Skip(1)) instance.Model *= step;
+            });
+            var churn = pair.Frame();
+            await Assert.That(churn.Casters).IsGreaterThan(0);
+            await Assert.That(churn.Casters + churn.KeptViews).IsEqualTo(LocalViews);
+        }
+        await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
+
+        // One box moving again redraws only what it reaches.
+        pair.Change(room => room.Scene.Instances[^1].Model *= Matrix4x4.CreateTranslation(0.1f, 0, 0));
+        var one = pair.Frame();
+        await Assert.That(one.Casters).IsGreaterThan(0);
+        await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
+    }
+
+    [Test]
+    public async Task a_frame_that_compares_nothing_still_becomes_the_baseline()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pair = new Pair(backend, Room.Build);
+        var inReach = Matrix4x4.CreateScale(0.5f, 1.5f, 0.5f) * Matrix4x4.CreateTranslation(2.5f, 0.75f, 1.5f);
+        pair.Change(room => room.Pillar.Model = Matrix4x4.CreateTranslation(60, 0.75f, 0));
+        pair.Frame();
+        await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
+
+        // No view is a candidate, so nothing is compared, while the pillar comes into reach.
+        pair.CachedShadows.InvalidateKeptViews();
+        pair.Change(room => room.Pillar.Model = inReach);
+        await Assert.That(pair.Frame().Unkept).IsEqualTo(LocalViews);
+
+        // Leaving again must redraw where it was in that frame: compared with the frame before it, the pillar
+        // would go from nowhere to nowhere, and its shadow would stay in the tiles.
+        pair.Change(room => room.Pillar.Model = Matrix4x4.CreateTranslation(70, 0.75f, 0));
+        var left = pair.Frame();
+        await Assert.That(left.Casters).IsGreaterThan(0);
+        await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
+    }
+
     /// <summary>The same steps through two renderers on one device, one caching and one forced to redraw.</summary>
     private sealed class Pair : IDisposable
     {
