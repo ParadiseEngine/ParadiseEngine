@@ -41,6 +41,7 @@ Options:
 | `--gi-probes-per-frame` | `PbrGi.ProbesPerFrame` with `--with gi`; `0` traces the whole volume every frame | `0` |
 | `--features` | Engine switches for the run, as `FeatureOverrides.Parse` reads them, such as `-rendering.depthNormalPrepass` | none |
 | `--passes` | `true` prints, under the table, each pass's median GPU ms and each CPU phase's median ms for every row | `false` |
+| `--report` | `true` prints, under each row, `PbrRenderer.LastPathReport` of its last frame: what stays off the GPU-driven path and why, each pass's calls by path, and the runs and their breaks ([below](#what-stays-off-the-gpu-driven-path-in-mixed-524)) | `false` |
 | `--series` | A pass name (`Main`), or a CPU phase as `cpu.Compile`, whose time is printed for every measured frame under its row | none |
 | `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
 | `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
@@ -55,7 +56,8 @@ Every frame starts with the GPU idle. Each column is a median over the measured 
 | Engine | The renderer's own CPU work: extraction, feature setup, graph compile and uploads |
 | Submit | Encoding the frame and handing it to the driver |
 | Frame | Wall time until the GPU has finished |
-| GPU passes | The sum of the passes' GPU timestamps |
+| Pass sum | The passes' GPU intervals added up (`ReadPassTimings`), for comparing rows; not the frame's GPU time. Passes can overlap, and on Dawn's Metal backend the sum came to 217.88 ms against a 17.12 ms frame (#487). Before #526 this column was called GPU passes |
+| GPU frame | The frame's GPU time, from its first pass's start to its last pass's end, where the backend gives one: the Vulkan backend, when every pass ran on the graphics queue. `n/a` on Dawn, whose timestamps are not known to share one clock across passes, and on Vulkan frames that used the async compute queue (#526) |
 | Scene calls, Shadow calls | Draw calls in the main pass and in the shadow views |
 | Start | Creating the `PbrRenderer` and rendering its first frame until the GPU is done, scene upload excluded: what compiling the pipelines costs, not a median |
 
@@ -65,10 +67,10 @@ With `--passes true`, a second table gives each pass's median GPU ms, one column
 table (passes of the same name in a frame are summed, and a frame that skips a pass counts it as zero),
 and a third the median of each `PbrRenderer.LastCpuTimings` phase: `Partition` (scene extraction and
 CPU culling), `TraceBuild`, `Setup` (feature setup and pass declaration), `Compile` (graph compile,
-which records the draws), `Upload` and `Submit`. On Dawn's Metal backend compare passes one by one:
-their sum is not the frame's there (#487). GPU pass times can be disturbed for a few runs at a time, so
-measure a change with `--repeat`, read `--series` for the pass it touches, and take the before and after
-close together.
+which records the draws), `Upload` and `Submit`. Compare passes one by one: their sum is not the
+frame's GPU time, and on Dawn's Metal backend it is far from it (#487). GPU pass times can be disturbed
+for a few runs at a time, so measure a change with `--repeat`, read `--series` for the pass it touches,
+and take the before and after close together.
 
 To check that a change leaves the image alone, save the frames before and after it and compare them:
 
@@ -86,6 +88,53 @@ adapter lacks either one, the tool prints the row with the missing feature inste
 backend picks the most capable device, or the one `PARADISE_VULKAN_DEVICE` names (`Microsoft` for Dozen).
 On Vulkan the frame also uses what the device offers beyond Dawn: here, light binning runs on the async
 compute queue.
+
+## Continuous mode (#526)
+
+Every frame above starts with the GPU idle, which says what one frame costs but not how fast the renderer
+runs: a game keeps frames in flight, and the CPU records one while the GPU draws another. `--mode
+continuous` renders the same scene that way. Its frames go back to back, at most `--in-flight` of them
+submitted and not finished; between frames the tool asks the renderer which frames have finished and
+reads the pass timings of those that have, without waiting for any (`IReadbackRenderer.CompletedFrames`
+and `TryReadPassTimings`, by the frame ID the renderer numbered each submission with). Nothing waits
+for the GPU until the last frame has gone out; then the tool waits for every measured frame to finish and
+be read, and reports any that did not.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --mode continuous --instances 50000 --backend dawn-d3d12,vulkan
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --mode continuous --in-flight 3 --instances 12500 --only "CPU path" --backend vulkan --repeat 3
+```
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--mode` | `isolated`, every frame from an idle GPU (the tables above), or `continuous` | `isolated` |
+| `--in-flight` | Frames that may be submitted and not finished, 1 to 4: the renderer's `HeadlessFramesInFlight` | `2` |
+| `--control` | `false` skips the control run | `true` |
+| `--stall-factor` | A frame whose interval is more than this many times the median is a stall; more than 1 | `2` |
+
+`--frames` defaults to 600 in this mode, so that the p99 rests on six frames. The other options are the
+isolated mode's; `--passes`, `--series` and `--out` print nothing here. Build with
+`-p:ParadiseProfiling=true`: the tool stops without the CPU phase timings.
+
+Each configuration gets two rows. The `measured` row times what the isolated table does; the `control`
+row renders the same frames with pass timing and the CPU phase timings off and observes nothing until the
+last frame, so that it measures the loop alone. Where the two differ by more than run-to-run noise, the
+measuring itself costs that much.
+
+| Column | What it measures |
+|---|---|
+| FPS | Measured frames over the seconds from the first one's start to the end of the last one's loop iteration |
+| Interval p50, p95, p99, Max | The frame interval, from one frame's start to the next's, as a game measures its delta time. With a bounded number in flight it is the GPU's pace when the GPU is the slower, and the CPU's otherwise. Percentiles are nearest rank, never interpolated |
+| Stalls | Frames whose interval is more than `--stall-factor` times the median. Under the row, each is listed by its frame ID with its CPU phases, ten at most |
+| Engine p50 | The median of every CPU phase before Submit, as in the isolated table |
+| Submit p50 | The median of the Submit phase, which also holds the backend's wait for a free frame in flight: when the GPU is the slower, this is where the CPU waits |
+| Pass sum p50 | The median of each frame's pass intervals added up: not the frame's GPU time (#487) |
+| GPU frame p50 | The median GPU frame time, where the backend gives one; see GPU frame above |
+| Missed | Measured frames whose pass timings the backend no longer had when asked, or never recorded: Dawn keeps eight timed frames, the Vulkan backend `2 x 4` |
+| In flight | The most frames seen submitted and not finished just after a frame went out; at most `--in-flight` |
+
+Under each row, the frame IDs of the measured frames, how many timings were read and missed, and each
+CPU phase's p50 and p95. A control row prints `off` for what it does not measure.
 
 ## Scenarios: the optimization items of #517
 
@@ -128,7 +177,7 @@ Vulkan driver 26.11.2) at the commit that added the scenarios, with the command 
 process of its own, without `--warmup 20`). Medians of 60 frames; D3D12 pass times come in steps of
 about 0.066 ms.
 
-| Scenario | Row | Backend | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls |
+| Scenario | Row | Backend | Engine ms | Submit ms | Frame ms | Pass sum ms | Scene calls | Shadow calls |
 |---|---|---|---:|---:|---:|---:|---:|---:|
 | `lights` | CPU path | Dawn (D3D12) | 6.85 | 15.78 | 24.96 | 2.23 | 8259 | 1231 |
 | | | Vulkan | 6.73 | 2.99 | 11.57 | 2.11 | 8259 | 1231 |
@@ -215,7 +264,7 @@ Spot lights and point lights' faces keep their atlas tiles until something that 
   This is the same build's own before and after, for one change at a time.
 - **`--passes true`**, which the `shadows` and `shadows-moving` scenarios set, also prints what each row
   kept and redrew after the table. That is the median of each cause, then kept/redrawn for every
-  measured frame.
+  measured frame. `--mode continuous` takes `--shadow-redraw` but prints no such figures.
 
 ```bash
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario shadows,shadows-moving --backend dawn-d3d12,vulkan
@@ -226,6 +275,127 @@ In `shadows` every light stands still with nothing moving, so each frame keeps a
 lights, 8 point lights of 6 faces) and redraws the sun's 4 cascades alone. `Shadow.Atlas`, Shadow calls
 and `cpu.Compile` should fall toward what the cascades alone cost. `shadows-moving` redraws the views
 its 500 moving instances reach, which varies from frame to frame.
+
+### Pipelines built after start-up (#522)
+
+The disk caches store compiled pipelines; they do not build a pipeline before the first draw that needs it. Most
+features build theirs at first use (a material's facing, skinned, cutout and instanced variants, motion vectors, the
+depth-normal prepass, fog, the GPU-driven passes), so content or a feature that first appears in the middle of play
+builds its pipelines inside that frame. `--scenario traversal` measures it: the field of `--instances` under the sun
+at start-up, then one step a frame, each followed by `--frames` frames with nothing new (5 by default):
+
+1. a skinned character, 2. a cutout, double-sided material, 3. a single-sided material, 4. a mirrored instance of it,
+5. a blended material, 6. a shadowed spot light, 7. a shadowed point light, 8. TAA, 9. bloom, 10. SSAO, 11. fog,
+12. probe GI (`--gi-probes-per-frame` a frame), 13. SSR, 14. the GPU-driven path, 15. occlusion culling.
+
+For each backend it prints the first-playable time (renderer creation, scene upload and the first frame until the
+GPU is done), the pipelines built at start-up and late with their time and cache outcomes, the worst late frame, and
+a row for every step and every other frame that built a pipeline:
+
+| Column | What it measures |
+|---|---|
+| Pipelines, Building ms | What the backend built during the frame (`PbrRenderer.LastFramePipelines`) and the time those calls took |
+| Frame ms | The frame until the GPU is done, as in the other scenarios |
+| Steady ms | The median of the frames after it with nothing new: the same content without building |
+| x median | Frame ms against the median of every frame after the first |
+| Outside the frame | Pipelines the step built before its frame, while it changed the scene; none of today's steps do |
+
+Under the table, every late frame lists what it built: kind, program, entry points, time and cache outcome (`Hit`,
+`Miss`, `Partial` where Dawn found a stage and compiled the rest, `Unknown` where the backend cannot tell). Frame ms
+minus Steady ms is the hitch; when it is well above Building ms, the driver compiled more at the first draw than at
+creation, which no pipeline report sees. Dawn builds every pipeline synchronously on the calling thread (the backend
+never calls its async forms), so Building ms is time the frame waited.
+
+Run it the three ways of the table above, each in a process of its own: the cache off, a new directory, and that
+directory again once filled.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario traversal --backend dawn-d3d12,vulkan --pipeline-cache off
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario traversal --backend dawn-d3d12,vulkan --pipeline-cache traversal-cache
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario traversal --backend dawn-d3d12,vulkan --pipeline-cache traversal-cache
+```
+
+Which pipelines the steps build does not depend on the GPU. On both backends start-up builds 39–40 pipelines and the
+traversal 42–43 more: two to four for each new material or winding, five each for TAA and SSAO (motion vectors and
+the prepass, a variant for each kind of content already in the scene), three for fog and 15–16 for the GPU-driven path.
+The lights build nothing (the sun's shadow pipelines serve them), nor do bloom, probe GI and SSR, whose features
+build their pipelines with the renderer whether or not they are on.
+
+### What stays off the GPU-driven path in `mixed` (#524)
+
+`--report true` prints `PbrRenderer.LastPathReport` of each row's last frame under the row: the scene's
+instances by the reason extraction leaves them off the GPU-driven path, with the primitives and triangles of
+the level the camera draws (level 0 for GPU-driven instances, whose level the GPU selects); then, for each
+geometry pass, the calls on each path, GPU-driven, CPU instanced (more than one instance a call) and CPU per
+draw, with the instances and triangles of the direct calls; and, where the path runs, the runs its groups
+formed and the material, pipeline and buffer changes that broke them. The counts depend on the scene and on
+whether the backend multi-draws, which pools geometry, not on the GPU. The `mixed` scenario's rows, then the
+same scene's CPU rows with and without `--with regroup`:
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario mixed --report true
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario mixed --report true --only "CPU path"
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario mixed --report true --only "CPU path" --with regroup
+```
+
+Of the 50,701 instances (the field, the ground, 200 characters and 500 transparent spheres), the GPU-driven
+rows draw 50,001 on the path and leave 700 to the CPU path:
+
+| Reason | Instances | Triangles each | Triangles |
+|---|---:|---:|---:|
+| `Skinned`: the characters | 200 | 9,216 | 1,843,200 |
+| `Blended`: the transparent spheres | 500 | 1,024 | 512,000 |
+
+Passes are named as the report names them (`PbrGeometryPass`).
+
+The CPU rows give all 50,701 `PathOff`. The calls each pass makes, by path, with the CPU paths' instances
+and triangles (the field's at the level the camera selects):
+
+| Row | Pass | GPU-driven calls | CPU instanced: calls, instances, triangles | CPU per draw: calls, triangles |
+|---|---|---:|---:|---:|
+| CPU path | `Main` | | 165, 561, 2,111,848 | 33,488, 18,807,640 |
+| | `DepthPrime` | | 72, 342, 1,887,592 | 33,209, 18,521,944 |
+| | `Shadows` | | 1,427, 24,899, 44,275,824 | 257, 499,144 |
+| CPU path, `--with regroup` | `Main` | | 3,431, 31,486, 15,584,528 | 2,563, 5,334,960 |
+| | `DepthPrime` | | 3,338, 31,267, 15,360,272 | 2,284, 5,049,264 |
+| | `Shadows` | | 1,427, 24,899, 44,275,824 | 257, 499,144 |
+| GPU-driven | `Main` | 601 | 94, 419, 2,067,456 | 279, 285,696 |
+| | `DepthPrime` | 601 | 1, 200, 1,843,200 | |
+| | `Shadows` | 2,404 | 4, 800, 7,372,800 | |
+| GPU-driven, multi-draw | `Main` | 27 | 94, 419, 2,067,456 | 279, 285,696 |
+| | `DepthPrime` | 27 | 1, 200, 1,843,200 | |
+| | `Shadows` | 108 | 4, 800, 7,372,800 | |
+
+The multi-draw rows need multi-draw indirect, which Dawn offers only with `allow_unsafe_apis`; the
+GPU-driven rows need indirect first instance. With occlusion the CPU rows' main pass and depth priming make
+the same calls, the opaque ones indirectly and sized by the GPU, and `OccluderDepth` adds 33,351 per-draw calls; the GPU-driven rows
+draw their groups once for each of the two phases (1,202 and 54 main-pass calls), and the draws they leave to the CPU path
+are the same as without it.
+
+Runs of GPU-driven groups, per view, and what broke them:
+
+| Row | Pass | Views | Runs | Material | Pipeline | Buffer |
+|---|---|---:|---:|---:|---:|---:|
+| GPU-driven | `Main` | 1 | 601 | 7 | 0 | 593 |
+| | `DepthPrime` | 1 | 601 | 0 | 0 | 600 |
+| | `Shadows` | 4 | 2,404 | 0 | 0 | 2,400 |
+| GPU-driven, multi-draw | `Main` | 1 | 27 | 7 | 0 | 19 |
+| | `DepthPrime` | 1 | 27 | 0 | 0 | 26 |
+| | `Shadows` | 4 | 108 | 0 | 0 | 104 |
+
+- **What holds back the most content in `mixed` depends on the measure.** The transparent spheres are most
+  of the instances left on the CPU path (500 of 700) and nearly all of its calls: 372 of the main pass's
+  373, as back-to-front order leaves few of them next to a sphere of the same mesh to instance with. The characters are most of its
+  triangles: 1.84 M of 2.36 M in the main pass, the same again in depth priming, and 7.37 M in the four
+  cascades, all in 6 instanced calls. So skinning (#517's skinning items) is what keeps the most geometry
+  off the path, and blending what keeps the most calls.
+- **Multi-draw runs break at buffer pages more than at materials.** The main pass's 27 runs end 19 times at
+  a page of the geometry pool and 7 times at one of the eight materials; facing never breaks them in this
+  scene. Without multi-draw nothing is pooled, so every primitive is a run of its own.
+- Counted on a host without a GPU, at the commit that added the report: the GPU-driven rows on Dawn over
+  lavapipe (the Vulkan backend's multi-draw-count rows give the same counts), the CPU rows with the same scene recorded by a renderer that draws nothing, since lavapipe
+  crashes there on the 50,000-instance CPU path (at `main` too). At 500 instances the two give the same
+  counts in every row.
 
 ## Results
 
@@ -240,7 +410,7 @@ multi-draw rows draw each segment of GPU-driven groups with one count draw that 
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --frames 20 --warmup 5 --backend dawn,dawn-vulkan,vulkan
 ```
 
-| Instances | Backend | Path | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls |
+| Instances | Backend | Path | Engine ms | Submit ms | Frame ms | Pass sum ms | Scene calls | Shadow calls |
 |---:|---|---|---:|---:|---:|---:|---:|---:|
 | 12500 | Dawn (D3D12) | CPU path | 14.28 | 22.90 | 39.06 | 2.62 | 8259 | 1231 |
 | 12500 | Dawn (Vulkan) | CPU path | 12.63 | 17.79 | 36.38 | 4.46 | 8259 | 1231 |
@@ -306,7 +476,7 @@ What the numbers show:
 - **Frame time.** It follows submit: the CPU path at 50,000 instances takes 65 ms against 124 ms on
   either Dawn backend, and the GPU-driven multi-draw path 14.2 ms against 17.2 ms (D3D12) and 22.4 ms
   (Dawn on Vulkan).
-- **GPU passes.** They take about as long on the native backend as on Dawn's D3D12 backend (8.3 ms
+- **Pass sums.** The passes add up to about as much on the native backend as on Dawn's D3D12 backend (8.3 ms
   against 9.5 ms on the CPU path at 50,000), and less than on Dawn's Vulkan backend (14 ms), which adds
   its own work to every pass on this driver.
 - **The renderer's own CPU work** (Engine) is the same on every backend, as it should be: the backend
@@ -353,7 +523,7 @@ The main pass's GPU time, before → after each change, with the CPU path / CPU 
   13% of the main pass on both. #506 asked for this check because, in the shadow filter, a 16-entry offset
   array kept across both loops and a run-time tap count each measured slower on this GPU under Dozen (the
   comment at `Shaders/Common/lighting.slang:257-258`); neither is an early return like item 2's.
-- These shader changes move Frame by less than 8% here, since this scene spends 2–9 ms on the GPU against
+- These shader changes move Frame by less than 8% here, since this scene's passes add up to 2–9 ms against
   11–68 ms of frame. Engine, Submit and every other pass are unchanged by them.
 
 ### AMD RX 6900 XT, WSL2 (Dozen): Dawn and the Vulkan backend
@@ -363,7 +533,7 @@ backend runs on its Vulkan 1.2 path there. Dozen offers async compute and multi-
 Every row comes from `--frames 20 --warmup 5`, with `PARADISE_VULKAN_DEVICE=Microsoft` so the native backend
 picks Dozen rather than llvmpipe (Dawn rows from `--backend dawn`, Vulkan rows from `--backend vulkan`).
 
-| Instances | Backend | Path | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls |
+| Instances | Backend | Path | Engine ms | Submit ms | Frame ms | Pass sum ms | Scene calls | Shadow calls |
 |---:|---|---|---:|---:|---:|---:|---:|---:|
 | 12500 | Dawn | CPU path | 11.99 | 25.80 | 42.65 | 4.52 | 8259 | 1231 |
 | 12500 | Vulkan | CPU path | 12.25 | 11.39 | 26.59 | 3.43 | 8259 | 1231 |
@@ -387,7 +557,7 @@ picks Dozen rather than llvmpipe (Dawn rows from `--backend dawn`, Vulkan rows f
 - **Indirect calls** cost the same on both backends: about 0.6 ms each with instanced pipelines, so the
   GPU-driven rows without multi-draw take 1.6 s to submit either way. That settles the question below: the
   cost is Dozen's (most likely patching the first instance into each draw), not Dawn's.
-- **GPU passes** are 15–25% shorter on the native backend.
+- **Pass sums** are 15–25% shorter on the native backend.
 
 The earlier Dawn-only measurements on this setup, with every configuration:
 
@@ -399,7 +569,7 @@ after 5 warm-up frames:
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --frames 20 --warmup 5
 ```
 
-| Instances | Path | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls |
+| Instances | Path | Engine ms | Submit ms | Frame ms | Pass sum ms | Scene calls | Shadow calls |
 |---:|---|---:|---:|---:|---:|---:|---:|
 | 12500 | CPU path | 12.14 | 25.20 | 41.14 | 4.52 | 8259 | 1231 |
 | 12500 | CPU path, occlusion | 12.57 | 50.61 | 72.76 | 5.18 | 8259 | 1231 |
@@ -436,7 +606,7 @@ What the numbers show:
   (1.6 ms at 12,500 instances, 4.7 ms at 50,000). On the CPU path it grows with every instance
   (12 ms, then 47 ms). Moving instances add the store's uploads: 10 ms at 50,000 instances with
   1,000 moving.
-- **GPU passes.** They take about the same time on both paths. The scene is an open field, so
+- **Pass sums.** The passes add up to about the same on both paths. The scene is an open field, so
   occlusion has little to reject, and its depth pyramid and second phase cost about 1–2 ms.
 - **Submit time on this host.** Submit is dominated by Dawn and Dozen recording the frame: about
   0.6 ms for each indirect call that uses instanced pipelines, whatever the number of draws in it.
@@ -457,7 +627,7 @@ Measured on an Apple M3 Max (30-core GPU, 36 GB) under macOS 26.6, running Dawn'
 with the same command and settings as above. This adapter doesn't offer multi-draw indirect, so the
 tool skips the multi-draw rows.
 
-| Instances | Path | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls |
+| Instances | Path | Engine ms | Submit ms | Frame ms | Pass sum ms | Scene calls | Shadow calls |
 |---:|---|---:|---:|---:|---:|---:|---:|
 | 12500 | CPU path | 7.33 | 13.40 | 30.94 | 10.03 | 8259 | 1231 |
 | 12500 | CPU path, occlusion | 7.82 | 17.91 | 35.56 | 12.52 | 8259 | 1231 |
@@ -475,7 +645,7 @@ tool skips the multi-draw rows.
 With 1,000 of the 50,000 instances moving every frame (`--moving 1000`, once with `--only "CPU path"`
 and once with `--only GPU-driven`):
 
-| Path | Engine ms | Submit ms | Frame ms | GPU passes ms |
+| Path | Engine ms | Submit ms | Frame ms | Pass sum ms |
 |---|---:|---:|---:|---:|
 | CPU path | 26.78 | 47.28 | 95.16 | 26.87 |
 | CPU path, occlusion | 29.22 | 62.83 | 116.61 | 31.65 |
@@ -487,6 +657,7 @@ and once with `--only GPU-driven`):
   submit, so the per-call cost above belongs to Dozen, not to the renderer.
 - **The renderer's own CPU work** falls about 8× (27 ms to 3.4 ms) and stays nearly flat as instances
   grow. Moving 1,000 instances adds about 3 ms of store uploads.
-- **GPU passes** are shorter on the GPU-driven path here (20 ms against 28 ms at 50,000 instances).
+- **Pass sums** are shorter on the GPU-driven path here (20 ms against 28 ms at 50,000 instances), and on
+  this Metal backend they are not frame times (#487).
 - **Occlusion** costs 1–3 ms on the GPU-driven path and up to 20 ms on the CPU path. The open field
   gives it little to reject.

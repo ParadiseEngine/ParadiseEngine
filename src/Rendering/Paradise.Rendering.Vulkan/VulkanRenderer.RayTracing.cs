@@ -229,6 +229,8 @@ public sealed unsafe partial class VulkanRenderer
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!SupportsRayTracingPipeline) throw new NotSupportedException("This device has no ray-tracing pipelines; check SupportsRayTracingPipeline.");
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var built = _pipelines.Built;
         var raygen = new List<ShaderModuleDesc>();
         var misses = new List<ShaderModuleDesc>();
         var closest = new List<ShaderModuleDesc>();
@@ -290,9 +292,12 @@ public sealed unsafe partial class VulkanRenderer
                     maxPipelineRayRecursionDepth = Math.Clamp(maxRecursionDepth, 1, Math.Max(1, _device.Features.MaxRayRecursionDepth)),
                     layout = layoutLease.Value.Layout,
                 };
+                VkPipelineCreationFeedback feedback = default;
+                var stageFeedback = stackalloc VkPipelineCreationFeedback[stages.Length];
+                if (_pipelines.Feedback(&feedback, stageFeedback, (uint)stages.Length, out var feedbackInfo)) info.pNext = &feedbackInfo;
                 VkPipeline pipeline;
                 _device.Api.vkCreateRayTracingPipelinesKHR(default, _pipelines.Cache, 1, &info, &pipeline).CheckResult();
-                _pipelines.NoteCreated();
+                _pipelines.NoteCreated(feedback);
                 native.Pipeline = pipeline;
             }
 
@@ -307,6 +312,7 @@ public sealed unsafe partial class VulkanRenderer
                 BindingTable = table,
             };
             var (index, generation) = _rayTracingPipelines.Add(resource);
+            ReportIfBuilt(built, PipelineKind.RayTracing, program.Name, raygen[0].EntryPoint, null, started);
             return new RayTracingPipelineHandle(index, generation);
         }
         catch

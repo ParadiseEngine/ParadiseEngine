@@ -159,8 +159,13 @@ internal sealed class ResourceTrackingRenderer : IRenderer
         PipelineCull.Add(handle, cullMode);
         PipelineFrontFace.Add(handle, frontFace);
         PipelineFragmentEntry.Add(handle, fragmentEntryPoint);
+        PipelineCreations.Record(PipelineKind.Render, program.Name, vertexEntryPoint, fragmentEntryPoint, TimeSpan.FromTicks(1),
+            PipelineCacheOutcome.Unknown);
         return handle;
     }
+
+    /// <summary>Every pipeline is reported as built, taking one tick.</summary>
+    public PipelineCreationLog PipelineCreations { get; } = new();
 
     public PipelineHandle CreateDepthOnlyPipeline(in ShaderProgramDesc program, TextureFormat depthStencilFormat,
         ReadOnlyMemory<VertexBufferLayoutDesc> vertexLayouts, CompareFunction depthCompare = CompareFunction.Less,
@@ -178,6 +183,7 @@ internal sealed class ResourceTrackingRenderer : IRenderer
     {
         var handle = new ComputePipelineHandle(_nextHandle++, 1);
         ComputePipelines.Add(handle, program);
+        PipelineCreations.Record(PipelineKind.Compute, program.Name, entryPoint, null, TimeSpan.FromTicks(1), PipelineCacheOutcome.Unknown);
         return handle;
     }
 

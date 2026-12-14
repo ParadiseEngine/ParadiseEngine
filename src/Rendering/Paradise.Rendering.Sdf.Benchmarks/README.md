@@ -37,11 +37,62 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 With `--moving`, `--walk` or `--orbit`, a `grid` line under the scene counts what the timed frames did with the GPU grid: patched it, left it unmoved, or built it and why (`SdfGridUpdate`).
 
 Each frame starts and ends with the GPU idle. **Frame ms** is the wall time between, the median
-over the timed frames; **GPU ms** sums the passes' timestamps, **Scene ms** is `Sdf.Scene`
+over the timed frames; **Pass sum ms** adds up the passes' GPU intervals (called GPU ms before #526),
+for comparing scenes and builds: it is not the frame's GPU time, since passes can overlap or wait, and
+on Dawn's Metal backend a sum came to 217.88 ms against a 17.12 ms frame (#487). **Scene ms** is `Sdf.Scene`
 alone, **Probes ms** the passes that trace and blend the probes (`Sdf.Probe*`) and **Ambient ms**
 the pass that adds their light (`Sdf.Ambient`), all zero without timestamps. **Shapes** and
 **Instances** count the scene's own shapes and the group copies it places, and **Stand-ins** how many of those the last timed frame drew as their groups' stand-ins. `--diff` counts the pixels whose largest channel moved by
 more than 2, 8 and 32 levels.
+
+## Continuous mode (#526)
+
+A frame that starts with the GPU idle says what it costs, not how fast the renderer runs: a game keeps
+frames in flight. `--mode continuous` renders each scene's frames back to back, at most `--in-flight` of
+them submitted and not finished (the backend's `HeadlessFramesInFlight`). Between frames the tool asks
+the backend which frames have finished, by the frame ID it numbered each submission with, and reads the
+pass timings of those that have, without waiting for any; once the last frame has gone out it waits for
+every measured frame to finish and be read, and reports any that did not.
+
+```bash
+dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Paradise.Rendering.Sdf.Benchmarks.dll --mode continuous --only garden,crowd2048-instanced --backend vulkan
+dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Paradise.Rendering.Sdf.Benchmarks.dll --mode continuous --only garden --orbit 0.5 --backend webgpu-d3d12
+```
+
+| Option | Default | |
+| --- | --- | --- |
+| `--mode continuous` | isolated | renders frames back to back, as below |
+| `--in-flight N` | 2 | frames submitted and not finished, 1 to 4 |
+| `--control false` | true | skips the control run |
+| `--stall-factor F` | 2 | a frame whose interval is more than F times the median is a stall; more than 1 |
+
+`--frames` defaults to 600 in this mode. `--orbit`, `--moving` and `--walk` move the scene inside the
+loop, as a game would, and their time is the Update column; `--out` and `--passes` do nothing here.
+
+Each scene gets two rows. The `measured` row times frames as below; the `control` row renders the same
+frames with pass timing off, observing nothing until the last frame, so that it measures the loop alone:
+where the two differ by more than run-to-run noise, measuring costs that much. A control row prints `off`
+for what it does not measure.
+
+- **FPS** is the measured frames over the seconds from the first one's start to the end of the last one's
+  loop iteration.
+- **Interval p50, p95, p99, Max** is the frame interval, from one frame's start to the next's, as a game
+  measures its delta time: with a bounded number in flight, the GPU's pace when the GPU is the slower and
+  the CPU's otherwise. Percentiles are nearest rank, never interpolated.
+- **Stalls** counts frames whose interval is more than `--stall-factor` times the median; under the row
+  each is listed by frame ID with its CPU phases, ten at most.
+- **Update p50** is the scene's motion; **RenderFrame p50** is `SdfRenderer.RenderFrame` on the CPU, which
+  also holds the backend's wait for a free frame in flight: when the GPU is the slower, the CPU waits there.
+- **Pass sum p50** is the median of each frame's pass intervals added up: not the frame's GPU time (#487).
+- **GPU frame p50** is the median of the frame's GPU time, from its first pass's start to its last pass's
+  end, where the backend gives one: on the Vulkan backend when every pass ran on the graphics queue, which
+  the SDF renderer's always do. Dawn gives `n/a`: its timestamps are not known to share one clock across
+  passes.
+- **Missed** counts frames whose pass timings the backend no longer had when asked, or never recorded.
+- **In flight** is the most frames seen submitted and not finished just after a frame went out.
+
+Under each row, the measured frames' IDs, how many timings were read and missed, and each CPU phase's p50
+and p95.
 
 ## Scenes
 

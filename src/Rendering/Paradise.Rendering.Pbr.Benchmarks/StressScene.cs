@@ -250,7 +250,7 @@ internal static class StressScene
 
     /// <summary>A capsule-like body 1.8 m tall of 96 rings by 48 segments (4,753 vertices), weighted to a chain
     /// of <see cref="CharacterJoints"/> joints up its height, two joints a vertex.</summary>
-    private static (float[] Vertices, float[] JointsWeights, uint[] Indices) Character()
+    internal static (float[] Vertices, float[] JointsWeights, uint[] Indices) Character()
     {
         const int rings = 96;
         const int segments = 48;
@@ -277,7 +277,7 @@ internal static class StressScene
 
     /// <summary>A sphere of <paramref name="rings"/> by <paramref name="segments"/> quads with its radius rippled by
     /// <paramref name="shape"/>, in the renderer's 12-float vertex layout.</summary>
-    private static (float[] Vertices, uint[] Indices) Sphere(int rings, int segments, Vector4 shape)
+    internal static (float[] Vertices, uint[] Indices) Sphere(int rings, int segments, Vector4 shape)
     {
         var vertices = new List<float>((rings + 1) * (segments + 1) * 12);
         for (var r = 0; r <= rings; r++)

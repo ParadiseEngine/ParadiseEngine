@@ -111,6 +111,11 @@ Packing the scene, its blend margins and the hierarchy is CPU work on the render
 1.2 ms for 1,024 shapes on an i5-12400. A frame whose shapes are byte for byte those of the frame
 before skips it, and uploads nothing of them.
 
+GPU ms in the tables below is the benchmark's pass sum (`Pass sum ms` in its output since #526). On the
+Vulkan backend, where most of them were measured, an SDF frame's passes run one after another on one
+queue and each pass's interval begins when the work before it has finished (#486): the intervals do not
+overlap, so the sum is at most the frame's GPU time. It is not a frame time on other backends (#487).
+
 ### Large scenes
 
 Past 1,024 shapes the frame runs programs of their own, whose samples fold the list of their cell

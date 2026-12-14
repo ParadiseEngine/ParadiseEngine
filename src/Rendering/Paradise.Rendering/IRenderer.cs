@@ -71,6 +71,11 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// <summary>True when shaders may perform 64-bit integer atomics on storage buffers.</summary>
     bool SupportsShaderInt64Atomics => false;
 
+    /// <summary>Every pipeline this backend built, with its time and what its pipeline cache gave; null for a
+    /// backend that does not report them.</summary>
+    /// <remarks>Read on the render thread. It reports; it never changes when or how a pipeline is built.</remarks>
+    PipelineCreationLog? PipelineCreations => null;
+
     /// <summary>Resize the presentation target (surface or offscreen texture) to
     /// <paramref name="width"/> x <paramref name="height"/>. Zero-sized requests are clamped
     /// to 1.</summary>

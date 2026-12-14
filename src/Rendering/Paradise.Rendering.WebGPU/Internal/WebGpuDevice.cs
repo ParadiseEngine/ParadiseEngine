@@ -120,6 +120,11 @@ internal sealed partial class WebGpuDevice : IDisposable
 
     // Where Dawn's callbacks for this device find its logger and pipeline cache (DawnDevice).
     private readonly nint _callbackSink;
+    private DawnDevice.Sink? _sink;
+
+    /// <summary>The pipeline cache's lookups so far: those it answered and those it could not.</summary>
+    public (long Hits, long Misses) CacheLookups =>
+        _sink is { } sink ? (Interlocked.Read(ref sink.CacheHits), Interlocked.Read(ref sink.CacheMisses)) : (0, 0);
 
     private WebGpuDevice(WgInstance instance, WgAdapter adapter, WgDevice device, WgQueue queue, nint callbackSink)
     {
@@ -208,6 +213,7 @@ internal sealed partial class WebGpuDevice : IDisposable
             SupportsTimestampQuery = supportsTimestamps,
             SupportsIndirectFirstInstance = supportsIndirectFirstInstance,
             SupportsMultiDrawIndirect = supportsMultiDraw,
+            _sink = sink,
         };
         var limits = device.GetLimits();
         result.UniformBufferOffsetAlignment = Math.Max(256, limits.MinUniformBufferOffsetAlignment);
