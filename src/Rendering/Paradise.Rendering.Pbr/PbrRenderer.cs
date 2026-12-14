@@ -83,6 +83,12 @@ public sealed partial class PbrRenderer : IDisposable
     /// only by a build with <c>-p:ParadiseProfiling=true</c>; zero otherwise.</summary>
     public PbrCpuTimings LastCpuTimings { get; private set; }
 
+    /// <summary>Whether a profiling build times <see cref="RenderFrame"/>'s phases into <see cref="LastCpuTimings"/>;
+    /// true by default.</summary>
+    /// <remarks>A benchmark's control run turns it off to learn what measuring costs (#526). No effect in a build
+    /// without profiling.</remarks>
+    public bool CpuTimingEnabled { get; set; } = true;
+
     /// <summary>The passes the last frame submitted, in the order a backend times them.</summary>
     public IReadOnlyList<string> LastPassNames => _graph.LivePassNames;
 
@@ -468,6 +474,7 @@ public sealed partial class PbrRenderer : IDisposable
 #if PARADISE_PROFILING
     private double Lap()
     {
+        if (!CpuTimingEnabled) return 0;
         var ms = _clock.Elapsed.TotalMilliseconds;
         _clock.Restart();
         return ms;
