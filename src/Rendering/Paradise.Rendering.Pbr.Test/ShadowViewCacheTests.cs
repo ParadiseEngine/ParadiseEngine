@@ -251,9 +251,16 @@ public class ShadowViewCacheTests
 
         Steps();
         Steps();
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var round = 0; round < 4; round++) Steps();
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        // The fewest bytes of a few windows: an allocation in any step shows in each of them, while a one-off charge
+        // to the thread, as one window took 6840 B of on a loaded Mac (and #454's took on loaded CI runners), does not
+        // fail a cache that allocates nothing.
+        var allocated = long.MaxValue;
+        for (var window = 0; window < 3 && allocated != 0; window++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var round = 0; round < 4; round++) Steps();
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
         await Assert.That(allocated).IsEqualTo(0L);
     }
 }
