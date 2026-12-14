@@ -41,6 +41,11 @@ public sealed class MotionVectorsFeature : IRenderFeature
     // Indexed by PipelineVariants.Index(skinned, facing): motion is written for the faces the scene shows.
     private readonly PipelineHandle[] _pipelines = new PipelineHandle[PipelineVariants.Count];
     private DrawRing? _drawRing;
+    private readonly DepthBatching _batches = new();
+    private readonly DepthInstanceBuffer<MotionDrawGpu> _instances;
+    private ShaderProgramDesc? _instancedProgram;
+    // Indexed by PipelineVariants.Index(skinned, facing), as _pipelines.
+    private readonly PipelineHandle[] _instancedPipelines = new PipelineHandle[PipelineVariants.Count];
     private BufferHandle _previousJoints;
     private BindGroupHandle _jointGroup;
     private Matrix4x4[] _jointSnapshot = [];
@@ -50,7 +55,11 @@ public sealed class MotionVectorsFeature : IRenderFeature
     private int _drawCount;
     private bool _recorded;
 
-    internal MotionVectorsFeature(PbrContext ctx) => _ctx = ctx;
+    internal MotionVectorsFeature(PbrContext ctx)
+    {
+        _ctx = ctx;
+        _instances = new DepthInstanceBuffer<MotionDrawGpu>(ctx.Renderer, "PbrMotionInstances");
+    }
 
     public FeatureDefinition Definition => PbrFeatures.MotionVectors;
     public FrameRequirements Requires => FrameRequirements.None;
@@ -60,6 +69,16 @@ public sealed class MotionVectorsFeature : IRenderFeature
 
     /// <summary>The current motion target, or an invalid handle while motion is disabled.</summary>
     public TextureViewHandle View { get; private set; }
+
+    /// <summary>The draw calls the last frame's CPU-path buckets issued, GPU-driven groups excluded.</summary>
+    public int DrawCalls { get; private set; }
+
+    /// <summary>The draw calls instancing saved the last frame's CPU-path buckets.</summary>
+    public int SavedDrawCalls { get; private set; }
+
+    /// <summary>Whether a frame with instancing on draws its CPU-path buckets in instanced batches; the parity
+    /// tests turn it off to draw the same frame one draw per item.</summary>
+    internal bool BatchingEnabled { get; set; } = true;
 
     /// <summary>Rejects history on the next frame; use for camera cuts without replacing the scene.</summary>
     public void ResetHistory()
@@ -84,6 +103,8 @@ public sealed class MotionVectorsFeature : IRenderFeature
     {
         _recorded = false;
         _drawCount = 0;
+        _instances.Count = 0;
+        DrawCalls = SavedDrawCalls = 0;
         if (!_ctx.Scene.MotionVectors.Enabled && (frame.Requirements & FrameRequirements.MotionVectors) == 0)
         {
             ResetHistory();
@@ -220,47 +241,123 @@ public sealed class MotionVectorsFeature : IRenderFeature
     {
         self._recorded = true;
         pass.Encoder.SetBindGroup(1, self._jointGroup);
-        RecordBucket(self, ref pass, self._ctx.Opaque, includeHistory: true);
+        if (self._ctx.Frame.InstancingEnabled && self.BatchingEnabled)
+        {
+            // Opaque draws keep their order, so the first of two at equal depth still wins. Blended
+            // ones regroup: each writes zero wherever it passes the depth test, so which of them
+            // passes last cannot change a texel, and the depth left is the nearest whatever the order.
+            self.RecordBatches(ref pass, self._ctx.Opaque, includeHistory: true, reorder: false);
+            RecordGpuGroups(self, ref pass);
+            self.RecordBatches(ref pass, self._ctx.Blend, includeHistory: false, reorder: true);
+            return;
+        }
+        self.RecordBucket(ref pass, self._ctx.Opaque, includeHistory: true);
         RecordGpuGroups(self, ref pass);
-        RecordBucket(self, ref pass, self._ctx.Blend, includeHistory: false);
+        self.RecordBucket(ref pass, self._ctx.Blend, includeHistory: false);
     }
 
-    private static void RecordBucket(MotionVectorsFeature self, ref PassRecording pass,
-        List<FrameDraw> bucket, bool includeHistory)
+    private void RecordBucket(ref PassRecording pass, List<FrameDraw> bucket, bool includeHistory)
     {
-        var ctx = self._ctx;
         ref var encoder = ref pass.Encoder;
         var activePipeline = default(PipelineHandle);
-        var objects = CollectionsMarshal.AsSpan(ctx.Frame.Objects);
+        var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
         foreach (var item in bucket)
         {
-            var instance = item.Instance;
             var primitive = item.Primitive;
-            ref readonly var data = ref objects[item.ObjectIndex];
-            var jointOffset = (int)data.Highlight.Y;
-            var pipeline = self.Pipeline(primitive.Skinned, ctx.Materials.FacingOf(item));
+            var pipeline = Pipeline(primitive.Skinned, _ctx.Materials.FacingOf(item));
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
                 activePipeline = pipeline;
             }
-
-            var previous = default(MotionHistory.InstanceState);
-            var valid = includeHistory && self.HistoryReady && self._history.TryPrevious(instance, out previous)
-                && (jointOffset >= 0) == (previous.JointOffset >= 0);
-            if (!valid) previous = new MotionHistory.InstanceState(data.Model, jointOffset);
-            var draw = new MotionDrawGpu
-            {
-                CurrentMvp = data.Mvp,
-                PreviousMvp = valid ? previous.Model * self._history.ViewProjection : data.Mvp,
-                Params = new Vector4(jointOffset, previous.JointOffset, valid ? 1f : 0f, 0f),
-            };
-            var offset = self._drawCount++ * (int)ctx.DrawStride;
-            MemoryMarshal.Write(self._drawRing!.Staging.AsSpan(offset), in draw);
-            encoder.SetBindGroup(0, self._drawRing!.Group, dynamicOffset: (uint)offset);
+            var draw = Motion(item, objects, includeHistory);
+            var offset = _drawCount++ * (int)_ctx.DrawStride;
+            MemoryMarshal.Write(_drawRing!.Staging.AsSpan(offset), in draw);
+            encoder.SetBindGroup(0, _drawRing!.Group, dynamicOffset: (uint)offset);
             encoder.SetGeometry(primitive);
             encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
+            DrawCalls++;
         }
+    }
+
+    /// <summary>Draws a bucket in batches of one geometry, vertex stream and facing, each instance's record at
+    /// its place in the instance buffer.</summary>
+    /// <param name="reorder">Whether a draw may join an earlier batch than the last, past draws of other geometry.</param>
+    private void RecordBatches(ref PassRecording pass, List<FrameDraw> bucket, bool includeHistory, bool reorder)
+    {
+        if (bucket.Count == 0) return;
+        EnsureInstancedProgram();
+        // Sized for both buckets at once, so the blended bucket never replaces the opaque one's staging.
+        _instances.EnsureCapacity(_ctx.Frame.DrawCount, _instancedProgram!);
+        _batches.Clear(bucket.Count);
+        for (var i = 0; i < bucket.Count; i++)
+        {
+            var draw = bucket[i];
+            // The pass reads no SV_IsFrontFace, so the facing only splits batches where it culls.
+            _batches.Add(i, DepthGeometry.From(draw.Primitive, draw.Primitive.Skinned,
+                _ctx.Materials.FacingOf(draw).DepthOnly), reorder);
+        }
+        ref var encoder = ref pass.Encoder;
+        var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
+        var activePipeline = default(PipelineHandle);
+        foreach (var batch in _batches.Batches)
+        {
+            var geometry = batch.Geometry;
+            var pipeline = InstancedPipeline(geometry.SkinnedStream, geometry.Facing);
+            if (activePipeline != pipeline)
+            {
+                encoder.SetPipeline(pipeline);
+                encoder.SetBindGroup(0, _instances.Group);
+                activePipeline = pipeline;
+            }
+            var first = _instances.Count;
+            for (var index = batch.First; index >= 0; index = _batches.Next(index))
+                _instances.Staging[_instances.Count++] = Motion(bucket[index], objects, includeHistory);
+            encoder.SetGeometry(geometry);
+            encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)batch.Count, 0, 0, (uint)first));
+            DrawCalls++;
+            SavedDrawCalls += batch.Count - 1;
+        }
+    }
+
+    /// <summary>A draw's matrices, joint offsets and validity; an instance without history, or whose skinning
+    /// changed since, moves with the camera alone and writes validity 0.</summary>
+    private MotionDrawGpu Motion(in FrameDraw item, ReadOnlySpan<DrawUniformsGpu> objects, bool includeHistory)
+    {
+        ref readonly var data = ref objects[item.ObjectIndex];
+        var jointOffset = (int)data.Highlight.Y;
+        var previous = default(MotionHistory.InstanceState);
+        var valid = includeHistory && HistoryReady && _history.TryPrevious(item.Instance, out previous)
+            && (jointOffset >= 0) == (previous.JointOffset >= 0);
+        if (!valid) previous = new MotionHistory.InstanceState(data.Model, jointOffset);
+        return new MotionDrawGpu
+        {
+            CurrentMvp = data.Mvp,
+            PreviousMvp = valid ? previous.Model * _history.ViewProjection : data.Mvp,
+            Params = new Vector4(jointOffset, previous.JointOffset, valid ? 1f : 0f, 0f),
+        };
+    }
+
+    private void EnsureInstancedProgram()
+    {
+        if (_instancedProgram is not null) return;
+        _instancedProgram = ShaderPrograms.Load("Shaders.motionVectorsInstanced");
+        var draw = default(MotionDrawGpu);
+        ShaderMirror.Storage(_instancedProgram, "instances", ref draw)
+            .Field("currentMvp", ref draw.CurrentMvp)
+            .Field("previousMvp", ref draw.PreviousMvp)
+            .Field("params", ref draw.Params)
+            .End();
+    }
+
+    private PipelineHandle InstancedPipeline(bool skinned, Facing facing)
+    {
+        ref var pipeline = ref _instancedPipelines[PipelineVariants.Index(skinned, facing)];
+        if (!pipeline.IsValid)
+            pipeline = _ctx.Renderer.CreatePipeline(_instancedProgram!, TextureFormat.Rgba16Float,
+                depthStencilFormat: TextureFormat.Depth32Float, depthWriteEnabled: true, depthCompare: PbrTargets.NearerDepth,
+                vertexEntryPoint: skinned ? "vertexMainSkinned" : "vertexMain", cullMode: facing.Cull, frontFace: facing.FrontFace);
+        return pipeline;
     }
 
     public void BeforeSubmit()
@@ -268,6 +365,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
         if (!_recorded) return;
         if (_drawCount > 0)
             _ctx.Renderer.UpdateBuffer<byte>(_drawRing!.Buffer, 0, _drawRing!.Staging.AsSpan(0, _drawCount * (int)_ctx.DrawStride));
+        _instances.Upload();
         // Upload the old CPU snapshot before overwriting it. Copying JointBuffer at frame start
         // would copy the newly staged pose and erase all deformation velocity.
         if (_jointCount > 0)
@@ -295,6 +393,9 @@ public sealed class MotionVectorsFeature : IRenderFeature
         foreach (var pipeline in _gpuPipelines)
             if (pipeline.IsValid) _ctx.Renderer.DestroyPipeline(pipeline);
         if (_gpuView.IsValid) _ctx.Renderer.DestroyBuffer(_gpuView);
+        foreach (var pipeline in _instancedPipelines)
+            if (pipeline.IsValid) _ctx.Renderer.DestroyPipeline(pipeline);
+        _instances.Dispose();
         if (_program is null) return;
         foreach (var pipeline in _pipelines)
             if (pipeline.IsValid) _ctx.Renderer.DestroyPipeline(pipeline);

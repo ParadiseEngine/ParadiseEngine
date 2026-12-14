@@ -165,6 +165,18 @@ They retain full vertex strides and per-instance transforms/joint offsets. Camer
 applies to the prepass; shadows use each light view's frustum and retain uncertain/animated
 bounds so offscreen shadow casters are not lost.
 
+The motion-vector pass batches its CPU-path draws the same way when instancing is on
+(`MotionVectorsFeature.RecordBatches`, `motionVectorsInstanced.slang`), keyed by geometry, vertex
+stream and depth-only facing, each instance reading its current and previous MVP, joint offsets
+and validity from a storage buffer. It must write exactly what its per-draw path writes, so
+keep the two computing a record with the same code (`Motion`) and the two shaders doing the same
+arithmetic. Opaque draws batch only while consecutive, as the prepass's do: the first of two
+opaque draws at equal depth wins the texel, so moving one earlier can change its motion. Blended
+draws regroup across their bucket: each writes zero wherever it passes, which no order changes.
+Its depth stays its own: the depth prime biases its depth on purpose, so the passes do not
+share one. `MotionVectorsBatchingTests` compares the two paths texel for texel; see
+[motion vectors](../../src/Rendering/Paradise.Rendering.Pbr/MOTION_VECTORS.md#batching).
+
 Levels of detail are chosen in frame extraction (`LodSelection`), before any of this: a
 `PbrMesh.Lods` level replaces the instance's primitives in every list it reaches, so batching,
 culling and motion history see an ordinary draw of the same `PbrInstance`. GPU-driven instances
