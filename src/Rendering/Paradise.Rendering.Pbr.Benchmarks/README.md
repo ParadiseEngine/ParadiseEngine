@@ -255,6 +255,27 @@ the third with the directory the second filled. Start, ms, three renderers a row
   itself, so its 1.1–1.4 s is not compile time. Its cache file is 0.95 MiB. It matters where the driver keeps
   nothing between runs.
 
+### Kept shadow views (#523)
+
+Spot lights and point lights' faces keep their atlas tiles until something that reaches them changes
+(`Paradise.Rendering.Pbr/SHADOWS.md`). Two options go with that:
+
+- **`--shadow-redraw true`** draws every view every frame, as before. The default `false` keeps them.
+  This is the same build's own before and after, for one change at a time.
+- **`--passes true`**, which the `shadows` and `shadows-moving` scenarios set, also prints what each row
+  kept and redrew after the table. That is the median of each cause, then kept/redrawn for every
+  measured frame. `--mode continuous` takes `--shadow-redraw` but prints no such figures.
+
+```bash
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario shadows,shadows-moving --backend dawn-d3d12,vulkan
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario shadows,shadows-moving --backend dawn-d3d12,vulkan --shadow-redraw true
+```
+
+In `shadows` every light stands still with nothing moving, so each frame keeps all 56 local views (8 spot
+lights, 8 point lights of 6 faces) and redraws the sun's 4 cascades alone. `Shadow.Atlas`, Shadow calls
+and `cpu.Compile` should fall toward what the cascades alone cost. `shadows-moving` redraws the views
+its 500 moving instances reach, which varies from frame to frame.
+
 ### Pipelines built after start-up (#522)
 
 The disk caches store compiled pipelines; they do not build a pipeline before the first draw that needs it. Most

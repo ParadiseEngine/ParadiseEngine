@@ -80,6 +80,50 @@ that cube, and its faces test only those. In the benchmark's 12,500-instance fie
 shadowed point lights this cut graph compile from 28 ms to 6 ms (#506 item 4). Casters left off the
 list count in `CulledDrawCount` for every face, as casters each face rejects do.
 
+## Kept local views (#523)
+
+A spot light's view and each face of a point light's cube keep their atlas tile from the frame they
+were last drawn until something that can change it does. A kept view is decided before any caster is
+listed, culled or recorded for it, so it costs neither CPU recording nor GPU drawing. A sun's cascades
+move with the camera and are drawn every frame.
+
+- **What each view keeps.** A slot per light index and face remembers the tile and the view-projection
+  it was last drawn with, and whether GPU-driven casters reached it then.
+- **What is compared, once a frame.** The frame's shadow casters are compared with those of the last
+  submitted frame: by position in the list while instance and primitive match, then by identity. Each
+  caster that moved, appeared or left adds the world box it had and the box it has to a list of dirty
+  boxes. Each view then tests only the dirty boxes near its light against its frustum.
+- **What redraws a view.** Each redrawn view counts once in `ShadowFeature.CacheStatistics`, under the
+  first of these causes:
+  - **Unkept:** it has no tile to keep. That is its first frame, a light newly admitted or given back
+    its shadow, a frame that drew it but was not submitted, the atlas recreated, the feature switched
+    on, or `InvalidateKeptViews()`.
+  - **Tile:** its tile moved or changed size, through an atlas repack or a new resolution.
+  - **Light:** its projection changed: the light moved or turned, or its cone or range changed.
+  - **GpuDriven:** GPU-driven casters reach it now, or did when it was last drawn. The CPU cannot see
+    their levels of detail change, so such views are drawn every frame.
+  - **Deforming:** a caster without a trustworthy box is in the frame, or left it. Skinned and dynamic
+    primitives, unknown bounds and non-affine models count here. Such a caster may reach any view, so
+    every local view is drawn.
+  - **Casters:** a dirty box meets its frustum. A change of mesh, level of detail or material arrives as
+    another `PbrPrimitive` and counts as one caster leaving and another appearing.
+- **What the feature cannot see.** A mesh's vertices or a material's textures written in place, behind
+  `PbrPrimitive` and the material cache, change nothing it compares. Call
+  `ShadowFeature.InvalidateKeptViews()` after such a write. Material ids are never reused, and
+  `UpdateExtraEntry` changes only bindings the shadow pass does not read.
+- **Clearing a redrawn tile.** While any view is kept, the atlas pass loads the atlas instead of clearing
+  it. Before each redrawn view it draws one triangle over the tile, with the depth compare `Always` and
+  a viewport depth range of [1, 1]. That writes exactly the 1.0 a clear would, guard texels included,
+  on Dawn and on the Vulkan backend alike. A frame that keeps nothing clears the atlas as before.
+- **Dropped frames (#439).** A view counts as drawn only once its frame is submitted with the atlas pass
+  recorded, and the caster baseline advances only on submitted frames.
+
+`ShadowFeature.ForceRedraw` draws every view every frame, as before: it is the reference. With it the
+atlas holds the same depth, texel for texel, and the frame is the same image. `ShadowCacheTests`
+compares both, after every frame, over a still room and every cause above, and also with fog and probe
+GI, which read the atlas. `ShadowViewCacheTests` checks that the per-frame comparison allocates
+nothing once warm.
+
 ## Filtering and contact shadows
 
 `SoftShadows` enables 16 rotated Poisson blocker-search taps followed by 16 comparison taps.

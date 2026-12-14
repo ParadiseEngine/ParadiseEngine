@@ -152,6 +152,8 @@ public class DepthBatchingTests
             Type = PbrLightType.Point, Position = new Vector3(0, 1.5f, 0), Range = 3, Intensity = 6, CastsShadows = true,
         });
         var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
+        // Counts every face's culling each frame: a kept face culls nothing (#523).
+        shadows.ForceRedraw = true;
         pbr.RenderFrame(scene);
         // Both far boxes are outside all six faces; the ground and the near boxes are inside some of them.
         await Assert.That(shadows.CulledDrawCount).IsGreaterThanOrEqualTo(12);

@@ -58,6 +58,15 @@ public sealed class ShadowFeature : IRenderFeature
     private Vector3[] _casterMax = [];
     private bool _casterBoundsReady;
 
+    // Local views keep their tiles between frames (#523): which views this frame draws, whether its pass
+    // loads the atlas (and so clears each redrawn tile itself), and whether the pass was recorded at all.
+    private readonly ShadowViewCache _cache = new();
+    private readonly bool[] _redraw = new bool[MaxViews];
+    private bool _loadAtlas;
+    private bool _atlasRecorded;
+    private ShadowCacheStatistics _cacheStatistics;
+    private PipelineHandle _clearPipeline;
+
     internal ShadowFeature(PbrContext ctx)
     {
         _ctx = ctx;
@@ -101,6 +110,18 @@ public sealed class ShadowFeature : IRenderFeature
     public int DrawCalls { get; private set; }
     public int SavedDrawCalls { get; private set; }
     public int CulledDrawCount { get; private set; }
+
+    /// <summary>Draws every view every frame, as before local views kept their tiles (#523).</summary>
+    /// <remarks>Off, a spot light or a point light's face keeps its tile from the last frame it was drawn until
+    /// something that can change it does (see SHADOWS.md); the atlas then holds the same depth either way.</remarks>
+    public bool ForceRedraw { get; set; }
+
+    /// <summary>What the last frame kept and redrew.</summary>
+    public ShadowCacheStatistics CacheStatistics => _cacheStatistics;
+
+    /// <summary>Redraws every view next frame. For a change the feature cannot see: a mesh's vertices or a
+    /// material's textures written in place, behind <see cref="PbrPrimitive"/> and the material cache.</summary>
+    public void InvalidateKeptViews() => _cache.Invalidate();
 
     /// <summary>Number of parallel camera-depth slices for a directional light, 1..4.</summary>
     public int CascadeCount { get; set; } = 4;
@@ -159,11 +180,13 @@ public sealed class ShadowFeature : IRenderFeature
     public void OnEnabledChanged(bool enabled)
     {
         if (!enabled) ClearPlan();
+        _cache.Invalidate();
     }
 
     private void ClearPlan()
     {
         DrawCalls = SavedDrawCalls = CulledDrawCount = 0;
+        _cacheStatistics = default;
         _views.Clear();
         Array.Fill(_firstView, -1);
         Array.Clear(_viewCount);
@@ -173,19 +196,22 @@ public sealed class ShadowFeature : IRenderFeature
     {
         _gpu = frame.Blackboard.GetOrDefault(GpuDrivenFrameData.Key, default);
         Plan(_ctx.Scene, _ctx.View);
-        EnsureAtlas();
+        if (EnsureAtlas()) _cache.Invalidate();
 
         _stagedDraws = 0;
         _instances.Count = 0;
         _listedLight = -1;
         _casterBoundsReady = false;
+        _atlasRecorded = false;
+        PlanRedraws();
         var array = frame.Graph.Texture(PbrTargets.ShadowArray);
         frame.Blackboard.Publish(ShadowFrameData.Key, new ShadowFrameData(
             array, Sampler, _atlasSize, BlurTexels, CascadeBlend,
             _views, _firstView, _viewCount, _texelWorld));
         if (_views.Count == 0) return;
+        // A kept tile must survive the pass, whatever reads the atlas after it this frame.
         var atlas = frame.Graph.AddRasterPass("Shadow.Atlas", RenderPassEvent.Shadows)
-            .DepthLayer(array, 0, LoadOp.Clear, clear: 1f);
+            .DepthLayer(array, 0, _loadAtlas ? LoadOp.Load : LoadOp.Clear, ForceRedraw ? null : StoreOp.Store, clear: 1f);
         _gpuCasters.Declare(frame.Graph, atlas, _gpu, _views, CasterCullingEnabled);
         atlas.Record(this, RecordAtlas);
     }
@@ -273,20 +299,124 @@ public sealed class ShadowFeature : IRenderFeature
         }
     }
 
-    private void EnsureAtlas()
+    /// <returns>Whether the atlas was created anew, which loses every tile kept in the old one.</returns>
+    private bool EnsureAtlas()
     {
-        if (_allocatedAtlasSize == _atlasSize) return;
+        if (_allocatedAtlasSize == _atlasSize) return false;
         // Keep the array binding contract used by raster, GI and game shaders, with one layer.
         _ctx.Targets.Ensure(PbrTargets.ShadowArray,
             PbrTargets.RenderTarget(_atlasSize, _atlasSize, TextureFormat.Depth32Float, 1));
         _allocatedAtlasSize = _atlasSize;
+        return true;
     }
+
+    /// <summary>Decides which views this frame draws: every one when <see cref="ForceRedraw"/> is set or no local
+    /// light has a view, otherwise the cascades and the local views <see cref="ShadowViewCache"/> cannot keep.</summary>
+    /// <remarks>The pass loads the atlas only when it keeps a tile; a frame that keeps none clears it whole.</remarks>
+    private void PlanRedraws()
+    {
+        _cacheStatistics = default;
+        _loadAtlas = false;
+        var views = CollectionsMarshal.AsSpan(_views);
+        var local = false;
+        foreach (ref readonly var view in views) local |= view.Perspective;
+        if (ForceRedraw || !local)
+        {
+            _cache.Invalidate();
+            for (var i = 0; i < views.Length; i++) Redraw(i, views[i].Perspective ? ShadowRedrawCause.Forced : ShadowRedrawCause.Cascade);
+            return;
+        }
+        _cache.BeginPlan();
+        TrackCasters();
+        for (var i = 0; i < views.Length; i++)
+        {
+            ref readonly var view = ref views[i];
+            if (!view.Perspective)
+            {
+                Redraw(i, ShadowRedrawCause.Cascade);
+                continue;
+            }
+            var light = view.LightIndex;
+            var gpuReaches = _gpu.Active && Visibility.IntersectsFrustum(_gpu.WorldMin, _gpu.WorldMax, view.Vp);
+            if (_cache.Plan(in view, views.Slice(_firstView[light], _viewCount[light]), gpuReaches) is { } cause)
+            {
+                Redraw(i, cause);
+                continue;
+            }
+            _redraw[i] = false;
+            _loadAtlas = true;
+            _cacheStatistics.KeptViews++;
+        }
+        _cache.EndPlan();
+    }
+
+    /// <summary>Hands the frame's casters to the cache, once for every view, with the world boxes the point lights' lists use.</summary>
+    private void TrackCasters()
+    {
+        var count = CasterCount;
+        EnsureCasterBounds(count);
+        _cache.BeginCasters(count);
+        var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
+        for (var i = 0; i < count; i++)
+        {
+            var draw = Caster(i);
+            if (!draw.CastsShadow) continue;
+            _cache.AddCaster(draw.Instance, draw.Primitive, in objects[draw.ObjectIndex].Model, _casterMin[i], _casterMax[i]);
+        }
+        _cache.CompareCasters();
+    }
+
+    private void Redraw(int view, ShadowRedrawCause cause)
+    {
+        _redraw[view] = true;
+        var size = _views[view].Tile.Size;
+        ref var statistics = ref _cacheStatistics;
+        statistics.RedrawnViews++;
+        statistics.RedrawnTexels += (long)size * size;
+        switch (cause)
+        {
+            case ShadowRedrawCause.Cascade: statistics.Cascades++; break;
+            case ShadowRedrawCause.Forced: statistics.Forced++; break;
+            case ShadowRedrawCause.Unkept: statistics.Unkept++; break;
+            case ShadowRedrawCause.Tile: statistics.Tile++; break;
+            case ShadowRedrawCause.Light: statistics.Light++; break;
+            case ShadowRedrawCause.GpuDriven: statistics.GpuDriven++; break;
+            case ShadowRedrawCause.Deforming: statistics.Deforming++; break;
+            default: statistics.Casters++; break;
+        }
+    }
+
+    /// <summary>A view counts as drawn only when its frame reached the GPU with the atlas pass in it (#439).</summary>
+    public void EndFrame(bool submitted) => _cache.EndFrame(submitted, _atlasRecorded);
 
     private static void RecordAtlas(ShadowFeature self, ref PassRecording pass, int _)
     {
+        self._atlasRecorded = true;
         if (!self._ctx.Frame.InstancingEnabled)
             self._drawUniforms.EnsureCapacity(checked(self._views.Count * self.CasterCount));
-        for (var view = 0; view < self._views.Count; view++) RecordView(self, ref pass, view);
+        for (var view = 0; view < self._views.Count; view++)
+        {
+            if (!self._redraw[view]) continue;
+            if (self._loadAtlas) self.ClearTile(ref pass.Encoder, self._views[view].Tile);
+            RecordView(self, ref pass, view);
+        }
+    }
+
+    /// <summary>Clears a whole tile, guard included, to the far depth in a pass that loads the atlas.</summary>
+    /// <remarks>The viewport's depth range [1, 1] stores exactly the 1.0 <see cref="LoadOp.Clear"/> would; the scissor
+    /// keeps the triangle inside the tile wherever a rasterizer's guard band reaches.</remarks>
+    private void ClearTile(ref RenderCommandEncoder encoder, ShadowAtlasTile tile)
+    {
+        if (!_clearPipeline.IsValid)
+        {
+            var program = ShaderPrograms.Load("Shaders.shadowClear");
+            _clearPipeline = _ctx.Renderer.CreateDepthOnlyPipeline(program, TextureFormat.Depth32Float,
+                ReadOnlyMemory<VertexBufferLayoutDesc>.Empty, CompareFunction.Always);
+        }
+        encoder.SetViewport(tile.X, tile.Y, tile.Size, tile.Size, 1f, 1f);
+        encoder.SetScissorRect(tile.X, tile.Y, tile.Size, tile.Size);
+        encoder.SetPipeline(_clearPipeline);
+        encoder.Draw(new DrawCommand(3, 1, 0, 0));
     }
 
     private static void RecordView(ShadowFeature self, ref PassRecording pass, int view)
@@ -638,6 +768,7 @@ public sealed class ShadowFeature : IRenderFeature
     {
         var renderer = _ctx.Renderer;
         if (_instancedPipeline.IsValid) renderer.DestroyPipeline(_instancedPipeline);
+        if (_clearPipeline.IsValid) renderer.DestroyPipeline(_clearPipeline);
         _gpuCasters.Dispose();
         if (_instancedSkinnedPipeline.IsValid) renderer.DestroyPipeline(_instancedSkinnedPipeline);
         foreach (var pipeline in _cutoutPipelines)
