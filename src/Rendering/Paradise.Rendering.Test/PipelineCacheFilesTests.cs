@@ -76,6 +76,17 @@ public class PipelineCacheFilesTests
         await Assert.That(File.Exists(staleTemporary)).IsFalse();
     }
 
+    [Test]
+    public async Task the_environment_variable_moves_the_caches_turns_them_off_or_if_invalid_turns_them_off()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "elsewhere");
+        await Assert.That(PipelineCacheFiles.DefaultDirectory(root, "dawn")).IsEqualTo(Path.Combine(root, "dawn"));
+        await Assert.That(PipelineCacheFiles.DefaultDirectory("off", "dawn")).IsNull();
+        await Assert.That(PipelineCacheFiles.DefaultDirectory("0", "dawn")).IsNull();
+        await Assert.That(PipelineCacheFiles.DefaultDirectory("a\0b", "dawn")).IsNull();
+        await Assert.That(PipelineCacheFiles.DefaultDirectory(null, "vulkan")).EndsWith(Path.Combine("Paradise", "PipelineCache", "vulkan"));
+    }
+
     private sealed class TemporaryDirectory : IDisposable
     {
         public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "paradise-cache-" + Guid.NewGuid().ToString("N"));

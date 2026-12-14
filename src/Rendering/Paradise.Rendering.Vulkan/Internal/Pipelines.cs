@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using Paradise.Rendering.Internal;
 using Vortice.Vulkan;
@@ -64,7 +65,7 @@ internal sealed unsafe class Pipelines : IDisposable
     private readonly RefCountedCache<string, NativePipeline> _pipelines;
     private readonly VkPipelineCache _cache;
     private readonly PipelineCacheFile? _file;
-    private readonly int _loadedBytes;
+    private readonly byte[]? _loadedHash;
     private volatile bool _created;
 
     /// <param name="cacheDirectory">Where the <see cref="VkPipelineCache"/> is kept between runs, or null for nowhere.</param>
@@ -82,7 +83,7 @@ internal sealed unsafe class Pipelines : IDisposable
         var initial = _file?.Read();
         if (initial is not null && TryCreateCache(initial, out _cache))
         {
-            _loadedBytes = initial.Length;
+            _loadedHash = SHA256.HashData(initial);
         }
         else if (!TryCreateCache([], out _cache))
         {
@@ -106,22 +107,24 @@ internal sealed unsafe class Pipelines : IDisposable
     /// <summary>Records that a pipeline was built through <see cref="Cache"/>, so disposing saves it.</summary>
     public void NoteCreated() => _created = true;
 
-    /// <summary>Writes the cache's contents to its file, unless this run built no pipeline or added nothing to what it loaded.</summary>
-    /// <remarks>A renderer that builds nothing must not replace a full file with its empty cache.</remarks>
+    /// <summary>Writes the cache's contents to its file, unless this run built no pipeline or the contents are what it loaded.</summary>
+    /// <remarks>A renderer that builds nothing must not replace a full file with its empty cache. Two renderers of one
+    /// device that run at once both start from the same file, and the one disposed last replaces the other's
+    /// additions: that costs a later run compile time, never a wrong pipeline.</remarks>
     private void Save()
     {
         if (_file is null || !_created) return;
         nuint size;
         if (_device.Api.vkGetPipelineCacheData(_cache, &size, null) != VkResult.Success || size == 0 || size > int.MaxValue) return;
-        // Data the size of what was loaded is taken for the same data: a run that compiled nothing new writes nothing.
-        if ((int)size == _loadedBytes) return;
         var data = new byte[size];
         fixed (byte* pointer = data)
         {
             var result = _device.Api.vkGetPipelineCacheData(_cache, &size, pointer);
             if (result != VkResult.Success) return;
         }
-        _file.Write(data.AsSpan(0, (int)size));
+        var contents = data.AsSpan(0, (int)size);
+        if (_loadedHash is not null && SHA256.HashData(contents).AsSpan().SequenceEqual(_loadedHash)) return;
+        _file.Write(contents);
     }
 
     public int Count => _pipelines.Count;

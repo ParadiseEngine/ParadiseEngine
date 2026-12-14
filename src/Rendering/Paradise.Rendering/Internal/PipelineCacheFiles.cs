@@ -23,15 +23,25 @@ internal static class PipelineCacheFiles
     private static readonly TimeSpan s_staleTemporary = TimeSpan.FromHours(1);
 
     /// <summary>The directory a backend keeps its caches in by default, <paramref name="backend"/> under the
-    /// per-user root; null when <see cref="EnvironmentVariable"/> turns them off.</summary>
-    public static string? DefaultDirectory(string backend)
+    /// per-user root; null when <see cref="EnvironmentVariable"/> turns them off or names no valid path.</summary>
+    /// <remarks>Never throws: renderers are created with this default, and a bad setting must cost only the cache.</remarks>
+    public static string? DefaultDirectory(string backend) =>
+        DefaultDirectory(Environment.GetEnvironmentVariable(EnvironmentVariable), backend);
+
+    /// <summary>The directory <see cref="DefaultDirectory(string)"/> chooses when <see cref="EnvironmentVariable"/> is <paramref name="configured"/>.</summary>
+    public static string? DefaultDirectory(string? configured, string backend)
     {
-        var configured = Environment.GetEnvironmentVariable(EnvironmentVariable);
         if (configured is { Length: > 0 })
         {
-            return configured.Equals("off", StringComparison.OrdinalIgnoreCase) || configured == "0"
-                ? null
-                : Path.Combine(Path.GetFullPath(configured), backend);
+            if (configured.Equals("off", StringComparison.OrdinalIgnoreCase) || configured == "0") return null;
+            try
+            {
+                return Path.Combine(Path.GetFullPath(configured), backend);
+            }
+            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return null;
+            }
         }
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var root = string.IsNullOrEmpty(local) ? Path.GetTempPath() : local;
