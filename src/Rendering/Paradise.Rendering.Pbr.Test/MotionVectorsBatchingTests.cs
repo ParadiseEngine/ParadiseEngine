@@ -175,10 +175,41 @@ public class MotionVectorsBatchingTests
             Pbr.SetJointPalette(8, [Matrix4x4.CreateTranslation(-0.01f * step, 0f, 0f), Matrix4x4.Identity]);
         }
 
+        public string Name = "";
+
         public byte[] Render()
         {
-            Pbr.RenderFrame(Scene);
-            return Capture.Read();
+            // TEMPORARY (#537): how long each frame and readback take, and how long a stalled one takes to land.
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try { Pbr.RenderFrame(Scene); }
+            catch (TimeoutException)
+            {
+                TestTimeline.Note($"{Name} render timed out after {clock.Elapsed.TotalSeconds:0.000} s");
+                throw;
+            }
+            var rendered = clock.Elapsed.TotalSeconds;
+            try
+            {
+                var bytes = Capture.Read();
+                TestTimeline.Note($"{Name} render {rendered:0.000} read {clock.Elapsed.TotalSeconds - rendered:0.000}");
+                return bytes;
+            }
+            catch (TimeoutException)
+            {
+                TestTimeline.Note($"{Name} read timed out after {clock.Elapsed.TotalSeconds - rendered:0.000} s (render {rendered:0.000})");
+                if (Backend is WebGpuRenderer webGpu) webGpu.ReadbackTimeout = TimeSpan.FromSeconds(120);
+                var retry = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    Capture.Read();
+                    TestTimeline.Note($"{Name} the retried read landed after {retry.Elapsed.TotalSeconds:0.000} s more");
+                }
+                catch (Exception error)
+                {
+                    TestTimeline.Note($"{Name} the retried read failed after {retry.Elapsed.TotalSeconds:0.000} s: {error.Message}");
+                }
+                throw;
+            }
         }
 
         public void Dispose() => Pbr.Dispose();
@@ -206,9 +237,19 @@ public class MotionVectorsBatchingTests
         return (vertices, weights, indices);
     }
 
-    private static IReadbackRenderer? Backend()
+    // TEMPORARY (#537): Dawn's errors and device losses, into the timeline.
+    private sealed class TimelineLog(string name) : Microsoft.Extensions.Logging.ILogger
     {
-        try { return TestBackend.CreateHeadless(Size, Size); }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => logLevel >= Microsoft.Extensions.Logging.LogLevel.Warning;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter) =>
+            TestTimeline.Note($"{name} {logLevel}: {formatter(state, exception)}");
+    }
+
+    private static IReadbackRenderer? Backend(string name = "")
+    {
+        try { return TestBackend.CreateHeadless(Size, Size, new TimelineLog(name)); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter available: {error.Message}");
@@ -249,12 +290,13 @@ public class MotionVectorsBatchingTests
     [Arguments(true)]
     public async Task The_instanced_pass_writes_the_texels_the_per_draw_pass_does(bool gpuDriven)
     {
-        using var batchedBackend = Backend();
+        using var batchedBackend = Backend($"batched({gpuDriven})");
         if (batchedBackend is null) return;
-        using var perDrawBackend = Backend();
+        using var perDrawBackend = Backend($"perDraw({gpuDriven})");
         if (perDrawBackend is null) return;
-        using var batched = new World(batchedBackend, batched: true, gpuDriven);
-        using var perDraw = new World(perDrawBackend, batched: false, gpuDriven);
+        using var batched = new World(batchedBackend, batched: true, gpuDriven) { Name = $"batched({gpuDriven})" };
+        using var perDraw = new World(perDrawBackend, batched: false, gpuDriven) { Name = $"perDraw({gpuDriven})" };
+        TestTimeline.Note($"worlds({gpuDriven}) built");
         World[] worlds = [batched, perDraw];
 
         // Each step changes both scenes alike; the tie's second instance is new every frame, so it has no history
@@ -311,7 +353,11 @@ public class MotionVectorsBatchingTests
                 world.Scene.Instances[index] = world.Tie;
                 steps[s].Change(world, s);
                 world.Pose(s);
-                results[w] = world.Render();
+                try { results[w] = world.Render(); }
+                catch (TimeoutException error)
+                {
+                    throw new TimeoutException($"{world.Name}, step {s} ({steps[s].Name}): {error.Message}\nTimeline of the last 90 s:\n{TestTimeline.Since(90)}", error);
+                }
             }
             await Assert.That(FirstDifference(results[0], results[1])).IsEqualTo(string.Empty).Because(steps[s].Name);
             // The first frame and the cut have no history.
