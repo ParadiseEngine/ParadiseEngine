@@ -118,7 +118,7 @@ static Result? Measure(Options options, string backendName, Configuration config
     IReadbackRenderer backend;
     try
     {
-        backend = Backends.Create(backendName, configuration.MultiDraw, options.Width, options.Height);
+        backend = Backends.Create(backendName, configuration.MultiDraw, options.Width, options.Height, options.PipelineCache);
     }
     catch (Exception error) when (error is AdapterUnavailableException or VulkanUnavailableException or DllNotFoundException)
     {
@@ -312,14 +312,18 @@ internal static class Backends
 
     /// <summary>A headless renderer; multi-draw is on only for the configurations that measure it, as Dawn offers it
     /// only behind its unsafe APIs.</summary>
-    public static IReadbackRenderer Create(string backend, bool multiDraw, uint width, uint height)
+    /// <param name="pipelineCache">The renderers' own cache for null, none for <c>off</c>, or a directory.</param>
+    public static IReadbackRenderer Create(string backend, bool multiDraw, uint width, uint height, string? pipelineCache)
     {
+        var off = pipelineCache is not null && pipelineCache.Equals("off", StringComparison.OrdinalIgnoreCase);
         if (backend == Vulkan)
         {
-            return VulkanRenderer.CreateHeadless(new VulkanRendererOptions
+            var vulkan = new VulkanRendererOptions
             {
                 DisabledFeatures = multiDraw ? VulkanFeatures.None : VulkanFeatures.MultiDrawIndirect | VulkanFeatures.MultiDrawIndirectCount,
-            }, width, height);
+            };
+            if (pipelineCache is not null) vulkan = vulkan with { PipelineCacheDirectory = off ? null : Path.Combine(pipelineCache, "vulkan") };
+            return VulkanRenderer.CreateHeadless(vulkan, width, height);
         }
         var api = backend switch
         {
@@ -328,7 +332,9 @@ internal static class Backends
             "dawn-metal" => WebGpuBackend.Metal,
             _ => WebGpuBackend.Default,
         };
-        return WebGpuRenderer.CreateHeadless(new WebGpuRendererOptions { Backend = api, AllowUnsafeApis = multiDraw }, width, height);
+        var webGpu = new WebGpuRendererOptions { Backend = api, AllowUnsafeApis = multiDraw };
+        if (pipelineCache is not null) webGpu = webGpu with { PipelineCache = off ? null : WebGpuDiskPipelineCache.For(Path.Combine(pipelineCache, "dawn")) };
+        return WebGpuRenderer.CreateHeadless(webGpu, width, height);
     }
 }
 

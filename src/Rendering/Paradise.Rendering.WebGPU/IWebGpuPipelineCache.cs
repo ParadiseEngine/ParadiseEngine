@@ -3,7 +3,8 @@ namespace Paradise.Rendering.WebGPU;
 /// <summary>Keeps what Dawn compiled, shaders and pipelines, under keys Dawn chooses, so that another
 /// device, or another run, loads them instead of compiling them again.</summary>
 /// <remarks>
-/// Set through <see cref="WebGpuRendererOptions.PipelineCache"/>. It matters most on Dawn's D3D12
+/// Set through <see cref="WebGpuRendererOptions.PipelineCache"/>, <see cref="WebGpuDiskPipelineCache.Default"/>
+/// unless a host chooses otherwise. It matters most on Dawn's D3D12
 /// backend, whose shader compiler (FXC) takes seconds for each large SDF program. Keys include the
 /// adapter, driver and Dawn version, so one cache may serve several devices.
 /// Dawn calls both methods from its own threads, possibly at once; implementations must be

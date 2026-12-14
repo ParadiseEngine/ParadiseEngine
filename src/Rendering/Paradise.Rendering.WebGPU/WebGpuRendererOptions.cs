@@ -16,8 +16,10 @@ public sealed record WebGpuRendererOptions
     public bool AllowUnsafeApis { get; init; }
 
     /// <summary>Where Dawn keeps the shaders and pipelines it compiled, and looks for them before compiling;
-    /// none by default.</summary>
-    /// <remarks>One <see cref="WebGpuPipelineCache"/> shared by a process's renderers compiles each program once.
-    /// A host that keeps the cache across runs implements <see cref="IWebGpuPipelineCache"/> over its own storage.</remarks>
-    public IWebGpuPipelineCache? PipelineCache { get; init; }
+    /// <see cref="WebGpuDiskPipelineCache.Default"/>, a per-user directory, by default, and null for none.</summary>
+    /// <remarks>Without one, Dawn's D3D12 backend compiles every program through FXC again for each renderer, which
+    /// takes tens of seconds for the PBR renderer. <see cref="WebGpuDiskPipelineCache.For"/> keeps one in another
+    /// directory, <see cref="WebGpuPipelineCache"/> only in memory, and a host can implement
+    /// <see cref="IWebGpuPipelineCache"/> over its own storage.</remarks>
+    public IWebGpuPipelineCache? PipelineCache { get; init; } = WebGpuDiskPipelineCache.Default;
 }

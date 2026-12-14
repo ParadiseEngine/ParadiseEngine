@@ -197,16 +197,17 @@ static IReadbackRenderer CreateBackend(Options options, uint width, uint height)
             "webgpu-metal" => WebGpuBackend.Metal,
             _ => throw new ArgumentException($"Unknown backend '{options.Backend}'."),
         },
-        PipelineCache = PipelineCache(options.PipelineCache),
+        PipelineCache = PipelineCache(options.PipelineCacheDirectory),
     };
     return WebGpuRenderer.CreateHeadless(webGpu, width, height);
 }
 
-static IWebGpuPipelineCache? PipelineCache(string directory)
+static IWebGpuPipelineCache? PipelineCache(string? directory) => directory switch
 {
-    if (directory.Equals("none", StringComparison.OrdinalIgnoreCase)) return null;
-    return DirectoryPipelineCache.For(directory);
-}
+    null => WebGpuDiskPipelineCache.Default,
+    _ when directory.Equals("none", StringComparison.OrdinalIgnoreCase) => null,
+    _ => WebGpuDiskPipelineCache.For(directory),
+};
 
 // --orbit turns the world about its vertical axis by that many degrees a frame, so the camera
 // circles it: a moving view for temporal anti-aliasing, with the same scene.
@@ -289,9 +290,6 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
     bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null, bool Passes = false, float? Walk = null, bool WalkBounded = false,
     SdfShadowResolution? ShadowResolution = null, bool Cpu = false, string? PipelineCacheDirectory = null)
 {
-    /// <summary>The directory Dawn's compiled programs are kept in, or <c>none</c>.</summary>
-    public string PipelineCache => PipelineCacheDirectory ?? DirectoryPipelineCache.DefaultDirectory;
-
     public static Options Parse(string[] args)
     {
         if (args.Length % 2 != 0)

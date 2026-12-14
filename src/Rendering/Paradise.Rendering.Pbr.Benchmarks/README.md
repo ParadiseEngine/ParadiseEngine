@@ -44,6 +44,7 @@ Options:
 | `--series` | A pass name (`Main`), or a CPU phase as `cpu.Compile`, whose time is printed for every measured frame under its row | none |
 | `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
 | `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
+| `--pipeline-cache` | Where both backends keep compiled pipelines between runs (`dawn` and `vulkan` under it), or `off` | the renderers' own, a per-user directory |
 | `--diff A B` | Compares the frames two `--out` runs saved, pixel by pixel, and writes the difference beside B. Given alone | |
 | `--scenario` | Comma-separated [scenarios](#scenarios-the-optimization-items-of-517), or `all`. Options given with it override the scenario's own; `--with` adds to them | none |
 
@@ -114,10 +115,11 @@ Not covered: transient target aliasing and the GPU memory budget need the render
 it allocates, which it does not yet; texture streaming needs textured materials, which the scene does not
 have; several views per frame, and the content renderers, need features the renderer does not have yet.
 
-Only the first row a process measures includes .NET's JIT compiling the renderer in Start. Dawn compiles
-every pipeline again for each renderer. Drivers can keep a shader cache of their own on disk, so on the
-Vulkan backend Start may be short even in a new process; to see a cold Vulkan start, clear the driver's
-shader cache first.
+Only the first row a process measures includes .NET's JIT compiling the renderer in Start. Both backends
+keep what they compiled on disk (#520), so Start depends on what earlier runs left there: measure a cold
+start with a new `--pipeline-cache` directory, or none with `off`. Drivers can keep a shader cache of their
+own as well, so on the Vulkan backend Start may be short even then; to see a cold Vulkan start, clear the
+driver's shader cache first.
 
 ### Baseline: AMD RX 6900 XT, native Windows
 
@@ -163,16 +165,17 @@ The passes and CPU phases the items act on, in ms (CPU path rows; Vulkan, with D
 | `mixed` | `Shadow.Atlas` + `Main.DepthPrime` + `Main` | 9.10 | the GPU-driven multi-draw frame, characters and transparent instances on the CPU path |
 | `memory` | `Geometry` | 26.24 MiB of vertices, 12.27 MiB of indices | 48-byte rigid and 80-byte skinned vertices, 32-bit indices |
 
-Start, from `--scenario startup --backend dawn-d3d12,vulkan` in a fresh process (every scene feature on):
+Start, from `--scenario startup --backend dawn-d3d12,vulkan` in a fresh process (every scene feature on),
+before the backends kept their pipelines on disk:
 
 | Backend | Run 1 | Run 2 | Run 3 |
 |---|---:|---:|---:|
 | Dawn (D3D12), CPU path | 49,750 ms | 47,291 ms | 46,927 ms |
 | Vulkan, CPU path | 1,172 ms | 1,136 ms | 1,196 ms |
 
-- **Dawn on D3D12 takes 47–50 s to start** with every feature on, and 23–45 s in the other scenarios:
-  it compiles every program again for each renderer, the second and third no faster than the first.
-  That is what the Dawn pipeline cache and warm-up items are for. The Vulkan backend starts in 0.5–1.2 s,
+- **Dawn on D3D12 took 47–50 s to start** with every feature on, and 23–45 s in the other scenarios:
+  it compiled every program again for each renderer, the second and third no faster than the first.
+  The disk caches of #520 take that to about 1.1 s (below). The Vulkan backend starts in 0.5–1.2 s,
   probably helped by the driver's own shader cache.
 - **Shadowed lights cost CPU more than GPU** on the CPU path: 16 of them add 5.2 ms of graph compile for
   0.12 ms of atlas time, so caching their views saves recording first.
@@ -180,6 +183,28 @@ Start, from `--scenario startup --backend dawn-d3d12,vulkan` in a fresh process 
   less: the case screen-size culling removes.
 - **Skinning the characters again in every pass** costs 4.0 ms of GPU for 1,000 characters; the shadow
   atlas (four cascades) takes half of it.
+
+### Pipeline caches on disk (#520)
+
+The same host and `--scenario startup --backend dawn-d3d12,vulkan --only "CPU path"`, three processes in a row:
+the first with `--pipeline-cache off`, as before #520; the second with a new directory, which starts empty;
+the third with the directory the second filled. Start, ms, three renderers a row:
+
+| Cache | Backend | CPU path | CPU path, occlusion |
+|---|---|---|---|
+| off | Dawn (D3D12) | 48,269 / 51,221 / 50,008 | 47,175 / 46,965 / 46,897 |
+| | Vulkan | 1,200 / 1,176 / 1,111 | 1,091 / 1,202 / 1,092 |
+| empty | Dawn (D3D12) | 39,639 / 1,104 / 1,081 | 1,253 / 1,267 / 1,340 |
+| | Vulkan | 1,206 / 1,364 / 1,349 | 1,149 / 1,111 / 1,111 |
+| filled | Dawn (D3D12) | 1,721 / 1,098 / 1,068 | 1,107 / 1,114 / 1,152 |
+| | Vulkan | 1,193 / 1,161 / 1,096 | 1,254 / 1,092 / 1,119 |
+
+- **Dawn on D3D12 starts in about 1.1 s instead of 47–51 s** once a run has filled the cache: 1.7 s for the
+  first renderer of a process, which also pays for the JIT. Only the very first renderer compiles (40 s); every
+  later one in the same process or a later one loads. The cache holds 158 files, 2 MiB, for this scene.
+- **The Vulkan backend's Start does not change** on this host: the AMD driver keeps compiled shaders on disk
+  itself, so its 1.1–1.4 s is not compile time. Its cache file is 0.95 MiB. It matters where the driver keeps
+  nothing between runs.
 
 ## Results
 

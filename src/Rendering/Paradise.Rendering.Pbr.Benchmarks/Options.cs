@@ -88,6 +88,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>Saves each configuration's last frame here.</summary>
     public string? OutDirectory { get; init; }
 
+    /// <summary>Where the backends keep compiled pipelines between runs: null for their own default, <c>off</c> for nowhere, or a directory.</summary>
+    public string? PipelineCache { get; init; }
+
     public static IReadOnlyList<string> FeatureNames => [.. s_featureNames.Select(f => f.Name)];
 
     public string Describe()
@@ -147,6 +150,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--series" => options with { Series = value },
                 "--repeat" => options with { Repeat = Math.Max(1, int.Parse(value, CultureInfo.InvariantCulture)) },
                 "--out" => options with { OutDirectory = value },
+                "--pipeline-cache" => options with { PipelineCache = value },
                 _ => throw new ArgumentException($"Unknown option '{args[i]}'."),
             };
         }

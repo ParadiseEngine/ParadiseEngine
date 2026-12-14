@@ -605,8 +605,16 @@ Preserve these contracts:
 - `WebGpuRendererOptions.PipelineCache` (`IWebGpuPipelineCache`, chained as Dawn's
   `DawnCacheDeviceDescriptor`) keeps what Dawn compiled. The WebGPUSharp build of Dawn has no DXC, so its
   D3D12 backend compiles with FXC, several seconds for each large SDF program, and the SDF renderer builds
-  its programs up front: a cold start on D3D12 takes minutes. `TestBackend` shares one
-  `WebGpuPipelineCache` across a test process; the SDF benchmark keeps one on disk (`--pipeline-cache`).
+  its programs up front: a cold start on D3D12 takes minutes, and the PBR renderer's about 48 s. It defaults
+  to `WebGpuDiskPipelineCache.Default`, a per-user directory; `null` turns it off. `TestBackend` shares one
+  in-memory `WebGpuPipelineCache` across a test process.
+- `VulkanRendererOptions.PipelineCacheDirectory` keeps the backend's `VkPipelineCache` between runs, a file
+  a device, loaded at creation and saved at dispose by a renderer that built a pipeline. Both caches use
+  `Internal/PipelineCacheFiles.cs` in `Paradise.Rendering`: files written beside their name and moved over
+  it, with a SHA-256 of the payload and an identity tag (for Vulkan: vendor, device, driver version and
+  pipeline cache UUID), so a damaged file or a driver update reads as a miss. Both live under
+  `LocalApplicationData/Paradise/PipelineCache` (`dawn`, `vulkan`); `PARADISE_PIPELINE_CACHE` names
+  another root, or `off`.
 
 ### Profiling
 

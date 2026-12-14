@@ -107,7 +107,7 @@ public sealed class WebGpuRenderer : IReadbackRenderer
     /// <remarks>Explicit backends never fall back to another API; use <see cref="WebGpuBackend.Default"/> for Dawn's platform selection.</remarks>
     public static WebGpuRenderer CreateWithBackend(in SurfaceDescriptor surface, WebGpuBackend backend,
         bool allowCapture = false, ILogger? logger = null) =>
-        new(in surface, backend, allowCapture, allowUnsafeApis: false, pipelineCache: null, logger);
+        new(in surface, backend, allowCapture, allowUnsafeApis: false, WebGpuDiskPipelineCache.Default, logger);
 
     /// <summary>Creates a renderer as <paramref name="options"/> describe.</summary>
     public static WebGpuRenderer Create(in SurfaceDescriptor surface, WebGpuRendererOptions options, ILogger? logger = null)
@@ -117,7 +117,7 @@ public sealed class WebGpuRenderer : IReadbackRenderer
     }
 
     private WebGpuRenderer(in SurfaceDescriptor surface, WebGpuBackend backend, bool allowCapture, ILogger? logger)
-        : this(in surface, backend, allowCapture, allowUnsafeApis: false, pipelineCache: null, logger)
+        : this(in surface, backend, allowCapture, allowUnsafeApis: false, WebGpuDiskPipelineCache.Default, logger)
     {
     }
 
