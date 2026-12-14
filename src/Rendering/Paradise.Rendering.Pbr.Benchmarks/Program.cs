@@ -35,7 +35,8 @@ foreach (var scenario in scenarios)
     Console.WriteLine($"Measures (#517): {scenario.Items}.");
     Console.WriteLine($"Read: {scenario.Read}.");
     Console.WriteLine();
-    Run(options);
+    if (scenario.Name == Traversal.Name) Traversal.Run(options);
+    else Run(options);
     Console.WriteLine();
 }
 return 0;

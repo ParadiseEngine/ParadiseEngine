@@ -62,6 +62,7 @@ public sealed partial class PbrRenderer : IDisposable
     {
         ArgumentNullException.ThrowIfNull(switches);
         _renderer = renderer;
+        BeginStartupReport();
         _log = logger ?? NullLogger.Instance;
         _programs = new MaterialPrograms(renderer);
         _ctx = new PbrContext(renderer, _log, _programs, width, height);
@@ -391,6 +392,7 @@ public sealed partial class PbrRenderer : IDisposable
         if (_rendering) throw new InvalidOperationException("A render frame is already active.");
         _rendering = true;
         var submitted = false;
+        var pipelines = _renderer.PipelineCreations?.Mark() ?? default;
         try { submitted = RenderFrameCore(scene); }
         finally
         {
@@ -401,6 +403,7 @@ public sealed partial class PbrRenderer : IDisposable
                 finally { _rendering = false; }
             }
         }
+        ReportFramePipelines(pipelines, submitted);
     }
 
     private bool RenderFrameCore(PbrScene scene)

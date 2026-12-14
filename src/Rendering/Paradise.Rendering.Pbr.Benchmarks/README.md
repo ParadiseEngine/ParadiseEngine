@@ -206,6 +206,51 @@ the third with the directory the second filled. Start, ms, three renderers a row
   itself, so its 1.1–1.4 s is not compile time. Its cache file is 0.95 MiB. It matters where the driver keeps
   nothing between runs.
 
+### Pipelines built after start-up (#522)
+
+The disk caches store compiled pipelines; they do not build a pipeline before the first draw that needs it. Most
+features build theirs at first use (a material's facing, skinned, cutout and instanced variants, motion vectors, the
+depth-normal prepass, fog, the GPU-driven passes), so content or a feature that first appears in the middle of play
+builds its pipelines inside that frame. `--scenario traversal` measures it: the field of `--instances` under the sun
+at start-up, then one step a frame, each followed by `--frames` frames with nothing new (5 by default):
+
+1. a skinned character, 2. a cutout, double-sided material, 3. a single-sided material, 4. a mirrored instance of it,
+5. a blended material, 6. a shadowed spot light, 7. a shadowed point light, 8. TAA, 9. bloom, 10. SSAO, 11. fog,
+12. probe GI (`--gi-probes-per-frame` a frame), 13. SSR, 14. the GPU-driven path, 15. occlusion culling.
+
+For each backend it prints the first-playable time (renderer creation, scene upload and the first frame until the
+GPU is done), the pipelines built at start-up and late with their time and cache outcomes, the worst late frame, and
+a row for every step and every other frame that built a pipeline:
+
+| Column | What it measures |
+|---|---|
+| Pipelines, Building ms | What the backend built during the frame (`PbrRenderer.LastFramePipelines`) and the time those calls took |
+| Frame ms | The frame until the GPU is done, as in the other scenarios |
+| Steady ms | The median of the frames after it with nothing new: the same content without building |
+| x median | Frame ms against the median of every frame after the first |
+| Outside the frame | Pipelines the step built before its frame, while it changed the scene; none of today's steps do |
+
+Under the table, every late frame lists what it built: kind, program, entry points, time and cache outcome (`Hit`,
+`Miss`, `Partial` where Dawn found a stage and compiled the rest, `Unknown` where the backend cannot tell). Frame ms
+minus Steady ms is the hitch; when it is well above Building ms, the driver compiled more at the first draw than at
+creation, which no pipeline report sees. Dawn builds every pipeline synchronously on the calling thread (the backend
+never calls its async forms), so Building ms is time the frame waited.
+
+Run it the three ways of the table above, each in a process of its own: the cache off, a new directory, and that
+directory again once filled.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario traversal --backend dawn-d3d12,vulkan --pipeline-cache off
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario traversal --backend dawn-d3d12,vulkan --pipeline-cache traversal-cache
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario traversal --backend dawn-d3d12,vulkan --pipeline-cache traversal-cache
+```
+
+Which pipelines the steps build does not depend on the GPU. On both backends start-up builds 39–40 pipelines and the
+traversal 42–43 more: two to four for each new material or winding, five each for TAA and SSAO (motion vectors and
+the prepass, a variant for each kind of content already in the scene), three for fog and 15–16 for the GPU-driven path.
+The lights build nothing (the sun's shadow pipelines serve them), nor do bloom, probe GI and SSR, whose features
+build their pipelines with the renderer whether or not they are on.
+
 ## Results
 
 ### AMD RX 6900 XT, native Windows: Dawn and the Vulkan backend

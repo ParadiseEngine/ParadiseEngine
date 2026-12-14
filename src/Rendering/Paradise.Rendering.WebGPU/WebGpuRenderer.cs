@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Paradise.Windowing;
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Reflection;
@@ -585,9 +586,30 @@ public sealed class WebGpuRenderer : IReadbackRenderer
         _device.DetachBindGroup(handle, out _);
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Dawn builds every pipeline synchronously here, on the calling thread: the backend calls
+    /// <c>wgpuDeviceCreateRenderPipeline</c> and <c>wgpuDeviceCreateComputePipeline</c>, never their async forms, and
+    /// Dawn translates and compiles the shaders (FXC on D3D12) inside those calls. A pipeline's time is that whole call,
+    /// shader modules and layouts included. Its cache outcome comes from the lookups Dawn made of the
+    /// <see cref="WebGpuRendererOptions.PipelineCache"/> during it; without one it is unknown.</remarks>
+    public PipelineCreationLog PipelineCreations { get; } = new();
+
     public PipelineHandle CreatePipeline(in PipelineDesc desc)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        var started = Stopwatch.GetTimestamp();
+        var lookups = _device.CacheLookups;
+        var handle = CreatePipelineCore(in desc, out var built);
+        if (built)
+        {
+            ReportPipeline(desc.WritesColor ? PipelineKind.Render : PipelineKind.DepthOnly, null, desc.VertexEntryPoint,
+                desc.FragmentShader.IsValid ? desc.FragmentEntryPoint : null, started, lookups);
+        }
+        return handle;
+    }
+
+    private PipelineHandle CreatePipelineCore(in PipelineDesc desc, out bool built)
+    {
         // Cache the native WebGPU pipeline below the public handle layer so two calls with the
         // same content share the GPU compile, but each caller gets a distinct PipelineHandle.
         // First DestroyPipeline doesn't invalidate the second handle — matches the contract of
@@ -595,7 +617,13 @@ public sealed class WebGpuRenderer : IReadbackRenderer
         var vertex = _device.ResolveShader(desc.VertexShader);
         var fragment = desc.FragmentShader.IsValid ? _device.ResolveShader(desc.FragmentShader) : null;
         var descriptor = desc;
-        var lease = _pipelineCache.Acquire(desc, vertex, fragment, () => _device.BuildNativePipeline(descriptor));
+        var building = false;
+        var lease = _pipelineCache.Acquire(desc, vertex, fragment, () =>
+        {
+            building = true;
+            return _device.BuildNativePipeline(descriptor);
+        });
+        built = building;
         try
         {
             var handle = _device.RegisterPipeline(lease.Value.Native);
@@ -633,6 +661,8 @@ public sealed class WebGpuRenderer : IReadbackRenderer
         ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        var started = Stopwatch.GetTimestamp();
+        var lookups = _device.CacheLookups;
         if (additionalColorFormats.Length >= RenderPassDesc.MaxColorAttachments)
             throw new ArgumentException(
                 $"At most {RenderPassDesc.MaxColorAttachments} color targets per pipeline (got {additionalColorFormats.Length + 1}).",
@@ -700,7 +730,9 @@ public sealed class WebGpuRenderer : IReadbackRenderer
                 FrontFace = frontFace,
                 Layout = program.Layout,
             };
-            return CreatePipeline(in pipelineDesc);
+            var handle = CreatePipelineCore(in pipelineDesc, out var built);
+            if (built) ReportPipeline(PipelineKind.Render, program.Name, vsModule.EntryPoint, fsModule.EntryPoint, started, lookups);
+            return handle;
         }
         finally
         {
@@ -725,6 +757,8 @@ public sealed class WebGpuRenderer : IReadbackRenderer
         FrontFace frontFace = FrontFace.CounterClockwise)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        var started = Stopwatch.GetTimestamp();
+        var lookups = _device.CacheLookups;
 
         ShaderModuleDesc? vsModule = null;
         ShaderModuleDesc? fsModule = null;
@@ -771,7 +805,9 @@ public sealed class WebGpuRenderer : IReadbackRenderer
                 FrontFace = frontFace,
                 Layout = program.Layout,
             };
-            return CreatePipeline(in pipelineDesc);
+            var handle = CreatePipelineCore(in pipelineDesc, out var built);
+            if (built) ReportPipeline(PipelineKind.DepthOnly, program.Name, vsModule.EntryPoint, fsModule?.EntryPoint, started, lookups);
+            return handle;
         }
         finally
         {
@@ -791,6 +827,8 @@ public sealed class WebGpuRenderer : IReadbackRenderer
     public ComputePipelineHandle CreateComputePipeline(in ShaderProgramDesc program, string? entryPoint = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        var started = Stopwatch.GetTimestamp();
+        var lookups = _device.CacheLookups;
 
         ShaderModuleDesc? csModule = null;
         foreach (var m in program.Modules)
@@ -812,20 +850,37 @@ public sealed class WebGpuRenderer : IReadbackRenderer
         {
             csHandle = _device.CreateShaderModule(csModule);
             var resource = _device.BuildNativeComputePipeline(csHandle, csModule.EntryPoint, program.Layout);
+            ComputePipelineHandle handle;
             try
             {
-                return _device.RegisterComputePipeline(resource);
+                handle = _device.RegisterComputePipeline(resource);
             }
             catch
             {
                 resource.Dispose();
                 throw;
             }
+            ReportPipeline(PipelineKind.Compute, program.Name, csModule.EntryPoint, null, started, lookups);
+            return handle;
         }
         finally
         {
             if (csHandle.IsValid) DestroyShader(csHandle);
         }
+    }
+
+    private void ReportPipeline(PipelineKind kind, string? program, string? entryPoint, string? fragmentEntryPoint, long started,
+        (long Hits, long Misses) before)
+    {
+        var (hits, misses) = _device.CacheLookups;
+        PipelineCreations.Record(kind, program, entryPoint, fragmentEntryPoint, Stopwatch.GetElapsedTime(started),
+            (hits - before.Hits, misses - before.Misses) switch
+            {
+                (0, 0) => PipelineCacheOutcome.Unknown,
+                (_, 0) => PipelineCacheOutcome.Hit,
+                (0, _) => PipelineCacheOutcome.Miss,
+                _ => PipelineCacheOutcome.Partial,
+            });
     }
 
     public void DestroyComputePipeline(ComputePipelineHandle handle)

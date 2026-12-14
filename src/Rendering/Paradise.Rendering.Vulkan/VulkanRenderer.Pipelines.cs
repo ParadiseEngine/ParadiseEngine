@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using Paradise.Rendering.Vulkan.Internal;
 using Vortice.Vulkan;
 
@@ -6,6 +7,15 @@ namespace Paradise.Rendering.Vulkan;
 
 public sealed partial class VulkanRenderer
 {
+    /// <inheritdoc/>
+    /// <remarks>Pipelines are built synchronously, on the calling thread. A pipeline's time is the whole call, shader
+    /// modules and layouts included. Its cache outcome is the driver's creation feedback
+    /// (<c>VK_EXT_pipeline_creation_feedback</c>, core in Vulkan 1.3): a hit when the driver says
+    /// <see cref="VulkanRendererOptions.PipelineCacheDirectory"/>'s cache, or what this renderer built before, spared it
+    /// most of the work, and unknown where the driver gives no feedback. A driver that never reports hits makes every
+    /// pipeline a miss.</remarks>
+    public PipelineCreationLog PipelineCreations { get; } = new();
+
     public PipelineHandle CreatePipeline(
         in ShaderProgramDesc program,
         TextureFormat colorFormat,
@@ -22,6 +32,8 @@ public sealed partial class VulkanRenderer
         ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        var started = Stopwatch.GetTimestamp();
+        var built = _pipelines.Built;
         if (additionalColorFormats.Length >= RenderPassDesc.MaxColorAttachments)
             throw new ArgumentException(
                 $"At most {RenderPassDesc.MaxColorAttachments} color targets per pipeline (got {additionalColorFormats.Length + 1}).",
@@ -32,7 +44,9 @@ public sealed partial class VulkanRenderer
         var state = new RasterState(colorFormat, depthStencilFormat, true, depthWriteEnabled, depthCompare, blend, cullMode, frontFace, topology,
             additionalColorFormats.IsEmpty ? null : additionalColorFormats.ToArray());
         var lease = _pipelines.AcquireGraphics(program.Layout, vertex, fragment, layouts, state);
-        return RegisterRenderPipeline(lease, depthStencilFormat is not null);
+        var handle = RegisterRenderPipeline(lease, depthStencilFormat is not null);
+        ReportIfBuilt(built, PipelineKind.Render, program.Name, vertex.EntryPoint, fragment.EntryPoint, started);
+        return handle;
     }
 
     public PipelineHandle CreateDepthOnlyPipeline(
@@ -46,12 +60,16 @@ public sealed partial class VulkanRenderer
         FrontFace frontFace = FrontFace.CounterClockwise)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        var started = Stopwatch.GetTimestamp();
+        var built = _pipelines.Built;
         var vertex = SelectModule(program, ShaderStage.Vertex, vertexEntryPoint, "vertex")!;
         var fragment = fragmentEntryPoint is null ? null : SelectModule(program, ShaderStage.Fragment, fragmentEntryPoint, "fragment");
         var state = new RasterState(depthStencilFormat, depthStencilFormat, false, true, depthCompare, BlendMode.Opaque, cullMode, frontFace,
             PrimitiveTopology.TriangleList);
         var lease = _pipelines.AcquireGraphics(program.Layout, vertex, fragment, vertexLayouts.Span, state);
-        return RegisterRenderPipeline(lease, true);
+        var handle = RegisterRenderPipeline(lease, true);
+        ReportIfBuilt(built, PipelineKind.DepthOnly, program.Name, vertex.EntryPoint, fragment?.EntryPoint, started);
+        return handle;
     }
 
     public PipelineHandle CreateMeshPipeline(
@@ -68,6 +86,8 @@ public sealed partial class VulkanRenderer
         FrontFace frontFace = FrontFace.CounterClockwise)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        var started = Stopwatch.GetTimestamp();
+        var built = _pipelines.Built;
         if (!SupportsMeshShaders) throw new NotSupportedException("This device has no mesh shaders; check SupportsMeshShaders.");
         if (taskEntryPoint is not null && !SupportsTaskShaders) throw new NotSupportedException("This device has no task shaders.");
         var mesh = SelectModule(program, ShaderStage.Mesh, meshEntryPoint, "mesh")!;
@@ -76,7 +96,18 @@ public sealed partial class VulkanRenderer
         var state = new RasterState(colorFormat, depthStencilFormat, true, depthWriteEnabled, depthCompare, blend, cullMode, frontFace,
             PrimitiveTopology.TriangleList);
         var lease = _pipelines.AcquireMesh(program.Layout, task, mesh, fragment, state);
-        return RegisterRenderPipeline(lease, depthStencilFormat is not null);
+        var handle = RegisterRenderPipeline(lease, depthStencilFormat is not null);
+        ReportIfBuilt(built, PipelineKind.Mesh, program.Name, mesh.EntryPoint, fragment.EntryPoint, started);
+        return handle;
+    }
+
+    /// <summary>Reports the pipeline a call starting at <paramref name="started"/> built, if it built one rather than
+    /// sharing one of the same content.</summary>
+    private void ReportIfBuilt(long builtBefore, PipelineKind kind, string? program, string? entryPoint, string? fragmentEntryPoint,
+        long started)
+    {
+        if (_pipelines.Built == builtBefore) return;
+        PipelineCreations.Record(kind, program, entryPoint, fragmentEntryPoint, Stopwatch.GetElapsedTime(started), _pipelines.LastCacheOutcome);
     }
 
     private PipelineHandle RegisterRenderPipeline(Paradise.Rendering.Internal.RefCountedCache<string, NativePipeline>.Lease lease, bool hasDepth)
@@ -117,8 +148,11 @@ public sealed partial class VulkanRenderer
     public ComputePipelineHandle CreateComputePipeline(in ShaderProgramDesc program, string? entryPoint = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        var started = Stopwatch.GetTimestamp();
+        var built = _pipelines.Built;
         var compute = SelectModule(program, ShaderStage.Compute, entryPoint, "compute")!;
         var lease = _pipelines.AcquireCompute(program.Layout, compute);
+        ComputePipelineHandle handle;
         try
         {
             var native = lease.Value;
@@ -130,13 +164,15 @@ public sealed partial class VulkanRenderer
                 BindPoint = VkPipelineBindPoint.Compute,
                 Lease = lease,
             });
-            return new ComputePipelineHandle(index, generation);
+            handle = new ComputePipelineHandle(index, generation);
         }
         catch
         {
             lease.Dispose();
             throw;
         }
+        ReportIfBuilt(built, PipelineKind.Compute, program.Name, compute.EntryPoint, null, started);
+        return handle;
     }
 
     public void DestroyComputePipeline(ComputePipelineHandle handle)
@@ -151,6 +187,8 @@ public sealed partial class VulkanRenderer
     internal int PipelineCacheCountForTest => _pipelines.Count;
 
     internal int ShaderModuleCountForTest => _modules.Count;
+
+    internal bool PipelineCreationFeedbackForTest => _device.Features.PipelineCreationFeedback;
 
     internal int SetLayoutCountForTest => _descriptors.LayoutCount;
 
