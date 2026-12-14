@@ -56,6 +56,7 @@ Every frame starts with the GPU idle. Each column is a median over the measured 
 | Submit | Encoding the frame and handing it to the driver |
 | Frame | Wall time until the GPU has finished |
 | Pass sum | The passes' GPU intervals added up (`ReadPassTimings`), for comparing rows; not the frame's GPU time. Passes can overlap, and on Dawn's Metal backend the sum came to 217.88 ms against a 17.12 ms frame (#487). Before #526 this column was called GPU passes |
+| GPU frame | The frame's GPU time, from its first pass's start to its last pass's end, where the backend gives one: the Vulkan backend, when every pass ran on the graphics queue. `n/a` on Dawn, whose timestamps are not known to share one clock across passes, and on Vulkan frames that used the async compute queue (#526) |
 | Scene calls, Shadow calls | Draw calls in the main pass and in the shadow views |
 | Start | Creating the `PbrRenderer` and rendering its first frame until the GPU is done, scene upload excluded: what compiling the pipelines costs, not a median |
 
@@ -86,6 +87,53 @@ adapter lacks either one, the tool prints the row with the missing feature inste
 backend picks the most capable device, or the one `PARADISE_VULKAN_DEVICE` names (`Microsoft` for Dozen).
 On Vulkan the frame also uses what the device offers beyond Dawn: here, light binning runs on the async
 compute queue.
+
+## Continuous mode (#526)
+
+Every frame above starts with the GPU idle, which says what one frame costs but not how fast the renderer
+runs: a game keeps frames in flight, and the CPU records one while the GPU draws another. `--mode
+continuous` renders the same scene that way. Its frames go back to back, at most `--in-flight` of them
+submitted and not finished; between frames the tool asks the renderer which frames have finished and
+reads the pass timings of those that have, without waiting for any (`IReadbackRenderer.CompletedFrames`
+and `TryReadPassTimings`, by the frame ID the renderer numbered each submission with). Nothing waits
+for the GPU until the last frame has gone out; then the tool waits for every measured frame to finish and
+be read, and reports any that did not.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --mode continuous --instances 50000 --backend dawn-d3d12,vulkan
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --mode continuous --in-flight 3 --instances 12500 --only "CPU path" --backend vulkan --repeat 3
+```
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--mode` | `isolated`, every frame from an idle GPU (the tables above), or `continuous` | `isolated` |
+| `--in-flight` | Frames that may be submitted and not finished, 1 to 4: the renderer's `HeadlessFramesInFlight` | `2` |
+| `--control` | `false` skips the control run | `true` |
+| `--stall-factor` | A frame whose interval is more than this many times the median is a stall; more than 1 | `2` |
+
+`--frames` defaults to 600 in this mode, so that the p99 rests on six frames. The other options are the
+isolated mode's; `--passes`, `--series` and `--out` print nothing here. Build with
+`-p:ParadiseProfiling=true`: the tool stops without the CPU phase timings.
+
+Each configuration gets two rows. The `measured` row times what the isolated table does; the `control`
+row renders the same frames with pass timing and the CPU phase timings off and observes nothing until the
+last frame, so that it measures the loop alone. Where the two differ by more than run-to-run noise, the
+measuring itself costs that much.
+
+| Column | What it measures |
+|---|---|
+| FPS | Measured frames over the seconds from the first one's start to the end of the last one's loop iteration |
+| Interval p50, p95, p99, Max | The frame interval, from one frame's start to the next's, as a game measures its delta time. With a bounded number in flight it is the GPU's pace when the GPU is the slower, and the CPU's otherwise. Percentiles are nearest rank, never interpolated |
+| Stalls | Frames whose interval is more than `--stall-factor` times the median. Under the row, each is listed by its frame ID with its CPU phases, ten at most |
+| Engine p50 | The median of every CPU phase before Submit, as in the isolated table |
+| Submit p50 | The median of the Submit phase, which also holds the backend's wait for a free frame in flight: when the GPU is the slower, this is where the CPU waits |
+| Pass sum p50 | The median of each frame's pass intervals added up: not the frame's GPU time (#487) |
+| GPU frame p50 | The median GPU frame time, where the backend gives one; see GPU frame above |
+| Missed | Measured frames whose pass timings the backend no longer had when asked, or never recorded: Dawn keeps eight timed frames, the Vulkan backend `2 x 4` |
+| In flight | The most frames seen submitted and not finished just after a frame went out; at most `--in-flight` |
+
+Under each row, the frame IDs of the measured frames, how many timings were read and missed, and each
+CPU phase's p50 and p95. A control row prints `off` for what it does not measure.
 
 ## Scenarios: the optimization items of #517
 
