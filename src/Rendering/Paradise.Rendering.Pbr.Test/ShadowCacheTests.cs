@@ -323,12 +323,13 @@ public class ShadowCacheTests
     }
 
     [Test]
-    public async Task a_churn_that_reaches_every_view_redraws_them_and_the_frame_after_it_keeps_them_again()
+    public async Task a_churn_that_reaches_every_view_redraws_them_and_still_frames_keep_them_again()
     {
         using var backend = Backend();
         if (backend is null) return;
         using var pair = new Pair(backend, Room.Build);
-        // Forty small boxes over the floor, in reach of both lights.
+        // Forty small boxes over the floor, in reach of both lights, and one on each side of the point light and above
+        // it, so that some box reaches every face.
         pair.Change(room =>
         {
             for (var i = 0; i < 40; i++)
@@ -337,13 +338,18 @@ public class ShadowCacheTests
                     Mesh = room.Box,
                     Model = Matrix4x4.CreateScale(0.2f) * Matrix4x4.CreateTranslation(i % 8 * 0.6f - 2, 0.1f + i / 8 * 0.3f, i / 8 * 0.5f - 1),
                 });
+            foreach (var side in new[] { Vector3.UnitX, -Vector3.UnitX, Vector3.UnitZ, -Vector3.UnitZ, Vector3.UnitY })
+                room.Scene.Instances.Add(new PbrInstance
+                {
+                    Mesh = room.Box, Model = Matrix4x4.CreateScale(0.3f) * Matrix4x4.CreateTranslation(room.Point.Position + side * 2.5f),
+                });
         });
         pair.Frame();
         pair.Frame();
 
-        // Every caster but the floor moves, every frame: the comparison stops at the first boxes that reach each
-        // view, and whatever it did not look at is drawn anyway.
-        for (var frame = 0; frame < 3; frame++)
+        // Every caster but the floor moves, every frame. The first frame compares them, up to the first boxes that
+        // reach each view; then a churn takes a sample of them alone and draws every view (#533).
+        for (var frame = 0; frame < 6; frame++)
         {
             var step = Matrix4x4.CreateTranslation(0.05f, 0, frame % 2 == 0 ? 0.03f : -0.03f);
             pair.Change(room =>
@@ -351,9 +357,12 @@ public class ShadowCacheTests
                 foreach (var instance in room.Scene.Instances.Skip(1)) instance.Model *= step;
             });
             var churn = pair.Frame();
-            await Assert.That(churn.Casters).IsGreaterThan(0);
-            await Assert.That(churn.Casters + churn.KeptViews).IsEqualTo(LocalViews);
+            await Assert.That(churn.Casters + churn.Churn).IsEqualTo(LocalViews);
+            if (frame == 0) await Assert.That(churn.Casters).IsEqualTo(LocalViews);
+            if (frame == 1) await Assert.That(churn.Churn).IsEqualTo(LocalViews);
         }
+        // The first still frame takes every caster again, and the next keeps every view.
+        await Assert.That(pair.Frame().Churn).IsEqualTo(LocalViews);
         await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
 
         // One box moving again redraws only what it reaches.
