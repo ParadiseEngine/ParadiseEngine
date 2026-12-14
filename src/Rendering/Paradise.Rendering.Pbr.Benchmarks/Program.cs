@@ -91,6 +91,7 @@ static void Run(Options options)
                         $"| {instances} | {Backends.Label(backend)} | {path} | {r.Engine:0.00} | {r.Submit:0.00} | {r.Frame:0.00} | {Ms(r.PassSum)} | {Ms(r.GpuFrame)} | {r.SceneDraws} | {r.ShadowDraws} | {r.Start:0.0} |"));
                     if (r.Series is { } series)
                         Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {options.Series} each frame, ms: {string.Join(' ', series.Select(v => v.ToString("0.000", CultureInfo.InvariantCulture)))}"));
+                    PathReport.PrintPending();
                     runs.Add(($"{instances}, {Backends.Label(backend)}, {path}", r));
                     geometry.Add(r.GeometryBytes);
                 }
@@ -210,6 +211,7 @@ static Result? Measure(Options options, string backendName, Configuration config
         }
     }
     backend.PassTimingEnabled = false;
+    PathReport.Capture(options, pbr);
     if (options.OutDirectory is { } directory)
         ImageDiff.Save(directory, FrameName(instanceCount, backendName, configuration, options.Repeat > 1 ? run : 0), backend);
     backend.DestroyBuffer(fence);

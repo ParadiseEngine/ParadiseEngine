@@ -152,6 +152,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
 
     private readonly struct GpuPipelines(MotionVectorsFeature feature) : IGpuGroupPipelines
     {
+        public static PbrGeometryPass Pass => PbrGeometryPass.MotionVectors;
         public PipelineHandle Pipeline(in GpuDrawGroup group) => feature.GpuPipeline(group.Facing);
     }
 

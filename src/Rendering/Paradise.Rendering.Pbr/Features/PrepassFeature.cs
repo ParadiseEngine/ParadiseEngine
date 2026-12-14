@@ -244,6 +244,8 @@ public sealed class PrepassFeature : IRenderFeature
 
     private readonly struct GpuPipelines(PrepassFeature feature) : IGpuGroupPipelines
     {
+        public static PbrGeometryPass Pass => PbrGeometryPass.Prepass;
+
         public PipelineHandle Pipeline(in GpuDrawGroup group) => feature.GpuPipeline(group.Facing);
     }
 
