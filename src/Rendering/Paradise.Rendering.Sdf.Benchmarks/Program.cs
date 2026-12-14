@@ -334,11 +334,9 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
         if (args.Length % 2 != 0)
             throw new ArgumentException($"Option '{args[^1]}' has no value.");
         var options = new Options(1920, 1080, 60, 20, null, null);
-        var framesGiven = false;
         for (var i = 0; i < args.Length; i += 2)
         {
             var value = args[i + 1];
-            framesGiven |= args[i] == "--frames";
             options = args[i] switch
             {
                 "--mode" => options with
@@ -390,8 +388,12 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 _ => throw new ArgumentException($"Unknown option '{args[i]}'."),
             };
         }
-        // A continuous run needs more frames than a median does for its p99 and its stalls.
-        if (options.Continuous && !framesGiven) options = options with { Frames = 600 };
+        // Tail percentiles need more frames than a median, and the first frames' JIT would read as stalls.
+        if (options.Continuous)
+        {
+            var (frames, warmup) = Paradise.Rendering.Benchmarking.ContinuousDefaults.Apply(args, options.Frames, options.Warmup);
+            options = options with { Frames = frames, Warmup = warmup };
+        }
         return options;
     }
 }

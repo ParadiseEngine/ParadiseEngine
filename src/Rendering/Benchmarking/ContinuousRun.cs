@@ -37,6 +37,31 @@ internal sealed record ContinuousSettings(int Warmup, int Frames, bool Observe, 
     public TimeSpan DrainTimeout { get; init; } = TimeSpan.FromSeconds(60);
 }
 
+/// <summary>The frame counts continuous mode uses where the command line names none, in both tools.</summary>
+internal static class ContinuousDefaults
+{
+    /// <summary>Measured frames: tail percentiles need more than a median does, and the p99 of 600 rests on six.</summary>
+    public const int Frames = 600;
+
+    /// <summary>Warm-up frames. The JIT keeps compiling a frame's code for its first few dozen frames: on the
+    /// RX 6900 XT, after 10 warm-up frames the first measured frames stalled with 14-31 ms of graph compile, and after 60
+    /// they did not.</summary>
+    public const int Warmup = 60;
+
+    /// <summary>The frames and warm-up a continuous run uses: <paramref name="frames"/> and <paramref name="warmup"/>
+    /// where <paramref name="args"/> (<c>--name value</c> pairs) give <c>--frames</c> and <c>--warmup</c>, the
+    /// defaults where they do not.</summary>
+    public static (int Frames, int Warmup) Apply(string[] args, int frames, int warmup) =>
+        (Names(args, "--frames") ? frames : Frames, Names(args, "--warmup") ? warmup : Warmup);
+
+    private static bool Names(string[] args, string option)
+    {
+        for (var i = 0; i < args.Length; i += 2)
+            if (args[i] == option) return true;
+        return false;
+    }
+}
+
 /// <summary>Renders frame <paramref name="index"/> (warm-up included) and writes what each CPU phase took into
 /// <paramref name="cpuPhases"/>, which starts zeroed.</summary>
 internal delegate void ContinuousFrame(int index, Span<double> cpuPhases);
