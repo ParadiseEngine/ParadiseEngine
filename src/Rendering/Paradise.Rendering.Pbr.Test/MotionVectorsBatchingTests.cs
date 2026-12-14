@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Paradise.Rendering.Graph;
 using Paradise.Rendering.WebGPU;
 
@@ -217,8 +218,8 @@ public class MotionVectorsBatchingTests
 
     private static string FirstDifference(byte[] batched, byte[] perDraw)
     {
-        var texels = MemoryMarshalTexels(batched);
-        var expected = MemoryMarshalTexels(perDraw);
+        var texels = Texels(batched);
+        var expected = Texels(perDraw);
         var differing = 0;
         var first = -1;
         for (var i = 0; i < texels.Length; i++)
@@ -231,18 +232,17 @@ public class MotionVectorsBatchingTests
             : $"{differing} texels differ; first at ({first % Size}, {first / Size}): batched {texels[first]}, per draw {expected[first]}";
     }
 
-    private static Vector4[] MemoryMarshalTexels(byte[] bytes) =>
-        System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Vector4>(bytes).ToArray();
+    private static Vector4[] Texels(byte[] bytes) => MemoryMarshal.Cast<byte, Vector4>(bytes).ToArray();
 
     private static Vector4 TexelAt(byte[] bytes, Vector3 world, in PbrCamera camera)
     {
         var clip = Vector4.Transform(new Vector4(world, 1f), camera.View * camera.Projection);
         var x = (int)((clip.X / clip.W * 0.5f + 0.5f) * Size);
         var y = (int)((0.5f - clip.Y / clip.W * 0.5f) * Size);
-        return MemoryMarshalTexels(bytes)[y * (int)Size + x];
+        return Texels(bytes)[y * (int)Size + x];
     }
 
-    private static int Valid(byte[] bytes) => MemoryMarshalTexels(bytes).Count(texel => texel.W == 1f);
+    private static int Valid(byte[] bytes) => Texels(bytes).Count(texel => texel.W == 1f);
 
     [Test]
     [Arguments(false)]
@@ -286,7 +286,7 @@ public class MotionVectorsBatchingTests
                 w.Lod.LodBias = 0.1f;
                 w.Lod.Model *= Matrix4x4.CreateTranslation(0.05f, 0.02f, 0f);
             }),
-            ("mirroring", static (w, _) =>
+            ("mirroring one copy and unmirroring another", static (w, _) =>
             {
                 w.SingleSided.Model = Matrix4x4.CreateScale(-1f, 1f, 1f) * w.SingleSided.Model;
                 w.Mirrored.Model = Matrix4x4.CreateScale(-1f, 1f, 1f) * w.Mirrored.Model;
@@ -314,7 +314,8 @@ public class MotionVectorsBatchingTests
                 results[w] = world.Render();
             }
             await Assert.That(FirstDifference(results[0], results[1])).IsEqualTo(string.Empty).Because(steps[s].Name);
-            if (s is 1 or 2 or 4 or >= 6)
+            // The first frame and the cut have no history.
+            if (s is not 0 and not 3)
             {
                 await Assert.That(Valid(results[1])).IsGreaterThan(200).Because(steps[s].Name);
                 // The tie's first draw has history and wins at equal depth.
