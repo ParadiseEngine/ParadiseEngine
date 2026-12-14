@@ -234,6 +234,7 @@ internal static class StressScene
         if ((with & SceneFeatures.Ssr) != 0) scene.Ssr.Enabled = true;
         if ((with & SceneFeatures.RayTracedAo) != 0) scene.RayTracedAo.Enabled = true;
         if ((with & SceneFeatures.Regroup) != 0) scene.Instancing.PackAndRegroup = true;
+        if ((with & SceneFeatures.MotionVectors) != 0) scene.MotionVectors.Enabled = true;
         if ((with & SceneFeatures.Fog) != 0)
         {
             // Thin enough that the field stays visible to its far edge.
