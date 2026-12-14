@@ -53,6 +53,20 @@ internal sealed class RecordingRenderer : IRenderer
         _inner.Submit(in stream);
     }
 
+    /// <summary>How many coming presenting submissions to drop unrun, as a lost or outdated surface does.</summary>
+    internal int SubmissionsToDrop { get; set; }
+
+    public bool TrySubmit(in RenderCommandStream stream)
+    {
+        if (SubmissionsToDrop > 0)
+        {
+            SubmissionsToDrop--;
+            return false;
+        }
+        Submit(in stream);
+        return true;
+    }
+
     public void SubmitOffscreen(in RenderCommandStream stream)
     {
         Capture(in stream, presenting: false);

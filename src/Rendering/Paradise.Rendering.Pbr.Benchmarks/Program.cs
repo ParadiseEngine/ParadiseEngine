@@ -106,6 +106,7 @@ static void Run(Options options)
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Geometry: {vertices / 1048576.0:0.00} MiB of vertices, {indices / 1048576.0:0.00} MiB of indices."));
     }
     if (options.Passes && runs.Count > 0) PrintBreakdown(runs);
+    if (options.Passes) ShadowCacheReport.Print();
 }
 
 static string? DescribeBackend(string backend, Options options)
@@ -151,6 +152,7 @@ static Result? Measure(Options options, string backendName, Configuration config
     using var pbr = new PbrRenderer(backend, new FeatureSwitches(FeatureOverrides.Parse(options.Features)), options.Width, options.Height);
     var creation = started.Elapsed.TotalMilliseconds;
     var content = StressScene.Build(pbr, options, instanceCount);
+    var shadowCache = new ShadowCacheReport(pbr, options);
     var scene = content.Scene;
     scene.Visibility.GpuDriven = configuration.GpuDriven;
     scene.Visibility.OcclusionEnabled = configuration.Occlusion;
@@ -188,6 +190,7 @@ static Result? Measure(Options options, string backendName, Configuration config
         var finished = clock.Elapsed.TotalMilliseconds;
         if (i == 0) start = creation + finished;
         if (i < options.Warmup) continue;
+        shadowCache.Record();
         var t = pbr.LastCpuTimings;
         engine.Add(t.Partition + t.TraceBuild + t.Setup + t.Compile + t.Upload);
         submit.Add(t.Submit);
@@ -211,6 +214,7 @@ static Result? Measure(Options options, string backendName, Configuration config
         }
     }
     backend.PassTimingEnabled = false;
+    shadowCache.Finish($"{instanceCount}, {Backends.Label(backendName)}, {configuration.Name}{(options.Repeat > 1 ? $" (run {run})" : "")}");
     PathReport.Capture(options, pbr);
     if (options.OutDirectory is { } directory)
         ImageDiff.Save(directory, FrameName(instanceCount, backendName, configuration, options.Repeat > 1 ? run : 0), backend);

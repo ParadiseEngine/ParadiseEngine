@@ -292,12 +292,11 @@ public sealed unsafe partial class VulkanRenderer
                     maxPipelineRayRecursionDepth = Math.Clamp(maxRecursionDepth, 1, Math.Max(1, _device.Features.MaxRayRecursionDepth)),
                     layout = layoutLease.Value.Layout,
                 };
-                VkPipelineCreationFeedback feedback = default;
-                var stageFeedback = stackalloc VkPipelineCreationFeedback[stages.Length];
-                if (_pipelines.Feedback(&feedback, stageFeedback, (uint)stages.Length, out var feedbackInfo)) info.pNext = &feedbackInfo;
+                // No creation feedback here, so the outcome is Unknown: AMD's Windows driver (RX 6900 XT) crashes in
+                // vkCreateRayTracingPipelinesKHR with VkPipelineCreationFeedbackCreateInfo chained.
                 VkPipeline pipeline;
                 _device.Api.vkCreateRayTracingPipelinesKHR(default, _pipelines.Cache, 1, &info, &pipeline).CheckResult();
-                _pipelines.NoteCreated(feedback);
+                _pipelines.NoteCreated(default);
                 native.Pipeline = pipeline;
             }
 
