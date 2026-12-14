@@ -345,10 +345,10 @@ Pipelines is Dawn's count, then Vulkan's where it differs:
   earlier runs (#517) is not built: on every run after the first, the disk cache of #520 leaves it nothing to remove.
 - **The first run on a machine is what remains.** With no cache, Dawn on D3D12 takes 27.7 s to the first playable
   frame and 58 s more for the 43 late pipelines, in late frames of 6–12 s. Each main-pass variant of `Shaders.pbr`
-  and `Shaders.pbrInstanced` takes about 6 s to build (FXC), `Shaders.fogScatter` 1.8 s, and everything else under
-  110 ms. A first run that fills the cache as it goes still stalls 12.4 s at the first cutout material. On the
+  and `Shaders.pbrInstanced` takes about 6 s to build (FXC), `Shaders.fogScatter` 1.8 s, and every other late
+  pipeline under 110 ms. A first run that fills the cache as it goes still stalls 12.4 s at the first cutout material. On the
   Vulkan backend four main-pass variants took about 1 s each when first built; later runs were served by the AMD
-  driver's own shader cache, even with ours off. A list from earlier runs cannot help a first run. A list shipped
+  driver's own shader cache, even with ours empty. A list from earlier runs cannot help a first run. A list shipped
   with the content and built at load could, as could a faster compile: Dawn's DXC path instead of FXC is the first
   thing to measure. That is a follow-up.
 - **Not every first-use hitch is a pipeline.** Turning probe GI on costs one frame of 470–790 ms on both backends,
