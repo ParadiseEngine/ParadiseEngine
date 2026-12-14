@@ -109,6 +109,5 @@ palette relocation, identity/visibility changes, transparent rejection, and rese
 alone and beside GPU-driven instances, and compares every texel of the two targets bit for bit
 through a camera move, a cut, a spawn, a removal, mirroring, a level-of-detail change, skinning
 that stops and restarts, and blended draws over opaque ones, with two opaque draws at equal
-depth whose winner shows whether the order held. Its two renderers share one device and the class
-runs alone (#537): on the hosted Metal runner a device's first frame takes seconds to land,
-and a device per renderer, with both cases at once, kept a readback waiting past its five seconds.
+depth whose winner shows whether the order held. Its two renderers share one device (#537): on the
+hosted Metal runner a device's first frame takes seconds to land, a second renderer's a tenth of one.
