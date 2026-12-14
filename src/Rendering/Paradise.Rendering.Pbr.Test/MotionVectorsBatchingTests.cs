@@ -392,4 +392,46 @@ public class MotionVectorsBatchingTests
         await Assert.That(world.Motion.DrawCalls).IsEqualTo(frame.Opaque.Count + frame.Blend.Count);
         await Assert.That(world.Motion.SavedDrawCalls).IsEqualTo(0);
     }
+
+    // TEMPORARY (#537): what a renderer's first frames cost on this adapter, alone on it.
+    [Test]
+    [NotInParallel]
+    public async Task Experiment_first_frame_costs()
+    {
+        FeatureDefinition[] optional =
+        [
+            PbrFeatures.Shadows, PbrFeatures.ContactShadows, PbrFeatures.RayTracedAo, PbrFeatures.ScreenSpaceReflection,
+            PbrFeatures.GlobalIllumination, PbrFeatures.LightCulling, PbrFeatures.Decals, PbrFeatures.Exposure,
+            PbrFeatures.DepthOfField, PbrFeatures.MotionBlur, PbrFeatures.ColorGrading, PbrFeatures.LensDistortion,
+            PbrFeatures.ChromaticAberration, PbrFeatures.Vignette, PbrFeatures.FilmGrain, PbrFeatures.Sharpening,
+            PbrFeatures.Fog, PbrFeatures.TemporalAntiAliasing, PbrFeatures.Fxaa, PbrFeatures.Bloom,
+        ];
+        (string Name, Action<World> Configure)[] variants =
+        [
+            ("default", _ => { }),
+            ("shadow atlas 512", w => w.Pbr.Pipeline.Find<ShadowFeature>()!.AtlasSize = 512),
+            ("shadows off", w => w.Pbr.Switches.Set(PbrFeatures.Shadows.Id, false)),
+            ("optional features off", w => { foreach (var f in optional) w.Pbr.Switches.Set(f.Id, false); }),
+        ];
+        var frames = 0;
+        for (var round = 0; round < 2; round++)
+        {
+            foreach (var (name, configure) in variants)
+            {
+                foreach (var gpuDriven in new[] { false, true })
+                {
+                    using var backend = Backend($"experiment {name}");
+                    if (backend is null) return;
+                    using var first = new World(backend, batched: true, gpuDriven) { Name = $"exp{round} {name} gpu={gpuDriven} first" };
+                    configure(first);
+                    for (var i = 0; i < 3; i++) first.Render();
+                    using var second = new World(backend, batched: false, gpuDriven) { Name = $"exp{round} {name} gpu={gpuDriven} second on the same device" };
+                    configure(second);
+                    for (var i = 0; i < 3; i++) second.Render();
+                    frames += 6;
+                }
+            }
+        }
+        await Assert.That(frames).IsEqualTo(96);
+    }
 }
