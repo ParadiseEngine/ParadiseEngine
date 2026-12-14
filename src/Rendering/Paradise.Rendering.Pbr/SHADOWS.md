@@ -89,10 +89,20 @@ move with the camera and are drawn every frame.
 
 - **What each view keeps.** A slot per light index and face remembers the tile and the view-projection
   it was last drawn with, and whether GPU-driven casters reached it then.
-- **What is compared, once a frame.** The frame's shadow casters are compared with those of the last
-  submitted frame: by position in the list while instance and primitive match, then by identity. Each
-  caster that moved, appeared or left adds the world box it had and the box it has to a list of dirty
-  boxes. Each view then tests only the dirty boxes near its light against its frustum.
+- **What is compared, once a frame (#533).** Each view that only its casters can decide becomes a
+  candidate. The frame's shadow casters are compared with those of the last submitted frame as they are
+  listed: by position while instance and primitive match, then by identity. Only a caster that moved,
+  appeared or left gets a world box, the one it had and the one it has. Each box is tested against the
+  candidates it can reach, light by light, and the walk stops once every candidate is reached. A
+  candidate is kept only when the walk went through every change. A frame with no candidate tests no
+  box.
+- **Churn.** When a compared frame finds at least an eighth of its casters moved and keeps no more than
+  an eighth of its candidates, comparing costs more than it saves. The frames after it look at a
+  sample of 32 casters, compare nothing and draw every local view, as `ForceRedraw` does. A frame whose
+  sample did not change since the last one, or the first one 2, 4, 8, 16 or 32 frames on, takes every
+  caster again and still draws every view. The frame after it compares in full and keeps views, or
+  churns again. A churn that stops costs one more frame of redraws; one that eases is found after at
+  most 32 sampled frames.
 - **What redraws a view.** Each redrawn view counts once in `ShadowFeature.CacheStatistics`, under the
   first of these causes:
   - **Unkept:** it has no tile to keep. That is its first frame, a light newly admitted or given back
@@ -102,10 +112,11 @@ move with the camera and are drawn every frame.
   - **Light:** its projection changed: the light moved or turned, or its cone or range changed.
   - **GpuDriven:** GPU-driven casters reach it now, or did when it was last drawn. The CPU cannot see
     their levels of detail change, so such views are drawn every frame.
+  - **Churn:** the frame is churning (above), so its casters were not compared.
   - **Deforming:** a caster without a trustworthy box is in the frame, or left it. Skinned and dynamic
     primitives, unknown bounds and non-affine models count here. Such a caster may reach any view, so
     every local view is drawn.
-  - **Casters:** a dirty box meets its frustum. A change of mesh, level of detail or material arrives as
+  - **Casters:** a changed caster's box meets its frustum. A change of mesh, level of detail or material arrives as
     another `PbrPrimitive` and counts as one caster leaving and another appearing.
 - **What the feature cannot see.** A mesh's vertices or a material's textures written in place, behind
   `PbrPrimitive` and the material cache, change nothing it compares. Call
@@ -116,7 +127,8 @@ move with the camera and are drawn every frame.
   a viewport depth range of [1, 1]. That writes exactly the 1.0 a clear would, guard texels included,
   on Dawn and on the Vulkan backend alike. A frame that keeps nothing clears the atlas as before.
 - **Dropped frames (#439).** A view counts as drawn only once its frame is submitted with the atlas pass
-  recorded, and the caster baseline advances only on submitted frames.
+  recorded. Each submitted frame's casters become the baseline; a submitted frame that looked at a
+  sample alone leaves none, so the next frame keeps nothing.
 
 `ShadowFeature.ForceRedraw` draws every view every frame, as before: it is the reference. With it the
 atlas holds the same depth, texel for texel, and the frame is the same image. `ShadowCacheTests`
