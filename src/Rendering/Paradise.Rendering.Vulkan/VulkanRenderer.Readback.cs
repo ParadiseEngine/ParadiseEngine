@@ -19,9 +19,17 @@ public sealed unsafe partial class VulkanRenderer
     private readonly ulong[] _timingValues = new ulong[TimingPools];
     private readonly ulong[] _timingFrames = new ulong[TimingPools];
     private readonly int[] _timedPasses = new int[TimingPools];
-    // Whether a pool's frame wrote a timestamp on the async compute queue, or had passes past MaxTimedPasses: either way
-    // its first and last timestamps do not bound the whole frame on one clock.
-    private readonly bool[] _timingSpansQueues = new bool[TimingPools];
+    // Whether a pool's frame cannot be given a GPU time: it had passes past MaxTimedPasses, or async compute work that
+    // its graphics passes' timestamps do not enclose (see FrameSpan).
+    private readonly bool[] _timingUnbounded = new bool[TimingPools];
+    // The ordinals of a pool's passes that ran on the async compute queue.
+    private readonly List<int>[] _asyncTimingSlots = CreateHostTimingSlots();
+    // While a frame records: whether a graphics pass has written its begin timestamp; whether async work may still end
+    // after every graphics end timestamp recorded so far; and the command buffer of a graphics end timestamp recorded
+    // after async work that was not yet joined, which encloses that work only if it is the frame's last.
+    private bool _timingGraphicsBegun;
+    private bool _timingAsyncOpen;
+    private VkCommandBuffer _timingEndBeforeJoin;
     // Each pool's timestamps, copied by its frame's last command buffer into host memory that is read without the driver.
     private readonly (VkBuffer Buffer, VmaAllocation Allocation, nint Mapped)[] _timingResults = new (VkBuffer, VmaAllocation, nint)[TimingPools];
     private readonly List<int>[] _hostTimingSlots = CreateHostTimingSlots();
@@ -59,9 +67,10 @@ public sealed unsafe partial class VulkanRenderer
     }
 
     /// <inheritdoc/>
-    /// <remarks>The frame's GPU time is given when all of its passes ran on the graphics queue: Vulkan promises
-    /// comparable timestamps only within a queue. It runs from the first pass's start, which is when the work submitted
-    /// before it has finished, uploads included, to the last pass's end.</remarks>
+    /// <remarks>The frame's GPU time runs from its first graphics pass's start, which is when the work submitted before
+    /// it has finished, uploads included, to its last graphics pass's end. It is measured on the graphics queue alone,
+    /// since Vulkan promises comparable timestamps only within a queue, and it is given for a frame with async compute
+    /// work only when that work lies inside it (see <see cref="FrameSpan"/>).</remarks>
     public FrameTimingStatus TryReadPassTimings(ulong frame, out FramePassTimings timings)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -86,19 +95,43 @@ public sealed unsafe partial class VulkanRenderer
         var raw = new ReadOnlySpan<ulong>((void*)mapped, count * 2);
         var passes = new double[count];
         var period = _device.TimestampPeriod;
-        var first = ulong.MaxValue;
-        var last = 0UL;
         for (var i = 0; i < count; i++)
         {
             if (_hostTimingSlots[pool].Contains(i)) continue;
             var begin = raw[i * 2];
             var end = raw[i * 2 + 1];
             passes[i] = end >= begin ? (end - begin) * period / 1_000_000.0 : 0.0;
-            first = Math.Min(first, begin);
-            last = Math.Max(last, end);
         }
-        double? frame = !_timingSpansQueues[pool] && last >= first ? (last - first) * period / 1_000_000.0 : null;
+        double? frame = _timingUnbounded[pool] ? null
+            : FrameSpan(raw, count, _hostTimingSlots[pool], _asyncTimingSlots[pool], _device.GraphicsTimestampBits) * period / 1_000_000.0;
         return new FramePassTimings(passes, frame);
+    }
+
+    /// <summary>The ticks from the first graphics pass's begin timestamp to the last graphics pass's end, in pass order,
+    /// which on the graphics queue is submission order; null when the frame has no graphics pass with timestamps.</summary>
+    /// <remarks>
+    /// <para>Only graphics-queue timestamps are compared. A frame's async compute work counts when the graphics
+    /// timestamps enclose it, which the recording checks (<see cref="WriteTimestamp"/>): an async pass is submitted to
+    /// wait, at every stage, for the graphics segment before it, which holds the frame's first begin timestamp, and the
+    /// frame's last graphics segment, which holds its last end timestamp, waits at every stage for all of its async work.
+    /// So the work starts after the first timestamp is written and ends before the last one is, and the interval holds
+    /// it without reading a clock of the compute queue.</para>
+    /// <para>Timestamps written at the bottom of the pipe on one queue do not go backwards in submission order, so the
+    /// difference is taken modulo the queue's <c>timestampValidBits</c>, across a wrap.</para>
+    /// </remarks>
+    internal static ulong? FrameSpan(ReadOnlySpan<ulong> raw, int count, List<int> hostSlots, List<int> asyncSlots, uint validBits)
+    {
+        var first = -1;
+        var last = -1;
+        for (var i = 0; i < count; i++)
+        {
+            if (hostSlots.Contains(i) || asyncSlots.Contains(i)) continue;
+            if (first < 0) first = i;
+            last = i;
+        }
+        if (first < 0) return null;
+        var mask = validBits >= 64 ? ulong.MaxValue : (1UL << (int)validBits) - 1;
+        return (raw[last * 2 + 1] - raw[first * 2]) & mask;
     }
 
     private void InitializeTimestamps()
@@ -133,8 +166,12 @@ public sealed unsafe partial class VulkanRenderer
         _timingPool = (_timingPool + 1) % _timingPools.Length;
         _timedPasses[_timingPool] = 0;
         _timingFrames[_timingPool] = 0;
-        _timingSpansQueues[_timingPool] = false;
+        _timingUnbounded[_timingPool] = false;
         _hostTimingSlots[_timingPool].Clear();
+        _asyncTimingSlots[_timingPool].Clear();
+        _timingGraphicsBegun = false;
+        _timingAsyncOpen = false;
+        _timingEndBeforeJoin = default;
         _device.Api.vkCmdResetQueryPool(cmd, _timingPools[_timingPool], 0, MaxTimedPasses * 2);
         return true;
     }
@@ -142,8 +179,29 @@ public sealed unsafe partial class VulkanRenderer
     private void WriteTimestamp(VkCommandBuffer cmd, bool timed, int ordinal, bool begin)
     {
         if (!timed) return;
-        if (ordinal >= MaxTimedPasses || _inAsync) _timingSpansQueues[_timingPool] = true;
-        if (ordinal >= MaxTimedPasses) return;
+        if (ordinal >= MaxTimedPasses)
+        {
+            _timingUnbounded[_timingPool] = true;
+            return;
+        }
+        if (_inAsync)
+        {
+            // Async work before any graphics pass has begun starts before the frame's first graphics timestamp.
+            if (!_timingGraphicsBegun) _timingUnbounded[_timingPool] = true;
+            if (begin) _asyncTimingSlots[_timingPool].Add(ordinal);
+            _timingAsyncOpen = true;
+            _timingEndBeforeJoin = default;
+        }
+        else if (_hostTimingSlots[_timingPool].Contains(ordinal))
+        {
+            // Host passes are not part of the span (FrameSpan), so they enclose nothing.
+        }
+        else if (begin) _timingGraphicsBegun = true;
+        // With every async pass so far joined, the submission that waits for them is this command buffer's or an
+        // earlier one on the graphics queue, so this end timestamp is written after all of them have finished.
+        else if (_asyncUnjoined == 0) _timingAsyncOpen = false;
+        // Otherwise only the frame's last segment, which SubmitFrame joins before submitting it, would wait for them.
+        else if (_timingAsyncOpen) _timingEndBeforeJoin = cmd;
         // Both ends at the bottom of the pipe: a timestamp there is written once everything recorded before it has
         // finished. A begin timestamp at the top of the pipe is written as soon as the GPU reaches it, before the
         // barriers that wait for the previous pass, so each pass's interval also held its predecessor's tail and the
@@ -157,6 +215,10 @@ public sealed unsafe partial class VulkanRenderer
     private void CopyTimings(VkCommandBuffer cmd)
     {
         if (!_timingThisFrame || _timedPasses[_timingPool] == 0) return;
+        // cmd is the frame's last segment: SubmitFrame makes it wait for all of the frame's async work.
+        if (_timingAsyncOpen && _timingEndBeforeJoin.Handle != 0 && _timingEndBeforeJoin.Handle == cmd.Handle) _timingAsyncOpen = false;
+        // Async work still open may end after the frame's last graphics timestamp.
+        if (_timingAsyncOpen) _timingUnbounded[_timingPool] = true;
         _device.Api.vkCmdCopyQueryPoolResults(cmd, _timingPools[_timingPool], 0, (uint)_timedPasses[_timingPool] * 2,
             _timingResults[_timingPool].Buffer, 0, sizeof(ulong), VkQueryResultFlags.Bit64 | VkQueryResultFlags.Wait);
         var barrier = new VkMemoryBarrier2
