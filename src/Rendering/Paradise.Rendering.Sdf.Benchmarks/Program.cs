@@ -10,7 +10,8 @@ using Paradise.Rendering.WebGPU;
 
 // Fixed SDF scenes rendered headless through one of the engine's backends (--backend webgpu, the
 // default, or vulkan). Each frame starts with the
-// GPU idle; GPU ms sums the passes' timestamps, Scene ms is the Sdf.Scene pass alone, Probes ms the
+// GPU idle; Pass sum ms adds up the passes' GPU intervals, which is not the frame's GPU time (#487),
+// Scene ms is the Sdf.Scene pass alone, Probes ms the
 // passes that trace and blend the probes, Ambient ms the pass that adds their light, and Frame ms
 // is wall time until the GPU is done. With --out every scene's last frame is saved, and --diff
 // compares two such directories pixel by pixel. With --cpu true no renderer runs: Set ms times
@@ -18,6 +19,9 @@ using Paradise.Rendering.WebGPU;
 //
 // Much of the CPU's work for a moving scene runs once a frame, so the JIT can keep its first, slower
 // code for dozens of frames: read CPU times after --warmup 100 or more.
+//
+// --mode continuous renders each scene's frames back to back instead, --in-flight of them at a time,
+// and reports throughput and the frame interval (ContinuousMode.cs, README.md).
 if (args.Length == 3 && args[0] == "--diff")
 {
     return ImageDiff.Run(args[1], args[2]);
@@ -34,10 +38,15 @@ if (options.Timestamps)
     if (!probe.SupportsPassTiming)
         throw new InvalidOperationException("No pass timestamps: build with -p:ParadiseProfiling=true on an adapter with timestamp queries, or pass --timestamps false.");
 }
+if (options.Continuous)
+{
+    return ContinuousMode.Run(options, (width, height, inFlight) => CreateBackend(options, width, height, inFlight),
+        scene => Configure(options, scene), scene => Mover(options, scene));
+}
 
 Console.WriteLine($"{options.Backend}, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
 Console.WriteLine();
-Console.WriteLine("| Scene | Shapes | Instances | Stand-ins | GPU ms | Scene ms | Probes ms | Ambient ms | Frame ms |");
+Console.WriteLine("| Scene | Shapes | Instances | Stand-ins | Pass sum ms | Scene ms | Probes ms | Ambient ms | Frame ms |");
 Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
 foreach (var bench in BenchScenes.All)
 {
@@ -54,14 +63,7 @@ static Result Measure(Options options, BenchScene bench)
     using var backend = CreateBackend(options, options.Width, options.Height);
     using var sdf = new SdfRenderer(backend, new FeatureSwitches(FeatureOverrides.Parse(options.Features)), options.Width, options.Height);
     var scene = bench.Build(sdf.AspectRatio);
-    if (options.Shadows is { } shadows) scene.Tracing = scene.Tracing with { Shadows = shadows };
-    if (options.AmbientOcclusion is { } occlusion) scene.Tracing = scene.Tracing with { AmbientOcclusion = occlusion };
-    if (options.ShadowResolution is { } resolution) scene.Tracing = scene.Tracing with { ShadowResolution = resolution };
-    if (options.StandInPixels is { } standInPixels)
-    {
-        foreach (var group in scene.Groups)
-            if (group.StandIn is { } standIn) group.StandIn = standIn with { Pixels = standInPixels };
-    }
+    Configure(options, scene);
     var camera = scene.Camera;
     var placed = scene.Shapes.ToArray();
     var stood = scene.Instances.ToArray();
@@ -140,6 +142,34 @@ static Result Measure(Options options, BenchScene bench)
     return new Result(scene.Shapes.Count, scene.Instances.Count, (int)Median(standIns), Median(gpu), Median(scenePass), Median(probePasses), Median(ambientPass), Median(frame));
 }
 
+// The scene options: --shadows, --ao, --shadow-resolution and --stand-in-pixels.
+static void Configure(Options options, SdfScene scene)
+{
+    if (options.Shadows is { } shadows) scene.Tracing = scene.Tracing with { Shadows = shadows };
+    if (options.AmbientOcclusion is { } occlusion) scene.Tracing = scene.Tracing with { AmbientOcclusion = occlusion };
+    if (options.ShadowResolution is { } resolution) scene.Tracing = scene.Tracing with { ShadowResolution = resolution };
+    if (options.StandInPixels is { } standInPixels)
+    {
+        foreach (var group in scene.Groups)
+            if (group.StandIn is { } standIn) group.StandIn = standIn with { Pixels = standInPixels };
+    }
+}
+
+// A scene's motion by frame, as Measure moves it: --orbit, then --walk or --moving.
+static Action<int> Mover(Options options, SdfScene scene)
+{
+    var camera = scene.Camera;
+    var placed = scene.Shapes.ToArray();
+    var stood = scene.Instances.ToArray();
+    var crowd = options.Walk is not null ? BenchScenes.CrowdOf(scene) : null;
+    return i =>
+    {
+        Orbit(scene, camera, options.Orbit, i);
+        if (crowd is not null) Walk(scene, placed, stood, crowd, i, options.MovingStride, options.Walk!.Value, options.WalkBounded);
+        else if (options.Moving) Nudge(scene, placed, stood, i, options.MovingStride);
+    };
+}
+
 // --cpu true times SdfField.Set alone, with no renderer: what packing a scene, finding its blend
 // margins and, with --moving or --walk, finding what moved costs the CPU each frame, without a GPU's noise.
 static int MeasureField(Options options)
@@ -183,10 +213,11 @@ static int MeasureField(Options options)
 
 // webgpu-* pins Dawn to one native API, so Dawn over Vulkan and the native Vulkan backend can be told apart
 // on one driver. Dawn keeps what it compiles in --pipeline-cache, so only a run's first scene of a kind
-// waits for its compiler.
-static IReadbackRenderer CreateBackend(Options options, uint width, uint height)
+// waits for its compiler. framesInFlight is the headless frames in flight, one but in continuous mode.
+static IReadbackRenderer CreateBackend(Options options, uint width, uint height, int framesInFlight = 1)
 {
-    if (options.Backend == "vulkan") return VulkanRenderer.CreateHeadless(width, height);
+    if (options.Backend == "vulkan")
+        return VulkanRenderer.CreateHeadless(new VulkanRendererOptions { HeadlessFramesInFlight = framesInFlight }, width, height);
     var webGpu = new WebGpuRendererOptions
     {
         Backend = options.Backend switch
@@ -198,6 +229,7 @@ static IReadbackRenderer CreateBackend(Options options, uint width, uint height)
             _ => throw new ArgumentException($"Unknown backend '{options.Backend}'."),
         },
         PipelineCache = PipelineCache(options.PipelineCacheDirectory),
+        HeadlessFramesInFlight = framesInFlight,
     };
     return WebGpuRenderer.CreateHeadless(webGpu, width, height);
 }
@@ -290,16 +322,42 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
     bool? Shadows = null, float? AmbientOcclusion = null, float? StandInPixels = null, bool Passes = false, float? Walk = null, bool WalkBounded = false,
     SdfShadowResolution? ShadowResolution = null, bool Cpu = false, string? PipelineCacheDirectory = null)
 {
+    // --mode continuous (ContinuousMode.cs): --in-flight frames at a time, 1 to 4; --control false skips the run
+    // that times only the loop; --stall-factor is how many median intervals make a stall.
+    public bool Continuous { get; init; }
+    public int InFlight { get; init; } = 2;
+    public bool Control { get; init; } = true;
+    public double StallFactor { get; init; } = 2.0;
+
     public static Options Parse(string[] args)
     {
         if (args.Length % 2 != 0)
             throw new ArgumentException($"Option '{args[^1]}' has no value.");
         var options = new Options(1920, 1080, 60, 20, null, null);
+        var framesGiven = false;
         for (var i = 0; i < args.Length; i += 2)
         {
             var value = args[i + 1];
+            framesGiven |= args[i] == "--frames";
             options = args[i] switch
             {
+                "--mode" => options with
+                {
+                    Continuous = value.ToLowerInvariant() switch
+                    {
+                        "isolated" => false,
+                        "continuous" => true,
+                        _ => throw new ArgumentException($"Unknown mode '{value}': isolated or continuous."),
+                    },
+                },
+                "--in-flight" => options with { InFlight = Math.Clamp(int.Parse(value, CultureInfo.InvariantCulture), 1, 4) },
+                "--control" => options with { Control = bool.Parse(value) },
+                "--stall-factor" => options with
+                {
+                    StallFactor = double.Parse(value, CultureInfo.InvariantCulture) is > 1.0 and var factor
+                        ? factor
+                        : throw new ArgumentException("--stall-factor must be more than 1."),
+                },
                 "--frames" => options with { Frames = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--warmup" => options with { Warmup = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--only" => options with { Only = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) },
@@ -332,6 +390,8 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 _ => throw new ArgumentException($"Unknown option '{args[i]}'."),
             };
         }
+        // A continuous run needs more frames than a median does for its p99 and its stalls.
+        if (options.Continuous && !framesGiven) options = options with { Frames = 600 };
         return options;
     }
 }

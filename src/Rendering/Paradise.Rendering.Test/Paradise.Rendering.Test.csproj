@@ -19,6 +19,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The rendering benchmarks' continuous-run arithmetic and bookkeeping, tested without a GPU (#526). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../Benchmarking/*.cs" LinkBase="Benchmarking" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Update="fixtures/reflection.sample.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

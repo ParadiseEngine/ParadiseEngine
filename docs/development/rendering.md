@@ -633,6 +633,16 @@ and the sample benchmark. API members remain present otherwise but report no tim
 `VulkanRenderer` times passes in every build, as Vulkan's timestamps need no optional feature.
 `Paradise.Rendering.Pbr.Benchmarks --backend dawn,vulkan` compares the two backends on one scene.
 
+Frames in flight are observed through `IReadbackRenderer` (#526). Each presenting submission gets a frame ID,
+counted from 1 (`SubmittedFrames`); `CompletedFrames` is the highest ID the GPU has finished, read without
+waiting (Dawn: one `OnSubmittedWorkDone` future per frame, polled with a zero timeout, never timed waits,
+which leaked D3D12 events; headless targets only). `TryReadPassTimings(frame)` returns `Pending`, `Read` or
+`Missed` without waiting, for the last eight timed frames; `FramePassTimings.Frame` is the frame's GPU time,
+given by Vulkan when every pass ran on the graphics queue and never by Dawn. `HeadlessFramesInFlight` on
+either backend's options lets a headless renderer keep up to four frames in flight; it defaults to one, so a
+headless frame waits for the one before it as it always did. The benchmarks' `--mode continuous` uses all of
+this, through `src/Rendering/Benchmarking`, which `Paradise.Rendering.Test` tests without a GPU.
+
 Run `src/Paradise.Rendering.Sample` in the sibling
 [ParadiseSamples](https://github.com/ParadiseEngine/ParadiseSamples) repository with `--gi-demo --bench`; `--pbr --bench` reports nothing. On Apple GPUs, overlapping
 passes inflate per-pass wall times: trust the idle-to-idle GPU frame total and compare feature

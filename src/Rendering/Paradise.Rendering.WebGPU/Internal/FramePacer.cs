@@ -6,18 +6,20 @@ namespace Paradise.Rendering.WebGPU.Internal;
 /// <remarks>
 /// An offscreen target never blocks, so on a software adapter a headless loop queues hundreds of
 /// frames, and the next capture, readback or device destruction must drain them all inside a
-/// timeout sized for one frame. Waiting for submitted work just before each submission keeps one
-/// frame in flight while the CPU still records the next frame concurrently.
+/// timeout sized for one frame. Waiting, just before each submission, for the frame
+/// <paramref name="framesInFlight"/> before it keeps at most that many frames in flight while the
+/// CPU still records the next frame concurrently: one by default, more for a benchmark that runs
+/// frames as a window's swapchain would pace them.
 /// </remarks>
-internal sealed class FramePacer(bool targetPacesFrames, Action waitForSubmittedWork)
+internal sealed class FramePacer(bool targetPacesFrames, int framesInFlight, Action<ulong> waitForFrame)
 {
-    private bool _frameInFlight;
+    /// <summary>The frames this pacer lets be in flight, from one to four.</summary>
+    public int FramesInFlight { get; } = Math.Clamp(framesInFlight, 1, 4);
 
-    /// <summary>Call immediately before submitting a frame for presentation.</summary>
-    public void BeforeFrameSubmit()
+    /// <summary>Call immediately before submitting frame <paramref name="frame"/>, numbered from 1, for presentation.</summary>
+    public void BeforeFrameSubmit(ulong frame)
     {
-        if (targetPacesFrames) return;
-        if (_frameInFlight) waitForSubmittedWork();
-        _frameInFlight = true;
+        if (targetPacesFrames || frame <= (ulong)FramesInFlight) return;
+        waitForFrame(frame - (ulong)FramesInFlight);
     }
 }
