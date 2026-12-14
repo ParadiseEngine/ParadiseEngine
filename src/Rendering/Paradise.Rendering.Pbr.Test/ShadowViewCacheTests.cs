@@ -252,8 +252,8 @@ public class ShadowViewCacheTests
         Steps();
         Steps();
         // The fewest bytes of a few windows: an allocation in any step shows in each of them, while a one-off charge
-        // to the thread, as one window took 6840 B of on a loaded Mac (and #454's took on loaded CI runners), does not
-        // fail a cache that allocates nothing.
+        // to the thread (6840 B once on a loaded Mac, like #454's on loaded CI runners) does not fail a cache that
+        // allocates nothing.
         var allocated = long.MaxValue;
         for (var window = 0; window < 3 && allocated != 0; window++)
         {
