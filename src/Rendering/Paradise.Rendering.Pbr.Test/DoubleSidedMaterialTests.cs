@@ -76,7 +76,7 @@ public class DoubleSidedMaterialTests
         await Assert.That(CullsUsedBy(backend, "Shaders.pbr", "Shaders.pbrInstanced")).IsEquivalentTo([CullMode.None, CullMode.Back]);
         await Assert.That(CullsUsedBy(backend, "Shaders.depthNormalPrepass", "Shaders.depthNormalPrepassInstanced"))
             .IsEquivalentTo([CullMode.None, CullMode.Back]);
-        await Assert.That(CullsUsedBy(backend, "Shaders.motionVectors")).IsEquivalentTo([CullMode.None, CullMode.Back]);
+        await Assert.That(CullsUsedBy(backend, "Shaders.motionVectors", "Shaders.motionVectorsInstanced")).IsEquivalentTo([CullMode.None, CullMode.Back]);
         await Assert.That(CullsUsedBy(backend, "Shaders.occluderDepth"))
             .IsEquivalentTo(occlusion ? new[] { CullMode.None, CullMode.Back } : []);
         // Casters render both sides whatever the material says, so a wall still blocks light from behind.
@@ -153,7 +153,7 @@ public class DoubleSidedMaterialTests
         (CullMode, FrontFace)[] both = [(CullMode.Back, FrontFace.CounterClockwise), (CullMode.Back, FrontFace.Clockwise)];
         await Assert.That(FacingsUsedBy(backend, "Shaders.pbr", "Shaders.pbrInstanced")).IsEquivalentTo(both);
         await Assert.That(FacingsUsedBy(backend, "Shaders.depthNormalPrepass", "Shaders.depthNormalPrepassInstanced")).IsEquivalentTo(both);
-        await Assert.That(FacingsUsedBy(backend, "Shaders.motionVectors")).IsEquivalentTo(both);
+        await Assert.That(FacingsUsedBy(backend, "Shaders.motionVectors", "Shaders.motionVectorsInstanced")).IsEquivalentTo(both);
         await Assert.That(FacingsUsedBy(backend, "Shaders.occluderDepth")).IsEquivalentTo(occlusion ? both : []);
         // Casters stay double-sided, where winding changes nothing, so mirrored ones batch with the rest.
         await Assert.That(FacingsUsedBy(backend, "Shaders.shadow", "Shaders.shadowInstanced"))
