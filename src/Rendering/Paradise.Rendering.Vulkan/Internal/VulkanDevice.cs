@@ -28,6 +28,8 @@ internal sealed class DeviceFeatures
     public bool DebugLabels;
     public bool BufferDeviceAddress;
     public bool SamplerAnisotropy;
+    // VK_EXT_pipeline_creation_feedback, core in 1.3: whether a pipeline came from the application's cache.
+    public bool PipelineCreationFeedback;
     public TextureCompressionFormats Compression;
     public uint ShaderGroupHandleSize;
     public uint ShaderGroupHandleAlignment;
@@ -429,6 +431,7 @@ internal sealed unsafe class VulkanDevice : IDisposable
         features.AccelerationStructures = features.RayQuery || features.RayTracingPipeline;
         features.MeshShaders = Has("VK_EXT_mesh_shader") && queryMesh.meshShader && !disabled.HasFlag(VulkanFeatures.MeshShaders);
         features.TaskShaders = features.MeshShaders && queryMesh.taskShader;
+        features.PipelineCreationFeedback = core13 || Has("VK_EXT_pipeline_creation_feedback");
         features.ShaderGroupHandleSize = rayTracingProperties.shaderGroupHandleSize;
         features.ShaderGroupHandleAlignment = rayTracingProperties.shaderGroupHandleAlignment;
         features.ShaderGroupBaseAlignment = rayTracingProperties.shaderGroupBaseAlignment;
@@ -537,6 +540,7 @@ internal sealed unsafe class VulkanDevice : IDisposable
         }
         if (surface.IsNotNull || Has("VK_KHR_swapchain")) enabledExtensions.Add("VK_KHR_swapchain");
         if (Has("VK_KHR_portability_subset")) enabledExtensions.Add("VK_KHR_portability_subset");
+        if (!core13 && features.PipelineCreationFeedback) enabledExtensions.Add("VK_EXT_pipeline_creation_feedback");
         if (features.AccelerationStructures)
         {
             enabledExtensions.Add("VK_KHR_acceleration_structure");

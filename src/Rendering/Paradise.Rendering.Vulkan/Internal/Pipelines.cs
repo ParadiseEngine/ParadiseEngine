@@ -104,8 +104,37 @@ internal sealed unsafe class Pipelines : IDisposable
         }
     }
 
-    /// <summary>Records that a pipeline was built through <see cref="Cache"/>, so disposing saves it.</summary>
-    public void NoteCreated() => _created = true;
+    /// <summary>Native pipelines built so far; a handle that shares a pipeline of the same content builds none.</summary>
+    public long Built { get; private set; }
+
+    /// <summary>What <see cref="Cache"/> gave the last pipeline built, as the driver's creation feedback tells.</summary>
+    public PipelineCacheOutcome LastCacheOutcome { get; private set; }
+
+    /// <summary>Records that a pipeline was built through <see cref="Cache"/>, so disposing saves it, with the
+    /// feedback the driver gave about it.</summary>
+    public void NoteCreated(in VkPipelineCreationFeedback feedback)
+    {
+        _created = true;
+        Built++;
+        LastCacheOutcome = (feedback.flags & VkPipelineCreationFeedbackFlags.Valid) == 0 ? PipelineCacheOutcome.Unknown
+            : (feedback.flags & VkPipelineCreationFeedbackFlags.ApplicationPipelineCacheHit) != 0 ? PipelineCacheOutcome.Hit
+            : PipelineCacheOutcome.Miss;
+    }
+
+    /// <summary>Feedback structures for a pipeline of <paramref name="stageCount"/> stages, or none where the device
+    /// gives no feedback; chain <paramref name="info"/> into the create info when it is not.</summary>
+    /// <remarks>Each stage gets a structure too, as earlier versions of the specification required as many as the stages.</remarks>
+    public bool Feedback(VkPipelineCreationFeedback* pipeline, VkPipelineCreationFeedback* stages, uint stageCount,
+        out VkPipelineCreationFeedbackCreateInfo info)
+    {
+        info = new VkPipelineCreationFeedbackCreateInfo
+        {
+            pPipelineCreationFeedback = pipeline,
+            pipelineStageCreationFeedbackCount = stageCount,
+            pPipelineStageCreationFeedbacks = stages,
+        };
+        return _device.Features.PipelineCreationFeedback;
+    }
 
     /// <summary>Writes the cache's contents to its file, unless this run built no pipeline or the contents are what it loaded.</summary>
     /// <remarks>A renderer that builds nothing must not replace a full file with its empty cache. Two renderers of one
@@ -376,6 +405,9 @@ internal sealed unsafe class Pipelines : IDisposable
                 pColorAttachmentFormats = colorFormats,
                 depthAttachmentFormat = state.DepthFormat is { } df ? VulkanFormats.ToVk(df, _device.DepthStencilFormat) : VkFormat.Undefined,
             };
+            VkPipelineCreationFeedback feedback = default;
+            var stageFeedback = stackalloc VkPipelineCreationFeedback[3];
+            if (Feedback(&feedback, stageFeedback, stageCount, out var feedbackInfo)) rendering.pNext = &feedbackInfo;
             var info = new VkGraphicsPipelineCreateInfo
             {
                 pNext = &rendering,
@@ -395,7 +427,7 @@ internal sealed unsafe class Pipelines : IDisposable
             var created = _device.Api.vkCreateGraphicsPipelines(_cache, 1, &info, &pipeline);
             if (created != VkResult.Success)
                 throw new InvalidOperationException($"vkCreateGraphicsPipelines failed for '{firstEntry}'/'{fragmentEntry}': {created}.");
-            NoteCreated();
+            NoteCreated(feedback);
             result.Pipeline = pipeline;
             return result;
         }
@@ -419,10 +451,13 @@ internal sealed unsafe class Pipelines : IDisposable
         {
             var stage = Stage(result, names, key, entryPoint, VkShaderStageFlags.Compute);
             var info = new VkComputePipelineCreateInfo { stage = stage, layout = layout.Value.Layout };
+            VkPipelineCreationFeedback feedback = default;
+            VkPipelineCreationFeedback stageFeedback = default;
+            if (Feedback(&feedback, &stageFeedback, 1, out var feedbackInfo)) info.pNext = &feedbackInfo;
             VkPipeline pipeline;
             var created = _device.Api.vkCreateComputePipelines(_cache, 1, &info, &pipeline);
             if (created != VkResult.Success) throw new InvalidOperationException($"vkCreateComputePipelines failed for '{entryPoint}': {created}.");
-            NoteCreated();
+            NoteCreated(feedback);
             result.Pipeline = pipeline;
             return result;
         }
