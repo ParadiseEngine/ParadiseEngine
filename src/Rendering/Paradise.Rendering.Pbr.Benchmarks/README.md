@@ -215,7 +215,9 @@ async light binning: on this GPU binning runs on the async compute queue in ever
 | 50000 | Dawn (D3D12) | CPU path, occlusion | measured | 7.8 | 122.15 | 161.88 | 180.72 | 382.40 | 4 | 34.51 | 87.06 | 10.68 | n/a | 0 | 1 |
 | 50000 | Dawn (D3D12) | CPU path, occlusion | control | 8.0 | 121.09 | 140.22 | 225.13 | 327.35 | 5 | off | off | off | off | off | off |
 
-The isolated mode of the same build, right after, 60 frames after 20 warm-up:
+The isolated mode of the same build, right after, 60 frames after 20 warm-up. Against `main` before #529,
+which added the continuous mode, the isolated numbers are equal within one D3D12 timestamp step (0.066 ms)
+on Dawn and within 0.03 ms on the Vulkan backend, with the same call counts:
 
 ```sh
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500,50000 --backend dawn-d3d12,vulkan --warmup 20
@@ -261,11 +263,94 @@ What the two say:
   Frame of that row, 12.84 ms, also waits for the GPU.
 - **Measuring costs nothing that shows.** Measured and control rows agree within run-to-run spread wherever
   neither has a burst of stalls (for example 8.76 and 8.76 ms, 2.28 and 2.27 ms on the Vulkan backend).
+  Dawn on D3D12's GPU-driven rows without occlusion or multi-draw are the exception: over three runs their
+  interval swung by 15-35% from run to run, in the measured and the control run alike, so a measured row
+  and the control row of one process cannot be compared there. Interval p50, measured / control, at 12,500
+  instances: 6.31 / 7.98, 6.36 / 7.39 and 7.65 / 7.26 ms; at 50,000 instances: 9.09 / 9.12, 9.08 / 10.46
+  and 12.37 / 9.09 ms (the first and third runs with other sessions building on the machine). The rows
+  with occlusion or multi-draw, and every Vulkan row, agreed within a few percent in all three runs.
 - **Dawn's GPU-driven rows without multi-draw spend 5.55-9.19 ms in Submit**, and three of those four rows
   kept only one frame in flight (the 50,000-instance GPU-driven row reached two); every multi-draw row on
   Dawn reached two.
 - **Every row accounted for every frame:** 600 timed samples read and none missed, here and in the SDF
   tool's runs.
+
+### GPU frame on the RX 6900 XT (#536)
+
+Once the Vulkan backend timed frames whose async light binning its graphics passes enclose (#536), the
+same machine gave `GPU frame` in every GPU-driven row on the Vulkan backend and in none of its CPU path rows.
+In the CPU path the frame's first pass is `LightCull.Bin` itself: binning reads only uploaded data, so it is
+declared before the shadows and goes out on the async compute queue before any graphics pass has begun, and
+a frame whose async work starts before its first graphics pass stays `n/a` (its start is not on the graphics
+queue's clock). The GPU-driven rows begin with their culling passes on the graphics queue, so binning runs
+between graphics passes and the frame holds it. Dawn gives `n/a` throughout, as before.
+
+Isolated, 50,000 instances, 60 frames after 20 warm-up:
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 50000 --backend vulkan,dawn-d3d12 --warmup 20 --passes true
+```
+
+| Instances | Backend | Path | Engine ms | Submit ms | Frame ms | Pass sum ms | GPU frame ms | Scene calls | Shadow calls | Start ms |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 50000 | Vulkan | CPU path | 28.49 | 10.03 | 44.28 | 8.21 | n/a | 33280 | 1680 | 918.7 |
+| 50000 | Dawn (D3D12) | CPU path | 29.43 | 55.07 | 90.73 | 8.26 | n/a | 33280 | 1680 | 777.4 |
+| 50000 | Vulkan | CPU path, occlusion | 32.92 | 14.34 | 52.58 | 10.40 | n/a | 33280 | 1680 | 588.8 |
+| 50000 | Dawn (D3D12) | CPU path, occlusion | 40.05 | 106.75 | 150.46 | 10.55 | n/a | 33280 | 1680 | 710.2 |
+| 50000 | Vulkan | GPU-driven | 3.78 | 0.92 | 13.22 | 8.52 | 9.11 | 601 | 2404 | 721.0 |
+| 50000 | Dawn (D3D12) | GPU-driven | 3.86 | 7.44 | 20.32 | 8.98 | n/a | 601 | 2404 | 606.8 |
+| 50000 | Vulkan | GPU-driven, occlusion | 3.35 | 0.92 | 12.73 | 8.51 | 8.96 | 1202 | 2404 | 565.1 |
+| 50000 | Dawn (D3D12) | GPU-driven, occlusion | 3.34 | 10.10 | 23.41 | 9.57 | n/a | 1202 | 2404 | 590.3 |
+| 50000 | Vulkan | GPU-driven, multi-draw | 3.12 | 0.22 | 12.04 | 8.52 | 8.54 | 27 | 108 | 581.3 |
+| 50000 | Dawn (D3D12) | GPU-driven, multi-draw | 3.37 | 1.06 | 13.60 | 8.52 | n/a | 27 | 108 | 630.1 |
+| 50000 | Vulkan | GPU-driven, occlusion, multi-draw | 3.18 | 0.22 | 12.07 | 8.50 | 8.52 | 54 | 108 | 560.2 |
+| 50000 | Dawn (D3D12) | GPU-driven, occlusion, multi-draw | 3.32 | 1.50 | 14.19 | 8.65 | n/a | 54 | 108 | 585.2 |
+
+Continuous, the GPU-driven rows, 600 frames after 60 warm-up. Another session was running a CPU benchmark
+on the machine: read the Dawn rows' intervals, and the stall counts, with that in mind.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --mode continuous --instances 12500,50000 --backend vulkan,dawn-d3d12 --only GPU-driven
+```
+
+| Instances | Backend | Path | Run | FPS | Interval p50 ms | p95 ms | p99 ms | Max ms | Stalls | Engine p50 ms | Submit p50 ms | Pass sum p50 ms | GPU frame p50 ms | Missed | In flight |
+|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 12500 | Vulkan | GPU-driven | measured | 369.3 | 2.29 | 4.49 | 6.80 | 30.59 | 28 | 1.13 | 1.14 | 2.12 | 2.23 | 0 | 2 |
+| 12500 | Vulkan | GPU-driven | control | 443.1 | 2.23 | 2.68 | 3.15 | 5.55 | 2 | off | off | off | off | off | off |
+| 12500 | Dawn (D3D12) | GPU-driven | measured | 108.6 | 7.65 | 11.22 | 22.87 | 507.27 | 12 | 0.97 | 6.59 | 3.28 | n/a | 0 | 1 |
+| 12500 | Dawn (D3D12) | GPU-driven | control | 123.0 | 7.26 | 10.80 | 22.22 | 65.56 | 14 | off | off | off | off | off | off |
+| 12500 | Vulkan | GPU-driven, occlusion | measured | 433.4 | 2.30 | 2.61 | 2.82 | 3.11 | 0 | 0.80 | 1.46 | 2.19 | 2.27 | 0 | 2 |
+| 12500 | Vulkan | GPU-driven, occlusion | control | 433.3 | 2.29 | 2.63 | 2.84 | 3.42 | 0 | off | off | off | off | off | off |
+| 12500 | Dawn (D3D12) | GPU-driven, occlusion | measured | 94.1 | 10.24 | 12.98 | 14.44 | 14.98 | 0 | 0.93 | 9.28 | 3.74 | n/a | 0 | 1 |
+| 12500 | Dawn (D3D12) | GPU-driven, occlusion | control | 92.9 | 10.14 | 13.59 | 19.03 | 28.23 | 5 | off | off | off | off | off | off |
+| 12500 | Vulkan | GPU-driven, multi-draw | measured | 449.0 | 2.22 | 2.35 | 2.49 | 2.67 | 0 | 0.65 | 1.55 | 2.12 | 2.20 | 0 | 2 |
+| 12500 | Vulkan | GPU-driven, multi-draw | control | 435.6 | 2.28 | 2.55 | 2.67 | 3.11 | 0 | off | off | off | off | off | off |
+| 12500 | Dawn (D3D12) | GPU-driven, multi-draw | measured | 391.0 | 2.55 | 2.84 | 3.04 | 3.14 | 0 | 0.60 | 1.93 | 2.16 | n/a | 0 | 2 |
+| 12500 | Dawn (D3D12) | GPU-driven, multi-draw | control | 391.7 | 2.54 | 2.83 | 3.03 | 3.35 | 0 | off | off | off | off | off | off |
+| 12500 | Vulkan | GPU-driven, occlusion, multi-draw | measured | 430.1 | 2.32 | 2.49 | 2.65 | 4.64 | 1 | 1.03 | 1.27 | 2.19 | 2.30 | 0 | 2 |
+| 12500 | Vulkan | GPU-driven, occlusion, multi-draw | control | 429.6 | 2.32 | 2.45 | 2.60 | 2.67 | 0 | off | off | off | off | off | off |
+| 12500 | Dawn (D3D12) | GPU-driven, occlusion, multi-draw | measured | 348.3 | 2.85 | 3.26 | 3.45 | 4.15 | 0 | 0.73 | 2.09 | 2.36 | n/a | 0 | 2 |
+| 12500 | Dawn (D3D12) | GPU-driven, occlusion, multi-draw | control | 349.3 | 2.85 | 3.19 | 3.34 | 3.60 | 0 | off | off | off | off | off | off |
+| 50000 | Vulkan | GPU-driven | measured | 114.7 | 8.70 | 9.13 | 9.32 | 9.82 | 0 | 3.74 | 5.00 | 8.54 | 8.67 | 0 | 2 |
+| 50000 | Vulkan | GPU-driven | control | 114.1 | 8.71 | 9.23 | 9.68 | 27.52 | 1 | off | off | off | off | off | off |
+| 50000 | Dawn (D3D12) | GPU-driven | measured | 79.6 | 12.37 | 16.71 | 29.04 | 138.98 | 8 | 4.02 | 8.39 | 9.04 | n/a | 0 | 2 |
+| 50000 | Dawn (D3D12) | GPU-driven | control | 108.5 | 9.09 | 10.83 | 12.17 | 14.08 | 0 | off | off | off | off | off | off |
+| 50000 | Vulkan | GPU-driven, occlusion | measured | 113.4 | 8.78 | 9.38 | 9.84 | 10.02 | 0 | 3.12 | 5.66 | 8.57 | 8.72 | 0 | 2 |
+| 50000 | Vulkan | GPU-driven, occlusion | control | 106.8 | 8.74 | 9.96 | 23.99 | 200.38 | 7 | off | off | off | off | off | off |
+| 50000 | Dawn (D3D12) | GPU-driven, occlusion | measured | 68.3 | 13.70 | 17.66 | 27.94 | 82.11 | 8 | 3.22 | 10.15 | 9.63 | n/a | 0 | 1 |
+| 50000 | Dawn (D3D12) | GPU-driven, occlusion | control | 67.5 | 13.89 | 19.52 | 20.26 | 24.30 | 0 | off | off | off | off | off | off |
+| 50000 | Vulkan | GPU-driven, multi-draw | measured | 111.8 | 8.76 | 10.60 | 11.00 | 20.99 | 1 | 3.58 | 5.43 | 8.58 | 8.71 | 0 | 2 |
+| 50000 | Vulkan | GPU-driven, multi-draw | control | 109.0 | 8.78 | 10.66 | 10.88 | 11.01 | 0 | off | off | off | off | off | off |
+| 50000 | Dawn (D3D12) | GPU-driven, multi-draw | measured | 111.0 | 8.99 | 9.36 | 9.61 | 9.81 | 0 | 3.57 | 5.38 | 8.59 | n/a | 0 | 2 |
+| 50000 | Dawn (D3D12) | GPU-driven, multi-draw | control | 110.9 | 8.99 | 9.36 | 9.49 | 9.89 | 0 | off | off | off | off | off | off |
+| 50000 | Vulkan | GPU-driven, occlusion, multi-draw | measured | 114.1 | 8.74 | 9.01 | 9.13 | 9.44 | 0 | 2.87 | 5.80 | 8.58 | 8.71 | 0 | 2 |
+| 50000 | Vulkan | GPU-driven, occlusion, multi-draw | control | 113.9 | 8.73 | 9.06 | 10.79 | 23.85 | 2 | off | off | off | off | off | off |
+| 50000 | Dawn (D3D12) | GPU-driven, occlusion, multi-draw | measured | 102.3 | 9.38 | 11.55 | 13.58 | 41.30 | 2 | 3.07 | 6.27 | 8.72 | n/a | 0 | 2 |
+| 50000 | Dawn (D3D12) | GPU-driven, occlusion, multi-draw | control | 101.8 | 9.48 | 11.36 | 11.64 | 11.86 | 0 | off | off | off | off | off | off |
+
+On the Vulkan backend, the GPU frame p50 of the continuous GPU-driven rows is 8.67-8.72 ms against pass sums
+of 8.54-8.58 ms at 50,000 instances, and 2.20-2.30 ms against 2.12-2.19 ms at 12,500; the isolated GPU frame
+of those rows at 50,000 is 8.52-9.11 ms.
 
 ## Scenarios: the optimization items of #517
 
