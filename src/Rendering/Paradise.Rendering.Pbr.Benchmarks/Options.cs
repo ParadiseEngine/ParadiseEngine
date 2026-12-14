@@ -193,8 +193,12 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 _ => throw new ArgumentException($"Unknown option '{args[i]}'."),
             };
         }
-        // Tail percentiles need more frames than a median: 600 unless --frames says otherwise.
-        if (options.Mode == FrameMode.Continuous && Array.IndexOf(args, "--frames") < 0) options = options with { Frames = 600 };
+        // Tail percentiles need more frames than a median, and the first frames' JIT would read as stalls.
+        if (options.Mode == FrameMode.Continuous)
+        {
+            var (frames, warmup) = Paradise.Rendering.Benchmarking.ContinuousDefaults.Apply(args, options.Frames, options.Warmup);
+            options = options with { Frames = frames, Warmup = warmup };
+        }
         if (options.StallFactor <= 1)
             throw new ArgumentException("--stall-factor is a multiple of the median interval, above 1.");
         if (options.Series is { } series && series.StartsWith("cpu.", StringComparison.OrdinalIgnoreCase)

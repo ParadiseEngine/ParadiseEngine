@@ -66,7 +66,9 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--control false` | true | skips the control run |
 | `--stall-factor F` | 2 | a frame whose interval is more than F times the median is a stall; more than 1 |
 
-`--frames` defaults to 600 in this mode. `--orbit`, `--moving` and `--walk` move the scene inside the
+`--frames` defaults to 600 in this mode, and `--warmup` to 60 (a scene's own minimum, 120 with probes,
+still applies): the JIT keeps compiling a frame's code over its first few dozen frames, which would read as
+stalls. `--orbit`, `--moving` and `--walk` move the scene inside the
 loop, as a game would, and their time is the Update column; `--out` and `--passes` do nothing here.
 
 Each scene gets two rows. The `measured` row times frames as below; the `control` row renders the same
@@ -93,6 +95,48 @@ for what it does not measure.
 
 Under each row, the measured frames' IDs, how many timings were read and missed, and each CPU phase's p50
 and p95.
+
+A stall count from one run is not a property of the build: on the RX 6900 XT, stalls came in bursts of 5-10
+consecutive frames at 2-5 times the median, at arbitrary frame IDs, in measured and control runs alike,
+and some runs had none. Compare stall counts, p99 and Max over several runs before reading a change into
+them.
+
+### Baseline: AMD RX 6900 XT, native Windows (#526)
+
+The RX 6900 XT machine of the PBR benchmark's native Windows tables (Windows 11, i5-12400), with nothing else
+running, at 8ab07bc (#529, before the warm-up default above: these runs warmed up for 20 frames),
+1920x1080, 600 frames:
+
+```bash
+dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Paradise.Rendering.Sdf.Benchmarks.dll --mode continuous --only garden,crowd2048-instanced --backend vulkan
+dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Paradise.Rendering.Sdf.Benchmarks.dll --mode continuous --only garden,crowd2048-instanced --backend webgpu-d3d12
+```
+
+The native Vulkan backend:
+
+| Scene | Run | FPS | Interval p50 ms | p95 ms | p99 ms | Max ms | Stalls | Update p50 ms | RenderFrame p50 ms | Pass sum p50 ms | GPU frame p50 ms | Missed | In flight |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| crowd2048-instanced | measured | 141.7 | 7.04 | 7.32 | 7.49 | 9.12 | 0 | 0.00 | 7.03 | 7.01 | 7.01 | 0 | 2 |
+| crowd2048-instanced | control | 141.9 | 7.02 | 7.32 | 7.49 | 8.47 | 0 | off | off | off | off | off | off |
+| garden | measured | 347.3 | 2.87 | 3.04 | 3.18 | 4.07 | 0 | 0.00 | 2.87 | 2.85 | 2.85 | 0 | 2 |
+| garden | control | 348.1 | 2.86 | 3.03 | 3.26 | 4.46 | 0 | off | off | off | off | off | off |
+
+Dawn on D3D12:
+
+| Scene | Run | FPS | Interval p50 ms | p95 ms | p99 ms | Max ms | Stalls | Update p50 ms | RenderFrame p50 ms | Pass sum p50 ms | GPU frame p50 ms | Missed | In flight |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| crowd2048-instanced | measured | 110.7 | 9.05 | 9.59 | 10.24 | 13.37 | 0 | 0.00 | 9.02 | 8.91 | n/a | 0 | 2 |
+| crowd2048-instanced | control | 110.8 | 9.03 | 9.57 | 10.11 | 10.30 | 0 | off | off | off | off | off | off |
+| garden | measured | 220.3 | 4.53 | 4.88 | 5.43 | 8.01 | 0 | 0.00 | 4.51 | 4.46 | n/a | 0 | 2 |
+| garden | control | 220.6 | 4.54 | 4.88 | 5.17 | 6.01 | 0 | off | off | off | off | off | off |
+
+- **Both scenes run at the GPU's pace.** The interval is within 0.03 ms of the pass sum on the Vulkan backend
+  (garden: 2.87 against 2.85 ms) and within 0.14 ms on Dawn (crowd2048-instanced: 9.05 against 8.91 ms), and
+  `RenderFrame` holds nearly all of it, waiting for a free frame in flight.
+- **On the Vulkan backend the GPU frame equals the pass sum** (2.85 and 7.01 ms): the SDF passes run back to
+  back on the graphics queue, so their intervals add up to the frame.
+- **Measuring costs nothing that shows:** measured and control rows agree to within 0.02 ms at the median.
+- Every row read all 600 timed samples and missed none.
 
 ## Scenes
 
