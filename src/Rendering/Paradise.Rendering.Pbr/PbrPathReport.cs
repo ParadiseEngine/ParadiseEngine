@@ -1,0 +1,221 @@
+using System.Runtime.CompilerServices;
+
+namespace Paradise.Rendering.Pbr;
+
+/// <summary>Why frame extraction leaves an instance off the GPU-driven path; <see cref="None"/> for one the path draws.</summary>
+/// <remarks>An instance gets one reason, the first that applies in the order of the values: the frame's, then the
+/// instance's, then its mesh's. A mesh takes the earliest reason of any primitive of any of its levels. They come from
+/// the predicates extraction decides by (<c>PbrFrameData.Extract</c>), so the report follows the behaviour.</remarks>
+public enum PbrPathReason : byte
+{
+    /// <summary>Drawn by the GPU-driven path.</summary>
+    None,
+
+    /// <summary>The mesh has no primitives at level 0, so no path draws the instance.</summary>
+    NoPrimitives,
+
+    /// <summary>The frame does not ask for the path: <see cref="PbrVisibility.GpuDriven"/> is false or the
+    /// <c>rendering.gpuDriven</c> switch is off.</summary>
+    PathOff,
+
+    /// <summary>The backend does not honour a non-zero indirect first instance (<see cref="IRenderer.SupportsIndirectFirstInstance"/>).</summary>
+    NoIndirectFirstInstance,
+
+    /// <summary>Instancing is off: <see cref="PbrInstancing.Enabled"/> is false or the <c>rendering.instancing</c> switch is off.</summary>
+    InstancingOff,
+
+    /// <summary>The instance only casts shadows (<see cref="PbrInstance.ShadowsOnly"/>).</summary>
+    ShadowsOnly,
+
+    /// <summary>The mesh has more levels of detail than the path's level state holds.</summary>
+    TooManyLevels,
+
+    /// <summary>A primitive is skinned.</summary>
+    Skinned,
+
+    /// <summary>A primitive's vertices are rewritten by the host (<c>dynamic: true</c> at upload).</summary>
+    DynamicGeometry,
+
+    /// <summary>A primitive has no bounds (both corners zero).</summary>
+    MissingBounds,
+
+    /// <summary>A primitive's program does not promise to keep its vertices inside the mesh's bounds
+    /// (<see cref="MaterialProgramOptions.PreservesMeshBounds"/>), as a wind or wave shader would not.</summary>
+    Deforming,
+
+    /// <summary>A primitive's material is alpha-blended.</summary>
+    Blended,
+
+    /// <summary>A primitive's material is alpha-tested (cutout).</summary>
+    Cutout,
+
+    /// <summary>A primitive's program has no instanced entry point.</summary>
+    NoInstancedProgram,
+}
+
+/// <summary>The raster passes that draw scene geometry, as <see cref="PbrPathReport"/> counts them.</summary>
+public enum PbrGeometryPass : byte
+{
+    /// <summary><c>Main</c>, or <c>Main.Opaque</c> and <c>Main.Blend</c> where scene colour capture splits it.</summary>
+    Main,
+
+    /// <summary><c>Main.DepthPrime</c> and, with GPU-driven occlusion, <c>Main.DepthPrime.Late</c>.</summary>
+    DepthPrime,
+
+    /// <summary><c>Prepass.DepthNormal</c>.</summary>
+    Prepass,
+
+    /// <summary>The shadow atlas, every shadow view in it.</summary>
+    Shadows,
+
+    /// <summary><c>MotionVectors.Geometry</c>.</summary>
+    MotionVectors,
+
+    /// <summary><c>Visibility.OccluderDepth</c>, CPU-path occlusion's occluders.</summary>
+    OccluderDepth,
+}
+
+/// <summary>How a draw call reaches the GPU.</summary>
+public enum PbrDrawPath : byte
+{
+    /// <summary>An indirect or multi-draw call of the GPU-driven path's groups.</summary>
+    GpuDriven,
+
+    /// <summary>A CPU-path call that draws more than one instance, or an occlusion-culled batch's indirect call.</summary>
+    CpuInstanced,
+
+    /// <summary>A CPU-path call that draws one instance, or an occlusion-culled draw's indirect call.</summary>
+    CpuPerDraw,
+}
+
+/// <summary>Draw calls and what they draw.</summary>
+/// <param name="Calls">Every call, a multi-draw counting once.</param>
+/// <param name="IndirectCalls">The calls among <paramref name="Calls"/> whose instance count the GPU decides, which
+/// <paramref name="Instances"/> and <paramref name="Triangles"/> leave out.</param>
+/// <param name="Instances">Instances the direct calls draw: one per primitive drawn.</param>
+/// <param name="Triangles">Triangles the direct calls draw, every instance's.</param>
+public readonly record struct PbrDrawCounts(long Calls, long IndirectCalls, long Instances, long Triangles)
+{
+    public static PbrDrawCounts operator +(PbrDrawCounts a, PbrDrawCounts b) =>
+        new(a.Calls + b.Calls, a.IndirectCalls + b.IndirectCalls, a.Instances + b.Instances, a.Triangles + b.Triangles);
+}
+
+/// <summary>Scene content as frame extraction sees it.</summary>
+/// <param name="Instances">Scene instances.</param>
+/// <param name="Primitives">The primitives extraction lists for them: the camera's level, or for a shadows-only
+/// instance the shadow level's opaque primitives. For GPU-driven instances, whose level the GPU selects, level 0.</param>
+/// <param name="Triangles">The triangles of those primitives.</param>
+public readonly record struct PbrContentCounts(int Instances, int Primitives, long Triangles)
+{
+    public static PbrContentCounts operator +(PbrContentCounts a, PbrContentCounts b) =>
+        new(a.Instances + b.Instances, a.Primitives + b.Primitives, a.Triangles + b.Triangles);
+}
+
+/// <summary>How the GPU-driven groups of a pass formed runs: consecutive groups that share their pipeline, buffers and,
+/// in the main pass, material, which one multi-draw call draws.</summary>
+/// <param name="Views">The times the pass drew its groups: once per view (shadow views, occlusion phases).</param>
+/// <param name="Runs">Runs drawn, over every view: the multi-draw calls a backend with multi-draw indirect issues.</param>
+/// <param name="MaterialBreaks">Boundaries between runs where the material changes and the pipeline does not.</param>
+/// <param name="PipelineBreaks">Boundaries where the pipeline changes: a program or facing (cull mode and winding).
+/// Groups a pass does not draw, such as non-occluders in depth priming, form runs of their own that are not drawn.</param>
+/// <param name="BufferBreaks">Boundaries where only the vertex or index buffer changes: another page of the geometry
+/// pool, or, on a backend without multi-draw, which does not pool geometry, another primitive.</param>
+public readonly record struct PbrRunCounts(int Views, int Runs, int MaterialBreaks, int PipelineBreaks, int BufferBreaks)
+{
+    public int Breaks => MaterialBreaks + PipelineBreaks + BufferBreaks;
+
+    public static PbrRunCounts operator +(PbrRunCounts a, PbrRunCounts b) =>
+        new(a.Views + b.Views, a.Runs + b.Runs, a.MaterialBreaks + b.MaterialBreaks, a.PipelineBreaks + b.PipelineBreaks,
+            a.BufferBreaks + b.BufferBreaks);
+}
+
+/// <summary>What one frame left off the GPU-driven path and why, and what each geometry pass drew on each path.</summary>
+/// <remarks>Read it from <see cref="PbrRenderer.LastPathReport"/> between frames. Content by reason comes from frame
+/// extraction; draws by pass and path from the frame's recorded commands, so they count what was submitted, before any
+/// GPU culling; runs from the GPU-driven path's draw loop.</remarks>
+public struct PbrPathReport
+{
+    public const int PassCount = (int)PbrGeometryPass.OccluderDepth + 1;
+    public const int PathCount = (int)PbrDrawPath.CpuPerDraw + 1;
+    public const int ReasonCount = (int)PbrPathReason.NoInstancedProgram + 1;
+
+    private DrawTable _draws;
+    private ReasonTable _content;
+    private RunTable _runs;
+
+    /// <summary>Whether the frame ran the GPU-driven path: the scene asked for it and the backend and instancing allow it.</summary>
+    public bool GpuDriven { get; internal set; }
+
+    /// <summary>Every scene instance of the frame, whatever its reason.</summary>
+    public readonly int Instances
+    {
+        get
+        {
+            var instances = 0;
+            for (var r = 0; r < ReasonCount; r++) instances += _content[r].Instances;
+            return instances;
+        }
+    }
+
+    /// <summary>The content left off the GPU-driven path, for every reason but <see cref="PbrPathReason.None"/>.</summary>
+    public readonly PbrContentCounts OffPath
+    {
+        get
+        {
+            var total = default(PbrContentCounts);
+            for (var r = 1; r < ReasonCount; r++) total += _content[r];
+            return total;
+        }
+    }
+
+    /// <summary>The content extraction gave <paramref name="reason"/>.</summary>
+    public readonly PbrContentCounts Content(PbrPathReason reason) => _content[(int)reason];
+
+    /// <summary>What <paramref name="pass"/> drew on <paramref name="path"/>.</summary>
+    public readonly PbrDrawCounts Draws(PbrGeometryPass pass, PbrDrawPath path) => _draws[DrawIndex(pass, path)];
+
+    /// <summary>What <paramref name="pass"/> drew on every path.</summary>
+    public readonly PbrDrawCounts Draws(PbrGeometryPass pass)
+    {
+        var total = default(PbrDrawCounts);
+        for (var p = 0; p < PathCount; p++) total += _draws[DrawIndex(pass, (PbrDrawPath)p)];
+        return total;
+    }
+
+    /// <summary>What every geometry pass drew on <paramref name="path"/>.</summary>
+    public readonly PbrDrawCounts Draws(PbrDrawPath path)
+    {
+        var total = default(PbrDrawCounts);
+        for (var p = 0; p < PassCount; p++) total += _draws[DrawIndex((PbrGeometryPass)p, path)];
+        return total;
+    }
+
+    /// <summary>The runs the GPU-driven groups formed in <paramref name="pass"/>; none on a frame without the path.</summary>
+    public readonly PbrRunCounts Runs(PbrGeometryPass pass) => _runs[(int)pass];
+
+    internal void SetContent(PbrPathReason reason, PbrContentCounts counts) => _content[(int)reason] = counts;
+
+    internal void SetRuns(PbrGeometryPass pass, PbrRunCounts counts) => _runs[(int)pass] = counts;
+
+    internal void AddDraw(PbrGeometryPass pass, PbrDrawPath path, PbrDrawCounts counts) => _draws[DrawIndex(pass, path)] += counts;
+
+    private static int DrawIndex(PbrGeometryPass pass, PbrDrawPath path) => (int)pass * PathCount + (int)path;
+
+    [InlineArray(PassCount * PathCount)]
+    private struct DrawTable
+    {
+        private PbrDrawCounts _element;
+    }
+
+    [InlineArray(ReasonCount)]
+    private struct ReasonTable
+    {
+        private PbrContentCounts _element;
+    }
+
+    [InlineArray(PassCount)]
+    private struct RunTable
+    {
+        private PbrRunCounts _element;
+    }
+}
