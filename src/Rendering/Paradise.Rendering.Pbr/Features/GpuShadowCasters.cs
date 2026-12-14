@@ -99,6 +99,8 @@ internal sealed class GpuShadowCasters : IDisposable
 
     private readonly struct CasterPipeline(PipelineHandle pipeline) : IGpuGroupPipelines
     {
+        public static PbrGeometryPass Pass => PbrGeometryPass.Shadows;
+
         public PipelineHandle Pipeline(in GpuDrawGroup group) => pipeline;
     }
 

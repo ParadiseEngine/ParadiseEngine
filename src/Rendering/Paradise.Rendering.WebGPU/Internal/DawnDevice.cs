@@ -29,6 +29,12 @@ internal static unsafe class DawnDevice
         public ILogger Logger { get; } = logger;
         public IWebGpuPipelineCache? Cache { get; } = cache;
         public int CacheFailures;
+
+        // Lookups the cache answered and lookups it could not, which pipeline reports tell apart. Dawn looks
+        // up on the thread that builds the pipeline, which for the synchronous calls the backend makes is the
+        // render thread; the counts are interlocked all the same.
+        public long CacheHits;
+        public long CacheMisses;
     }
 
     // Dawn's WGPUDawnCacheDeviceDescriptor and its two callback infos (webgpu.h of Dawn 42d0e90,
@@ -206,10 +212,15 @@ internal static unsafe class DawnDevice
         try
         {
             var room = value == null ? Span<byte>.Empty : new Span<byte>(value, checked((int)valueSize));
-            return (nuint)Math.Max(0, cache.Load(new ReadOnlySpan<byte>(key, checked((int)keySize)), room));
+            var loaded = Math.Max(0, cache.Load(new ReadOnlySpan<byte>(key, checked((int)keySize)), room));
+            // A hit is counted when the value is copied, not when Dawn first asks for its size.
+            if (loaded == 0) Interlocked.Increment(ref sink.CacheMisses);
+            else if (value != null) Interlocked.Increment(ref sink.CacheHits);
+            return (nuint)loaded;
         }
         catch (Exception error)
         {
+            Interlocked.Increment(ref sink.CacheMisses);
             CacheFailed(sink, error);
             return 0;
         }

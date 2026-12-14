@@ -60,7 +60,7 @@ public static class ShaderProgramLoader
         var spirv = assembly.GetManifestResourceInfo(spirvName) is null
             ? null
             : new ShaderBinary(() => ReadResourceBytes(assembly, spirvName));
-        return BuildProgramDesc(wgsl, reflection, spirv);
+        return BuildProgramDesc(wgsl, reflection, spirv) with { Name = logicalNamePrefix };
     }
 
     private static byte[] ReadResourceBytes(Assembly assembly, string logicalName)

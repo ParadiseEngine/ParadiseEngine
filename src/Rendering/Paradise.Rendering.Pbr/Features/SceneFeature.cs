@@ -153,6 +153,8 @@ public sealed partial class SceneFeature : IRenderFeature
     /// <summary>A GPU-driven group's depth priming pipeline; none for a non-occluder.</summary>
     private readonly struct PrimePipelines(PbrContext ctx) : IGpuGroupPipelines
     {
+        public static PbrGeometryPass Pass => PbrGeometryPass.DepthPrime;
+
         public PipelineHandle Pipeline(in GpuDrawGroup group) => ctx.Materials.IsOccluder(group.Primitive.MaterialId)
             ? ctx.Programs.GetDepthPrime(instanced: true, skinned: false, group.Facing) : default;
     }
@@ -160,8 +162,10 @@ public sealed partial class SceneFeature : IRenderFeature
     /// <summary>A GPU-driven group's pipeline in the main pass.</summary>
     private readonly struct ShadedPipelines(PbrContext ctx) : IGpuGroupPipelines
     {
+        public static PbrGeometryPass Pass => PbrGeometryPass.Main;
+
         public PipelineHandle Pipeline(in GpuDrawGroup group) =>
-            // The GPU-driven path takes no cutout material (PbrFrameData.GpuEligible).
+            // The GPU-driven path takes no cutout material (PbrFrameData.PrimitivePathOf).
             ctx.Programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing, masked: false);
     }
 
