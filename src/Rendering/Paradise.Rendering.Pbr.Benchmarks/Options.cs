@@ -18,8 +18,11 @@ internal enum SceneFeatures
     Fog = 1 << 8,
     Regroup = 1 << 9,
 
+    /// <summary><c>PbrMotionVectors</c> without a temporal consumer, so the motion pass can be measured alone.</summary>
+    MotionVectors = 1 << 10,
+
     /// <summary>Everything a game ships with; <see cref="Regroup"/> is a draw-order choice, not a feature, and stays out.</summary>
-    All = Ssao | SoftShadows | ContactShadows | Taa | Bloom | Gi | Ssr | RayTracedAo | Fog,
+    All = Ssao | SoftShadows | ContactShadows | Taa | Bloom | Gi | Ssr | RayTracedAo | Fog | MotionVectors,
 }
 
 /// <summary>How frames are measured: <c>--mode</c>.</summary>
@@ -47,6 +50,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         ("rtao", SceneFeatures.RayTracedAo),
         ("fog", SceneFeatures.Fog),
         ("regroup", SceneFeatures.Regroup),
+        ("motion-vectors", SceneFeatures.MotionVectors),
         ("all", SceneFeatures.All),
     ];
 

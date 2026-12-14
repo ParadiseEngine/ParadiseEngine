@@ -44,6 +44,36 @@ triangles overwrite motion with zero to reject history, including where an opaqu
 behind them. This is conservative across the entire triangle and does not sample material
 alpha. Transparent geometry behind opaque surfaces leaves the opaque motion intact.
 
+## Batching
+
+The pass draws the opaque CPU-path draws, then the GPU-driven groups, then the blended draws.
+With instancing on (`PbrInstancing.Enabled` and `rendering.instancing`), it draws each CPU-path
+bucket in instanced batches, as the depth/normal prepass does (`DepthBatching`): a batch shares
+one geometry, vertex stream (rigid or skinned) and facing, and each of its instances reads its
+own record from a storage buffer (`motionVectorsInstanced.slang`): the current and previous
+model-view-projection, the current and previous joint offsets, and the validity. The records
+hold the values the per-draw path puts in its uniform slot, computed by the same code, and the
+shaders do the same arithmetic, so both paths write the same texels. With instancing off, the
+pass issues one draw per item from the uniform ring as before. `DrawCalls` and
+`SavedDrawCalls` count the CPU-path draws and what batching saved; the GPU-driven groups are
+not counted.
+
+The two buckets batch differently because of what the depth test keeps:
+
+- Opaque draws keep their order and batch only while consecutive draws share a batch's key.
+  Two opaque draws can meet at equal depth, and the first one drawn wins there, so drawing a
+  later draw earlier could change which motion a texel gets. Opaque draws therefore batch as
+  well as the scene's order lets them. `PbrInstancing.PackAndRegroup` reorders the frame's
+  opaque draws by primitive, where their materials allow it, before any pass draws them, so
+  with it on the motion pass batches what the main pass does.
+- Blended draws regroup by geometry across the whole bucket. Each of them writes zero motion
+  wherever it passes the depth test, so a texel ends up zero if any blended fragment there is
+  nearer than the opaque depth, and keeps the opaque motion otherwise; the depth left is the
+  nearest of them. Neither depends on the order the blended draws come in.
+
+The pass's depth is its own; it is not shared with the prepass or the depth prime, whose depth
+is biased on purpose (`depthPrime.slang`).
+
 ## Resetting history
 
 History starts invalid and resets automatically after a resolution change, a different
@@ -75,3 +105,8 @@ suitable for a discontinuous edit, but would prevent accumulation if repeated ev
 `MotionVectorsTests` reads the actual GPU result through a diagnostic render pass and checks
 object/camera motion, jitter, perspective reprojection, previous depth, skin deformation and
 palette relocation, identity/visibility changes, transparent rejection, and reset paths.
+`MotionVectorsBatchingTests` draws the same frames with batches and without, on the CPU path
+alone and beside GPU-driven instances, and compares every texel of the two targets bit for bit
+through a camera move, a cut, a spawn, a removal, mirroring, a level-of-detail change, skinning
+that stops and restarts, and blended draws over opaque ones, with two opaque draws at equal
+depth whose winner shows whether the order held.

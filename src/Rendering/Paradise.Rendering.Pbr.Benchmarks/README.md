@@ -89,6 +89,10 @@ backend picks the most capable device, or the one `PARADISE_VULKAN_DEVICE` names
 On Vulkan the frame also uses what the device offers beyond Dawn: here, light binning runs on the async
 compute queue.
 
+`--with motion-vectors` turns on `PbrMotionVectors` without a temporal consumer, so the
+`MotionVectors.Geometry` pass can be measured alone; `taa` turns it on as well, and `all` includes
+it.
+
 ## Continuous mode (#526)
 
 Every frame above starts with the GPU idle, which says what one frame costs but not how fast the renderer
