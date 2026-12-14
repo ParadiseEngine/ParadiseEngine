@@ -7,6 +7,11 @@ namespace Paradise.Rendering.Pbr.Test;
 
 /// <summary>The instanced motion pass against the one-draw-per-item pass: two renderers draw the same frames, one
 /// in batches and one without, and every texel of their motion targets must match bit for bit.</summary>
+/// <remarks>Both renderers of a case share one device, and the class runs alone (#537). A device's first frame is
+/// what costs on a GPU shared with other tests: on the hosted Metal runner it took 1.5 to 2.7 s to land, a second
+/// renderer's first frame on the same device 0.07 to 0.14 s. With a device each, the two cases and the
+/// instancing-off check reached five first frames at once, and a readback waited past its five seconds.</remarks>
+[NotInParallel]
 public class MotionVectorsBatchingTests
 {
     private const uint Size = 64;
@@ -175,41 +180,10 @@ public class MotionVectorsBatchingTests
             Pbr.SetJointPalette(8, [Matrix4x4.CreateTranslation(-0.01f * step, 0f, 0f), Matrix4x4.Identity]);
         }
 
-        public string Name = "";
-
         public byte[] Render()
         {
-            // TEMPORARY (#537): how long each frame and readback take, and how long a stalled one takes to land.
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            try { Pbr.RenderFrame(Scene); }
-            catch (TimeoutException)
-            {
-                TestTimeline.Note($"{Name} render timed out after {clock.Elapsed.TotalSeconds:0.000} s");
-                throw;
-            }
-            var rendered = clock.Elapsed.TotalSeconds;
-            try
-            {
-                var bytes = Capture.Read();
-                TestTimeline.Note($"{Name} render {rendered:0.000} read {clock.Elapsed.TotalSeconds - rendered:0.000}");
-                return bytes;
-            }
-            catch (TimeoutException)
-            {
-                TestTimeline.Note($"{Name} read timed out after {clock.Elapsed.TotalSeconds - rendered:0.000} s (render {rendered:0.000})");
-                if (Backend is WebGpuRenderer webGpu) webGpu.ReadbackTimeout = TimeSpan.FromSeconds(120);
-                var retry = System.Diagnostics.Stopwatch.StartNew();
-                try
-                {
-                    Capture.Read();
-                    TestTimeline.Note($"{Name} the retried read landed after {retry.Elapsed.TotalSeconds:0.000} s more");
-                }
-                catch (Exception error)
-                {
-                    TestTimeline.Note($"{Name} the retried read failed after {retry.Elapsed.TotalSeconds:0.000} s: {error.Message}");
-                }
-                throw;
-            }
+            Pbr.RenderFrame(Scene);
+            return Capture.Read();
         }
 
         public void Dispose() => Pbr.Dispose();
@@ -237,19 +211,9 @@ public class MotionVectorsBatchingTests
         return (vertices, weights, indices);
     }
 
-    // TEMPORARY (#537): Dawn's errors and device losses, into the timeline.
-    private sealed class TimelineLog(string name) : Microsoft.Extensions.Logging.ILogger
+    private static IReadbackRenderer? Backend()
     {
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => logLevel >= Microsoft.Extensions.Logging.LogLevel.Warning;
-        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
-            Exception? exception, Func<TState, Exception?, string> formatter) =>
-            TestTimeline.Note($"{name} {logLevel}: {formatter(state, exception)}");
-    }
-
-    private static IReadbackRenderer? Backend(string name = "")
-    {
-        try { return TestBackend.CreateHeadless(Size, Size, new TimelineLog(name)); }
+        try { return TestBackend.CreateHeadless(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter available: {error.Message}");
@@ -290,13 +254,10 @@ public class MotionVectorsBatchingTests
     [Arguments(true)]
     public async Task The_instanced_pass_writes_the_texels_the_per_draw_pass_does(bool gpuDriven)
     {
-        // One device for both: the per-draw renderer's pipelines are the batched one's, which the device already
-        // built, so the second renderer's first frame does not pay for them again.
-        using var backend = Backend($"({gpuDriven})");
+        using var backend = Backend();
         if (backend is null) return;
-        using var batched = new World(backend, batched: true, gpuDriven) { Name = $"batched({gpuDriven})" };
-        using var perDraw = new World(backend, batched: false, gpuDriven) { Name = $"perDraw({gpuDriven})" };
-        TestTimeline.Note($"worlds({gpuDriven}) built");
+        using var batched = new World(backend, batched: true, gpuDriven);
+        using var perDraw = new World(backend, batched: false, gpuDriven);
         World[] worlds = [batched, perDraw];
 
         // Each step changes both scenes alike; the tie's second instance is new every frame, so it has no history
@@ -353,11 +314,7 @@ public class MotionVectorsBatchingTests
                 world.Scene.Instances[index] = world.Tie;
                 steps[s].Change(world, s);
                 world.Pose(s);
-                try { results[w] = world.Render(); }
-                catch (TimeoutException error)
-                {
-                    throw new TimeoutException($"{world.Name}, step {s} ({steps[s].Name}): {error.Message}\nTimeline of the last 90 s:\n{TestTimeline.Since(90)}", error);
-                }
+                results[w] = world.Render();
             }
             await Assert.That(FirstDifference(results[0], results[1])).IsEqualTo(string.Empty).Because(steps[s].Name);
             // The first frame and the cut have no history.
@@ -391,47 +348,5 @@ public class MotionVectorsBatchingTests
         var frame = world.Pbr.FrameForTest;
         await Assert.That(world.Motion.DrawCalls).IsEqualTo(frame.Opaque.Count + frame.Blend.Count);
         await Assert.That(world.Motion.SavedDrawCalls).IsEqualTo(0);
-    }
-
-    // TEMPORARY (#537): what a renderer's first frames cost on this adapter, alone on it.
-    [Test]
-    [NotInParallel]
-    public async Task Experiment_first_frame_costs()
-    {
-        FeatureDefinition[] optional =
-        [
-            PbrFeatures.Shadows, PbrFeatures.ContactShadows, PbrFeatures.RayTracedAo, PbrFeatures.ScreenSpaceReflection,
-            PbrFeatures.GlobalIllumination, PbrFeatures.LightCulling, PbrFeatures.Decals, PbrFeatures.Exposure,
-            PbrFeatures.DepthOfField, PbrFeatures.MotionBlur, PbrFeatures.ColorGrading, PbrFeatures.LensDistortion,
-            PbrFeatures.ChromaticAberration, PbrFeatures.Vignette, PbrFeatures.FilmGrain, PbrFeatures.Sharpening,
-            PbrFeatures.Fog, PbrFeatures.TemporalAntiAliasing, PbrFeatures.Fxaa, PbrFeatures.Bloom,
-        ];
-        (string Name, Action<World> Configure)[] variants =
-        [
-            ("default", _ => { }),
-            ("shadow atlas 512", w => w.Pbr.Pipeline.Find<ShadowFeature>()!.AtlasSize = 512),
-            ("shadows off", w => w.Pbr.Switches.Set(PbrFeatures.Shadows.Id, false)),
-            ("optional features off", w => { foreach (var f in optional) w.Pbr.Switches.Set(f.Id, false); }),
-        ];
-        var frames = 0;
-        for (var round = 0; round < 2; round++)
-        {
-            foreach (var (name, configure) in variants)
-            {
-                foreach (var gpuDriven in new[] { false, true })
-                {
-                    using var backend = Backend($"experiment {name}");
-                    if (backend is null) return;
-                    using var first = new World(backend, batched: true, gpuDriven) { Name = $"exp{round} {name} gpu={gpuDriven} first" };
-                    configure(first);
-                    for (var i = 0; i < 3; i++) first.Render();
-                    using var second = new World(backend, batched: false, gpuDriven) { Name = $"exp{round} {name} gpu={gpuDriven} second on the same device" };
-                    configure(second);
-                    for (var i = 0; i < 3; i++) second.Render();
-                    frames += 6;
-                }
-            }
-        }
-        await Assert.That(frames).IsEqualTo(96);
     }
 }
