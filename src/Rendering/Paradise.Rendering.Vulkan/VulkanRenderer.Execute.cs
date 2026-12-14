@@ -76,7 +76,8 @@ public sealed unsafe partial class VulkanRenderer
             SubmitFrame(commands, _target.PresentSignal, presenting: true);
             submitted = true;
             EndJournal();
-            FinishTimings(_lastPresentValue);
+            var frame = TrackFrame(_lastPresentValue);
+            FinishTimings(_lastPresentValue, frame);
             _target.Present();
         }
         catch (Exception error)
@@ -174,10 +175,10 @@ public sealed unsafe partial class VulkanRenderer
         }
     }
 
-    /// <summary>Keeps an unpaced target one frame ahead of the GPU and a swapchain at most its frames in flight ahead.</summary>
+    /// <summary>Keeps a swapchain at most its frames in flight ahead of the GPU, and a headless target its own number.</summary>
     private void PaceFrame()
     {
-        var depth = _target.PacesFrames ? Math.Clamp(_options.FramesInFlight, 1, _presentValues.Length) : 1;
+        var depth = Math.Clamp(_target.PacesFrames ? _options.FramesInFlight : _options.HeadlessFramesInFlight, 1, _presentValues.Length);
         var oldest = _presentValues[(_presentCursor + _presentValues.Length - depth) % _presentValues.Length];
         if (oldest != 0) _graphics.Wait(oldest, ReadbackTimeout);
     }

@@ -290,7 +290,7 @@ public class HeadlessSmokeTests
         {
             var stall = new TimeoutException("Injected pacing stall.");
             var stalled = true;
-            renderer.FramePacer = new Internal.FramePacer(targetPacesFrames: false, () =>
+            renderer.FramePacer = new Internal.FramePacer(targetPacesFrames: false, framesInFlight: 1, _ =>
             {
                 if (stalled) throw stall;
             });

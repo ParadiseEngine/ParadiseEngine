@@ -36,7 +36,7 @@ namespace Paradise.Rendering.WebGPU;
 /// <remarks>IPresentationTarget handles acquisition and presentation. Destroy calls invalidate
 /// handles immediately; WebGPU retains native resources until their submitted work completes.
 /// Native overlay, capture and raw descriptor APIs remain on this concrete backend.</remarks>
-public sealed class WebGpuRenderer : IReadbackRenderer
+public sealed partial class WebGpuRenderer : IReadbackRenderer
 {
     private readonly WebGpuDevice _device;
     private readonly IPresentationTarget _target;
@@ -44,6 +44,10 @@ public sealed class WebGpuRenderer : IReadbackRenderer
     /// <summary>Bounds submission run-ahead for a target that does not pace itself. Settable so a
     /// test can inject a stalled wait.</summary>
     internal FramePacer FramePacer { get; set; }
+
+    // Each presenting frame's completion, for a target that does not pace itself; null for a window.
+    private readonly FrameFences? _fences;
+    private ulong _submittedFrames;
 
     /// <summary>Capture requests awaiting a frame — the ONE seam other threads may touch, and the
     /// only part of this class with genuine cross-thread rules. They live in
@@ -69,16 +73,6 @@ public sealed class WebGpuRenderer : IReadbackRenderer
             System.Globalization.CultureInfo.InvariantCulture, out var seconds) && seconds > 0
             ? TimeSpan.FromSeconds(seconds)
             : TimeSpan.FromSeconds(5);
-#if PARADISE_PROFILING
-    // Per-pass GPU timing: one timestamp pair per pass of the presenting stream, resolved into a
-    // buffer the caller reads back with ReadPassTimings. Created on first use.
-    private const int MaxTimedPasses = 128;
-    private WebGpuSharp.QuerySet? _timingQueries;
-    private WgBuffer? _timingResolve;
-    private WgBuffer? _timingReadback;
-    private int _timedPasses;
-#endif
-    private readonly List<int> _hostTimingSlots = [];
     /// <summary>Provides an advisory disposed check visible across threads.</summary>
     /// <remarks>It cannot make check-then-act atomic. CaptureQueue serializes request acceptance;
     /// _disposeGate protects the main resource teardown, but profiling cleanup precedes that gate.</remarks>
@@ -113,7 +107,8 @@ public sealed class WebGpuRenderer : IReadbackRenderer
     public static WebGpuRenderer Create(in SurfaceDescriptor surface, WebGpuRendererOptions options, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return new(in surface, options.Backend, options.AllowCapture, options.AllowUnsafeApis, options.PipelineCache, logger);
+        return new(in surface, options.Backend, options.AllowCapture, options.AllowUnsafeApis, options.PipelineCache, logger,
+            options.HeadlessFramesInFlight);
     }
 
     private WebGpuRenderer(in SurfaceDescriptor surface, WebGpuBackend backend, bool allowCapture, ILogger? logger)
@@ -122,7 +117,7 @@ public sealed class WebGpuRenderer : IReadbackRenderer
     }
 
     private WebGpuRenderer(in SurfaceDescriptor surface, WebGpuBackend backend, bool allowCapture, bool allowUnsafeApis,
-        IWebGpuPipelineCache? pipelineCache, ILogger? logger)
+        IWebGpuPipelineCache? pipelineCache, ILogger? logger, int headlessFramesInFlight = 1)
     {
         var backendType = WebGpuDevice.NativeBackend(backend);
         var log = logger ?? NullLogger.Instance;
@@ -146,7 +141,8 @@ public sealed class WebGpuRenderer : IReadbackRenderer
                 new SurfaceState(_device, nativeSurface, surface.Width, surface.Height, allowCapture));
         }
 
-        FramePacer = new FramePacer(_target.PacesFrames, WaitForPreviousFrame);
+        if (!_target.PacesFrames) _fences = new FrameFences(_device.Queue, _device.Instance);
+        FramePacer = new FramePacer(_target.PacesFrames, headlessFramesInFlight, frame => _fences!.Wait(frame, ReadbackTimeoutNs));
     }
 
     /// <summary>Creates a headless renderer with an owned BGRA8Unorm target.</summary>
@@ -204,8 +200,12 @@ public sealed class WebGpuRenderer : IReadbackRenderer
     {
         try
         {
-            FramePacer.BeforeFrameSubmit();
+            var frame = _submittedFrames + 1;
+            FramePacer.BeforeFrameSubmit(frame);
             _device.Queue.Submit(commandBuffer);
+            _submittedFrames = frame;
+            _fences?.Track(frame);
+            FinishTimings(frame);
             _target.Present();
         }
         catch (Exception error)
@@ -217,41 +217,21 @@ public sealed class WebGpuRenderer : IReadbackRenderer
         CompletePendingCaptures(pending);
     }
 
-    /// <summary>Waits for the previous frame before an unpaced target's next submission.</summary>
-    /// <remarks>Raw rather than <c>Queue.OnSubmittedWorkSync</c>, which allocates a closure and pins it
-    /// on every call. The callback only runs inside the wait on this thread (<c>WaitAnyOnly</c>), so
-    /// its status travels through a thread-static; a late call after a timeout, when the instance is
-    /// dropped, writes nothing anyone reads.</remarks>
-    /// <exception cref="TimeoutException">The GPU did not finish one frame within
-    /// <see cref="ReadbackTimeout"/>.</exception>
-    private unsafe void WaitForPreviousFrame()
+    /// <inheritdoc/>
+    public ulong SubmittedFrames => _submittedFrames;
+
+    /// <inheritdoc/>
+    /// <remarks>Polls, with a zero timeout, the futures Dawn resolves when each frame's work is done.</remarks>
+    /// <exception cref="NotSupportedException">The renderer presents to a window, whose frames are not tracked.</exception>
+    public ulong CompletedFrames
     {
-        t_workDone = default;
-        var future = WgFfi.QueueOnSubmittedWorkDone(WgMarshal.GetHandle(_device.Queue), new WebGpuSharp.FFI.QueueWorkDoneCallbackInfoFFI
+        get
         {
-            Mode = WebGpuSharp.CallbackMode.WaitAnyOnly,
-            Callback = &OnSubmittedWorkDone,
-        });
-        var wait = new WebGpuSharp.FutureWaitInfo { Future = future };
-        var status = WgFfi.InstanceWaitAny(WgMarshal.GetHandle(_device.Instance), 1, &wait, ReadbackTimeoutNs);
-        if (status == WebGpuSharp.WaitStatus.TimedOut)
-        {
-            throw new TimeoutException(
-                $"The GPU did not finish the previous frame within {ReadbackTimeout.TotalSeconds:0.#} s. "
-                + "A software adapter may need PARADISE_GPU_TIMEOUT_SECONDS raised.");
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return _fences?.Completed ?? throw new NotSupportedException(
+                "Dawn tracks frames on a headless target only: tracking a window's would cost every frame a native callback.");
         }
-
-        if (status != WebGpuSharp.WaitStatus.Success || t_workDone != WebGpuSharp.QueueWorkDoneStatus.Success)
-            throw new InvalidOperationException($"Waiting for the previous frame failed: {status}, {t_workDone}.");
     }
-
-    [ThreadStatic]
-    private static WebGpuSharp.QueueWorkDoneStatus t_workDone;
-
-    [System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
-    private static unsafe void OnSubmittedWorkDone(
-        WebGpuSharp.QueueWorkDoneStatus status, WebGpuSharp.FFI.StringViewFFI message, void* userdata1, void* userdata2) =>
-        t_workDone = status;
 
     /// <summary>A command encoder and its raw handle, which a backbuffer pass begins on.</summary>
     /// <remarks>The pair the managed <c>Device.CreateCommandEncoder</c> builds, keeping the handle it
@@ -386,113 +366,6 @@ public sealed class WebGpuRenderer : IReadbackRenderer
     /// <remarks>Only a renderer created with <see cref="WebGpuRendererOptions.AllowUnsafeApis"/> on an adapter
     /// that offers Dawn's multi-draw indirect.</remarks>
     public bool SupportsMultiDrawIndirect => _device.SupportsMultiDrawIndirect;
-
-    /// <summary>True when per-pass GPU timing can work: the build compiled it in
-    /// (<c>-p:ParadiseProfiling=true</c>) and the adapter granted timestamp queries.
-    /// <see cref="PassTimingEnabled"/> has no effect otherwise.</summary>
-    public bool SupportsPassTiming => _device.SupportsTimestampQuery;
-
-    /// <summary>Enables GPU timing for up to the first 128 passes of each presenting submission.</summary>
-    /// <remarks>Native host passes retain their ordinal but report zero. ReadPassTimings blocks
-    /// for results; this switch has no effect without SupportsPassTiming.</remarks>
-    public bool PassTimingEnabled { get; set; }
-
-    /// <summary>GPU duration in milliseconds of each pass of the last presenting submit, in the
-    /// order the passes were begun (render and compute alike). Blocks until that submit has
-    /// finished. Native host passes report zero; only the first 128 pass ordinals are recorded.
-    /// Empty when the last submit recorded no timings or profiling is not compiled in.</summary>
-    public double[] ReadPassTimings()
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-#if !PARADISE_PROFILING
-        return [];
-#else
-        if (_timedPasses == 0 || _timingReadback is null) return [];
-        var count = _timedPasses;
-        var bytes = (nuint)(count * 16);
-        var result = new double[count];
-        try
-        {
-            ReadbackMapping.Map(_device.Instance, _timingReadback, bytes);
-            _timingReadback.GetConstMappedRange(0, bytes, (ReadOnlySpan<byte> mapped) =>
-            {
-                for (var i = 0; i < count; i++)
-                {
-                    if (_hostTimingSlots.Contains(i)) continue;
-                    var begin = BitConverter.ToUInt64(mapped.Slice(i * 16, 8));
-                    var end = BitConverter.ToUInt64(mapped.Slice(i * 16 + 8, 8));
-                    result[i] = end >= begin ? (end - begin) / 1_000_000.0 : 0.0;
-                }
-            });
-        }
-        finally
-        {
-            if (_timingReadback.GetMapState() != WebGpuSharp.BufferMapState.Unmapped)
-                _timingReadback.Unmap();
-        }
-        return result;
-#endif
-    }
-
-#if !PARADISE_PROFILING
-    private static WebGpuSharp.PassTimestampWrites? TimestampsFor(int passOrdinal) => null;
-
-    private static void ResolveTimings(WgCommandEncoder encoder, int timedPasses)
-    {
-    }
-
-    private static void DisposeTimings()
-    {
-    }
-#else
-    private WebGpuSharp.PassTimestampWrites? TimestampsFor(int passOrdinal)
-    {
-        if (!PassTimingEnabled || !SupportsPassTiming || passOrdinal >= MaxTimedPasses) return null;
-        if (_timingQueries is null)
-        {
-            var queryDesc = new WebGpuSharp.QuerySetDescriptor { Label = "ParadisePassTimings", Type = WebGpuSharp.QueryType.Timestamp, Count = MaxTimedPasses * 2 };
-            _timingQueries = _device.Device.CreateQuerySet(in queryDesc)
-                ?? throw new InvalidOperationException("Timestamp query set creation returned null.");
-            _timingResolve = _device.Device.CreateBuffer(new WebGpuSharp.BufferDescriptor
-            {
-                Label = "ParadisePassTimingsResolve",
-                Size = MaxTimedPasses * 16,
-                Usage = WebGpuSharp.BufferUsage.QueryResolve | WebGpuSharp.BufferUsage.CopySrc,
-            }) ?? throw new InvalidOperationException("Timing resolve buffer creation returned null.");
-            _timingReadback = _device.Device.CreateBuffer(new WebGpuSharp.BufferDescriptor
-            {
-                Label = "ParadisePassTimingsReadback",
-                Size = MaxTimedPasses * 16,
-                Usage = WebGpuSharp.BufferUsage.MapRead | WebGpuSharp.BufferUsage.CopyDst,
-            }) ?? throw new InvalidOperationException("Timing readback buffer creation returned null.");
-        }
-        return new WebGpuSharp.PassTimestampWrites
-        {
-            QuerySet = _timingQueries,
-            BeginningOfPassWriteIndex = (uint)(passOrdinal * 2),
-            EndOfPassWriteIndex = (uint)(passOrdinal * 2 + 1),
-        };
-    }
-
-    /// <summary>After the stream: resolve the pass timestamps into the readback buffer.</summary>
-    private void ResolveTimings(WgCommandEncoder encoder, int timedPasses)
-    {
-        _timedPasses = timedPasses;
-        if (timedPasses == 0 || _timingQueries is null) return;
-        encoder.ResolveQuerySet(_timingQueries, 0, (uint)(timedPasses * 2), _timingResolve!, 0);
-        encoder.CopyBufferToBuffer(_timingResolve!, 0, _timingReadback!, 0, (ulong)(timedPasses * 16));
-    }
-
-    private void DisposeTimings()
-    {
-        _timingReadback?.Destroy();
-        _timingResolve?.Destroy();
-        _timingQueries?.Destroy();
-        _timingReadback = null;
-        _timingResolve = null;
-        _timingQueries = null;
-    }
-#endif
 
     /// <summary>Required stride alignment for dynamic uniform-buffer offsets (≥ 256).</summary>
     public uint UniformBufferOffsetAlignment => _device.UniformBufferOffsetAlignment;

@@ -11,15 +11,28 @@ public sealed unsafe partial class VulkanRenderer
 {
     private const int MaxTimedPasses = 128;
 
-    // One pool per frame that may be in flight: PaceFrame has finished the frame that last used a pool before a
-    // frame resets it.
-    private readonly VkQueryPool[] _timingPools = new VkQueryPool[MaxFramesInFlight];
-    private readonly ulong[] _timingValues = new ulong[MaxFramesInFlight];
-    private readonly int[] _timedPasses = new int[MaxFramesInFlight];
-    private readonly List<int>[] _hostTimingSlots = [[], [], [], []];
+    // The timed frames TryReadPassTimings can still read: twice the frames that may be in flight, so a caller that reads
+    // a frame's timings a few frames after submitting it finds them. PaceFrame has finished the frame that last used a
+    // pool before a frame resets it.
+    private const int TimingPools = 2 * MaxFramesInFlight;
+    private readonly VkQueryPool[] _timingPools = new VkQueryPool[TimingPools];
+    private readonly ulong[] _timingValues = new ulong[TimingPools];
+    private readonly ulong[] _timingFrames = new ulong[TimingPools];
+    private readonly int[] _timedPasses = new int[TimingPools];
+    // Whether a pool's frame wrote a timestamp on the async compute queue, or had passes past MaxTimedPasses: either way
+    // its first and last timestamps do not bound the whole frame on one clock.
+    private readonly bool[] _timingSpansQueues = new bool[TimingPools];
+    private readonly List<int>[] _hostTimingSlots = CreateHostTimingSlots();
     private int _timingPool;
     private int _lastTimedPool = -1;
     private bool _timingThisFrame;
+
+    private static List<int>[] CreateHostTimingSlots()
+    {
+        var slots = new List<int>[TimingPools];
+        for (var i = 0; i < slots.Length; i++) slots[i] = [];
+        return slots;
+    }
 
     private readonly record struct PendingCapture(TaskCompletionSource<ColorReadback> Request, VkBuffer Buffer, VmaAllocation Allocation, uint Width, uint Height);
 
@@ -38,25 +51,53 @@ public sealed unsafe partial class VulkanRenderer
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_lastTimedPool < 0) return [];
         var pool = _lastTimedPool;
-        var count = _timedPasses[pool];
-        if (count == 0) return [];
+        if (_timedPasses[pool] == 0) return [];
         _graphics.Wait(_timingValues[pool], ReadbackTimeout);
+        return ReadTimings(pool).Passes;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The frame's GPU time is given when all of its passes ran on the graphics queue: Vulkan promises
+    /// comparable timestamps only within a queue. It runs from the first pass's start, which is when the work submitted
+    /// before it has finished, uploads included, to the last pass's end.</remarks>
+    public FrameTimingStatus TryReadPassTimings(ulong frame, out FramePassTimings timings)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (frame == 0 || frame > SubmittedFrames)
+            throw new ArgumentOutOfRangeException(nameof(frame), frame, $"Frames are numbered from 1, and {SubmittedFrames} have been submitted.");
+        timings = default;
+        var pool = Array.IndexOf(_timingFrames, frame);
+        if (pool < 0 || _timedPasses[pool] == 0) return FrameTimingStatus.Missed;
+        if (!_graphics.IsComplete(_timingValues[pool])) return FrameTimingStatus.Pending;
+        timings = ReadTimings(pool);
+        return FrameTimingStatus.Read;
+    }
+
+    /// <summary>The timings of a pool whose frame has finished.</summary>
+    private FramePassTimings ReadTimings(int pool)
+    {
+        var count = _timedPasses[pool];
         var raw = new ulong[count * 2];
         fixed (ulong* data = raw)
         {
             _device.Api.vkGetQueryPoolResults(_timingPools[pool], 0, (uint)raw.Length, (nuint)(raw.Length * sizeof(ulong)), data, sizeof(ulong),
                 VkQueryResultFlags.Bit64 | VkQueryResultFlags.Wait).CheckResult();
         }
-        var result = new double[count];
+        var passes = new double[count];
         var period = _device.TimestampPeriod;
+        var first = ulong.MaxValue;
+        var last = 0UL;
         for (var i = 0; i < count; i++)
         {
             if (_hostTimingSlots[pool].Contains(i)) continue;
             var begin = raw[i * 2];
             var end = raw[i * 2 + 1];
-            result[i] = end >= begin ? (end - begin) * period / 1_000_000.0 : 0.0;
+            passes[i] = end >= begin ? (end - begin) * period / 1_000_000.0 : 0.0;
+            first = Math.Min(first, begin);
+            last = Math.Max(last, end);
         }
-        return result;
+        double? frame = !_timingSpansQueues[pool] && last >= first ? (last - first) * period / 1_000_000.0 : null;
+        return new FramePassTimings(passes, frame);
     }
 
     private void InitializeTimestamps()
@@ -87,6 +128,8 @@ public sealed unsafe partial class VulkanRenderer
         if (!_timingThisFrame) return false;
         _timingPool = (_timingPool + 1) % _timingPools.Length;
         _timedPasses[_timingPool] = 0;
+        _timingFrames[_timingPool] = 0;
+        _timingSpansQueues[_timingPool] = false;
         _hostTimingSlots[_timingPool].Clear();
         _device.Api.vkCmdResetQueryPool(cmd, _timingPools[_timingPool], 0, MaxTimedPasses * 2);
         return true;
@@ -94,7 +137,9 @@ public sealed unsafe partial class VulkanRenderer
 
     private void WriteTimestamp(VkCommandBuffer cmd, bool timed, int ordinal, bool begin)
     {
-        if (!timed || ordinal >= MaxTimedPasses) return;
+        if (!timed) return;
+        if (ordinal >= MaxTimedPasses || _inAsync) _timingSpansQueues[_timingPool] = true;
+        if (ordinal >= MaxTimedPasses) return;
         // Both ends at the bottom of the pipe: a timestamp there is written once everything recorded before it has
         // finished. A begin timestamp at the top of the pipe is written as soon as the GPU reaches it, before the
         // barriers that wait for the previous pass, so each pass's interval also held its predecessor's tail and the
@@ -103,11 +148,12 @@ public sealed unsafe partial class VulkanRenderer
         if (!begin) _timedPasses[_timingPool] = ordinal + 1;
     }
 
-    /// <summary>Records which pass ordinals were host passes and so carry no timestamps; called after submission.</summary>
-    private void FinishTimings(ulong value)
+    /// <summary>Records the timeline value and ID of the frame the current pool timed; called after submission.</summary>
+    private void FinishTimings(ulong value, ulong frame)
     {
         if (!_timingThisFrame) return;
         _timingValues[_timingPool] = value;
+        _timingFrames[_timingPool] = frame;
         _lastTimedPool = _timingPool;
     }
 
