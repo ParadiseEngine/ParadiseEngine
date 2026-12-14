@@ -35,4 +35,9 @@
     <Compile Include="$(MSBuildThisFileDirectory)../../Shared/TestBackend.cs" Link="Shared/TestBackend.cs" />
     <Using Include="Paradise.Testing" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- The benchmarks' continuous-run bookkeeping, for ContinuousRunGpuTests (#526). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../Benchmarking/*.cs" LinkBase="Benchmarking" />
+  </ItemGroup>
 </Project>

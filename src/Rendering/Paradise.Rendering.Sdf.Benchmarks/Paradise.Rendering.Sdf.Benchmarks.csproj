@@ -14,4 +14,9 @@
     <ProjectReference Include="..\Paradise.Rendering.WebGPU\Paradise.Rendering.WebGPU.csproj" />
     <ProjectReference Include="..\Paradise.Rendering.Vulkan\Paradise.Rendering.Vulkan.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- The continuous mode's run loop and statistics, shared with the PBR benchmark and tested in Paradise.Rendering.Test. -->
+    <Compile Include="$(MSBuildThisFileDirectory)../Benchmarking/*.cs" LinkBase="Benchmarking" />
+  </ItemGroup>
 </Project>

@@ -37,6 +37,13 @@ public sealed record VulkanRendererOptions
     /// <summary>Frames the CPU may record ahead of the GPU, from one to four; values outside that range are clamped.</summary>
     public int FramesInFlight { get; init; } = 2;
 
+    /// <summary>Frames a headless renderer may have submitted and unfinished, from one to four; values outside that
+    /// range are clamped.</summary>
+    /// <remarks>One by default, so a readback, capture or teardown waits for at most one frame: on a software adapter an
+    /// unpaced loop would otherwise queue hundreds. A benchmark raises it to run frames as a window's swapchain paces
+    /// them (<see cref="FramesInFlight"/>).</remarks>
+    public int HeadlessFramesInFlight { get; init; } = 1;
+
     /// <summary>Where the renderer keeps its <c>VkPipelineCache</c> between runs, a file a device; a per-user directory
     /// by default, and null for none.</summary>
     /// <remarks>Loaded when the renderer is created and saved when it is disposed. A file made by another device,

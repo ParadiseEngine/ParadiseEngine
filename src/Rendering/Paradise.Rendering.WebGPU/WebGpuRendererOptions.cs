@@ -22,4 +22,10 @@ public sealed record WebGpuRendererOptions
     /// directory, <see cref="WebGpuPipelineCache"/> only in memory, and a host can implement
     /// <see cref="IWebGpuPipelineCache"/> over its own storage.</remarks>
     public IWebGpuPipelineCache? PipelineCache { get; init; } = WebGpuDiskPipelineCache.Default;
+
+    /// <summary>Frames a headless renderer may have submitted and unfinished, from one to four; values outside that
+    /// range are clamped. A window's surface paces itself and ignores it.</summary>
+    /// <remarks>One by default, so a readback, capture or teardown waits for at most one frame: on a software adapter an
+    /// unpaced loop would otherwise queue hundreds. A benchmark raises it to run frames as a swapchain paces them.</remarks>
+    public int HeadlessFramesInFlight { get; init; } = 1;
 }
