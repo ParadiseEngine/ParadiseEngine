@@ -603,6 +603,152 @@ lights, 8 point lights of 6 faces) and redraws the sun's 4 cascades alone. `Shad
 and `cpu.Compile` should fall toward what the cascades alone cost. `shadows-moving` redraws the views
 its 500 moving instances reach, which varies from frame to frame.
 
+When most casters move every frame (#533), the cache stops comparing them and draws every local view,
+as `--shadow-redraw true` does, looking at a sample of the casters until they settle. The printed figures
+count those views under `churn`. `--scenario shadows --moving 12500` moves all of them:
+
+```bash
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario shadows --moving 12500 --backend vulkan --only "CPU path" --warmup 20
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario shadows --moving 12500 --backend vulkan --only "CPU path" --warmup 20 --shadow-redraw true
+```
+
+#### Kept shadow views on the RX 6900 XT
+
+AMD RX 6900 XT machine (Windows 11, i5-12400), Dawn on D3D12 and the native Vulkan backend, 1280x720,
+no other session running. 12,500 instances, CPU path, ms throughout. Before is `f5f1fcd`; Kept and Forced
+are `33ad884` (#530) without and with `--shadow-redraw true`. Command:
+`--scenario <name> --backend dawn-d3d12,vulkan --warmup 20 --only "CPU path"`, 60 frames. Each figure is
+the median of 4 runs, ordered before, kept, forced, forced, kept, before, twice.
+
+**Exactness.** `Paradise.Rendering.Pbr.Test` at `e6f792c`: Dawn (D3D12) 453 passed, 3 skipped. Vulkan
+452 passed; its 4 failures (`GpuDrivenTests` and `CustomMaterialOptimizationTests`) also fail on `main` on
+that host, from a stale Steam layer manifest. All 32 `Shadow*` tests pass on both backends. The last
+frame of every row of `shadows` and `shadows-moving`, kept against `--shadow-redraw true`, on both
+backends: 0 pixels differ, maximum difference 0.
+
+`shadows`: 60 views, 56 local kept, 4 cascades drawn. CPU path:
+
+| Figure | Dawn Before | Dawn Kept | Dawn Forced | Vulkan Before | Vulkan Kept | Vulkan Forced |
+|---|---:|---:|---:|---:|---:|---:|
+| Engine | 12.38 | 7.58 | 12.28 | 12.25 | 7.22 | 12.27 |
+| Submit | 15.26 | 15.04 | 15.09 | 3.07 | 2.87 | 2.99 |
+| Frame | 30.66 | 25.29 | 30.09 | 17.14 | 11.86 | 16.96 |
+| cpu.Compile | 8.677 | 3.245 | 8.641 | 8.611 | 3.195 | 8.558 |
+| cpu.Setup | 1.345 | 1.941 | 1.328 | 1.171 | 1.654 | 1.143 |
+| Shadow.Atlas | 0.852 | 0.786 | 0.852 | 0.883 | 0.763 | 0.883 |
+| Shadow calls | 1831 | 1231 | 1831 | 1831 | 1231 | 1831 |
+
+`shadows`, CPU path, occlusion (Before / Kept / Forced):
+
+| Figure | Dawn | Vulkan |
+|---|---|---|
+| Engine | 13.14 / 8.33 / 13.45 | 13.21 / 8.64 / 13.38 |
+| Frame | 38.93 / 33.50 / 39.22 | 19.09 / 14.31 / 19.00 |
+| cpu.Compile | 8.854 / 3.567 / 9.095 | 8.848 / 3.592 / 8.885 |
+| cpu.Setup | 1.988 / 2.489 / 2.022 | 1.977 / 2.584 / 1.978 |
+
+`shadows-moving`: 500 moving; median 36 kept and 24 redrawn, of which 4 cascades and 20 for casters;
+6.22 M texels redrawn per frame. CPU path:
+
+| Figure | Dawn Before | Dawn Kept | Dawn Forced | Vulkan Before | Vulkan Kept | Vulkan Forced |
+|---|---:|---:|---:|---:|---:|---:|
+| Engine | 12.65 | 9.62 | 12.50 | 12.20 | 9.13 | 12.26 |
+| Frame | 30.84 | 27.26 | 30.45 | 16.91 | 13.75 | 17.01 |
+| cpu.Compile | 8.736 | 5.258 | 8.624 | 8.553 | 5.076 | 8.620 |
+| cpu.Setup | 1.365 | 1.938 | 1.337 | 1.142 | 1.704 | 1.163 |
+| Shadow.Atlas | 0.885 | 0.852 | 0.852 | 0.883 | 0.825 | 0.884 |
+| Shadow calls | 1830 | 1342 | 1830 | 1830 | 1342 | 1830 |
+
+`shadows-moving`, CPU path, occlusion, Engine / Frame (Before / Kept / Forced):
+
+| Backend | Before | Kept | Forced |
+|---|---|---|---|
+| Dawn | 13.02 / 38.72 | 10.37 / 35.83 | 13.09 / 38.98 |
+| Vulkan | 13.23 / 18.91 | 10.38 / 16.02 | 13.26 / 19.04 |
+
+Dawn's D3D12 pass times come in steps of about 0.066 ms.
+
+- Static: `cpu.Compile` falls from 8.6–8.7 to 3.2 ms (the `recording` scenario without those lights is
+  3.16). Engine falls 4.8–5.0 ms; Frame falls 5.3–5.4 ms (31% on Vulkan, 18% on Dawn).
+- Static atlas GPU time falls 0.12 ms on Vulkan and one timestamp step on D3D12.
+- Forced costs the same as before #530, within spread.
+- The comparison costs 0.5–0.6 ms of `cpu.Setup`.
+- Moving: `cpu.Compile` −3.4 to −3.5 ms; Frame −2.9 to −3.6 ms.
+
+**Continuous mode**, at `0076881`, four runs each:
+`--mode continuous --scenario shadows-moving --backend vulkan --only "CPU path" --control false`, 600
+frames, 2 in flight.
+
+- Frame interval p50: kept 14.66–15.32 ms against forced 17.88–18.22 ms (62.8–65.8 against
+  52.5–55.3 fps).
+- Four runs each (600 frames after 10 warm-up). Worst frame: 21.3, 45.5, 50.5 and 56.2 ms kept; 24.8,
+  43.7, 38.3 and 71.2 ms forced. Stalls a run: 0, 8, 13 and 25 kept; 0, 2, 3 and 7 forced (a stall is an
+  interval over twice the run's p50, and kept's p50 is the lower, so the same hitch counts more often
+  there). Some were the first measured frames, which a 10-frame warm-up leaves to the JIT.
+- Three longer runs each (1,200 frames after 120 warm-up) had the same shape: bursts of 5-10
+  consecutive frames at 2-5 times the median at arbitrary frame IDs in kept and forced alike, and one
+  run of each without any (worst frame 21.7 ms kept, 19.8 ms forced).
+- So these runs do not show keeping views making the worst frame worse, and do not show it making it
+  better.
+
+**High churn (#533)**, at `0076881`, before #533's change:
+`--scenario shadows --moving 12500 --backend vulkan --only "CPU path" --warmup 20`, runs ordered kept,
+forced, forced, kept, twice.
+
+| Figure | Kept (default) | Forced redraw |
+|---|---|---|
+| Views kept / redrawn | 3 / 57 (53 for casters) | 0 / 60 |
+| cpu.Setup | 3.61, 3.42, 3.53, 3.46 | 1.78, 1.67, 1.60, 1.63 |
+| cpu.Compile | 10.35, 9.75, 10.23, 9.94 | 11.06, 10.14, 10.26, 10.39 |
+| Engine | 17.12, 15.93, 16.75, 16.46 | 15.98, 14.66, 14.91, 14.98 |
+| Frame | 23.21, 21.96, 22.55, 22.54 | 22.57, 20.76, 21.08, 20.97 |
+
+Here kept cost more than forced, through the per-frame caster comparison. #533 changes that: the
+comparison now stops once every view is reached, and a churn like this one is drawn as forced is, from a
+sample of the casters.
+
+#### After #533 (#535) on the RX 6900 XT
+
+Same machine, at `9b3213c`.
+
+**Tests.** `Paradise.Rendering.Pbr.Test` on Dawn (D3D12): 461 passed, 3 skipped. On the Vulkan backend
+459 passed and 5 failed: the 4 that fail on `main` on this host (the stale Steam layer manifest), and
+`steady_froxel_frames_allocate_no_more_than_marched_ones`, which fails now and then on this host on
+`main` too (run alone four times: 1 of 4 on `main` at `0076881`, 2 of 4 on #535).
+
+**Image**, kept against `--shadow-redraw true`, last frame of every row, both backends: 0 pixels differ
+in `shadows`, in `shadows-moving`, and in the churn case (`--scenario shadows --moving 12500`) run for
+30, 31, 33 and 37 frames, so that it ends on different frames of the sampled, full and compared
+sequence.
+
+**Churn**, the #533 case, Vulkan backend, CPU path:
+`--scenario shadows --moving 12500 --backend vulkan --only "CPU path" --warmup 20 --frames 120`. Four
+runs each, in the order kept, forced, before, before, forced, kept, twice. Before is `main` at `0076881`
+(kept, before this change). ms.
+
+| | Before (0076881, kept) | #535 kept | #535 forced |
+|---|---|---|---|
+| `cpu.Setup` | 3.387, 3.385, 3.274, 3.453 | 1.465, 1.449, 1.447, 1.615 | 1.456, 1.522, 1.425, 1.611 |
+| Engine | 16.28, 16.10, 15.62, 17.14 | 14.37, 14.98, 14.27, 15.61 | 14.12, 14.45, 14.45, 15.89 |
+| Frame | 22.08, 22.23, 21.51, 23.08 | 19.73, 20.46, 19.74, 21.51 | 19.90, 19.90, 19.88, 21.96 |
+| `cpu.Compile` | 9.627, 9.652, 9.460, 10.447 | 9.807, 10.204, 9.742, 10.891 | 9.959, 10.140, 10.028, 10.942 |
+
+Views a frame on #535: kept 0, redrawn 60 (4 cascades, 56 churn), 11.63 M texels. On both backends
+with 60 frames (medians of 4 runs, before / kept / forced), `cpu.Setup`: Dawn (D3D12) CPU path
+3.336 / 1.645 / 1.700, with occlusion 4.155 / 2.567 / 2.591; Vulkan with occlusion
+3.974 / 2.261 / 2.511.
+
+So under churn kept now costs what forced costs, within run-to-run spread (Engine 14.27-15.61 against
+14.12-15.89 ms), where it cost about 1.9 ms more `cpu.Setup` before.
+
+The comparison also got cheaper where views are kept. `cpu.Setup`, kept, `main` at `0076881` against
+#535, two runs each (another process was loading the machine in this batch, so compare the pairs, not
+these figures with the table of #530's results above): static `shadows`, Vulkan 1.850, 1.904 against
+1.496, 1.584; Dawn (D3D12) 2.409, 2.376 against 1.845, 2.075. `shadows-moving`, Vulkan 2.045, 1.993
+against 1.578, 1.693. The savings are as before: `shadows` still keeps 56 views with 1,231 shadow calls
+against 1,831 forced, `shadows-moving` still keeps 36 and redraws 24 (20 for casters) with 1,342
+calls.
+
 ### Pipelines built after start-up (#522)
 
 The disk caches store compiled pipelines; they do not build a pipeline before the first draw that needs it. Most

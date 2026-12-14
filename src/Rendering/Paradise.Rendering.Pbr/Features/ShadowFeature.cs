@@ -336,11 +336,16 @@ public sealed class ShadowFeature : IRenderFeature
                 Redraw(i, ShadowRedrawCause.Cascade);
                 continue;
             }
-            var light = view.LightIndex;
             var gpuReaches = _gpu.Active && Visibility.IntersectsFrustum(_gpu.WorldMin, _gpu.WorldMax, view.Vp);
-            if (_cache.Plan(in view, views.Slice(_firstView[light], _viewCount[light]), gpuReaches) is { } cause)
+            // Null: only the casters decide, once every view has been planned.
+            if (_cache.Plan(in view, i, gpuReaches) is { } cause) Redraw(i, cause);
+        }
+        _cache.ResolveCasters();
+        for (var k = 0; k < _cache.CandidateCount; k++)
+        {
+            if (!_cache.Keeps(k, out var i))
             {
-                Redraw(i, cause);
+                Redraw(i, ShadowRedrawCause.Casters);
                 continue;
             }
             _redraw[i] = false;
@@ -350,20 +355,30 @@ public sealed class ShadowFeature : IRenderFeature
         _cache.EndPlan();
     }
 
-    /// <summary>Hands the frame's casters to the cache, once for every view, with the world boxes the point lights' lists use.</summary>
+    /// <summary>Hands the frame's casters to the cache, once for every view; in a churn, a sample of them first,
+    /// and the rest only where the cache asks for them (#533).</summary>
     private void TrackCasters()
     {
         var count = CasterCount;
-        EnsureCasterBounds(count);
-        _cache.BeginCasters(count);
         var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
+        if (_cache.Churning)
+        {
+            var step = _cache.BeginSample(count);
+            for (var i = 0; i < count; i += step)
+            {
+                var sample = Caster(i);
+                _cache.Sample(sample.Instance, sample.Primitive, in objects[sample.ObjectIndex].Model);
+            }
+            if (!_cache.EndSample()) return;
+        }
+        _cache.BeginCasters(count);
         for (var i = 0; i < count; i++)
         {
             var draw = Caster(i);
             if (!draw.CastsShadow) continue;
-            _cache.AddCaster(draw.Instance, draw.Primitive, in objects[draw.ObjectIndex].Model, _casterMin[i], _casterMax[i]);
+            _cache.AddCaster(draw.Instance, draw.Primitive, in objects[draw.ObjectIndex].Model);
         }
-        _cache.CompareCasters();
+        _cache.EndCasters();
     }
 
     private void Redraw(int view, ShadowRedrawCause cause)
@@ -382,6 +397,7 @@ public sealed class ShadowFeature : IRenderFeature
             case ShadowRedrawCause.Light: statistics.Light++; break;
             case ShadowRedrawCause.GpuDriven: statistics.GpuDriven++; break;
             case ShadowRedrawCause.Deforming: statistics.Deforming++; break;
+            case ShadowRedrawCause.Churn: statistics.Churn++; break;
             default: statistics.Casters++; break;
         }
     }
@@ -548,29 +564,8 @@ public sealed class ShadowFeature : IRenderFeature
         for (var i = 0; i < count; i++)
         {
             var draw = Caster(i);
-            var primitive = draw.Primitive;
-            var m = objects[draw.ObjectIndex].Model;
-            var localMin = primitive.LocalMin;
-            var localMax = primitive.LocalMax;
-            if (primitive.Skinned || primitive.Dynamic || (localMin == default && localMax == default)
-                || !(localMin.X <= localMax.X && localMin.Y <= localMax.Y && localMin.Z <= localMax.Z)
-                || m.M14 != 0f || m.M24 != 0f || m.M34 != 0f || m.M44 != 1f)
-            {
-                _casterMin[i] = _casterMax[i] = new Vector3(float.NaN);
-                continue;
-            }
-            var center = Vector3.Transform((localMin + localMax) * 0.5f, m);
-            var half = (localMax - localMin) * 0.5f;
-            var extent = new Vector3(
-                MathF.Abs(m.M11) * half.X + MathF.Abs(m.M21) * half.Y + MathF.Abs(m.M31) * half.Z,
-                MathF.Abs(m.M12) * half.X + MathF.Abs(m.M22) * half.Y + MathF.Abs(m.M32) * half.Z,
-                MathF.Abs(m.M13) * half.X + MathF.Abs(m.M23) * half.Y + MathF.Abs(m.M33) * half.Z);
-            var min = center - extent;
-            var max = center + extent;
             // Infinite or NaN boxes (a degenerate model) stay on every face's list.
-            if (!float.IsFinite(min.X + min.Y + min.Z + max.X + max.Y + max.Z)) min = max = new Vector3(float.NaN);
-            _casterMin[i] = min;
-            _casterMax[i] = max;
+            ShadowViewCache.TryWorldBox(draw.Primitive, in objects[draw.ObjectIndex].Model, out _casterMin[i], out _casterMax[i]);
         }
     }
 

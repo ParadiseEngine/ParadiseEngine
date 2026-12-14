@@ -31,7 +31,7 @@ internal sealed class ShadowCacheReport
             $"{label}, {mode}: kept {Median(s => s.KeptViews)}, redrawn {Median(s => s.RedrawnViews)} "
             + $"(cascades {Median(s => s.Cascades)}, forced {Median(s => s.Forced)}, unkept {Median(s => s.Unkept)}, "
             + $"tile {Median(s => s.Tile)}, light {Median(s => s.Light)}, GPU-driven {Median(s => s.GpuDriven)}, "
-            + $"deforming {Median(s => s.Deforming)}, casters {Median(s => s.Casters)}), "
+            + $"churn {Median(s => s.Churn)}, deforming {Median(s => s.Deforming)}, casters {Median(s => s.Casters)}), "
             + $"{Median(s => s.RedrawnTexels) / 1048576.0:0.00} Mtexels redrawn"));
         s_lines.Add("  kept/redrawn each frame: " + string.Join(' ', _frames.Select(s =>
             string.Create(CultureInfo.InvariantCulture, $"{s.KeptViews}/{s.RedrawnViews}"))));

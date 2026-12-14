@@ -40,15 +40,30 @@ public class ShadowViewCacheTests
     private static ShadowRedrawCause? Frame(ShadowViewCache cache, World world, bool submitted = true)
     {
         cache.BeginPlan();
-        cache.BeginCasters(world.Count);
-        for (var n = 0; n < world.Count; n++)
+        var tracked = true;
+        if (cache.Churning)
         {
-            var i = world.Order[n];
-            var center = world.Models[i].Translation;
-            cache.AddCaster(world.Instances[i], Box, in world.Models[i], center - Vector3.One * 0.5f, center + Vector3.One * 0.5f);
+            var step = cache.BeginSample(world.Count);
+            for (var n = 0; n < world.Count; n += step)
+            {
+                var i = world.Order[n];
+                cache.Sample(world.Instances[i], Box, in world.Models[i]);
+            }
+            tracked = cache.EndSample();
         }
-        cache.CompareCasters();
-        var cause = cache.Plan(in Spot, new ReadOnlySpan<ShadowView>(in Spot), gpuReaches: false);
+        if (tracked)
+        {
+            cache.BeginCasters(world.Count);
+            for (var n = 0; n < world.Count; n++)
+            {
+                var i = world.Order[n];
+                cache.AddCaster(world.Instances[i], Box, in world.Models[i]);
+            }
+            cache.EndCasters();
+        }
+        var cause = cache.Plan(in Spot, 0, gpuReaches: false);
+        cache.ResolveCasters();
+        if (cause is null && !cache.Keeps(0, out _)) cause = ShadowRedrawCause.Casters;
         cache.EndPlan();
         cache.EndFrame(submitted, recorded: true);
         return cause;
@@ -64,7 +79,7 @@ public class ShadowViewCacheTests
 
         world.Models[Casters - 1] *= Matrix4x4.CreateTranslation(0, 0, 1);
         await Assert.That(Frame(cache, world)).IsNull();
-        await Assert.That(cache.DirtyBoxes).IsEqualTo(2);
+        await Assert.That(cache.ComparedBoxes).IsEqualTo(2);
 
         world.Models[0] *= Matrix4x4.CreateTranslation(0, 0, 1);
         await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Casters);
@@ -86,12 +101,12 @@ public class ShadowViewCacheTests
 
         Array.Reverse(world.Order);
         await Assert.That(Frame(cache, world)).IsNull();
-        await Assert.That(cache.DirtyBoxes).IsEqualTo(0);
+        await Assert.That(cache.ComparedBoxes).IsEqualTo(0);
 
         // The last listed is now caster 0, in front of the light.
         world.Count--;
         await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Casters);
-        await Assert.That(cache.DirtyBoxes).IsEqualTo(1);
+        await Assert.That(cache.ComparedBoxes).IsEqualTo(1);
         world.Count++;
         await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Casters);
         await Assert.That(Frame(cache, world)).IsNull();
@@ -107,10 +122,104 @@ public class ShadowViewCacheTests
 
         world.Models[0] *= Matrix4x4.CreateTranslation(0, 0, 1);
         await Assert.That(Frame(cache, world, submitted: false)).IsEqualTo(ShadowRedrawCause.Casters);
-        // Its draw never happened: the view is drawn again, and the move is still against the old baseline.
+        // Its draw never happened: the view is drawn again, so nothing needs comparing, and the frame drawn
+        // becomes the baseline.
         await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Unkept);
-        await Assert.That(cache.DirtyBoxes).IsEqualTo(2);
+        await Assert.That(cache.ComparedBoxes).IsEqualTo(0);
         await Assert.That(Frame(cache, world)).IsNull();
+    }
+
+    [Test]
+    public async Task a_churn_looks_at_a_sample_alone_and_still_frames_keep_the_view_again()
+    {
+        var cache = new ShadowViewCache();
+        var world = new World();
+        Frame(cache, world);
+        Frame(cache, world);
+
+        void MoveAll(int from = 0)
+        {
+            for (var i = from; i < Casters; i++) world.Models[i] *= Matrix4x4.CreateTranslation(0.01f, 0, 0);
+        }
+
+        // The first churning frame is compared, and stops at the first changed caster, in front of the light.
+        MoveAll();
+        await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Casters);
+        await Assert.That(cache.ComparedBoxes).IsEqualTo(1);
+        await Assert.That(cache.Churning).IsTrue();
+        // Then a frame takes a sample alone, compares nothing and draws the view.
+        MoveAll();
+        await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Churn);
+        await Assert.That(cache.ComparedBoxes).IsEqualTo(0);
+        await Assert.That(cache.Churning).IsTrue();
+        // Two frames on, one takes every caster again, still drawing the view, and the one after it compares.
+        MoveAll();
+        await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Churn);
+        await Assert.That(cache.Churning).IsFalse();
+        MoveAll();
+        await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Casters);
+        await Assert.That(cache.Churning).IsTrue();
+        MoveAll();
+        await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Churn);
+
+        // The first still frame's sample did not change: it takes every caster again, and the next keeps the view.
+        await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Churn);
+        await Assert.That(cache.Churning).IsFalse();
+        await Assert.That(Frame(cache, world)).IsNull();
+
+        // Changes the light never reaches are all looked at before the view is kept.
+        MoveAll(from: Casters / 2);
+        await Assert.That(Frame(cache, world)).IsNull();
+        await Assert.That(cache.ComparedBoxes).IsEqualTo(Casters);
+    }
+
+    [Test]
+    public async Task a_frame_that_takes_a_sample_alone_leaves_no_baseline_even_if_the_next_is_not_submitted()
+    {
+        var cache = new ShadowViewCache();
+        var world = new World();
+        Frame(cache, world);
+        Frame(cache, world);
+        for (var i = 0; i < Casters; i++) world.Models[i] *= Matrix4x4.CreateTranslation(0.01f, 0, 0);
+        Frame(cache, world);
+        await Assert.That(cache.Churning).IsTrue();
+
+        // A sampled frame moves the caster in front of the light and draws the view with it there.
+        world.Models[0] *= Matrix4x4.CreateTranslation(0, 0.01f, 0);
+        await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Churn);
+        // The next frame's sample did not change, so it takes every caster again, but it is not submitted: what it
+        // drew and took counts for nothing, and the frame after it has no tile to keep.
+        await Assert.That(Frame(cache, world, submitted: false)).IsEqualTo(ShadowRedrawCause.Churn);
+        await Assert.That(cache.Churning).IsFalse();
+        await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Unkept);
+        // Only now is there a baseline to keep the view against.
+        await Assert.That(Frame(cache, world)).IsNull();
+    }
+
+    [Test]
+    public async Task a_churn_that_eases_is_found_by_the_next_whole_comparison()
+    {
+        var cache = new ShadowViewCache();
+        var world = new World();
+        Frame(cache, world);
+        Frame(cache, world);
+        for (var i = 0; i < Casters; i++) world.Models[i] *= Matrix4x4.CreateTranslation(0.01f, 0, 0);
+        Frame(cache, world);
+        await Assert.That(cache.Churning).IsTrue();
+
+        // Only casters behind the light move now: the sample still changes, but a frame takes every caster again
+        // two frames on, and the frame after it compares them, keeps the view and ends the churn.
+        ShadowRedrawCause? cause = ShadowRedrawCause.Churn;
+        var frames = 0;
+        while (cause is not null && frames++ < 40)
+        {
+            for (var i = Casters / 2; i < Casters; i++) world.Models[i] *= Matrix4x4.CreateTranslation(0.01f, 0, 0);
+            cause = Frame(cache, world);
+            if (cause is not null) await Assert.That(cause).IsEqualTo(ShadowRedrawCause.Churn);
+        }
+        await Assert.That(cause).IsNull();
+        await Assert.That(frames).IsLessThanOrEqualTo(3);
+        await Assert.That(cache.Churning).IsFalse();
     }
 
     [Test]
@@ -129,6 +238,14 @@ public class ShadowViewCacheTests
             Frame(cache, world);
             world.Count = Casters;
             Frame(cache, world, submitted: false);
+            Frame(cache, world);
+            // A churn, its samples and the frames that look again, then still frames that end it.
+            for (var frame = 0; frame < 8; frame++)
+            {
+                for (var i = 0; i < Casters; i++) world.Models[i] *= Matrix4x4.CreateTranslation(0.01f, 0, 0);
+                Frame(cache, world);
+            }
+            Frame(cache, world);
             Frame(cache, world);
         }
 
