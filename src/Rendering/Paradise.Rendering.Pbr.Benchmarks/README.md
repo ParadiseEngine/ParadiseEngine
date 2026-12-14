@@ -469,9 +469,15 @@ frames, 2 in flight.
 
 - Frame interval p50: kept 14.66–15.32 ms against forced 17.88–18.22 ms (62.8–65.8 against
   52.5–55.3 fps).
-- Both have stalls of 38–71 ms, 2 to 25 per run, mostly in the first measured frames, which the
-  10-frame warm-up leaves to the JIT.
-- Worst frame: kept 45.5–56.2 ms against forced 38.3–71.2 ms.
+- Four runs each (600 frames after 10 warm-up). Worst frame: 21.3, 45.5, 50.5 and 56.2 ms kept; 24.8,
+  43.7, 38.3 and 71.2 ms forced. Stalls a run: 0, 8, 13 and 25 kept; 0, 2, 3 and 7 forced (a stall is an
+  interval over twice the run's p50, and kept's p50 is the lower, so the same hitch counts more often
+  there). Some were the first measured frames, which a 10-frame warm-up leaves to the JIT.
+- Three longer runs each (1,200 frames after 120 warm-up) had the same shape: bursts of 5-10
+  consecutive frames at 2-5 times the median at arbitrary frame IDs in kept and forced alike, and one
+  run of each without any (worst frame 21.7 ms kept, 19.8 ms forced).
+- So these runs do not show keeping views making the worst frame worse, and do not show it making it
+  better.
 
 **High churn (#533)**, at `0076881`, before #533's change:
 `--scenario shadows --moving 12500 --backend vulkan --only "CPU path" --warmup 20`, runs ordered kept,
@@ -487,8 +493,49 @@ forced, forced, kept, twice.
 
 Here kept cost more than forced, through the per-frame caster comparison. #533 changes that: the
 comparison now stops once every view is reached, and a churn like this one is drawn as forced is, from a
-sample of the casters. What it does to these figures on this machine is still to be measured, and will
-be added here.
+sample of the casters.
+
+#### After #533 (#535) on the RX 6900 XT
+
+Same machine, at `9b3213c`.
+
+**Tests.** `Paradise.Rendering.Pbr.Test` on Dawn (D3D12): 461 passed, 3 skipped. On the Vulkan backend
+459 passed and 5 failed: the 4 that fail on `main` on this host (the stale Steam layer manifest), and
+`steady_froxel_frames_allocate_no_more_than_marched_ones`, which fails now and then on this host on
+`main` too (run alone four times: 1 of 4 on `main` at `0076881`, 2 of 4 on #535).
+
+**Image**, kept against `--shadow-redraw true`, last frame of every row, both backends: 0 pixels differ
+in `shadows`, in `shadows-moving`, and in the churn case (`--scenario shadows --moving 12500`) run for
+30, 31, 33 and 37 frames, so that it ends on different frames of the sampled, full and compared
+sequence.
+
+**Churn**, the #533 case, Vulkan backend, CPU path:
+`--scenario shadows --moving 12500 --backend vulkan --only "CPU path" --warmup 20 --frames 120`. Four
+runs each, in the order kept, forced, before, before, forced, kept, twice. Before is `main` at `0076881`
+(kept, before this change). ms.
+
+| | Before (0076881, kept) | #535 kept | #535 forced |
+|---|---|---|---|
+| `cpu.Setup` | 3.387, 3.385, 3.274, 3.453 | 1.465, 1.449, 1.447, 1.615 | 1.456, 1.522, 1.425, 1.611 |
+| Engine | 16.28, 16.10, 15.62, 17.14 | 14.37, 14.98, 14.27, 15.61 | 14.12, 14.45, 14.45, 15.89 |
+| Frame | 22.08, 22.23, 21.51, 23.08 | 19.73, 20.46, 19.74, 21.51 | 19.90, 19.90, 19.88, 21.96 |
+| `cpu.Compile` | 9.627, 9.652, 9.460, 10.447 | 9.807, 10.204, 9.742, 10.891 | 9.959, 10.140, 10.028, 10.942 |
+
+Views a frame on #535: kept 0, redrawn 60 (4 cascades, 56 churn), 11.63 M texels. On both backends
+with 60 frames (medians of 4 runs, before / kept / forced), `cpu.Setup`: Dawn (D3D12) CPU path
+3.336 / 1.645 / 1.700, with occlusion 4.155 / 2.567 / 2.591; Vulkan with occlusion
+3.974 / 2.261 / 2.511.
+
+So under churn kept now costs what forced costs, within run-to-run spread (Engine 14.27-15.61 against
+14.12-15.89 ms), where it cost about 1.9 ms more `cpu.Setup` before.
+
+The comparison also got cheaper where views are kept. `cpu.Setup`, kept, `main` at `0076881` against
+#535, two runs each (another process was loading the machine in this batch, so compare the pairs, not
+these figures with the table of #530's results above): static `shadows`, Vulkan 1.850, 1.904 against
+1.496, 1.584; Dawn (D3D12) 2.409, 2.376 against 1.845, 2.075. `shadows-moving`, Vulkan 2.045, 1.993
+against 1.578, 1.693. The savings are as before: `shadows` still keeps 56 views with 1,231 shadow calls
+against 1,831 forced, `shadows-moving` still keeps 36 and redraws 24 (20 for casters) with 1,342
+calls.
 
 ### Pipelines built after start-up (#522)
 
