@@ -290,12 +290,12 @@ public class MotionVectorsBatchingTests
     [Arguments(true)]
     public async Task The_instanced_pass_writes_the_texels_the_per_draw_pass_does(bool gpuDriven)
     {
-        using var batchedBackend = Backend($"batched({gpuDriven})");
-        if (batchedBackend is null) return;
-        using var perDrawBackend = Backend($"perDraw({gpuDriven})");
-        if (perDrawBackend is null) return;
-        using var batched = new World(batchedBackend, batched: true, gpuDriven) { Name = $"batched({gpuDriven})" };
-        using var perDraw = new World(perDrawBackend, batched: false, gpuDriven) { Name = $"perDraw({gpuDriven})" };
+        // One device for both: the per-draw renderer's pipelines are the batched one's, which the device already
+        // built, so the second renderer's first frame does not pay for them again.
+        using var backend = Backend($"({gpuDriven})");
+        if (backend is null) return;
+        using var batched = new World(backend, batched: true, gpuDriven) { Name = $"batched({gpuDriven})" };
+        using var perDraw = new World(backend, batched: false, gpuDriven) { Name = $"perDraw({gpuDriven})" };
         TestTimeline.Note($"worlds({gpuDriven}) built");
         World[] worlds = [batched, perDraw];
 
