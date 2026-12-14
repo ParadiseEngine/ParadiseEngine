@@ -661,7 +661,10 @@ counted from 1 (`SubmittedFrames`); `CompletedFrames` is the highest ID the GPU 
 waiting (Dawn: one `OnSubmittedWorkDone` future per frame, polled with a zero timeout, never timed waits,
 which leaked D3D12 events; headless targets only). `TryReadPassTimings(frame)` returns `Pending`, `Read` or
 `Missed` without waiting, for the last eight timed frames; `FramePassTimings.Frame` is the frame's GPU time,
-given by Vulkan when every pass ran on the graphics queue and never by Dawn. `HeadlessFramesInFlight` on
+never given by Dawn. Vulkan measures it on the graphics queue alone, from the first graphics pass's begin to
+the last one's end, and gives it when the frame's async compute work lies between them: the async work
+waits for the graphics segment before it and the frame's last segment waits for it, so no compute-queue
+timestamp is compared (`VulkanRenderer.FrameSpan`). `HeadlessFramesInFlight` on
 either backend's options lets a headless renderer keep up to four frames in flight; it defaults to one, so a
 headless frame waits for the one before it as it always did. The benchmarks' `--mode continuous` uses all of
 this, through `src/Rendering/Benchmarking`, which `Paradise.Rendering.Test` tests without a GPU.

@@ -66,6 +66,10 @@ internal sealed unsafe class VulkanDevice : IDisposable
     public string Name { get; }
     public VkPhysicalDeviceType DeviceType { get; }
     public float TimestampPeriod { get; }
+
+    /// <summary>The bits of a graphics-queue timestamp that count, from the least significant: 36 to 64 where the
+    /// queue writes timestamps; above them the value wraps.</summary>
+    public uint GraphicsTimestampBits { get; private init; }
     public ValidationLog Validation { get; }
     public bool ValidationEnabled { get; }
     public VkFormat DepthStencilFormat { get; }
@@ -601,7 +605,10 @@ internal sealed unsafe class VulkanDevice : IDisposable
         var depthStencil = SupportsDepthAttachment(api, physical, VkFormat.D24UnormS8Uint) ? VkFormat.D24UnormS8Uint : VkFormat.D32SfloatS8Uint;
         return new VulkanDevice(instance, api, messenger, validationHandle, validation, options.Validation, surface,
             physical, device, deviceApi, allocator, graphicsFamily, computeFamily, features, properties.limits,
-            NativeStrings.Read(properties.deviceName), properties.deviceType, properties.limits.timestampPeriod, depthStencil, core13);
+            NativeStrings.Read(properties.deviceName), properties.deviceType, properties.limits.timestampPeriod, depthStencil, core13)
+        {
+            GraphicsTimestampBits = families[graphicsFamily].timestampValidBits,
+        };
     }
 
     private static bool SupportsDepthAttachment(VkInstanceApi api, VkPhysicalDevice device, VkFormat format)
