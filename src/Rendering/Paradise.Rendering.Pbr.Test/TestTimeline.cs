@@ -20,6 +20,16 @@ public static class TestTimeline
     [BeforeEvery(HookType.Test)]
     public static void Started(TestContext context) => Note($"start {context.Metadata.DisplayName}");
 
+    // Straight to the process's standard error, which the test runner does not capture.
+    [After(HookType.Assembly)]
+    public static void Dump()
+    {
+        using var stderr = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(2, ownsHandle: false), FileAccess.Write);
+        using var writer = new StreamWriter(stderr);
+        writer.WriteLine("#537 timeline");
+        foreach (var e in s_events) writer.WriteLine($"#537 {e}");
+    }
+
     [AfterEvery(HookType.Test)]
     public static void Ended(TestContext context) => Note($"end   {context.Metadata.DisplayName} {context.Execution.Result?.State}");
 }
