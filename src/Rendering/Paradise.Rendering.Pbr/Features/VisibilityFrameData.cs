@@ -26,9 +26,15 @@ public readonly record struct PrepassFrameData(BufferHandle SsaoUniformBuffer)
 internal static class DrawVisibility
 {
     public static bool HasReliableBounds(in PbrPrimitive primitive, MaterialResourceCache materials) =>
-        !primitive.Skinned && !primitive.Dynamic
-        && (primitive.LocalMin != default || primitive.LocalMax != default)
-        && materials.PreservesMeshBounds(primitive.MaterialId);
+        UnreliableBounds(primitive, materials) == PbrPathReason.None;
+
+    /// <summary>Why the primitive's uploaded bounds may not hold what it draws, the first that applies; <see cref="PbrPathReason.None"/> where they hold it.</summary>
+    public static PbrPathReason UnreliableBounds(in PbrPrimitive primitive, MaterialResourceCache materials) =>
+        primitive.Skinned ? PbrPathReason.Skinned
+        : primitive.Dynamic ? PbrPathReason.DynamicGeometry
+        : primitive.LocalMin == default && primitive.LocalMax == default ? PbrPathReason.MissingBounds
+        : !materials.PreservesMeshBounds(primitive.MaterialId) ? PbrPathReason.Deforming
+        : PbrPathReason.None;
 }
 
 internal sealed class DrawStatistics

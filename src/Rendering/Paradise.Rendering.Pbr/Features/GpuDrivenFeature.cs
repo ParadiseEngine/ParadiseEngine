@@ -227,6 +227,7 @@ public sealed class GpuDrivenFeature : IRenderFeature
             Counted = counted
                 ? new GpuDrawCounts(_countedArguments.Buffer, _drawCounts.Buffer, _groupSegments, _segmentStarts, _compactCounts.Segments)
                 : default,
+            Runs = _ctx.Frame.GpuRuns,
         });
     }
 

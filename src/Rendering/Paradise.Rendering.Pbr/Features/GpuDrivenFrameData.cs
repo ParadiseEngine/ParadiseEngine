@@ -62,6 +62,10 @@ internal readonly record struct GpuDrivenFrameData(
     /// <summary>Where the backend draws with indirect counts: the records and counts the camera's views draw from.</summary>
     public GpuDrawCounts Counted { get; init; }
 
+    /// <summary>Where <see cref="DrawGroups{TPipelines}(ref RenderCommandEncoder, int, TPipelines, MaterialResourceCache?)"/>
+    /// counts the runs it forms, for <see cref="PbrPathReport"/>.</summary>
+    public GpuRunStatistics? Runs { get; init; }
+
     /// <summary>The indirect draw of group <paramref name="group"/> in <paramref name="view"/>.</summary>
     public DrawIndexedIndirectCommand Command(int view, int group) =>
         new(ArgumentBuffer, ((ulong)view * (ulong)GroupCount + (ulong)group) * OcclusionCullingFeature.IndirectStride);
@@ -93,16 +97,20 @@ internal readonly record struct GpuDrivenFrameData(
         var activePipeline = default(PipelineHandle);
         var boundMaterial = -1;
         var calls = 0;
+        Runs?.CountView(TPipelines.Pass);
         for (var first = 0; first < groups.Length;)
         {
             var group = groups[first];
             var pipeline = pipelines.Pipeline(group);
             var material = group.Primitive.MaterialId;
             var end = first + 1;
-            while (end < groups.Length && pipelines.Pipeline(groups[end]) == pipeline
-                && (materials is null || groups[end].Primitive.MaterialId == material)
-                && groups[end].VertexBuffer == group.VertexBuffer && groups[end].IndexBuffer == group.IndexBuffer)
-                end++;
+            var boundary = GpuRunBreak.None;
+            for (; end < groups.Length; end++)
+            {
+                boundary = BreakBetween(group, pipeline, groups[end], pipelines.Pipeline(groups[end]), materials is not null);
+                if (boundary != GpuRunBreak.None) break;
+            }
+            Runs?.CountRun(TPipelines.Pass, pipeline.IsValid, boundary);
             var count = end - first;
             var start = first;
             first = end;
@@ -122,6 +130,14 @@ internal readonly record struct GpuDrivenFrameData(
         }
         return calls;
     }
+
+    /// <summary>What ends a run of groups that starts with <paramref name="run"/> before <paramref name="next"/>, if anything.</summary>
+    private static GpuRunBreak BreakBetween(in GpuDrawGroup run, PipelineHandle pipeline, in GpuDrawGroup next, PipelineHandle nextPipeline,
+        bool bindsMaterials) =>
+        nextPipeline != pipeline ? GpuRunBreak.Pipeline
+        : bindsMaterials && next.Primitive.MaterialId != run.Primitive.MaterialId ? GpuRunBreak.Material
+        : next.VertexBuffer != run.VertexBuffer || next.IndexBuffer != run.IndexBuffer ? GpuRunBreak.Buffers
+        : GpuRunBreak.None;
 
     /// <summary>One count draw per segment of the run, each as many of the segment's records as drew instances.</summary>
     /// <remarks>A run never splits a segment: every pass chooses its pipeline, material and buffers by what a segment's
@@ -172,6 +188,49 @@ internal readonly record struct GpuDrawCounts(BufferHandle Arguments, BufferHand
 /// <remarks>Implemented by a struct, so the draw loop is specialised and allocates nothing.</remarks>
 internal interface IGpuGroupPipelines
 {
+    /// <summary>The pass that draws with these pipelines, which <see cref="PbrPathReport"/> counts the runs under.</summary>
+    static abstract PbrGeometryPass Pass { get; }
+
     /// <summary>The pipeline <paramref name="group"/> draws with; an invalid handle skips it.</summary>
     PipelineHandle Pipeline(in GpuDrawGroup group);
+}
+
+/// <summary>What ends a run of GPU-driven groups: the first difference of the next group, in this order.</summary>
+internal enum GpuRunBreak : byte
+{
+    None,
+    Pipeline,
+    Material,
+    Buffers,
+}
+
+/// <summary>The runs the GPU-driven groups formed in each pass of a frame, which <see cref="PbrPathReport.Runs"/> reports.</summary>
+internal sealed class GpuRunStatistics
+{
+    private readonly int[] _views = new int[PbrPathReport.PassCount];
+    private readonly int[] _runs = new int[PbrPathReport.PassCount];
+    private readonly int[] _breaks = new int[PbrPathReport.PassCount * 4];
+
+    public void Reset()
+    {
+        Array.Clear(_views);
+        Array.Clear(_runs);
+        Array.Clear(_breaks);
+    }
+
+    public void CountView(PbrGeometryPass pass) => _views[(int)pass]++;
+
+    /// <summary>Counts a run, if <paramref name="drawn"/>, and what ended it.</summary>
+    public void CountRun(PbrGeometryPass pass, bool drawn, GpuRunBreak boundary)
+    {
+        if (drawn) _runs[(int)pass]++;
+        _breaks[(int)pass * 4 + (int)boundary]++;
+    }
+
+    public PbrRunCounts Of(PbrGeometryPass pass)
+    {
+        var breaks = (int)pass * 4;
+        return new PbrRunCounts(_views[(int)pass], _runs[(int)pass], _breaks[breaks + (int)GpuRunBreak.Material],
+            _breaks[breaks + (int)GpuRunBreak.Pipeline], _breaks[breaks + (int)GpuRunBreak.Buffers]);
+    }
 }

@@ -85,6 +85,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>Measures each configuration this many times, each with a renderer of its own.</summary>
     public int Repeat { get; init; } = 1;
 
+    /// <summary>Prints <see cref="PbrRenderer.LastPathReport"/> of each row's last frame under the row.</summary>
+    public bool Report { get; init; }
+
     /// <summary>Saves each configuration's last frame here.</summary>
     public string? OutDirectory { get; init; }
 
@@ -150,6 +153,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--series" => options with { Series = value },
                 "--repeat" => options with { Repeat = Math.Max(1, int.Parse(value, CultureInfo.InvariantCulture)) },
                 "--out" => options with { OutDirectory = value },
+                "--report" => options with { Report = bool.Parse(value) },
                 "--pipeline-cache" => options with { PipelineCache = value },
                 _ => throw new ArgumentException($"Unknown option '{args[i]}'."),
             };
