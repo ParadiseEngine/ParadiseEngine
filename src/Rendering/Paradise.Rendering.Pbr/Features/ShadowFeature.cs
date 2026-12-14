@@ -119,6 +119,10 @@ public sealed class ShadowFeature : IRenderFeature
     /// <summary>What the last frame kept and redrew.</summary>
     public ShadowCacheStatistics CacheStatistics => _cacheStatistics;
 
+    /// <summary>Redraws every view next frame. For a change the feature cannot see: a mesh's vertices or a
+    /// material's textures written in place, behind <see cref="PbrPrimitive"/> and the material cache.</summary>
+    public void InvalidateKeptViews() => _cache.Invalidate();
+
     /// <summary>Number of parallel camera-depth slices for a directional light, 1..4.</summary>
     public int CascadeCount { get; set; } = 4;
     /// <summary>Practical split blend: 0 is uniform, 1 logarithmic.</summary>

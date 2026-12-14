@@ -48,6 +48,11 @@ public class ShadowCacheTests
             await Assert.That(pair.CachedShadows.DrawCalls).IsLessThan(drawnFirst);
         }
         await Assert.That(pair.CachedShadows.DrawCalls).IsLessThan(pair.ForcedShadows.DrawCalls);
+
+        // What the feature cannot see is the caller's to say.
+        pair.CachedShadows.InvalidateKeptViews();
+        await Assert.That(pair.Frame().Unkept).IsEqualTo(LocalViews);
+        await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
     }
 
     [Test]
