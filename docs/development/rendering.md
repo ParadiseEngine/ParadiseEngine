@@ -641,7 +641,8 @@ Preserve these contracts:
   kind, the program's `ShaderProgramDesc.Name` and entry points, the time of the whole call that built it, and the
   cache outcome. Dawn's comes from the lookups of the `IWebGpuPipelineCache` during the call (a stage and the
   pipeline are looked up apart, so `Partial`); Vulkan's from `VK_EXT_pipeline_creation_feedback` (core in 1.3,
-  enabled on 1.2 where offered). A handle that shares a native pipeline of the same content reports nothing. Counting
+  enabled on 1.2 where offered), except ray-tracing pipelines, which report `Unknown`: AMD's Windows driver crashes
+  in `vkCreateRayTracingPipelinesKHR` with the feedback chained. A handle that shares a native pipeline of the same content reports nothing. Counting
   allocates nothing; records are kept only while `Recording`. A new path that builds a pipeline reports it, and the
   report never changes when a pipeline is built. `PbrRenderer.StartupPipelines` covers its creation until its first
   submitted frame and `LastFramePipelines` each frame's own (late after start-up, logged at debug level);

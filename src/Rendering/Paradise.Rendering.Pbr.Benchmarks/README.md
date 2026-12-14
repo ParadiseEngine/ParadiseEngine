@@ -325,6 +325,63 @@ the prepass, a variant for each kind of content already in the scene), three for
 The lights build nothing (the sun's shadow pipelines serve them), nor do bloom, probe GI and SSR, whose features
 build their pipelines with the renderer whether or not they are on.
 
+#### Measured on the RX 6900 XT
+
+The AMD RX 6900 XT machine of the native Windows tables below (Windows 11, i5-12400). The commands above, defaults:
+12,500 instances, 1280x720, one frame a step then 5 steady ones. Four processes, each on its own: the cache off, a
+new directory (empty, filled by the run), then that directory twice (filled). Other builds ran on the machine at the
+same time, so frame times carry some noise; the building times are far above it. Times in ms; the filled rows give
+both runs.
+
+| Cache | Backend | First playable | Start-up pipelines | Late pipelines | Worst late frame | Median frame |
+|---|---|---:|---|---|---|---:|
+| off | Dawn (D3D12) | 27,662 | 39 in 26,573 (unknown) | 43 in 58,413 (unknown) | 12,301 (278x) | 44.2 |
+| | Vulkan | 937 | 40 in 55.0 (miss) | 42 in 4,250 (miss) | 2,040 (144x) | 14.2 |
+| empty | Dawn (D3D12) | 27,855 | 39 in 26,850 (miss 26, partial 13) | 43 in 15,016 (miss 19, partial 23, unknown 1) | 12,373 (286x) | 43.3 |
+| | Vulkan | 699 | 40 in 37.1 (miss) | 42 in 8.6 (miss) | 31.5 (2.2x) | 14.5 |
+| filled | Dawn (D3D12) | 1,165 / 1,134 | 39 in 107 / 99 (hit) | 43 in 82.9 / 80.4 (hit 42, unknown 1) | 120 / 123 (2.5x / 2.6x) | 47.8 / 46.8 |
+| | Vulkan | 749 / 708 | 40 in 36.2 / 38.8 (hit) | 42 in 8.5 / 8.8 (hit) | 34.1 / 43.4 (2.2x / 2.7x) | 15.2 / 16.2 |
+
+Each step's frame, cache off / empty / filled (the first filled run; the second shows the same, within the noise).
+Pipelines is Dawn's count, then Vulkan's where it differs:
+
+| Step | Pipelines | Dawn building | Dawn frame | Vulkan building | Vulkan frame |
+|---|---:|---|---|---|---|
+| a skinned character | 3 | 6,503 / 106 / 8.7 | 6,557 / 160 / 69 | 1.3 / 1.3 / 0.7 | 14.6 / 15.0 / 13.5 |
+| a cutout, double-sided material | 3 | 12,155 / 12,337 / 12.5 | 12,198 / 12,373 / 57 | 2,024 / 1.0 / 1.1 | 2,040 / 16.6 / 17.3 |
+| a single-sided material | 4 | 12,105 / 12.5 / 7.9 | 12,142 / 46 / 52 | 1,997 / 0.8 / 1.0 | 2,011 / 12.4 / 12.3 |
+| a mirrored instance of it | 2 | 6,686 / 5.9 / 5.2 | 6,713 / 36 / 52 | 2.4 / 0.4 / 0.4 | 14.6 / 12.3 / 12.0 |
+| a blended material | 2 | 12,275 / 8.4 / 6.3 | 12,301 / 36 / 49 | 1.0 / 0.7 / 0.6 | 12.9 / 12.0 / 13.4 |
+| a shadowed spot light | 0 | | 28 / 29 / 46 | | 14.2 / 13.5 / 13.8 |
+| a shadowed point light | 0 | | 34 / 31 / 73 | | 17.6 / 15.9 / 15.2 |
+| TAA | 5 | 220 / 167 / 8.2 | 298 / 229 / 85 | 85 / 0.7 / 0.7 | 103 / 19.6 / 26.4 |
+| bloom | 0 | | 59 / 40 / 41 | | 18.7 / 15.4 / 16.0 |
+| SSAO | 5 | 132 / 91 / 7.3 | 210 / 254 / 87 | 58 / 0.8 / 0.8 | 95 / 31.5 / 34.1 |
+| fog | 3 | 1,801 / 1,974 / 5.9 | 1,863 / 2,035 / 70 | 50 / 0.6 / 0.5 | 70 / 22.0 / 19.5 |
+| probe GI | 0 | | 649 / 653 / 687 | | 469 / 475 / 477 |
+| SSR | 0 | | 54 / 58 / 55 | | 22.2 / 23.5 / 22.4 |
+| the GPU-driven path | 16, 15 | 6,536 / 314 / 21.0 | 6,739 / 491 / 120 | 31 / 2.3 / 2.7 | 54 / 26.7 / 28.1 |
+| occlusion culling | 0 | | 54 / 50 / 52 | | 10.3 / 10.9 / 11.2 |
+
+- **With a filled cache, late pipelines cost less than a frame.** Dawn on D3D12 builds its 43 in 80–83 ms over
+  nine frames, 4–21 ms in any one, against a median frame of 47 ms. Its worst late frame, 120–123 ms (2.5–2.6x), is
+  the switch to the GPU-driven path: 21 ms of it builds 16 pipelines, the rest is that step's other first-use work.
+  The Vulkan backend builds its 42 in 8.5–8.8 ms, 0.5–2.7 ms in any one frame. So a warm-up from a list recorded in
+  earlier runs (#517) is not built: on every run after the first, the disk cache of #520 leaves it nothing to remove.
+- **The first run on a machine is what remains.** With no cache, Dawn on D3D12 takes 27.7 s to the first playable
+  frame and 58 s more for the 43 late pipelines, in late frames of 6–12 s. Each main-pass variant of `Shaders.pbr`
+  and `Shaders.pbrInstanced` takes about 6 s to build (FXC), `Shaders.fogScatter` 1.8 s, and every other late
+  pipeline under 110 ms. A first run that fills the cache as it goes still stalls 12.4 s at the first cutout material. On the
+  Vulkan backend four main-pass variants took about 1 s each when first built; later runs were served by the AMD
+  driver's own shader cache, even with ours empty. A list from earlier runs cannot help a first run. A list shipped
+  with the content and built at load could, as could a faster compile: Dawn's DXC path instead of FXC is the first
+  thing to measure. That is a follow-up.
+- **Not every first-use hitch is a pipeline.** Turning probe GI on costs one frame of 470–790 ms on both backends,
+  with no pipeline built in it, whatever the cache.
+- **Cache outcomes.** Dawn reports unknown with the cache off; miss and partial while it fills; hit when filled, for
+  all but one late pipeline (unknown, no lookup during its call). The Vulkan backend reports miss for all with an
+  empty cache and hit for all 82 once filled.
+
 ### What stays off the GPU-driven path in `mixed` (#524)
 
 `--report true` prints `PbrRenderer.LastPathReport` of each row's last frame under the row: the scene's
