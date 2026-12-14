@@ -1,7 +1,7 @@
 # shadows-point_ssao-off_capture-off_bloom-off
-submit presenting passes=4 commands=89
+submit presenting passes=4 commands=50
 pass 00  colors=0
-         depth tex#0 view#0 load=Clear store=Store clear=1
+         depth tex#0 view#0 load=Load store=Store clear=1
 pass 01  colors=0
          depth tex#1 (default view) load=Clear store=Store clear=0
 pass 02  colors=1
@@ -12,91 +12,52 @@ pass 03  colors=1
          depth none
 
 BeginPass 00
-  SetViewport 1,1 1022x1022 depth=0..1
-  SetBindGroup 1 bg#0
-  SetViewport 1025,1 1022x1022 depth=0..1
-  SetBindGroup 1 bg#0
-  SetPipeline pipeline#0
-  SetBindGroup 0 bg#1
-  SetVertexBuffer 0 buf#0 offset=0 size=1152
-  SetIndexBuffer buf#1 Uint32 offset=0 size=144
-  DrawIndexed idx=36 inst=1 first=0 base=0 firstInst=0
-  SetBindGroup 0 bg#1
-  SetVertexBuffer 0 buf#2 offset=0 size=1152
-  SetIndexBuffer buf#3 Uint32 offset=0 size=144
-  DrawIndexed idx=36 inst=1 first=0 base=0 firstInst=1
-  SetViewport 2049,1 1022x1022 depth=0..1
-  SetBindGroup 1 bg#0
-  SetViewport 3073,1 1022x1022 depth=0..1
-  SetBindGroup 1 bg#0
-  SetPipeline pipeline#0
-  SetBindGroup 0 bg#1
-  SetVertexBuffer 0 buf#0 offset=0 size=1152
-  SetIndexBuffer buf#1 Uint32 offset=0 size=144
-  DrawIndexed idx=36 inst=1 first=0 base=0 firstInst=2
-  SetBindGroup 0 bg#1
-  SetVertexBuffer 0 buf#2 offset=0 size=1152
-  SetIndexBuffer buf#3 Uint32 offset=0 size=144
-  DrawIndexed idx=36 inst=1 first=0 base=0 firstInst=3
-  SetViewport 1,1025 1022x1022 depth=0..1
-  SetBindGroup 1 bg#0
-  SetViewport 1025,1025 1022x1022 depth=0..1
-  SetBindGroup 1 bg#0
-  SetPipeline pipeline#0
-  SetBindGroup 0 bg#1
-  SetVertexBuffer 0 buf#0 offset=0 size=1152
-  SetIndexBuffer buf#1 Uint32 offset=0 size=144
-  DrawIndexed idx=36 inst=1 first=0 base=0 firstInst=4
-  SetBindGroup 0 bg#1
-  SetVertexBuffer 0 buf#2 offset=0 size=1152
-  SetIndexBuffer buf#3 Uint32 offset=0 size=144
-  DrawIndexed idx=36 inst=1 first=0 base=0 firstInst=5
 EndPass
 BeginComputePass
   SetComputePipeline cpipeline#0
-  SetBindGroup 0 bg#2
+  SetBindGroup 0 bg#0
   Dispatch 8x1x1
 EndComputePass
 BeginPass 01
-  SetBindGroup 1 bg#3
-  SetPipeline pipeline#1
-  SetBindGroup 0 bg#4 dyn=0
+  SetBindGroup 1 bg#1
+  SetPipeline pipeline#0
+  SetBindGroup 0 bg#2 dyn=0
   SetVertexBuffer 0 buf#0 offset=0 size=1152
   SetIndexBuffer buf#1 Uint32 offset=0 size=144
   DrawIndexed idx=36 inst=1 first=0 base=0 firstInst=0
-  SetBindGroup 0 bg#4 dyn=256
+  SetBindGroup 0 bg#2 dyn=256
   SetVertexBuffer 0 buf#2 offset=0 size=1152
   SetIndexBuffer buf#3 Uint32 offset=0 size=144
   DrawIndexed idx=36 inst=1 first=0 base=0 firstInst=0
 EndPass
 BeginPass 02
-  SetPipeline pipeline#2
-  SetBindGroup 0 bg#5
+  SetPipeline pipeline#1
+  SetBindGroup 0 bg#3
   Draw verts=3 inst=1 first=0/0
-  SetBindGroup 1 bg#3
-  SetBindGroup 3 bg#6
-  SetPipeline pipeline#3
-  SetBindGroup 0 bg#4 dyn=0
-  SetBindGroup 2 bg#7
+  SetBindGroup 1 bg#1
+  SetBindGroup 3 bg#4
+  SetPipeline pipeline#2
+  SetBindGroup 0 bg#2 dyn=0
+  SetBindGroup 2 bg#5
   SetVertexBuffer 0 buf#0 offset=0 size=1152
   SetIndexBuffer buf#1 Uint32 offset=0 size=144
   DrawIndexed idx=36 inst=1 first=0 base=0 firstInst=0
-  SetBindGroup 0 bg#4 dyn=256
-  SetBindGroup 2 bg#8
+  SetBindGroup 0 bg#2 dyn=256
+  SetBindGroup 2 bg#6
   SetVertexBuffer 0 buf#2 offset=0 size=1152
   SetIndexBuffer buf#3 Uint32 offset=0 size=144
   DrawIndexed idx=36 inst=1 first=0 base=0 firstInst=0
-  SetBindGroup 1 bg#3
-  SetBindGroup 3 bg#6
-  SetPipeline pipeline#4
-  SetBindGroup 0 bg#4 dyn=512
-  SetBindGroup 2 bg#9
+  SetBindGroup 1 bg#1
+  SetBindGroup 3 bg#4
+  SetPipeline pipeline#3
+  SetBindGroup 0 bg#2 dyn=512
+  SetBindGroup 2 bg#7
   SetVertexBuffer 0 buf#4 offset=0 size=1152
   SetIndexBuffer buf#5 Uint32 offset=0 size=144
   DrawIndexed idx=36 inst=1 first=0 base=0 firstInst=0
 EndPass
 BeginPass 03
-  SetPipeline pipeline#5
-  SetBindGroup 0 bg#10
+  SetPipeline pipeline#4
+  SetBindGroup 0 bg#8
   Draw verts=3 inst=1 first=0/0
 EndPass
