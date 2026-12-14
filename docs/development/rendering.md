@@ -264,6 +264,16 @@ Preserve these contracts:
   (`depthNormalPrepassGpu`, `motionVectorsGpu`, `shadowGpu`). Motion history is valid from the
   frame after a slot is filled. Ray-traced AO traces level 0 of GPU-driven instances; probe GI and
   shadow fitting see them as they see any instance.
+- `PbrRenderer.LastPathReport` (#524) must follow the behaviour, not describe it. Extraction takes an
+  instance's `PbrPathReason` from the predicates it decides by, so a new eligibility rule is a new
+  reason in `PbrFrameData.PrimitivePathOf` (or the frame's or instance's test), never a second check
+  beside it; `DrawVisibility.HasReliableBounds` is `UnreliableBounds(...) == None` for the same reason.
+  Draws by pass come from the recorded commands, attributed by pass name in
+  `PbrRenderer.GeometryPassOf`: a new raster pass that draws scene geometry needs its name there.
+  Every `IGpuGroupPipelines` declares the `PbrGeometryPass` its runs count under, and a new condition
+  that ends a run in `DrawGroups` belongs in `BreakBetween`, which both forms the runs and names the
+  break. Counting the draws on the first read keeps the cost off frames nobody reports on; keep it
+  allocation-free (`PathReportTests` checks a read allocates nothing).
 
 ### Compute ray tracing and probe GI
 

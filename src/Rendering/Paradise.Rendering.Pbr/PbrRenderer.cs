@@ -84,6 +84,19 @@ public sealed partial class PbrRenderer : IDisposable
     /// only by a build with <c>-p:ParadiseProfiling=true</c>; zero otherwise.</summary>
     public PbrCpuTimings LastCpuTimings { get; private set; }
 
+    /// <summary>What the last <see cref="RenderFrame"/> left off the GPU-driven path and why, and what each geometry pass
+    /// drew on each path.</summary>
+    /// <remarks>Read it between frames; during a frame it is empty. The draws by pass are counted from the frame's
+    /// commands on the first read after the frame, so a host that never reads it pays nothing for them.</remarks>
+    public PbrPathReport LastPathReport
+    {
+        get
+        {
+            if (_pathReportPending && !_rendering) CompletePathReport();
+            return _pathReport;
+        }
+    }
+
     /// <summary>Whether a profiling build times <see cref="RenderFrame"/>'s phases into <see cref="LastCpuTimings"/>;
     /// true by default.</summary>
     /// <remarks>A benchmark's control run turns it off to learn what measuring costs (#526). No effect in a build
@@ -416,6 +429,7 @@ public sealed partial class PbrRenderer : IDisposable
     {
 
         var timings = new PbrCpuTimings();
+        BeginPathReport();
         Lap();
         // Before anything reads a switch: this fixes which features run in THIS frame and is the
         // only place a transition is announced, so the trace-hierarchy decision below and the
@@ -424,10 +438,12 @@ public sealed partial class PbrRenderer : IDisposable
         Pipeline.BeginFrame();
         Pipeline.PrepareFrame();
         ValidateGeometry(scene);
-        var gpuDriven = scene.Visibility.GpuDriven && Pipeline.IsEnabled(PbrFeatures.GpuDriven.Id) && _renderer.SupportsIndirectFirstInstance;
+        var gpuPath = !(scene.Visibility.GpuDriven && Pipeline.IsEnabled(PbrFeatures.GpuDriven.Id)) ? PbrPathReason.PathOff
+            : !_renderer.SupportsIndirectFirstInstance ? PbrPathReason.NoIndirectFirstInstance
+            : PbrPathReason.None;
         var gpuOcclusion = scene.Visibility.OcclusionEnabled && Pipeline.IsEnabled(PbrFeatures.OcclusionCulling.Id);
         _ctx.Frame.Extract(scene, Materials, _ctx.View, _ctx.ViewProjection, Pipeline.IsEnabled(PbrFeatures.Instancing.Id),
-            gpuDriven, gpuOcclusion);
+            gpuPath, gpuOcclusion);
         var opaque = _ctx.Opaque;
         _ctx.EnsureDrawCapacity(_ctx.Frame.DrawCount);
 
@@ -453,6 +469,7 @@ public sealed partial class PbrRenderer : IDisposable
         var stream = _graph.Compile(_commandWriter);
         _ctx.BindGroups.EndFrame();
         timings.Compile = Lap();
+        EndPathReport(stream);
 
         // Frame extraction and pass recording are complete; upload everything the stream reads.
         Pipeline.BeforeSubmit();

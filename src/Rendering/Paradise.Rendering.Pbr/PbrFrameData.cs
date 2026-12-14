@@ -25,7 +25,8 @@ internal sealed class PbrFrameData
 {
     private readonly Dictionary<BatchKey, int> _batches = new(new BatchComparer());
     private readonly LodSelection _lods = new();
-    private readonly Dictionary<PbrMesh, bool> _gpuEligible = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<PbrMesh, MeshPath> _meshPaths = new(ReferenceEqualityComparer.Instance);
+    private readonly ContentTally[] _content = new ContentTally[PbrPathReport.ReasonCount];
     private FrameDraw[] _sortScratch = [];
     private int[] _batchForDraw = [];
     private int[] _batchOffsets = [];
@@ -41,6 +42,12 @@ internal sealed class PbrFrameData
     public List<PbrInstance> GpuInstances { get; } = [];
     public bool GpuDriven { get; private set; }
 
+    /// <summary>Why the frame leaves every instance off the GPU-driven path, or <see cref="PbrPathReason.None"/> where it runs the path.</summary>
+    public PbrPathReason PathOff { get; private set; }
+
+    /// <summary>The runs the GPU-driven path's draw loop formed this frame.</summary>
+    public GpuRunStatistics GpuRuns { get; } = new();
+
     /// <summary>Whether the GPU-driven path culls this frame's instances against a depth pyramid.</summary>
     public bool GpuOcclusion { get; private set; }
     public DrawUniformsGpu[] Draws { get; private set; } = [];
@@ -53,30 +60,52 @@ internal sealed class PbrFrameData
     public bool IsSkinned(in FrameDraw draw) =>
         draw.Primitive.Skinned && CollectionsMarshal.AsSpan(Objects)[draw.ObjectIndex].Highlight.Y >= 0;
 
+    /// <param name="gpuPath"><see cref="PbrPathReason.None"/> where the scene asks for the GPU-driven path and the
+    /// backend can draw it, or why not: <see cref="PbrPathReason.PathOff"/> or <see cref="PbrPathReason.NoIndirectFirstInstance"/>.</param>
     public void Extract(PbrScene scene, MaterialResourceCache materials, in Matrix4x4 view, in Matrix4x4 viewProjection,
-        bool instancingEnabled, bool gpuDriven = false, bool gpuOcclusion = false)
+        bool instancingEnabled, PbrPathReason gpuPath = PbrPathReason.PathOff, bool gpuOcclusion = false)
     {
         Instancing = scene.Instancing;
         InstancingEnabled = instancingEnabled && Instancing.Enabled;
-        GpuDriven = gpuDriven && InstancingEnabled;
+        PathOff = gpuPath != PbrPathReason.None ? gpuPath
+            : InstancingEnabled ? PbrPathReason.None : PbrPathReason.InstancingOff;
+        GpuDriven = PathOff == PbrPathReason.None;
         GpuOcclusion = GpuDriven && gpuOcclusion;
         Objects.Clear();
         Opaque.Clear();
         Blend.Clear();
         ShadowsOnly.Clear();
         GpuInstances.Clear();
-        _gpuEligible.Clear();
+        GpuRuns.Reset();
+        _meshPaths.Clear();
+        Array.Clear(_content);
         _lods.Begin(scene);
         var projectionScaleY = scene.Camera.Projection.M22;
         foreach (var instance in scene.Instances)
         {
             var mesh = instance.Mesh;
-            if (mesh.Primitives.Length == 0) continue;
-            if (GpuDriven && !instance.ShadowsOnly && GpuEligible(mesh, materials))
+            if (mesh.Primitives.Length == 0)
             {
-                GpuInstances.Add(instance);
+                _content[(int)PbrPathReason.NoPrimitives].Instances++;
                 continue;
             }
+            var reason = PathOff != PbrPathReason.None ? PathOff
+                : instance.ShadowsOnly ? PbrPathReason.ShadowsOnly : PbrPathReason.None;
+            if (reason == PbrPathReason.None)
+            {
+                var path = MeshPathOf(mesh, materials);
+                reason = path.Reason;
+                if (reason == PbrPathReason.None)
+                {
+                    ref var drawn = ref _content[(int)PbrPathReason.None];
+                    drawn.Instances++;
+                    drawn.Add(path.Primitives, path.Triangles);
+                    GpuInstances.Add(instance);
+                    continue;
+                }
+            }
+            ref var content = ref _content[(int)reason];
+            content.Instances++;
             var objectIndex = Objects.Count;
             Objects.Add(new DrawUniformsGpu
             {
@@ -97,36 +126,76 @@ internal sealed class PbrFrameData
                     var draw = new FrameDraw(instance, primitive, depth, objectIndex, mirrored, levels.Shared);
                     if (materials.IsBlend(primitive.MaterialId)) Blend.Add(draw);
                     else Opaque.Add(draw);
+                    content.Add(1, primitive.IndexCount / 3);
                 }
                 if (levels.Shared) continue;
             }
             // A blended draw casts no shadow, so a shadow-only one draws nowhere.
             foreach (var primitive in mesh.Level(levels.Shadow))
-                if (!materials.IsBlend(primitive.MaterialId))
-                    ShadowsOnly.Add(new FrameDraw(instance, primitive, depth, objectIndex, mirrored));
+            {
+                if (materials.IsBlend(primitive.MaterialId)) continue;
+                ShadowsOnly.Add(new FrameDraw(instance, primitive, depth, objectIndex, mirrored));
+                if (instance.ShadowsOnly) content.Add(1, primitive.IndexCount / 3);
+            }
         }
         // RH view space looks down -Z, so ascending depth is back-to-front.
         Blend.Sort(static (a, b) => a.ViewDepth.CompareTo(b.ViewDepth));
     }
 
-    /// <summary>Whether every level of <paramref name="mesh"/> can be drawn by the GPU-driven path.</summary>
-    private bool GpuEligible(PbrMesh mesh, MaterialResourceCache materials)
+    /// <summary>The content extraction gave <paramref name="reason"/> this frame.</summary>
+    public PbrContentCounts Content(PbrPathReason reason)
     {
-        if (_gpuEligible.TryGetValue(mesh, out var eligible)) return eligible;
-        eligible = mesh.Lods.Length <= GpuScene.MaxLevel;
-        for (var level = 0; level <= mesh.Lods.Length && eligible; level++)
+        var content = _content[(int)reason];
+        return new PbrContentCounts(content.Instances, content.Primitives, content.Triangles);
+    }
+
+    /// <summary>Why <paramref name="mesh"/> cannot be drawn by the GPU-driven path, and its level 0's size.</summary>
+    /// <remarks>Its reason is the earliest of any primitive of any level, so every level must be one the path draws.</remarks>
+    private MeshPath MeshPathOf(PbrMesh mesh, MaterialResourceCache materials)
+    {
+        if (_meshPaths.TryGetValue(mesh, out var path)) return path;
+        var reason = mesh.Lods.Length > GpuScene.MaxLevel ? PbrPathReason.TooManyLevels : PbrPathReason.None;
+        for (var level = 0; level <= mesh.Lods.Length && reason != PbrPathReason.TooManyLevels; level++)
         {
             foreach (var primitive in mesh.Level(level))
             {
-                var material = primitive.MaterialId;
-                if (DrawVisibility.HasReliableBounds(primitive, materials) && !materials.IsBlend(material)
-                    && !materials.IsCutout(material) && materials.SupportsInstancing(material)) continue;
-                eligible = false;
-                break;
+                var primitiveReason = PrimitivePathOf(primitive, materials);
+                if (primitiveReason != PbrPathReason.None && (reason == PbrPathReason.None || primitiveReason < reason))
+                    reason = primitiveReason;
             }
         }
-        _gpuEligible.Add(mesh, eligible);
-        return eligible;
+        var triangles = 0L;
+        foreach (var primitive in mesh.Primitives) triangles += primitive.IndexCount / 3;
+        path = new MeshPath(reason, mesh.Primitives.Length, triangles);
+        _meshPaths.Add(mesh, path);
+        return path;
+    }
+
+    /// <summary>Why the GPU-driven path cannot draw <paramref name="primitive"/>, the first that applies.</summary>
+    private static PbrPathReason PrimitivePathOf(PbrPrimitive primitive, MaterialResourceCache materials)
+    {
+        var bounds = DrawVisibility.UnreliableBounds(primitive, materials);
+        if (bounds != PbrPathReason.None) return bounds;
+        var material = primitive.MaterialId;
+        return materials.IsBlend(material) ? PbrPathReason.Blended
+            : materials.IsCutout(material) ? PbrPathReason.Cutout
+            : !materials.SupportsInstancing(material) ? PbrPathReason.NoInstancedProgram
+            : PbrPathReason.None;
+    }
+
+    private readonly record struct MeshPath(PbrPathReason Reason, int Primitives, long Triangles);
+
+    private struct ContentTally
+    {
+        public int Instances;
+        public int Primitives;
+        public long Triangles;
+
+        public void Add(int primitives, long triangles)
+        {
+            Primitives += primitives;
+            Triangles += triangles;
+        }
     }
 
     private void ReorderOpaque(MaterialResourceCache materials)

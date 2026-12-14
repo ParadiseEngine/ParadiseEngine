@@ -43,6 +43,7 @@ internal static class ContinuousMode
         var engine = summary.CpuP50[..^1].Sum();
         Console.WriteLine(lead + ContinuousReport.Cells(summary, control, engine, summary.CpuP50[^1]));
         foreach (var note in ContinuousReport.Notes(summary, control, CpuPhases.Names)) Console.WriteLine(note);
+        PathReport.PrintPending();
     }
 
     private static ContinuousSummary? Measure(Options options, string backendName, Configuration configuration, int instanceCount, bool control, string lead)
@@ -95,6 +96,7 @@ internal static class ContinuousMode
             for (var p = 0; p < cpu.Length; p++) cpu[p] = CpuPhases.Of(timings, p);
         });
         backend.PassTimingEnabled = false;
+        if (!control) PathReport.Capture(options, pbr);
         if (!control && summary.CpuP50.All(ms => ms == 0))
             throw new InvalidOperationException("No CPU timings: build with -p:ParadiseProfiling=true (see README.md).");
         return summary;

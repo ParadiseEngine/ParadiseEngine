@@ -41,6 +41,7 @@ Options:
 | `--gi-probes-per-frame` | `PbrGi.ProbesPerFrame` with `--with gi`; `0` traces the whole volume every frame | `0` |
 | `--features` | Engine switches for the run, as `FeatureOverrides.Parse` reads them, such as `-rendering.depthNormalPrepass` | none |
 | `--passes` | `true` prints, under the table, each pass's median GPU ms and each CPU phase's median ms for every row | `false` |
+| `--report` | `true` prints, under each row, `PbrRenderer.LastPathReport` of its last frame: what stays off the GPU-driven path and why, each pass's calls by path, and the runs and their breaks ([below](#what-stays-off-the-gpu-driven-path-in-mixed-524)) | `false` |
 | `--series` | A pass name (`Main`), or a CPU phase as `cpu.Compile`, whose time is printed for every measured frame under its row | none |
 | `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
 | `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
@@ -355,6 +356,82 @@ Pipelines is Dawn's count, then Vulkan's where it differs:
 - **Cache outcomes.** Dawn reports unknown with the cache off; miss and partial while it fills; hit when filled, for
   all but one late pipeline (unknown, no lookup during its call). The Vulkan backend reports miss for all with an
   empty cache and hit for all 82 once filled.
+
+### What stays off the GPU-driven path in `mixed` (#524)
+
+`--report true` prints `PbrRenderer.LastPathReport` of each row's last frame under the row: the scene's
+instances by the reason extraction leaves them off the GPU-driven path, with the primitives and triangles of
+the level the camera draws (level 0 for GPU-driven instances, whose level the GPU selects); then, for each
+geometry pass, the calls on each path, GPU-driven, CPU instanced (more than one instance a call) and CPU per
+draw, with the instances and triangles of the direct calls; and, where the path runs, the runs its groups
+formed and the material, pipeline and buffer changes that broke them. The counts depend on the scene and on
+whether the backend multi-draws, which pools geometry, not on the GPU. The `mixed` scenario's rows, then the
+same scene's CPU rows with and without `--with regroup`:
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario mixed --report true
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario mixed --report true --only "CPU path"
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario mixed --report true --only "CPU path" --with regroup
+```
+
+Of the 50,701 instances (the field, the ground, 200 characters and 500 transparent spheres), the GPU-driven
+rows draw 50,001 on the path and leave 700 to the CPU path:
+
+| Reason | Instances | Triangles each | Triangles |
+|---|---:|---:|---:|
+| `Skinned`: the characters | 200 | 9,216 | 1,843,200 |
+| `Blended`: the transparent spheres | 500 | 1,024 | 512,000 |
+
+Passes are named as the report names them (`PbrGeometryPass`).
+
+The CPU rows give all 50,701 `PathOff`. The calls each pass makes, by path, with the CPU paths' instances
+and triangles (the field's at the level the camera selects):
+
+| Row | Pass | GPU-driven calls | CPU instanced: calls, instances, triangles | CPU per draw: calls, triangles |
+|---|---|---:|---:|---:|
+| CPU path | `Main` | | 165, 561, 2,111,848 | 33,488, 18,807,640 |
+| | `DepthPrime` | | 72, 342, 1,887,592 | 33,209, 18,521,944 |
+| | `Shadows` | | 1,427, 24,899, 44,275,824 | 257, 499,144 |
+| CPU path, `--with regroup` | `Main` | | 3,431, 31,486, 15,584,528 | 2,563, 5,334,960 |
+| | `DepthPrime` | | 3,338, 31,267, 15,360,272 | 2,284, 5,049,264 |
+| | `Shadows` | | 1,427, 24,899, 44,275,824 | 257, 499,144 |
+| GPU-driven | `Main` | 601 | 94, 419, 2,067,456 | 279, 285,696 |
+| | `DepthPrime` | 601 | 1, 200, 1,843,200 | |
+| | `Shadows` | 2,404 | 4, 800, 7,372,800 | |
+| GPU-driven, multi-draw | `Main` | 27 | 94, 419, 2,067,456 | 279, 285,696 |
+| | `DepthPrime` | 27 | 1, 200, 1,843,200 | |
+| | `Shadows` | 108 | 4, 800, 7,372,800 | |
+
+The multi-draw rows need multi-draw indirect, which Dawn offers only with `allow_unsafe_apis`; the
+GPU-driven rows need indirect first instance. With occlusion the CPU rows' main pass and depth priming make
+the same calls, the opaque ones indirectly and sized by the GPU, and `OccluderDepth` adds 33,351 per-draw calls; the GPU-driven rows
+draw their groups once for each of the two phases (1,202 and 54 main-pass calls), and the draws they leave to the CPU path
+are the same as without it.
+
+Runs of GPU-driven groups, per view, and what broke them:
+
+| Row | Pass | Views | Runs | Material | Pipeline | Buffer |
+|---|---|---:|---:|---:|---:|---:|
+| GPU-driven | `Main` | 1 | 601 | 7 | 0 | 593 |
+| | `DepthPrime` | 1 | 601 | 0 | 0 | 600 |
+| | `Shadows` | 4 | 2,404 | 0 | 0 | 2,400 |
+| GPU-driven, multi-draw | `Main` | 1 | 27 | 7 | 0 | 19 |
+| | `DepthPrime` | 1 | 27 | 0 | 0 | 26 |
+| | `Shadows` | 4 | 108 | 0 | 0 | 104 |
+
+- **What holds back the most content in `mixed` depends on the measure.** The transparent spheres are most
+  of the instances left on the CPU path (500 of 700) and nearly all of its calls: 372 of the main pass's
+  373, as back-to-front order leaves few of them next to a sphere of the same mesh to instance with. The characters are most of its
+  triangles: 1.84 M of 2.36 M in the main pass, the same again in depth priming, and 7.37 M in the four
+  cascades, all in 6 instanced calls. So skinning (#517's skinning items) is what keeps the most geometry
+  off the path, and blending what keeps the most calls.
+- **Multi-draw runs break at buffer pages more than at materials.** The main pass's 27 runs end 19 times at
+  a page of the geometry pool and 7 times at one of the eight materials; facing never breaks them in this
+  scene. Without multi-draw nothing is pooled, so every primitive is a run of its own.
+- Counted on a host without a GPU, at the commit that added the report: the GPU-driven rows on Dawn over
+  lavapipe (the Vulkan backend's multi-draw-count rows give the same counts), the CPU rows with the same scene recorded by a renderer that draws nothing, since lavapipe
+  crashes there on the 50,000-instance CPU path (at `main` too). At 500 instances the two give the same
+  counts in every row.
 
 ## Results
 
