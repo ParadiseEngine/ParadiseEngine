@@ -62,6 +62,7 @@ public sealed partial class PbrRenderer : IDisposable
     {
         ArgumentNullException.ThrowIfNull(switches);
         _renderer = renderer;
+        BeginStartupReport();
         _log = logger ?? NullLogger.Instance;
         _programs = new MaterialPrograms(renderer);
         _ctx = new PbrContext(renderer, _log, _programs, width, height);
@@ -95,6 +96,12 @@ public sealed partial class PbrRenderer : IDisposable
             return _pathReport;
         }
     }
+
+    /// <summary>Whether a profiling build times <see cref="RenderFrame"/>'s phases into <see cref="LastCpuTimings"/>;
+    /// true by default.</summary>
+    /// <remarks>A benchmark's control run turns it off to learn what measuring costs (#526). No effect in a build
+    /// without profiling.</remarks>
+    public bool CpuTimingEnabled { get; set; } = true;
 
     /// <summary>The passes the last frame submitted, in the order a backend times them.</summary>
     public IReadOnlyList<string> LastPassNames => _graph.LivePassNames;
@@ -404,6 +411,7 @@ public sealed partial class PbrRenderer : IDisposable
         if (_rendering) throw new InvalidOperationException("A render frame is already active.");
         _rendering = true;
         var submitted = false;
+        var pipelines = _renderer.PipelineCreations?.Mark() ?? default;
         try { submitted = RenderFrameCore(scene); }
         finally
         {
@@ -414,6 +422,7 @@ public sealed partial class PbrRenderer : IDisposable
                 finally { _rendering = false; }
             }
         }
+        ReportFramePipelines(pipelines, submitted);
     }
 
     private bool RenderFrameCore(PbrScene scene)
@@ -485,6 +494,7 @@ public sealed partial class PbrRenderer : IDisposable
 #if PARADISE_PROFILING
     private double Lap()
     {
+        if (!CpuTimingEnabled) return 0;
         var ms = _clock.Elapsed.TotalMilliseconds;
         _clock.Restart();
         return ms;

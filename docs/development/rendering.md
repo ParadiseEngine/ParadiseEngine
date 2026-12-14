@@ -625,6 +625,15 @@ Preserve these contracts:
   pipeline cache UUID), so a damaged file or a driver update reads as a miss. Both live under
   `LocalApplicationData/Paradise/PipelineCache` (`dawn`, `vulkan`); `PARADISE_PIPELINE_CACHE` names
   another root, or `off`.
+- `IRenderer.PipelineCreations` (`PipelineCreationLog`, #522) reports every native pipeline a backend builds, once:
+  kind, the program's `ShaderProgramDesc.Name` and entry points, the time of the whole call that built it, and the
+  cache outcome. Dawn's comes from the lookups of the `IWebGpuPipelineCache` during the call (a stage and the
+  pipeline are looked up apart, so `Partial`); Vulkan's from `VK_EXT_pipeline_creation_feedback` (core in 1.3,
+  enabled on 1.2 where offered). A handle that shares a native pipeline of the same content reports nothing. Counting
+  allocates nothing; records are kept only while `Recording`. A new path that builds a pipeline reports it, and the
+  report never changes when a pipeline is built. `PbrRenderer.StartupPipelines` covers its creation until its first
+  submitted frame and `LastFramePipelines` each frame's own (late after start-up, logged at debug level);
+  `Paradise.Rendering.Pbr.Benchmarks --scenario traversal` prints them.
 
 ### Profiling
 
@@ -633,6 +642,16 @@ and the sample benchmark. API members remain present otherwise but report no tim
 `WebGpuRenderer.PassTimingEnabled` and `ReadPassTimings` use `FrameGraph.LivePassNames`.
 `VulkanRenderer` times passes in every build, as Vulkan's timestamps need no optional feature.
 `Paradise.Rendering.Pbr.Benchmarks --backend dawn,vulkan` compares the two backends on one scene.
+
+Frames in flight are observed through `IReadbackRenderer` (#526). Each presenting submission gets a frame ID,
+counted from 1 (`SubmittedFrames`); `CompletedFrames` is the highest ID the GPU has finished, read without
+waiting (Dawn: one `OnSubmittedWorkDone` future per frame, polled with a zero timeout, never timed waits,
+which leaked D3D12 events; headless targets only). `TryReadPassTimings(frame)` returns `Pending`, `Read` or
+`Missed` without waiting, for the last eight timed frames; `FramePassTimings.Frame` is the frame's GPU time,
+given by Vulkan when every pass ran on the graphics queue and never by Dawn. `HeadlessFramesInFlight` on
+either backend's options lets a headless renderer keep up to four frames in flight; it defaults to one, so a
+headless frame waits for the one before it as it always did. The benchmarks' `--mode continuous` uses all of
+this, through `src/Rendering/Benchmarking`, which `Paradise.Rendering.Test` tests without a GPU.
 
 Run `src/Paradise.Rendering.Sample` in the sibling
 [ParadiseSamples](https://github.com/ParadiseEngine/ParadiseSamples) repository with `--gi-demo --bench`; `--pbr --bench` reports nothing. On Apple GPUs, overlapping

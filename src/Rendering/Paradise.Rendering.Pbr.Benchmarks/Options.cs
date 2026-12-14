@@ -22,6 +22,16 @@ internal enum SceneFeatures
     All = Ssao | SoftShadows | ContactShadows | Taa | Bloom | Gi | Ssr | RayTracedAo | Fog,
 }
 
+/// <summary>How frames are measured: <c>--mode</c>.</summary>
+internal enum FrameMode
+{
+    /// <summary>Each frame between two drains of the GPU: wall time no game sees, with per-pass attribution.</summary>
+    Isolated,
+
+    /// <summary>Frames back to back with a bounded number in flight, as a game runs them.</summary>
+    Continuous,
+}
+
 /// <summary>The command line. Options come in pairs, <c>--name value</c>.</summary>
 internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uint Height, int Frames, int Warmup, int Moving, string? Only = null)
 {
@@ -94,6 +104,18 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>Where the backends keep compiled pipelines between runs: null for their own default, <c>off</c> for nowhere, or a directory.</summary>
     public string? PipelineCache { get; init; }
 
+    /// <summary>Isolated frames, each between two drains of the GPU, or continuous ones, back to back (#526).</summary>
+    public FrameMode Mode { get; init; }
+
+    /// <summary>In continuous mode, frames the renderer may have submitted and unfinished.</summary>
+    public int InFlight { get; init; } = 2;
+
+    /// <summary>In continuous mode, whether each row is followed by a control run without pass timing or CPU phases.</summary>
+    public bool Control { get; init; } = true;
+
+    /// <summary>In continuous mode, an interval longer than this many medians is a stall.</summary>
+    public double StallFactor { get; init; } = 2.0;
+
     public static IReadOnlyList<string> FeatureNames => [.. s_featureNames.Select(f => f.Name)];
 
     public string Describe()
@@ -155,9 +177,17 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--out" => options with { OutDirectory = value },
                 "--report" => options with { Report = bool.Parse(value) },
                 "--pipeline-cache" => options with { PipelineCache = value },
+                "--mode" => options with { Mode = Enum.Parse<FrameMode>(value, ignoreCase: true) },
+                "--in-flight" => options with { InFlight = Math.Clamp(int.Parse(value, CultureInfo.InvariantCulture), 1, 4) },
+                "--control" => options with { Control = bool.Parse(value) },
+                "--stall-factor" => options with { StallFactor = double.Parse(value, CultureInfo.InvariantCulture) },
                 _ => throw new ArgumentException($"Unknown option '{args[i]}'."),
             };
         }
+        // Tail percentiles need more frames than a median: 600 unless --frames says otherwise.
+        if (options.Mode == FrameMode.Continuous && Array.IndexOf(args, "--frames") < 0) options = options with { Frames = 600 };
+        if (options.StallFactor <= 1)
+            throw new ArgumentException("--stall-factor is a multiple of the median interval, above 1.");
         if (options.Series is { } series && series.StartsWith("cpu.", StringComparison.OrdinalIgnoreCase)
             && !CpuPhases.Names.Any(name => name.Equals(series[4..], StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException($"Unknown CPU phase '{series[4..]}' in --series; use cpu. and one of {string.Join(", ", CpuPhases.Names)}.");
