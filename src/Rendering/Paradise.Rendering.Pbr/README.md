@@ -119,6 +119,38 @@ the same frame. The path needs instancing and `IRenderer.SupportsIndirectFirstIn
 `rendering.gpuDriven` switch (on by default); without them the frame stays on the CPU path, which
 remains the default. `GpuDrivenTests` compares its frames, visible lists and uploads with the CPU path.
 
+### What stays off the path
+
+`PbrRenderer.LastPathReport` says, for the last frame, what the GPU-driven path left to the CPU path and
+why, and what each geometry pass drew on each path (#524). Read it between frames; it allocates nothing.
+
+```csharp
+pbr.RenderFrame(scene);
+var report = pbr.LastPathReport;
+var characters = report.Content(PbrPathReason.Skinned);       // instances, primitives, triangles
+var shadowCalls = report.Draws(PbrGeometryPass.Shadows, PbrDrawPath.CpuPerDraw).Calls;
+var mainRuns = report.Runs(PbrGeometryPass.Main);              // runs, and the material, pipeline and buffer breaks between them
+```
+
+- **Content by reason.** Extraction gives every instance one `PbrPathReason`, the first that applies in
+  the enum's order: no primitives; the frame's (path off, no indirect first instance, instancing off);
+  shadows-only; more levels than the path holds; then the earliest of any primitive of any level:
+  skinned, dynamic geometry, missing bounds, a program that may move vertices beyond the bounds,
+  blended, cutout, a program without an instanced entry. The reasons come from the predicates
+  extraction decides by (`DrawVisibility.UnreliableBounds`, behind `HasReliableBounds`, and the material
+  cache's), so the report cannot disagree with what the path takes. Triangles are those of the level the
+  camera draws; for GPU-driven instances, whose level the GPU selects, of level 0.
+- **Draws by pass and path.** The main pass, depth priming, the depth-normal prepass, the shadow atlas,
+  motion vectors and CPU-path occlusion's occluder depth, each split into GPU-driven, CPU instanced (more
+  than one instance a call) and CPU per draw. They are counted from the frame's recorded commands on the
+  first read after the frame, so a host that never reads the report does not pay for them, and the count
+  follows whatever a pass records. Instances and triangles cover direct calls only: an indirect call's
+  instance count is the GPU's.
+- **Runs.** `GpuDrivenFrameData.DrawGroups` counts each run it forms per pass and view, and what ended
+  it, by the test that ends it: a pipeline change (program or facing), else a material change (main pass
+  only), else a buffer change. Without multi-draw no geometry is pooled, so nearly every group is a
+  buffer break of its own; with it, a break is a page boundary.
+
 ### Depth priming
 
 `scene.Visibility.DepthPrimingEnabled` (default true) draws the opaque bucket's depth in a

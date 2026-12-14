@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
@@ -8,28 +9,33 @@ namespace Paradise.Rendering.Pbr.Benchmarks;
 /// changes where runs break.</remarks>
 internal static class PathReport
 {
-    private static PbrPathReport? s_pending;
+    private static (PbrPathReport Report, double ReadMs)? s_pending;
 
-    /// <summary>Keeps the last frame's report for <see cref="PrintPending"/>, if the options ask for it.</summary>
+    /// <summary>Keeps the last frame's report for <see cref="PrintPending"/>, if the options ask for it, and how long the
+    /// first read took: the draws are counted then.</summary>
     public static void Capture(Options options, PbrRenderer pbr)
     {
-        if (options.Report) s_pending = pbr.LastPathReport;
+        if (!options.Report) return;
+        var started = Stopwatch.GetTimestamp();
+        var report = pbr.LastPathReport;
+        s_pending = (report, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
     }
 
     public static void PrintPending()
     {
-        if (s_pending is not { } report) return;
+        if (s_pending is not { } pending) return;
         s_pending = null;
-        foreach (var line in Lines(report)) Console.WriteLine($"  {line}");
+        var (report, readMs) = pending;
+        foreach (var line in Lines(report, readMs)) Console.WriteLine($"  {line}");
     }
 
-    public static IEnumerable<string> Lines(PbrPathReport report)
+    public static IEnumerable<string> Lines(PbrPathReport report, double readMs)
     {
         var drawn = report.Content(PbrPathReason.None);
         var off = report.OffPath;
         var ran = report.GpuDriven ? "" : "; the frame did not run the path";
         yield return Invariant(
-            $"Path report: {report.Instances} instances, {drawn.Instances} GPU-driven ({drawn.Triangles} triangles at level 0), {off.Instances} off the path ({off.Triangles} triangles at their levels){ran}.");
+            $"Path report, read in {readMs:0.000} ms: {report.Instances} instances, {drawn.Instances} GPU-driven ({drawn.Triangles} triangles at level 0), {off.Instances} off the path ({off.Triangles} triangles at their levels){ran}.");
         var reasons = Enum.GetValues<PbrPathReason>()
             .Where(reason => reason != PbrPathReason.None && report.Content(reason).Instances > 0)
             .OrderByDescending(reason => report.Content(reason).Triangles)

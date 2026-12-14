@@ -165,7 +165,7 @@ public sealed partial class SceneFeature : IRenderFeature
         public static PbrGeometryPass Pass => PbrGeometryPass.Main;
 
         public PipelineHandle Pipeline(in GpuDrawGroup group) =>
-            // The GPU-driven path takes no cutout material (PbrFrameData.GpuEligible).
+            // The GPU-driven path takes no cutout material (PbrFrameData.PrimitivePathOf).
             ctx.Programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing, masked: false);
     }
 
