@@ -93,6 +93,117 @@ compute queue.
 `MotionVectors.Geometry` pass can be measured alone; `taa` turns it on as well, and `all` includes
 it.
 
+## Motion vectors in batches (#525)
+
+Since #525 the motion pass draws its CPU-path draws in instanced batches when instancing is on, as the
+prepass does ([motion vectors](../Paradise.Rendering.Pbr/MOTION_VECTORS.md#batching)): opaque draws batch while consecutive
+draws share a geometry, blended draws across their whole bucket. Measured on the AMD RX 6900 XT machine of
+the native Windows tables below (Windows 11, i5-12400), Dawn on D3D12 and the Vulkan backend, 1280x720,
+with nothing else running on the machine. Before is 33ad884, the commit before #525, with #525's
+`--with motion-vectors` added to the tool; after is 0076881, #525 as merged.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --frames 60 --warmup 20 --passes true --backend dawn-d3d12,vulkan --with motion-vectors
+# the same with --with taa, --with bloom, --with taa,bloom and --with motion-vectors,regroup
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario skinning --frames 60 --warmup 20 --passes true --backend dawn-d3d12,vulkan
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario mixed --with motion-vectors --frames 60 --warmup 20 --passes true --backend dawn-d3d12,vulkan
+```
+
+Each side ran twice, in the order before, after, after, before, and each figure is the median of its
+side's two runs, before → after, in ms. MV.Geometry is the `MotionVectors.Geometry` pass's GPU time;
+Dawn's D3D12 pass times come in steps of about 0.066 ms. Compile is `cpu.Compile`, which records the
+draws.
+
+12,500 instances on the CPU path, `--with` as in each table's heading:
+
+`motion-vectors`
+
+| Backend | Path | Submit | Frame | MV.Geometry | Compile | Engine |
+|---|---|---:|---:|---:|---:|---:|
+| Dawn (D3D12) | CPU path | 27.62 → 24.13 | 40.12 → 37.66 | 0.918 → 0.918 | 5.447 → 5.678 | 10.39 → 10.77 |
+| Vulkan | CPU path | 5.93 → 5.70 | 17.48 → 17.01 | 0.895 → 0.917 | 5.183 → 5.398 | 9.83 → 9.89 |
+| Dawn (D3D12) | CPU path, occlusion | 35.77 → 32.54 | 50.39 → 47.23 | 0.885 → 0.918 | 5.581 → 5.845 | 11.24 → 11.28 |
+| Vulkan | CPU path, occlusion | 7.15 → 6.95 | 20.38 → 19.96 | 0.895 → 0.916 | 5.739 → 5.821 | 11.65 → 11.53 |
+
+`taa`
+
+| Backend | Path | Submit | Frame | MV.Geometry | Compile | Engine |
+|---|---|---:|---:|---:|---:|---:|
+| Dawn (D3D12) | CPU path | 30.77 → 24.70 | 44.31 → 37.66 | 0.918 → 0.918 | 5.415 → 5.329 | 10.36 → 10.05 |
+| Vulkan | CPU path | 5.81 → 5.72 | 16.82 → 17.00 | 0.897 → 0.918 | 4.854 → 5.236 | 9.47 → 9.68 |
+| Dawn (D3D12) | CPU path, occlusion | 37.06 → 35.85 | 51.17 → 50.50 | 0.885 → 0.918 | 5.377 → 5.753 | 10.98 → 11.22 |
+| Vulkan | CPU path, occlusion | 6.96 → 7.08 | 18.82 → 19.71 | 0.896 → 0.916 | 4.969 → 5.520 | 10.31 → 10.91 |
+
+`bloom`, which runs no motion pass: the control
+
+| Backend | Path | Submit | Frame | MV.Geometry | Compile | Engine |
+|---|---|---:|---:|---:|---:|---:|
+| Dawn (D3D12) | CPU path | 15.38 → 15.27 | 25.09 → 25.06 | — | 3.365 → 3.383 | 7.22 → 7.21 |
+| Vulkan | CPU path | 2.98 → 2.92 | 11.92 → 11.32 | — | 3.375 → 3.155 | 7.13 → 6.71 |
+| Dawn (D3D12) | CPU path, occlusion | 22.86 → 22.69 | 33.88 → 33.61 | — | 3.731 → 3.623 | 8.06 → 7.87 |
+| Vulkan | CPU path, occlusion | 3.92 → 3.96 | 13.79 → 13.71 | — | 3.587 → 3.507 | 8.02 → 8.00 |
+
+`taa,bloom`
+
+| Backend | Path | Submit | Frame | MV.Geometry | Compile | Engine |
+|---|---|---:|---:|---:|---:|---:|
+| Dawn (D3D12) | CPU path | 25.30 → 19.13 | 38.01 → 30.71 | 0.918 → 0.918 | 4.630 → 4.313 | 9.25 → 8.29 |
+| Vulkan | CPU path | 4.89 → 3.99 | 14.91 → 13.61 | 0.897 → 0.917 | 4.176 → 4.085 | 8.29 → 7.77 |
+| Dawn (D3D12) | CPU path, occlusion | 29.63 → 26.51 | 42.23 → 39.28 | 0.885 → 0.918 | 4.363 → 4.518 | 8.95 → 8.95 |
+| Vulkan | CPU path, occlusion | 5.47 → 4.98 | 16.48 → 16.04 | 0.896 → 0.916 | 4.245 → 4.467 | 8.97 → 9.01 |
+
+`motion-vectors,regroup` (`PbrInstancing.PackAndRegroup`, which groups the frame's opaque draws by primitive)
+
+| Backend | Path | Submit | Frame | MV.Geometry | Compile | Engine |
+|---|---|---:|---:|---:|---:|---:|
+| Dawn (D3D12) | CPU path | 11.99 → 5.33 | 24.29 → 17.09 | 0.918 → 0.983 | 3.894 → 3.567 | 8.43 → 8.04 |
+| Vulkan | CPU path | 2.79 → 1.58 | 12.94 → 11.84 | 0.907 → 0.988 | 3.466 → 3.574 | 7.63 → 7.79 |
+| Dawn (D3D12) | CPU path, occlusion | 17.46 → 11.21 | 30.71 → 24.40 | 0.918 → 0.983 | 3.939 → 3.828 | 9.04 → 8.77 |
+| Vulkan | CPU path, occlusion | 3.75 → 2.44 | 15.92 → 14.41 | 0.906 → 0.988 | 3.873 → 3.729 | 9.10 → 8.78 |
+
+`--scenario skinning`: 1,000 skinned characters, `ssao,taa`, no field. The first Dawn row carries the
+process's JIT in Engine and Compile.
+
+| Backend | Path | Submit | Frame | MV.Geometry | Compile | Engine |
+|---|---|---:|---:|---:|---:|---:|
+| Dawn (D3D12) | CPU path | 1.03 → 0.33 | 9.56 → 8.52 | 0.459 → 0.524 | 2.791 → 2.352 | 3.70 → 3.28 |
+| Vulkan | CPU path | 0.51 → 0.22 | 5.69 → 5.41 | 0.483 → 0.530 | 0.315 → 0.331 | 0.96 → 0.96 |
+| Dawn (D3D12) | CPU path, occlusion | 0.94 → 0.34 | 6.65 → 5.91 | 0.459 → 0.524 | 0.378 → 0.341 | 0.74 → 0.71 |
+| Vulkan | CPU path, occlusion | 0.41 → 0.21 | 5.56 → 5.46 | 0.483 → 0.529 | 0.328 → 0.346 | 0.90 → 0.95 |
+
+`--scenario mixed --with motion-vectors`: 50,000 instances on the GPU-driven path, with 200 skinned
+characters and 500 transparent instances on the CPU path.
+
+| Backend | Path | Submit | Frame | MV.Geometry | Compile | Engine |
+|---|---|---:|---:|---:|---:|---:|
+| Dawn (D3D12) | GPU-driven | 9.32 → 9.26 | 26.08 → 26.21 | 2.753 → 2.753 | 0.445 → 0.423 | 4.00 → 4.07 |
+| Vulkan | GPU-driven | 1.14 → 1.03 | 16.71 → 16.77 | 2.737 → 2.750 | 0.297 → 0.297 | 3.56 → 3.71 |
+| Dawn (D3D12) | GPU-driven, occlusion | 11.99 → 11.63 | 28.88 → 28.93 | 2.753 → 2.753 | 0.346 → 0.344 | 3.46 → 3.41 |
+| Vulkan | GPU-driven, occlusion | 1.17 → 1.08 | 16.56 → 16.34 | 2.742 → 2.749 | 0.343 → 0.336 | 3.48 → 3.42 |
+| Dawn (D3D12) | GPU-driven, multi-draw | 1.96 → 1.80 | 18.23 → 18.32 | 2.753 → 2.753 | 0.175 → 0.193 | 3.44 → 3.67 |
+| Vulkan | GPU-driven, multi-draw | 0.49 → 0.39 | 15.80 → 15.98 | 2.755 → 2.764 | 0.174 → 0.178 | 3.22 → 3.46 |
+| Dawn (D3D12) | GPU-driven, occlusion, multi-draw | 2.21 → 1.85 | 18.67 → 18.38 | 2.753 → 2.753 | 0.192 → 0.198 | 3.31 → 3.26 |
+| Vulkan | GPU-driven, occlusion, multi-draw | 0.47 → 0.43 | 15.82 → 16.13 | 2.756 → 2.773 | 0.190 → 0.235 | 3.28 → 3.72 |
+
+- **Where the draws come in batches, Submit and Frame fall.** With `regroup` the frame's opaque draws
+  arrive grouped by primitive, and Submit goes from 11.99 to 5.33 ms on Dawn (D3D12) and from 2.79 to
+  1.58 ms on the Vulkan backend, Frame from 24.29 to 17.09 ms and from 12.94 to 11.84 ms. The 1,000
+  characters of `skinning` are one batch: Submit goes from 1.03 to 0.33 ms and from 0.51 to 0.22 ms.
+- **Without `regroup` the stress scene leaves little to batch.** Its 12,500 instances of 200 meshes come in
+  random order, so few opaque draws are consecutive. Dawn (D3D12) still submits 3.5–6.2 ms faster without
+  occlusion (27.62 → 24.13 ms with motion vectors alone, 25.30 → 19.13 ms with TAA and bloom); the Vulkan
+  backend moves by 0.1–0.9 ms. The `taa` rows varied between the two runs of a side by as much as they
+  changed (Dawn's occlusion row submitted in 39.29 and 34.84 ms in its two before runs), so read them for their direction only.
+- **The pass costs a little more GPU time.** `MotionVectors.Geometry` goes from 0.895–0.897 to
+  0.916–0.918 ms on the Vulkan backend without `regroup`, from 0.906–0.907 to 0.988 ms with it, and from
+  0.483 to 0.529–0.530 ms in `skinning`; on D3D12 it moves by one timestamp step in those cases (0.918 →
+  0.983 ms, 0.459 → 0.524 ms). The instanced vertex stage reads each instance's two matrices from a storage
+  buffer by instance index, where the per-draw one read them from a uniform block. Wherever the draws batch,
+  the Submit saved is far larger, and the frame is shorter.
+- **Bloom alone does not change**: it runs no motion pass. Nor does `mixed` beyond its run-to-run spread:
+  there the GPU-driven groups make up most of the pass, and only the 700 characters and transparent
+  instances are on the CPU path.
+
 ## Continuous mode (#526)
 
 Every frame above starts with the GPU idle, which says what one frame costs but not how fast the renderer
