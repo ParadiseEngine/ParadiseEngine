@@ -63,8 +63,13 @@ internal sealed unsafe class Pipelines : IDisposable
     private readonly RefCountedCache<string, LayoutEntry> _layouts;
     private readonly RefCountedCache<string, NativePipeline> _pipelines;
     private readonly VkPipelineCache _cache;
+    private readonly PipelineCacheFile? _file;
+    private readonly int _loadedBytes;
+    private volatile bool _created;
 
-    public Pipelines(VulkanDevice device, Descriptors descriptors, ShaderModules modules, Retirement retirement, Timeline timeline)
+    /// <param name="cacheDirectory">Where the <see cref="VkPipelineCache"/> is kept between runs, or null for nowhere.</param>
+    public Pipelines(VulkanDevice device, Descriptors descriptors, ShaderModules modules, Retirement retirement, Timeline timeline,
+        string? cacheDirectory)
     {
         _device = device;
         _descriptors = descriptors;
@@ -73,10 +78,50 @@ internal sealed unsafe class Pipelines : IDisposable
         _timeline = timeline;
         _layouts = new RefCountedCache<string, LayoutEntry>(static layout => layout.Dispose());
         _pipelines = new RefCountedCache<string, NativePipeline>(static pipeline => pipeline.Dispose());
-        var info = new VkPipelineCacheCreateInfo();
-        VkPipelineCache cache;
-        device.Api.vkCreatePipelineCache(&info, &cache).CheckResult();
-        _cache = cache;
+        _file = cacheDirectory is null ? null : PipelineCacheFile.For(device, cacheDirectory);
+        var initial = _file?.Read();
+        if (initial is not null && TryCreateCache(initial, out _cache))
+        {
+            _loadedBytes = initial.Length;
+        }
+        else if (!TryCreateCache([], out _cache))
+        {
+            throw new VulkanUnavailableException("vkCreatePipelineCache failed for an empty cache.");
+        }
+    }
+
+    // A driver may reject data the file's tag did not rule out; the renderer then starts with an empty cache.
+    private bool TryCreateCache(byte[] initial, out VkPipelineCache cache)
+    {
+        fixed (byte* data = initial)
+        {
+            var info = new VkPipelineCacheCreateInfo { initialDataSize = (nuint)initial.Length, pInitialData = data };
+            VkPipelineCache created;
+            var result = _device.Api.vkCreatePipelineCache(&info, &created);
+            cache = created;
+            return result == VkResult.Success;
+        }
+    }
+
+    /// <summary>Records that a pipeline was built through <see cref="Cache"/>, so disposing saves it.</summary>
+    public void NoteCreated() => _created = true;
+
+    /// <summary>Writes the cache's contents to its file, unless this run built no pipeline or added nothing to what it loaded.</summary>
+    /// <remarks>A renderer that builds nothing must not replace a full file with its empty cache.</remarks>
+    private void Save()
+    {
+        if (_file is null || !_created) return;
+        nuint size;
+        if (_device.Api.vkGetPipelineCacheData(_cache, &size, null) != VkResult.Success || size == 0 || size > int.MaxValue) return;
+        // Data the size of what was loaded is taken for the same data: a run that compiled nothing new writes nothing.
+        if ((int)size == _loadedBytes) return;
+        var data = new byte[size];
+        fixed (byte* pointer = data)
+        {
+            var result = _device.Api.vkGetPipelineCacheData(_cache, &size, pointer);
+            if (result != VkResult.Success) return;
+        }
+        _file.Write(data.AsSpan(0, (int)size));
     }
 
     public int Count => _pipelines.Count;
@@ -347,6 +392,7 @@ internal sealed unsafe class Pipelines : IDisposable
             var created = _device.Api.vkCreateGraphicsPipelines(_cache, 1, &info, &pipeline);
             if (created != VkResult.Success)
                 throw new InvalidOperationException($"vkCreateGraphicsPipelines failed for '{firstEntry}'/'{fragmentEntry}': {created}.");
+            NoteCreated();
             result.Pipeline = pipeline;
             return result;
         }
@@ -373,6 +419,7 @@ internal sealed unsafe class Pipelines : IDisposable
             VkPipeline pipeline;
             var created = _device.Api.vkCreateComputePipelines(_cache, 1, &info, &pipeline);
             if (created != VkResult.Success) throw new InvalidOperationException($"vkCreateComputePipelines failed for '{entryPoint}': {created}.");
+            NoteCreated();
             result.Pipeline = pipeline;
             return result;
         }
@@ -401,6 +448,7 @@ internal sealed unsafe class Pipelines : IDisposable
     {
         _pipelines.Dispose();
         _layouts.Dispose();
+        Save();
         _device.Api.vkDestroyPipelineCache(_cache);
     }
 }

@@ -82,7 +82,7 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
             _retirement = new Retirement(_device);
             _descriptors = new Descriptors(_device);
             _modules = new ShaderModules(_device);
-            _pipelines = new Pipelines(_device, _descriptors, _modules, _retirement, _graphics);
+            _pipelines = new Pipelines(_device, _descriptors, _modules, _retirement, _graphics, options.PipelineCacheDirectory);
             _target = headless
                 ? new OffscreenTarget(_device, _retirement, _graphics, surface.Width, surface.Height)
                 : new SwapchainTarget(_device, surface.Width, surface.Height, options.AllowCapture, options.PresentMode, Math.Max(1, options.FramesInFlight));

@@ -292,6 +292,7 @@ public sealed unsafe partial class VulkanRenderer
                 };
                 VkPipeline pipeline;
                 _device.Api.vkCreateRayTracingPipelinesKHR(default, _pipelines.Cache, 1, &info, &pipeline).CheckResult();
+                _pipelines.NoteCreated();
                 native.Pipeline = pipeline;
             }
 

@@ -1,4 +1,5 @@
 using System;
+using Paradise.Rendering.Internal;
 
 namespace Paradise.Rendering.Vulkan;
 
@@ -35,6 +36,14 @@ public sealed record VulkanRendererOptions
 
     /// <summary>Frames the CPU may record ahead of the GPU, from one to four; values outside that range are clamped.</summary>
     public int FramesInFlight { get; init; } = 2;
+
+    /// <summary>Where the renderer keeps its <c>VkPipelineCache</c> between runs, a file a device; a per-user directory
+    /// by default, and null for none.</summary>
+    /// <remarks>Loaded when the renderer is created and saved when it is disposed. A file made by another device,
+    /// driver version or build of the format, or damaged, is ignored and replaced. The default is
+    /// <c>%LOCALAPPDATA%\Paradise\PipelineCache\vulkan</c> on Windows, or under the directory the
+    /// <c>PARADISE_PIPELINE_CACHE</c> environment variable names; <c>off</c> there turns it off.</remarks>
+    public string? PipelineCacheDirectory { get; init; } = PipelineCacheFiles.DefaultDirectory("vulkan");
 
     private static bool EnvironmentFlag(string name) =>
         Environment.GetEnvironmentVariable(name) is "1" or "true" or "TRUE" or "True";

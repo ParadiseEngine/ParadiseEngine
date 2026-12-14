@@ -45,7 +45,7 @@ public class DeviceCallbackTests
             first.CreateComputePipeline(program);
         }
         await Assert.That(cache.Stores).IsGreaterThan(0);
-        await Assert.That(cache.Inner.Count).IsGreaterThan(0);
+        await Assert.That(((WebGpuPipelineCache)cache.Inner).Count).IsGreaterThan(0);
 
         var hits = cache.Hits;
         using var second = TryCreateHeadlessOrSkip(options);
@@ -72,11 +72,92 @@ public class DeviceCallbackTests
         await Assert.That(log.Entries.Count(entry => entry.Id == 63)).IsEqualTo(1);
     }
 
-    private sealed class CountingCache : IWebGpuPipelineCache
+    [Test]
+    public async Task a_later_run_loads_from_the_disk_cache_what_an_earlier_run_compiled()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "paradise-dawn-cache-" + Guid.NewGuid().ToString("N"));
+        var program = ShaderProgramLoader.Load(typeof(DeviceCallbackTests).Assembly, "Shaders.resourceRetirement");
+        try
+        {
+            using (var first = TryCreateHeadlessOrSkip(new WebGpuRendererOptions { PipelineCache = new WebGpuDiskPipelineCache(directory) }))
+            {
+                if (first is null) return;
+                first.CreateComputePipeline(program);
+            }
+            await Assert.That(Directory.GetFiles(directory).Length).IsGreaterThan(0);
+
+            // Another instance over the directory shares no memory with the first, as a new process would.
+            var later = new CountingCache(new WebGpuDiskPipelineCache(directory));
+            using (var second = TryCreateHeadlessOrSkip(new WebGpuRendererOptions { PipelineCache = later }))
+            {
+                second!.CreateComputePipeline(program);
+            }
+            await Assert.That(later.Hits).IsGreaterThan(0);
+        }
+        finally
+        {
+            DeleteDirectory(directory);
+        }
+    }
+
+    [Test]
+    public async Task damaged_disk_cache_files_are_compiled_again_without_errors()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "paradise-dawn-cache-" + Guid.NewGuid().ToString("N"));
+        var program = ShaderProgramLoader.Load(typeof(DeviceCallbackTests).Assembly, "Shaders.resourceRetirement");
+        try
+        {
+            using (var first = TryCreateHeadlessOrSkip(new WebGpuRendererOptions { PipelineCache = new WebGpuDiskPipelineCache(directory) }))
+            {
+                if (first is null) return;
+                first.CreateComputePipeline(program);
+            }
+            foreach (var file in Directory.GetFiles(directory))
+            {
+                var bytes = File.ReadAllBytes(file);
+                bytes[^1] ^= 0xFF;
+                File.WriteAllBytes(file, bytes);
+            }
+
+            var damaged = new CountingCache(new WebGpuDiskPipelineCache(directory));
+            using var second = TryCreateHeadlessOrSkip(new WebGpuRendererOptions { PipelineCache = damaged });
+            second!.NativeDevice.PushErrorScope(WebGpuSharp.ErrorFilter.Validation);
+            second.CreateComputePipeline(program);
+            var (type, message) = second.NativeDevice.PopErrorScopeSync(5_000_000_000UL);
+
+            await Assert.That(type).IsEqualTo(WebGpuSharp.ErrorType.NoError).Because(message ?? string.Empty);
+            await Assert.That(damaged.Hits).IsEqualTo(0);
+            await Assert.That(damaged.Stores).IsGreaterThan(0);
+        }
+        finally
+        {
+            DeleteDirectory(directory);
+        }
+    }
+
+    // The cache trims its directory on the thread pool, which may still hold it.
+    private static void DeleteDirectory(string directory)
+    {
+        try
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+        catch (IOException)
+        {
+            // A temporary directory left behind is harmless.
+        }
+    }
+
+    private sealed class CountingCache(IWebGpuPipelineCache inner) : IWebGpuPipelineCache
     {
         private int _hits;
         private int _stores;
-        public WebGpuPipelineCache Inner { get; } = new();
+
+        public CountingCache() : this(new WebGpuPipelineCache())
+        {
+        }
+
+        public IWebGpuPipelineCache Inner { get; } = inner;
         public int Hits => Volatile.Read(ref _hits);
         public int Stores => Volatile.Read(ref _stores);
 
