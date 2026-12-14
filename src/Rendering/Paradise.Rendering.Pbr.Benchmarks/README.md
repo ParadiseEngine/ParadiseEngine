@@ -6,7 +6,9 @@ ground plane and up to 50,000 instances of 200 meshes, each with three levels of
 materials and lit by a shadowing sun with four cascades. It renders headless at 1280x720, on Dawn or on the
 native Vulkan backend (#479). Options turn on the features a game ships with (SSAO, soft and contact
 shadows, TAA, bloom, probe GI, SSR, ray-traced AO, fog), add point lights, and break each row down by
-pass and CPU phase, so a change to the renderer can be measured where it lands (#506).
+pass and CPU phase, so a change to the renderer can be measured where it lands (#506). Scenarios add the
+workloads the optimization items of #517 act on, each with the options that measure it (see
+[Scenarios](#scenarios-the-optimization-items-of-517)).
 
 ```sh
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks
@@ -31,6 +33,11 @@ Options:
 | `--point-lights` | Point lights reaching the visible field, on a grid 20–100 m ahead of the camera | `0` |
 | `--shadowed-lights` | How many of `--point-lights` cast shadows | `0` |
 | `--off-screen-lights` | Point lights behind the camera, whose range reaches no visible pixel | `0` |
+| `--spot-lights` | Spot lights 6 m above the field, 25–95 m ahead of the camera, pointing down | `0` |
+| `--shadowed-spot-lights` | How many of `--spot-lights` cast shadows | `0` |
+| `--skinned` | Skinned characters 30–130 m ahead of the camera: 4,753 vertices and 16 joints each, every one posed each frame through a palette of its own | `0` |
+| `--transparent` | Alpha-blended spheres 30–130 m ahead of the camera | `0` |
+| `--debris` | Objects 5–20 cm across over the whole field, most of them a few pixels or less on screen | `0` |
 | `--gi-probes-per-frame` | `PbrGi.ProbesPerFrame` with `--with gi`; `0` traces the whole volume every frame | `0` |
 | `--features` | Engine switches for the run, as `FeatureOverrides.Parse` reads them, such as `-rendering.depthNormalPrepass` | none |
 | `--passes` | `true` prints, under the table, each pass's median GPU ms and each CPU phase's median ms for every row | `false` |
@@ -38,6 +45,7 @@ Options:
 | `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
 | `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
 | `--diff A B` | Compares the frames two `--out` runs saved, pixel by pixel, and writes the difference beside B. Given alone | |
+| `--scenario` | Comma-separated [scenarios](#scenarios-the-optimization-items-of-517), or `all`. Options given with it override the scenario's own; `--with` adds to them | none |
 
 Every frame starts with the GPU idle. Each column is a median over the measured frames:
 
@@ -48,6 +56,9 @@ Every frame starts with the GPU idle. Each column is a median over the measured 
 | Frame | Wall time until the GPU has finished |
 | GPU passes | The sum of the passes' GPU timestamps |
 | Scene calls, Shadow calls | Draw calls in the main pass and in the shadow views |
+| Start | Creating the `PbrRenderer` and rendering its first frame until the GPU is done, scene upload excluded: what compiling the pipelines costs, not a median |
+
+Under the table, `Geometry` gives the bytes of vertices and indices of every primitive the scene uploaded.
 
 With `--passes true`, a second table gives each pass's median GPU ms, one column per row of the first
 table (passes of the same name in a frame are summed, and a frame that skips a pass counts it as zero),
@@ -74,6 +85,101 @@ adapter lacks either one, the tool prints the row with the missing feature inste
 backend picks the most capable device, or the one `PARADISE_VULKAN_DEVICE` names (`Microsoft` for Dozen).
 On Vulkan the frame also uses what the device offers beyond Dawn: here, light binning runs on the async
 compute queue.
+
+## Scenarios: the optimization items of #517
+
+`--scenario` runs the workload each group of optimization items in #517 acts on, and prints which figures
+those items should move. Measure an item with its scenario before and after the change, on the same
+host and close together, as above. `--scenario all` runs every one; other options override the
+scenario's (`--scenario skinning --backend vulkan --repeat 3`), except `--with`, which adds to them.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario all --warmup 20 --backend dawn-d3d12,vulkan
+```
+
+| Scenario | #517 items | Workload | Read |
+|---|---|---|---|
+| `lights` | Lights beyond 64 (#369) | 12,500 instances, 40 point and 8 spot lights in view, 15 off screen: the 64-light cap today | `Main`, `LightCull.Bin`, `cpu.Setup` |
+| `shadows` | Shadow caching, shadow update budget, caster culling by receivers | 12,500 static instances, the sun, 8 shadowed point and 8 shadowed spot lights | `Shadow.Atlas`, Shadow calls, `cpu.Compile` |
+| `shadows-moving` | Shadow caching, shadow update budget | `shadows` with 500 instances moving every frame | as `shadows` |
+| `culling` | Spatial index for CPU culling, screen-size culling | 50,000 instances, 1,000 of them moving, and 50,000 pieces of debris | `cpu.Partition`, `cpu.Compile`, `Main`, Scene calls |
+| `recording` | Parallel command recording | 12,500 and 50,000 instances on the CPU path | `cpu.Compile`, Submit |
+| `skinning` | Skinning once per frame, compact skinned vertices, morph targets | 1,000 skinned characters alone, with SSAO and TAA, so the depth-normal prepass and motion vectors draw them too | `Shadow.Atlas`, `Prepass.DepthNormal`, `MotionVectors.Geometry`, `Main.DepthPrime`, `Main` |
+| `transparency` | Order-independent transparency, refraction, dithered fade | 12,500 instances and 2,000 transparent ones | `Main`, `cpu.Compile`, Scene calls |
+| `mixed` | Occlusion for CPU-path draws in GPU-driven frames (#466), meshlets and cluster culling | 50,000 instances GPU-driven, with 200 characters and 500 transparent instances left on the CPU path | `Main`, `Shadow.Atlas`, Scene calls |
+| `startup` | Persistent Vulkan pipeline cache, Dawn pipeline cache on desktop, pipeline warm-up | Every scene feature on, characters and transparent instances, three renderers a row | Start |
+| `memory` | Compact vertex formats, 16-bit indices | The field and 100 characters | `Geometry` |
+
+Not covered: transient target aliasing and the GPU memory budget need the renderer to report the memory
+it allocates, which it does not yet; texture streaming needs textured materials, which the scene does not
+have; several views per frame, and the content renderers, need features the renderer does not have yet.
+
+Only the first row a process measures includes .NET's JIT compiling the renderer in Start. Dawn compiles
+every pipeline again for each renderer. Drivers can keep a shader cache of their own on disk, so on the
+Vulkan backend Start may be short even in a new process; to see a cold Vulkan start, clear the driver's
+shader cache first.
+
+### Baseline: AMD RX 6900 XT, native Windows
+
+Measured on the host of the results below (Windows 11 build 26300, i5-12400, Adrenalin 32.0.21045.29003,
+Vulkan driver 26.11.2) at the commit that added the scenarios, with the command above (`startup` in a
+process of its own, without `--warmup 20`). Medians of 60 frames; D3D12 pass times come in steps of
+about 0.066 ms.
+
+| Scenario | Row | Backend | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| `lights` | CPU path | Dawn (D3D12) | 6.85 | 15.78 | 24.96 | 2.23 | 8259 | 1231 |
+| | | Vulkan | 6.73 | 2.99 | 11.57 | 2.11 | 8259 | 1231 |
+| `shadows` | CPU path | Dawn (D3D12) | 11.74 | 15.84 | 29.89 | 2.23 | 8259 | 1831 |
+| | | Vulkan | 11.88 | 2.91 | 16.56 | 2.21 | 8259 | 1831 |
+| `shadows-moving` | CPU path | Dawn (D3D12) | 11.86 | 15.90 | 30.28 | 2.23 | 8258 | 1830 |
+| | | Vulkan | 12.03 | 2.94 | 16.83 | 2.21 | 8258 | 1830 |
+| `culling` | CPU path | Dawn (D3D12) | 51.20 | 80.98 | 143.73 | 13.63 | 44624 | 1684 |
+| | | Vulkan | 49.49 | 16.62 | 76.80 | 13.44 | 44624 | 1684 |
+| `recording` | CPU path, 12,500 | Dawn (D3D12) | 6.61 | 15.96 | 24.38 | 2.10 | 8259 | 1231 |
+| | | Vulkan | 6.62 | 2.81 | 11.03 | 2.06 | 8259 | 1231 |
+| | CPU path, 50,000 | Dawn (D3D12) | 29.25 | 56.55 | 92.21 | 8.32 | 33280 | 1680 |
+| | | Vulkan | 28.24 | 10.06 | 43.92 | 8.21 | 33280 | 1680 |
+| `skinning` | CPU path | Dawn (D3D12) | 0.70 | 1.15 | 6.44 | 4.33 | 2 | 8 |
+| | | Vulkan | 0.78 | 0.31 | 5.34 | 4.09 | 2 | 8 |
+| `transparency` | CPU path | Dawn (D3D12) | 7.04 | 17.51 | 27.25 | 2.56 | 9784 | 1231 |
+| | | Vulkan | 7.18 | 3.23 | 12.65 | 2.58 | 9784 | 1231 |
+| `mixed` | GPU-driven, multi-draw | Dawn (D3D12) | 3.02 | 1.95 | 14.86 | 9.18 | 400 | 112 |
+| | | Vulkan | 2.95 | 0.37 | 12.69 | 9.19 | 400 | 112 |
+
+The passes and CPU phases the items act on, in ms (CPU path rows; Vulkan, with Dawn on D3D12 where it differs):
+
+| Scenario | Figure | Value | Against |
+|---|---|---:|---|
+| `shadows` | `cpu.Compile` | 8.40 | 3.16 in `recording` at 12,500: the 16 shadowed lights' 600 extra shadow calls cost 5.2 ms of CPU |
+| `shadows` | `Shadow.Atlas` | 0.88 | 0.76 in `recording`: 0.12 ms of GPU |
+| `culling` | `cpu.Partition` | 8.27 | 6.18 in `recording` at 50,000 |
+| `culling` | `Main` | 7.39 | 2.79 in `recording` at 50,000: the debris adds 11,344 calls and 4.6 ms, for objects a few pixels across or less |
+| `culling` | Submit | 16.62 (Dawn 80.98) | 10.06 (56.55) in `recording` at 50,000 |
+| `recording` | `cpu.Compile` + Submit, 50,000 | 23.6 (Dawn 69.8) | the single-threaded recording parallel recording would divide |
+| `skinning` | `Shadow.Atlas`, `Prepass.DepthNormal`, `MotionVectors.Geometry`, `Main.DepthPrime`, `Main` | 1.86, 0.49, 0.48, 0.47, 0.72 | 4.75 M vertices skinned again in each of the five passes |
+| `transparency` | `Main` | 1.25 | 0.72 in `recording` at 12,500: 2,000 transparent instances add 0.52 ms and 1,525 calls |
+| `lights` | `Main` | 0.77 | 0.72 in `recording`: 63 lights at today's cap |
+| `mixed` | `Shadow.Atlas` + `Main.DepthPrime` + `Main` | 9.10 | the GPU-driven multi-draw frame, characters and transparent instances on the CPU path |
+| `memory` | `Geometry` | 26.24 MiB of vertices, 12.27 MiB of indices | 48-byte rigid and 80-byte skinned vertices, 32-bit indices |
+
+Start, from `--scenario startup --backend dawn-d3d12,vulkan` in a fresh process (every scene feature on):
+
+| Backend | Run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|
+| Dawn (D3D12), CPU path | 49,750 ms | 47,291 ms | 46,927 ms |
+| Vulkan, CPU path | 1,172 ms | 1,136 ms | 1,196 ms |
+
+- **Dawn on D3D12 takes 47–50 s to start** with every feature on, and 23–45 s in the other scenarios:
+  it compiles every program again for each renderer, the second and third no faster than the first.
+  That is what the Dawn pipeline cache and warm-up items are for. The Vulkan backend starts in 0.5–1.2 s,
+  probably helped by the driver's own shader cache.
+- **Shadowed lights cost CPU more than GPU** on the CPU path: 16 of them add 5.2 ms of graph compile for
+  0.12 ms of atlas time, so caching their views saves recording first.
+- **The debris more than doubles the main pass** at 50,000 instances, for objects a few pixels across or
+  less: the case screen-size culling removes.
+- **Skinning the characters again in every pass** costs 4.0 ms of GPU for 1,000 characters; the shadow
+  atlas (four cascades) takes half of it.
 
 ## Results
 
