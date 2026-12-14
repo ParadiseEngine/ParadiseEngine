@@ -350,7 +350,7 @@ jobs:
           # Two at a time, the software adapters' default. The hosted runner's GPU is a shared
           # virtual one: at 4, a fresh device's first frame often landed after the five-second
           # waits (readbacks and frame pacing) in whichever PBR tests started together (#537).
-          # At 4 the PBR suite took about 3m45s, at 2 4m50s-5m15s.
+          # At 4 the PBR suite took 7m05s-8m30s when it failed so; at 2 it took 6m39s-9m42s.
           GPU_TEST_PARALLELISM: "2"
           # macOS has no Vulkan driver without MoltenVK; the Vulkan backend's suite runs on lavapipe.
           GPU_SKIP_PROJECTS: Paradise.Rendering.Vulkan.Test
