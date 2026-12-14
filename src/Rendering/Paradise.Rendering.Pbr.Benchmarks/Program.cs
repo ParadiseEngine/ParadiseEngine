@@ -11,7 +11,8 @@ using Paradise.Rendering.WebGPU;
 // A field of instances of many meshes, each with three levels of detail, rendered headless through
 // the CPU path and the GPU-driven path (#457). Each frame starts with the GPU idle. Engine is the
 // renderer's own CPU work (extraction, setup, graph compile, uploads), Submit is encoding and handing
-// the frame to the driver, Frame is until the GPU is done, and GPU passes sums the passes' timestamps.
+// the frame to the driver, Frame is until the GPU is done, and Pass sum adds up the passes' GPU intervals,
+// which is not the frame's GPU time (#487).
 // --backend runs the same frames on Dawn and on the native Vulkan backend (#479). --with turns on the
 // scene features a game ships with, --passes breaks each row down by pass and CPU phase, and --out and
 // --diff check that a change leaves the image alone (#506). --scenario runs the workloads the
@@ -61,7 +62,7 @@ static void Run(Options options)
         if (DescribeBackend(backend, options) is { } description) Console.WriteLine($"{Backends.Label(backend)}: {description}");
     }
     Console.WriteLine();
-    Console.WriteLine("| Instances | Backend | Path | Engine ms | Submit ms | Frame ms | GPU passes ms | Scene calls | Shadow calls | Start ms |");
+    Console.WriteLine("| Instances | Backend | Path | Engine ms | Submit ms | Frame ms | Pass sum ms | Scene calls | Shadow calls | Start ms |");
     Console.WriteLine("|---:|---|---|---:|---:|---:|---:|---:|---:|---:|");
     var runs = new List<(string Label, Result Result)>();
     var geometry = new HashSet<(long Vertices, long Indices)>();

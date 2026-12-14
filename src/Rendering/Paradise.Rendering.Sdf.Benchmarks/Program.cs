@@ -10,7 +10,8 @@ using Paradise.Rendering.WebGPU;
 
 // Fixed SDF scenes rendered headless through one of the engine's backends (--backend webgpu, the
 // default, or vulkan). Each frame starts with the
-// GPU idle; GPU ms sums the passes' timestamps, Scene ms is the Sdf.Scene pass alone, Probes ms the
+// GPU idle; Pass sum ms adds up the passes' GPU intervals, which is not the frame's GPU time (#487),
+// Scene ms is the Sdf.Scene pass alone, Probes ms the
 // passes that trace and blend the probes, Ambient ms the pass that adds their light, and Frame ms
 // is wall time until the GPU is done. With --out every scene's last frame is saved, and --diff
 // compares two such directories pixel by pixel. With --cpu true no renderer runs: Set ms times
@@ -37,7 +38,7 @@ if (options.Timestamps)
 
 Console.WriteLine($"{options.Backend}, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
 Console.WriteLine();
-Console.WriteLine("| Scene | Shapes | Instances | Stand-ins | GPU ms | Scene ms | Probes ms | Ambient ms | Frame ms |");
+Console.WriteLine("| Scene | Shapes | Instances | Stand-ins | Pass sum ms | Scene ms | Probes ms | Ambient ms | Frame ms |");
 Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
 foreach (var bench in BenchScenes.All)
 {

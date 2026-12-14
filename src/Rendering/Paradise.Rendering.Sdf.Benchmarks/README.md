@@ -37,7 +37,9 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 With `--moving`, `--walk` or `--orbit`, a `grid` line under the scene counts what the timed frames did with the GPU grid: patched it, left it unmoved, or built it and why (`SdfGridUpdate`).
 
 Each frame starts and ends with the GPU idle. **Frame ms** is the wall time between, the median
-over the timed frames; **GPU ms** sums the passes' timestamps, **Scene ms** is `Sdf.Scene`
+over the timed frames; **Pass sum ms** adds up the passes' GPU intervals (called GPU ms before #526),
+for comparing scenes and builds: it is not the frame's GPU time, since passes can overlap or wait, and
+on Dawn's Metal backend a sum came to 217.88 ms against a 17.12 ms frame (#487). **Scene ms** is `Sdf.Scene`
 alone, **Probes ms** the passes that trace and blend the probes (`Sdf.Probe*`) and **Ambient ms**
 the pass that adds their light (`Sdf.Ambient`), all zero without timestamps. **Shapes** and
 **Instances** count the scene's own shapes and the group copies it places, and **Stand-ins** how many of those the last timed frame drew as their groups' stand-ins. `--diff` counts the pixels whose largest channel moved by
