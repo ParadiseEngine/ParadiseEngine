@@ -424,6 +424,10 @@ public sealed class MaterialResourceCache : IDisposable
 
     internal bool IsOccluder(int materialId) => GetMaterial(materialId).Occluder;
 
+    /// <summary>Whether the material is registered and not released.</summary>
+    internal bool IsLive(int materialId) =>
+        !_disposed && (uint)materialId < (uint)_materials.Count && _materials[materialId] is not null;
+
     /// <summary>The factor-only surface the tracer shades a hit on this material with.</summary>
     public TraceSurface GetTraceSurface(int materialId) => GetMaterial(materialId).Surface;
 

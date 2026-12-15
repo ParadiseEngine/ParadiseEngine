@@ -108,6 +108,9 @@ internal sealed partial class TraceScene : IDisposable
     /// <summary>Time one frame spends joining finished builds, beyond its first: they stop once it is spent.</summary>
     internal const double JoinMillisecondsPerFrame = 1.0;
 
+    // The material slot of instances whose material was released while the hierarchy holding them is still traced.
+    private const int ReleasedMaterial = -1;
+
     private static readonly IComparer<TraceMeshBuild> s_byMesh =
         Comparer<TraceMeshBuild>.Create(static (a, b) => a.MeshId.CompareTo(b.MeshId));
 
@@ -277,13 +280,23 @@ internal sealed partial class TraceScene : IDisposable
     /// participating instances.</summary>
     public Aabb SceneBounds => Aabb.Union(Aabb.Union(GiHierarchy.Bounds, _giPendingBounds), GiHierarchy.Unapplied);
 
-    /// <summary>World bounds of the GI instances whose meshes joined while the scene's were building, given once, in
-    /// the first frame that traces all of them with nothing GI traces left building; empty in every other frame.</summary>
+    /// <summary>World bounds of the GI instances whose meshes joined while the scene's were building, set in the first
+    /// frame that traces all of them with nothing GI traces left building and held until
+    /// <see cref="TakeJoinedGiBounds"/>; empty otherwise.</summary>
     /// <remarks>Probes are traced, relocated and classified against the part of the scene that has joined, and a probe
     /// relocated against a partial scene keeps its offset once the rest joins (#540); the probe volume invalidates
     /// these bounds so that state lasts no longer than the joining does. Each mesh as it joins would not do: the
     /// probes would only be relocated against a scene still partial again.</remarks>
     public Aabb JoinedGiBounds { get; private set; } = Aabb.Empty;
+
+    /// <summary>Returns <see cref="JoinedGiBounds"/> and clears it: the probe volume calls it once it has a volume to
+    /// invalidate.</summary>
+    public Aabb TakeJoinedGiBounds()
+    {
+        var bounds = JoinedGiBounds;
+        JoinedGiBounds = Aabb.Empty;
+        return bounds;
+    }
 
     /// <summary>Registers an interleaved vertex stream (position in floats 0..2, normal in 3..5 of each
     /// <paramref name="stride"/>-float vertex) for tracing and returns the mesh id a
@@ -566,8 +579,8 @@ internal sealed partial class TraceScene : IDisposable
             || _visible.InFlight is not null || _gi.InFlight is not null || _visible.Ready is not null || _gi.Ready is not null))
         {
             TakeHierarchies();
-            visibleChanged = Defer(_visible, 0, (uint)_meshNodes.Count);
-            giChanged = _separateGi && Defer(_gi, 1, (uint)(_meshNodes.Count + _visible.Nodes.Length));
+            visibleChanged = Defer(_visible, 0, (uint)_meshNodes.Count, materials);
+            giChanged = _separateGi && Defer(_gi, 1, (uint)(_meshNodes.Count + _visible.Nodes.Length), materials);
         }
         else
         {
@@ -582,16 +595,21 @@ internal sealed partial class TraceScene : IDisposable
         _layoutMoved = false;
 
         _giJoinedWindow.Include(_gi.JoinedBounds);
-        JoinedGiBounds = Aabb.Empty;
         if (!_giJoinedWindow.IsEmpty && _giPendingBounds.IsEmpty && GiHierarchy.Unapplied.IsEmpty)
         {
-            JoinedGiBounds = _giJoinedWindow;
+            // Kept until the probe volume takes it: a frame without GI, or without a volume, must not lose it.
+            JoinedGiBounds = Aabb.Union(JoinedGiBounds, _giJoinedWindow);
             _giJoinedWindow = Aabb.Empty;
         }
 
         if (_materials.Length < _materialIds.Count) _materials = new TraceMaterialGpu[_materialIds.Count];
         for (var m = 0; m < _materialIds.Count; m++)
         {
+            if (_materialIds[m] == ReleasedMaterial)
+            {
+                _materials[m] = default;
+                continue;
+            }
             var surface = materials.GetTraceSurface(_materialIds[m]);
             _materials[m] = new TraceMaterialGpu
             {
@@ -684,7 +702,7 @@ internal sealed partial class TraceScene : IDisposable
     /// <summary>A frame's step for one hierarchy while meshes join: applies the rebuild that finished, queues one
     /// over this frame's instances unless one is running, and keeps what it traces placed after the meshes' nodes
     /// and mapped to this frame's material slots. Returns whether anything to upload changed.</summary>
-    private bool Defer(Hierarchy hierarchy, int slot, uint nodeBase)
+    private bool Defer(Hierarchy hierarchy, int slot, uint nodeBase, MaterialResourceCache materials)
     {
         var changed = false;
         hierarchy.Unapplied.Include(hierarchy.JoinedBounds);
@@ -712,7 +730,7 @@ internal sealed partial class TraceScene : IDisposable
             hierarchy.Root = nodeBase;
             changed = true;
         }
-        return RemapMaterials(hierarchy) | changed;
+        return RemapMaterials(hierarchy, materials) | changed;
     }
 
     /// <summary>Marks finished rebuilds ready; a rebuild a hierarchy no longer waits for is dropped.</summary>
@@ -763,13 +781,16 @@ internal sealed partial class TraceScene : IDisposable
     }
 
     /// <summary>Points a hierarchy's instances at this frame's material slots, which change as instances join.</summary>
-    private bool RemapMaterials(Hierarchy hierarchy)
+    /// <remarks>The hierarchy traced can hold instances the host has removed since, whose material it may have released
+    /// too: those trace as a black, unlit surface until the next hierarchy is applied, which no longer holds them.</remarks>
+    private bool RemapMaterials(Hierarchy hierarchy, MaterialResourceCache materials)
     {
         var changed = false;
         var instances = CollectionsMarshal.AsSpan(hierarchy.Instances);
         for (var i = 0; i < instances.Length; i++)
         {
-            var slot = (uint)MaterialSlot(hierarchy.MaterialIds[i]);
+            var materialId = hierarchy.MaterialIds[i];
+            var slot = (uint)MaterialSlot(materials.IsLive(materialId) ? materialId : ReleasedMaterial);
             if (instances[i].Material == slot) continue;
             instances[i].Material = slot;
             changed = true;

@@ -187,14 +187,88 @@ public class TraceBuildTests
         trace.WaitForHierarchiesForTest();
         pbr.RenderFrame(scene);
         await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
-        await Assert.That(trace.JoinedGiBounds.Min).IsEqualTo(new Vector3(-0.5f));
-        await Assert.That(trace.JoinedGiBounds.Max).IsEqualTo(new Vector3(2f, 0.5f, 0.5f));
-        // Within a probe spacing of either box: the whole 3×3×3 volume.
+        // Within a probe spacing of either box: the whole 3×3×3 volume. The volume took the bounds.
         await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(27);
+        await Assert.That(trace.JoinedGiBounds.IsEmpty).IsTrue();
 
         pbr.RenderFrame(scene);
-        await Assert.That(trace.JoinedGiBounds.IsEmpty).IsTrue();
         await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(0);
+    }
+
+    /// <summary>A frame with GI off when the joining ends does not lose the invalidation: the bounds wait for the next
+    /// frame with a probe volume (#543 review).</summary>
+    [Test]
+    public async Task the_invalidation_waits_for_a_frame_with_a_probe_volume()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var early = Upload(pbr, Vector3.One);
+        var late = Upload(pbr, Vector3.One);
+        using var gate = new Gate { Holds = build => build.MeshId == late.TraceMesh };
+        var trace = pbr.TraceForTest;
+        trace.BeforeBuildForTest = gate.Hold;
+        var scene = GiScene(pbr, early, late);
+        scene.Instances[1].Model = Matrix4x4.CreateTranslation(1.5f, 0, 0);
+        var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
+        var settings = gi.Settings;
+        // Ray-traced AO keeps the frames tracing while GI is off.
+        scene.RayTracedAo = new PbrRayTracedAo { Enabled = true };
+
+        pbr.RenderFrame(scene);
+        gate.Open();
+        trace.WaitForBuildsForTest();
+        pbr.RenderFrame(scene);
+        trace.WaitForHierarchiesForTest();
+        gi.Settings = settings with { Enabled = false };
+        pbr.RenderFrame(scene);
+        await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
+        await Assert.That(trace.JoinedGiBounds.Min).IsEqualTo(new Vector3(-0.5f));
+        await Assert.That(trace.JoinedGiBounds.Max).IsEqualTo(new Vector3(2f, 0.5f, 0.5f));
+
+        gi.Settings = settings;
+        pbr.RenderFrame(scene);
+        await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(27);
+        await Assert.That(trace.JoinedGiBounds.IsEmpty).IsTrue();
+    }
+
+    /// <summary>The hierarchy traced while meshes join can still hold an instance the host removed, and the host may
+    /// have released its material too: the frame traces it unlit rather than failing on the material (#543 review).</summary>
+    [Test]
+    public async Task a_material_released_while_a_joining_hierarchy_holds_it_does_not_fail_a_frame()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var removed = Upload(pbr, Vector3.One);
+        var kept = Upload(pbr, new Vector3(1, 2, 1));
+        var late = Upload(pbr, new Vector3(2, 1, 1));
+        using var gate = new Gate { Holds = build => build.MeshId == late.TraceMesh };
+        var trace = pbr.TraceForTest;
+        trace.BeforeBuildForTest = gate.Hold;
+        var scene = GiScene(pbr, removed, kept, late);
+
+        pbr.RenderFrame(scene);
+        await Assert.That(SpinWait.SpinUntil(() => trace.PendingMeshCount == 1, TimeSpan.FromSeconds(30))).IsTrue();
+        pbr.RenderFrame(scene);
+        trace.WaitForHierarchiesForTest();
+        pbr.RenderFrame(scene);
+        await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
+
+        scene.Instances.RemoveAt(0);
+        await Assert.That(pbr.Materials.ReleaseMaterial(removed.MaterialId)).IsTrue();
+        // Still joining: the hierarchy holding the removed instance stays traced until the next one applies.
+        pbr.RenderFrame(scene);
+        await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
+
+        gate.Open();
+        trace.WaitForBuildsForTest();
+        pbr.RenderFrame(scene);
+        trace.WaitForHierarchiesForTest();
+        pbr.RenderFrame(scene);
+        trace.WaitForHierarchiesForTest();
+        pbr.RenderFrame(scene);
+        await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
+        await Assert.That(trace.BuiltMeshCount).IsEqualTo(3);
+        await Assert.That(trace.PendingHierarchyCount).IsEqualTo(0);
     }
 
     [Test]
