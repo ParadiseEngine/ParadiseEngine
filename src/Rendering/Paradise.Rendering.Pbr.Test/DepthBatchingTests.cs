@@ -171,7 +171,7 @@ public class DepthBatchingTests
     }
 
     [Test]
-    public async Task light_frustum_culling_keeps_mutable_skinned_and_unknown_bounds()
+    public async Task light_frustum_culling_keeps_mutable_and_unknown_bounds_and_poses_skinned_ones()
     {
         using var backend = Backend();
         if (backend is null) return;
@@ -183,13 +183,22 @@ public class DepthBatchingTests
         var joints = new float[vertices.Length / 12 * 8];
         for (var i = 0; i < joints.Length; i += 8) joints[i + 4] = 1;
         var skinned = pbr.UploadSkinnedPrimitive(vertices, joints, indices, material);
-        pbr.SetJointPalette(0, [Matrix4x4.Identity]);
-        foreach (var descriptor in new[] { primitive, primitive with { Dynamic = true },
-            primitive with { LocalMin = default, LocalMax = default }, skinned })
+        // A skinned stream uploaded as a plain one and marked skinned by the host: nothing bounds its poses.
+        var interleaved = new float[vertices.Length / 12 * 20];
+        for (var v = 0; v < vertices.Length / 12; v++)
+        {
+            vertices.AsSpan(v * 12, 12).CopyTo(interleaved.AsSpan(v * 20));
+            joints.AsSpan(v * 8, 8).CopyTo(interleaved.AsSpan(v * 20 + 12));
+        }
+        var unbounded = pbr.UploadPrimitive(interleaved, indices, material, stride: 20) with { Skinned = true };
+        pbr.SetJointPalette(0, [Matrix4x4.Identity, Matrix4x4.CreateTranslation(-100, 0, 0)]);
+        // Off the light, in turn: rigid, mutable, without bounds, skinned in place, skinned and posed under the
+        // light, and skinned without bounds of its poses.
+        foreach (var (descriptor, offset) in new[] { (primitive, -1), (primitive with { Dynamic = true }, -1),
+            (primitive with { LocalMin = default, LocalMax = default }, -1), (skinned, 0), (skinned, 1), (unbounded, 0) })
             scene.Instances.Add(new PbrInstance
             {
-                Mesh = new PbrMesh([descriptor]), Model = Matrix4x4.CreateTranslation(100, 0, 0),
-                JointOffset = descriptor.Skinned ? 0 : -1,
+                Mesh = new PbrMesh([descriptor]), Model = Matrix4x4.CreateTranslation(100, 0, 0), JointOffset = offset,
             });
         scene.Lights.Add(new PbrLight
         {
@@ -198,7 +207,7 @@ public class DepthBatchingTests
         });
         var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
         pbr.RenderFrame(scene);
-        await Assert.That(shadows.CulledDrawCount).IsEqualTo(1);
-        await Assert.That(shadows.DrawCalls + shadows.SavedDrawCalls).IsEqualTo(3);
+        await Assert.That(shadows.CulledDrawCount).IsEqualTo(2);
+        await Assert.That(shadows.DrawCalls + shadows.SavedDrawCalls).IsEqualTo(4);
     }
 }

@@ -5,9 +5,10 @@ namespace Paradise.Rendering.Pbr;
 
 /// <param name="Mirrored">Whether the instance's model matrix mirrors (negative determinant), reversing its winding.</param>
 /// <param name="CastsShadow">False for a camera draw whose instance casts its shadow from another level of detail.</param>
+/// <param name="Pose">Where <see cref="PbrFrameData.TryPosedBounds"/> keeps a skinned draw's box this frame; -1 for none.</param>
 internal readonly record struct FrameDraw(
     PbrInstance Instance, PbrPrimitive Primitive, float ViewDepth, int ObjectIndex = -1, bool Mirrored = false,
-    bool CastsShadow = true)
+    bool CastsShadow = true, int Pose = -1)
 {
     public void Deconstruct(out PbrInstance instance, out PbrPrimitive primitive, out float viewDepth)
     {
@@ -30,6 +31,9 @@ internal sealed class PbrFrameData
     private FrameDraw[] _sortScratch = [];
     private int[] _batchForDraw = [];
     private int[] _batchOffsets = [];
+    private Vector3[] _poseMin = [];
+    private Vector3[] _poseMax = [];
+    private int _poseCount;
 
     public List<DrawUniformsGpu> Objects { get; } = [];
     public List<FrameDraw> Opaque { get; } = [];
@@ -60,10 +64,12 @@ internal sealed class PbrFrameData
     public bool IsSkinned(in FrameDraw draw) =>
         draw.Primitive.Skinned && CollectionsMarshal.AsSpan(Objects)[draw.ObjectIndex].Highlight.Y >= 0;
 
+    /// <param name="jointPalettes">The whole joint palette, as the frame uploads it, which poses the skinned draws' boxes.</param>
     /// <param name="gpuPath"><see cref="PbrPathReason.None"/> where the scene asks for the GPU-driven path and the
     /// backend can draw it, or why not: <see cref="PbrPathReason.PathOff"/> or <see cref="PbrPathReason.NoIndirectFirstInstance"/>.</param>
     public void Extract(PbrScene scene, MaterialResourceCache materials, in Matrix4x4 view, in Matrix4x4 viewProjection,
-        bool instancingEnabled, PbrPathReason gpuPath = PbrPathReason.PathOff, bool gpuOcclusion = false)
+        ReadOnlySpan<Matrix4x4> jointPalettes, bool instancingEnabled, PbrPathReason gpuPath = PbrPathReason.PathOff,
+        bool gpuOcclusion = false)
     {
         Instancing = scene.Instancing;
         InstancingEnabled = instancingEnabled && Instancing.Enabled;
@@ -77,6 +83,7 @@ internal sealed class PbrFrameData
         ShadowsOnly.Clear();
         GpuInstances.Clear();
         GpuRuns.Reset();
+        _poseCount = 0;
         _meshPaths.Clear();
         Array.Clear(_content);
         _lods.Begin(scene);
@@ -123,7 +130,8 @@ internal sealed class PbrFrameData
             {
                 foreach (var primitive in mesh.Level(levels.Camera))
                 {
-                    var draw = new FrameDraw(instance, primitive, depth, objectIndex, mirrored, levels.Shared);
+                    var draw = new FrameDraw(instance, primitive, depth, objectIndex, mirrored, levels.Shared,
+                        Pose(primitive, instance.JointOffset, jointPalettes));
                     if (materials.IsBlend(primitive.MaterialId)) Blend.Add(draw);
                     else Opaque.Add(draw);
                     content.Add(1, primitive.IndexCount / 3);
@@ -134,12 +142,56 @@ internal sealed class PbrFrameData
             foreach (var primitive in mesh.Level(levels.Shadow))
             {
                 if (materials.IsBlend(primitive.MaterialId)) continue;
-                ShadowsOnly.Add(new FrameDraw(instance, primitive, depth, objectIndex, mirrored));
+                ShadowsOnly.Add(new FrameDraw(instance, primitive, depth, objectIndex, mirrored,
+                    Pose: Pose(primitive, instance.JointOffset, jointPalettes)));
                 if (instance.ShadowsOnly) content.Add(1, primitive.IndexCount / 3);
             }
         }
         // RH view space looks down -Z, so ascending depth is back-to-front.
         Blend.Sort(static (a, b) => a.ViewDepth.CompareTo(b.ViewDepth));
+    }
+
+    /// <summary>The object-space box of every vertex the stock shaders place for a skinned draw this frame; false where
+    /// nothing bounds them, and for a draw extraction did not pose.</summary>
+    /// <remarks>An instance without a palette draws its bind pose, the primitive's own bounds.</remarks>
+    public bool TryPosedBounds(in FrameDraw draw, out Vector3 min, out Vector3 max)
+    {
+        if (draw.Pose < 0 || draw.Pose >= _poseCount)
+        {
+            min = max = new Vector3(float.NaN);
+            return false;
+        }
+        min = _poseMin[draw.Pose];
+        max = _poseMax[draw.Pose];
+        return !float.IsNaN(min.X);
+    }
+
+    /// <summary>Poses a skinned draw's box under the palette slice at <paramref name="jointOffset"/>, and says where
+    /// it is kept; -1 for a rigid draw.</summary>
+    private int Pose(PbrPrimitive primitive, int jointOffset, ReadOnlySpan<Matrix4x4> jointPalettes)
+    {
+        if (!primitive.Skinned) return -1;
+        if (_poseCount == _poseMin.Length)
+        {
+            var capacity = DrawBufferCapacity.Grow(_poseMin.Length, _poseCount + 1);
+            Array.Resize(ref _poseMin, capacity);
+            Array.Resize(ref _poseMax, capacity);
+        }
+        var index = _poseCount++;
+        Vector3 min, max;
+        if (jointOffset < 0)
+        {
+            min = primitive.LocalMin;
+            max = primitive.LocalMax;
+            if (min == default && max == default) min = max = new Vector3(float.NaN);
+        }
+        else if (primitive.SkinBounds is not { } skin || !skin.TryPose(jointPalettes, jointOffset, out min, out max))
+        {
+            min = max = new Vector3(float.NaN);
+        }
+        _poseMin[index] = min;
+        _poseMax[index] = max;
+        return index;
     }
 
     /// <summary>The content extraction gave <paramref name="reason"/> this frame.</summary>

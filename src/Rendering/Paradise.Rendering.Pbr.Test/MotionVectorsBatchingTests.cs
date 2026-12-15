@@ -13,53 +13,6 @@ namespace Paradise.Rendering.Pbr.Test;
 public class MotionVectorsBatchingTests
 {
     private const uint Size = 64;
-    private const int TexelBytes = 16;
-
-    private sealed class MotionCapture : IRenderFeature
-    {
-        private readonly IReadbackRenderer _backend;
-        private readonly ShaderProgramDesc _program;
-        private readonly ComputePipelineHandle _pipeline;
-        private readonly BufferHandle _buffer;
-        private const ulong Bytes = Size * Size * TexelBytes;
-
-        public MotionCapture(IReadbackRenderer backend)
-        {
-            _backend = backend;
-            _program = ShaderProgramLoader.Load(typeof(MotionVectorsBatchingTests).Assembly, "Shaders.motionReadbackFixture");
-            _pipeline = backend.CreateComputePipeline(_program);
-            _buffer = backend.CreateBuffer(new BufferDesc("MotionReadback", Bytes, BufferUsage.Storage | BufferUsage.CopySrc));
-        }
-
-        public FeatureDefinition Definition { get; } = new("test.motionCapture", true, "Copies the motion target.");
-        public FrameRequirements Requires => FrameRequirements.MotionVectors;
-        public void Resize(uint width, uint height) { }
-        public byte[] Read() => _backend.ReadbackBuffer(_buffer, 0, Bytes);
-
-        public void Setup(in FrameContext frame)
-        {
-            if (!frame.Blackboard.TryGet(PbrResults.MotionVectors, out var motion)) return;
-            frame.Graph.AddComputePass("Test.MotionCapture", RenderPassEvent.Overlay)
-                .BindGroup(0, "Test.MotionCapture", ShaderPrograms.FindGroup(_program, 0),
-                [
-                    GraphBinding.Texture(0, motion),
-                    GraphBinding.Buffer(1, _buffer, 0, Bytes),
-                ])
-                .NeverCull()
-                .Record(this, static (MotionCapture self, ref PassRecording pass, int _) =>
-                {
-                    pass.Encoder.SetComputePipeline(self._pipeline);
-                    pass.SetBindGroup(0);
-                    pass.Encoder.Dispatch(new DispatchCommand((Size + 7) / 8, (Size + 7) / 8, 1));
-                }, 0);
-        }
-
-        public void Dispose()
-        {
-            _backend.DestroyComputePipeline(_pipeline);
-            _backend.DestroyBuffer(_buffer);
-        }
-    }
 
     /// <summary>One renderer's copy of the test scene, and the instances the steps change.</summary>
     private sealed class World : IDisposable
@@ -86,7 +39,7 @@ public class MotionVectorsBatchingTests
         {
             Backend = backend;
             Pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
-            Capture = new MotionCapture(backend);
+            Capture = new MotionCapture(backend, Size);
             Pbr.Pipeline.Add(Capture);
             Motion = Pbr.Pipeline.Find<MotionVectorsFeature>()!;
             Motion.BatchingEnabled = batched;

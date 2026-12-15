@@ -246,6 +246,10 @@ public sealed record PbrPrimitive(
 {
     internal PbrGeometryOwnership? Ownership { get; init; }
 
+    /// <summary>What bounds the posed vertices of a primitive <see cref="PbrRenderer.UploadSkinnedPrimitive(ReadOnlySpan{float}, ReadOnlySpan{uint}, int)"/>
+    /// uploaded; null for any other, whose skinned draws are never culled.</summary>
+    internal SkinBounds? SkinBounds { get; init; }
+
     /// <summary>Where the vertices start in <see cref="VertexBuffer"/>, which a pooled primitive shares with others.</summary>
     /// <remarks>Bind <see cref="VertexByteLength"/> bytes from here; zero unless the renderer pools geometry for multi-draw.</remarks>
     public ulong VertexByteOffset { get; init; }

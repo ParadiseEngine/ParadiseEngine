@@ -36,10 +36,9 @@ public sealed class FrustumCullingFeature : IRenderFeature
         for (var i = 0; i < bucket.Count; i++)
         {
             var draw = bucket[i];
-            var primitive = draw.Primitive;
             ref readonly var data = ref objects[draw.ObjectIndex];
-            visible[i] = !DrawVisibility.HasReliableBounds(primitive, _ctx.Materials)
-                || Visibility.IntersectsFrustum(primitive.LocalMin, primitive.LocalMax, data.Mvp);
+            visible[i] = !DrawVisibility.TryCameraBounds(_ctx.Frame, _ctx.Materials, in draw, out var min, out var max)
+                || Visibility.IntersectsFrustum(min, max, data.Mvp);
             if (!visible[i]) CulledDrawCount++;
         }
     }

@@ -163,12 +163,10 @@ public sealed class OcclusionCullingFeature : IRenderFeature
         for (var i = 0; i < DrawCount; i++)
         {
             var draw = _ctx.Opaque[i];
-            var primitive = draw.Primitive;
             ref readonly var data = ref objects[draw.ObjectIndex];
-            var b = new DrawBoundsGpu { IndexCount = primitive.IndexCount, Visible = _visibility.OpaqueVisible(i) ? 1u : 0u };
-            if (b.Visible != 0 && DrawVisibility.HasReliableBounds(primitive, _ctx.Materials)
-                && Visibility.TryProject(primitive.LocalMin, primitive.LocalMax, data.Mvp,
-                    _ctx.Width, _ctx.Height, out b.Rectangle, out b.Nearest)) b.Projected = 1;
+            var b = new DrawBoundsGpu { IndexCount = draw.Primitive.IndexCount, Visible = _visibility.OpaqueVisible(i) ? 1u : 0u };
+            if (b.Visible != 0 && DrawVisibility.TryCameraBounds(_ctx.Frame, _ctx.Materials, in draw, out var min, out var max)
+                && Visibility.TryProject(min, max, data.Mvp, _ctx.Width, _ctx.Height, out b.Rectangle, out b.Nearest)) b.Projected = 1;
             _bounds[i] = b;
         }
         var uniforms = new OcclusionUniformsGpu
