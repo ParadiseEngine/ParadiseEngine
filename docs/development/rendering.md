@@ -297,6 +297,20 @@ bounds. This uses WebGPU compute, without baking or hardware ray tracing:
 - `TraceScene` merges nodes, triangles and vertices into one buffer per kind, rebasing primitive
   indices on upload. Its per-frame top-level BVH uses opaque `PbrGiMode.Static` instances in leaf
   order and rebuilds only when a frame traces.
+- Mesh BVHs build off the frame thread (#540). The first frame that traces, or
+  `PbrRenderer.StartTraceGeometry`, queues every mesh on `TraceMeshBuilds` (`ProcessorCount - 1`
+  workers), and each upload after it queues its own. Workers touch only a build's own arrays and
+  publish it under one lock. `TraceScene.Join`, at the start of `BuildFrame`, is the only place
+  results reach the frame thread. It takes finished builds in mesh order, at least one and then
+  up to `JoinTrianglesPerFrame` triangles, appends them to the merged arrays, and uploads only the
+  buffers' new tails. A mesh still building is left out of tracing, but its bounds already count
+  toward `SceneBounds`, so the probe volume does not refit as meshes join. Releasing a mesh
+  cancels its build, and a result for a released mesh is dropped at the join. A build that
+  throws is rethrown at the join, and its mesh is left out. `Dispose` closes the queue without
+  waiting: a running build finishes into arrays nobody reads. `PbrRenderer.BuildTraceGeometry()`
+  is the load-time path. It builds everything, on the calling thread as well as the workers, then
+  joins and uploads, so the next frame traces the whole scene. Tests that compare traced images
+  call it first. `Paradise.Rendering.Pbr.CoyoteTest` explores the queue's interleavings.
 - `ProbeGiFeature` traces rays, blends ping-ponged octahedral irradiance/distance atlases and
   relocates/classifies probes. Irradiance tiles are 8×8, distance tiles 14×14, each with a one-texel
   wrap border. Hits use current lights/shadows and previous probes for multiple bounces; misses

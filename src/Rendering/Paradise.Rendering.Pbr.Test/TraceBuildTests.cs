@@ -1,0 +1,363 @@
+using System.Numerics;
+using Microsoft.Extensions.Logging.Abstractions;
+using Paradise.Rendering.WebGPU;
+
+namespace Paradise.Rendering.Pbr.Test;
+
+/// <summary>Trace hierarchies build on workers and reach the frame thread at one point in a frame (#540): what a
+/// frame traces while they build, and a mesh released, a mesh uploaded and the renderer disposed while one runs.</summary>
+public class TraceBuildTests
+{
+    /// <summary>Holds builds at their start until opened, and counts those that started.</summary>
+    private sealed class Gate : IDisposable
+    {
+        private readonly ManualResetEventSlim _open = new();
+        private readonly SemaphoreSlim _started = new(0);
+        private int _count;
+
+        public Func<TraceMeshBuild, bool> Holds { get; init; } = _ => true;
+        public int Started => Volatile.Read(ref _count);
+
+        public void Hold(TraceMeshBuild build)
+        {
+            Interlocked.Increment(ref _count);
+            _started.Release();
+            if (Holds(build)) _open.Wait();
+        }
+
+        /// <summary>Blocks until a build has started, which a held build then stays in.</summary>
+        public void WaitForStart() => _started.Wait();
+
+        public void Open() => _open.Set();
+
+        public void Dispose()
+        {
+            _open.Set();
+            _open.Dispose();
+            _started.Dispose();
+        }
+    }
+
+    /// <summary>A unit cube's stream with its positions scaled: a mesh of its own, with the cube's 12 triangles.</summary>
+    private static (float[] Vertices, uint[] Indices) Box(Vector3 size)
+    {
+        var (vertices, indices) = Procedural.UnitCube();
+        for (var v = 0; v < vertices.Length; v += 12)
+        {
+            vertices[v] *= size.X;
+            vertices[v + 1] *= size.Y;
+            vertices[v + 2] *= size.Z;
+        }
+        return (vertices, indices);
+    }
+
+    private static PbrPrimitive Upload(PbrRenderer pbr, Vector3 size)
+    {
+        var (vertices, indices) = Box(size);
+        return pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddDefaultMaterial(Vector4.One));
+    }
+
+    private static PbrScene GiScene(PbrRenderer pbr, params PbrPrimitive[] primitives)
+    {
+        pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi
+        {
+            Enabled = true, RaysPerProbe = 8,
+            Volume = new PbrProbeVolume(new Vector3(-2), new Vector3(2), 3, 3, 3),
+        };
+        var scene = new PbrScene
+        {
+            Camera = new PbrCamera
+            {
+                View = PbrMath.LookAt(new Vector3(0, 1, 6), Vector3.Zero, Vector3.UnitY),
+                Projection = PbrMath.Perspective(MathF.PI / 3f, 1f, 0.1f, 100f),
+                Position = new Vector3(0, 1, 6),
+            },
+        };
+        foreach (var primitive in primitives) scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([primitive]) });
+        return scene;
+    }
+
+    [Test]
+    public async Task a_host_that_never_traces_builds_no_hierarchy()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        using var gate = new Gate();
+        pbr.TraceForTest.BeforeBuildForTest = gate.Hold;
+        var scene = GiScene(pbr, Upload(pbr, Vector3.One), Upload(pbr, new Vector3(2, 1, 1)));
+        pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi();
+
+        for (var i = 0; i < 3; i++) pbr.RenderFrame(scene);
+
+        await Assert.That(pbr.PendingTraceHierarchies).IsEqualTo(0);
+        await Assert.That(pbr.TraceForTest.BuiltMeshCount).IsEqualTo(0);
+        await Assert.That(gate.Started).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task the_load_time_call_has_every_mesh_traced_in_the_first_frame()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var scene = GiScene(pbr, Upload(pbr, Vector3.One), Upload(pbr, new Vector3(2, 1, 1)), Upload(pbr, new Vector3(1, 3, 1)));
+
+        pbr.BuildTraceGeometry();
+        await Assert.That(pbr.PendingTraceHierarchies).IsEqualTo(0);
+        await Assert.That(pbr.TraceForTest.BuiltMeshCount).IsEqualTo(3);
+        pbr.RenderFrame(scene);
+
+        await Assert.That(pbr.TraceForTest.GiInstanceCount).IsEqualTo(3);
+    }
+
+    /// <summary>A frame traces what has joined; the probe volume is fitted to the rest already, so it does not
+    /// change, and reset its history, as they join.</summary>
+    [Test]
+    public async Task a_frame_traces_the_meshes_that_joined_and_fits_the_volume_to_all_of_them()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        using var gate = new Gate();
+        var trace = pbr.TraceForTest;
+        trace.BeforeBuildForTest = gate.Hold;
+        var near = Upload(pbr, Vector3.One);
+        var far = Upload(pbr, Vector3.One);
+        var scene = GiScene(pbr, near, far);
+        scene.Instances[1].Model = Matrix4x4.CreateTranslation(10, 0, 0);
+        pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi { Enabled = true, RaysPerProbe = 8, MaxProbes = 64 };
+        var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
+
+        pbr.RenderFrame(scene);
+        await Assert.That(trace.GiInstanceCount).IsEqualTo(0);
+        var volume = gi.ActiveVolume;
+        await Assert.That(volume).IsNotNull();
+
+        gate.Open();
+        trace.WaitForBuildsForTest();
+        pbr.RenderFrame(scene);
+
+        await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
+        await Assert.That(gi.ActiveVolume).IsEqualTo(volume);
+        await Assert.That(trace.SceneBounds.Min).IsEqualTo(new Vector3(-0.5f));
+        await Assert.That(trace.SceneBounds.Max).IsEqualTo(new Vector3(10.5f, 0.5f, 0.5f));
+    }
+
+    [Test]
+    public async Task a_primitive_released_while_its_hierarchy_builds_never_joins()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        using var gate = new Gate();
+        var trace = pbr.TraceForTest;
+        trace.BeforeBuildForTest = gate.Hold;
+        var kept = Upload(pbr, Vector3.One);
+        var released = Upload(pbr, new Vector3(2, 1, 1));
+        var scene = GiScene(pbr, kept, released);
+
+        pbr.RenderFrame(scene);
+        gate.WaitForStart();
+        scene.Instances.RemoveAt(1);
+        await Assert.That(pbr.ReleasePrimitive(released)).IsTrue();
+        gate.Open();
+        trace.WaitForBuildsForTest();
+        pbr.RenderFrame(scene);
+
+        await Assert.That(trace.MeshCount).IsEqualTo(1);
+        await Assert.That(trace.BuiltMeshCount).IsEqualTo(1);
+        await Assert.That(trace.GiInstanceCount).IsEqualTo(1);
+        await Assert.That(pbr.PendingTraceHierarchies).IsEqualTo(0);
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([released]) });
+        await Assert.That(() => pbr.RenderFrame(scene)).Throws<ObjectDisposedException>();
+    }
+
+    [Test]
+    public async Task a_primitive_uploaded_while_hierarchies_build_starts_building_and_joins()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        using var gate = new Gate();
+        var trace = pbr.TraceForTest;
+        trace.BeforeBuildForTest = gate.Hold;
+        var scene = GiScene(pbr, Upload(pbr, Vector3.One));
+
+        pbr.RenderFrame(scene);
+        gate.WaitForStart();
+        var added = Upload(pbr, new Vector3(1, 2, 1));
+        await Assert.That(pbr.PendingTraceHierarchies).IsEqualTo(2);
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([added]) });
+        gate.Open();
+        trace.WaitForBuildsForTest();
+        pbr.RenderFrame(scene);
+
+        await Assert.That(gate.Started).IsEqualTo(2);
+        await Assert.That(trace.BuiltMeshCount).IsEqualTo(2);
+        await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
+    }
+
+    /// <summary>A build runs on to its end after the renderer is disposed, touching nothing the renderer owned.</summary>
+    [Test]
+    public async Task disposing_the_renderer_while_a_hierarchy_builds_is_safe()
+    {
+        var backend = new ResourceTrackingRenderer();
+        var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        using var gate = new Gate();
+        var trace = pbr.TraceForTest;
+        trace.BeforeBuildForTest = gate.Hold;
+        var scene = GiScene(pbr, Upload(pbr, Vector3.One), Upload(pbr, new Vector3(2, 1, 1)));
+
+        pbr.RenderFrame(scene);
+        gate.WaitForStart();
+        pbr.Dispose();
+        var resources = backend.ResourceCount;
+        var destroyed = backend.DestroyedBuffers.Count;
+        gate.Open();
+        trace.WaitForWorkersForTest();
+
+        await Assert.That(backend.ResourceCount).IsEqualTo(resources);
+        await Assert.That(backend.DestroyedBuffers.Count).IsEqualTo(destroyed);
+        await Assert.That(backend.Buffers.Values.Any(buffer => buffer.Name?.StartsWith("PbrTrace", StringComparison.Ordinal) == true)).IsFalse();
+        await Assert.That(trace.PendingMeshCount).IsEqualTo(0);
+        await Assert.That(() => pbr.BuildTraceGeometry()).Throws<ObjectDisposedException>();
+    }
+
+    /// <summary>A frame joins finished builds up to its triangle budget, in mesh order, and what they lay out is what
+    /// the load-time call lays out, byte for byte.</summary>
+    [Test]
+    public async Task a_frame_joins_finished_builds_within_its_budget_and_lays_them_out_as_the_load_time_call()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        using var trace = new TraceScene(backend, NullLogger.Instance);
+        using var reference = new TraceScene(backend, NullLogger.Instance);
+        var material = pbr.Materials.AddDefaultMaterial(Vector4.One);
+        var draws = new List<FrameDraw>();
+        var referenceDraws = new List<FrameDraw>();
+        foreach (var size in new[] { Vector3.One, new Vector3(2, 1, 1), new Vector3(1, 3, 1) })
+        {
+            var (vertices, indices) = Box(size);
+            var primitive = new PbrPrimitive(default, default, (uint)indices.Length, 0, 0, material, TraceMesh: trace.AddMesh(vertices, 12, indices));
+            draws.Add((new PbrInstance { Mesh = new PbrMesh([primitive]) }, primitive, 0));
+            var referencePrimitive = primitive with { TraceMesh = reference.AddMesh(vertices, 12, indices) };
+            referenceDraws.Add((draws[^1].Instance, referencePrimitive, 0));
+        }
+        // One box's 12 triangles: every frame joins one mesh.
+        trace.JoinTriangleBudget = 12;
+        trace.StartBuilds();
+        trace.WaitForBuildsForTest();
+        for (var frame = 1; frame <= 3; frame++)
+        {
+            trace.BuildFrame(draws, pbr.Materials);
+            await Assert.That(trace.BuiltMeshCount).IsEqualTo(frame);
+            await Assert.That(trace.InstanceCount).IsEqualTo(frame);
+        }
+        reference.CompleteBuilds();
+        reference.BuildFrame(referenceDraws, pbr.Materials);
+
+        await Assert.That(trace.TlasRoot).IsEqualTo(reference.TlasRoot);
+        var (cubeVertices, cubeIndices) = Procedural.UnitCube();
+        var lengths = new[] { (int)trace.TlasRoot * 96, cubeIndices.Length / 3 * 3 * 16, cubeVertices.Length / 12 * 3 * 32 };
+        for (var slot = 0; slot < 3; slot++)
+        {
+            var actual = backend.BufferData[trace.Bindings()[slot].Raw.Buffer].AsSpan(0, lengths[slot]);
+            var expected = backend.BufferData[reference.Bindings()[slot].Raw.Buffer].AsSpan(0, lengths[slot]);
+            await Assert.That(actual.SequenceEqual(expected)).IsTrue();
+        }
+    }
+
+    [Test]
+    public async Task a_build_that_fails_is_reported_on_the_frame_thread_and_leaves_its_mesh_out()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        using var trace = new TraceScene(backend, NullLogger.Instance)
+        {
+            BeforeBuildForTest = _ => throw new InvalidOperationException("Injected build failure."),
+        };
+        var (vertices, indices) = Procedural.UnitCube();
+        var primitive = new PbrPrimitive(default, default, (uint)indices.Length, 0, 0,
+            pbr.Materials.AddDefaultMaterial(Vector4.One), TraceMesh: trace.AddMesh(vertices, 12, indices));
+        var draws = new List<FrameDraw> { (new PbrInstance { Mesh = new PbrMesh([primitive]) }, primitive, 0) };
+        trace.StartBuilds();
+        trace.WaitForBuildsForTest();
+
+        await Assert.That(() => trace.BuildFrame(draws, pbr.Materials)).Throws<InvalidOperationException>()
+            .WithMessageContaining("Injected build failure");
+        trace.BuildFrame(draws, pbr.Materials);
+        await Assert.That(trace.BuiltMeshCount).IsEqualTo(1);
+        await Assert.That(trace.InstanceCount).IsEqualTo(0);
+    }
+
+    /// <summary>Meshes that join out of order, over several frames, trace the image the load-time call does.</summary>
+    [Test]
+    [NotInParallel]
+    public async Task meshes_joined_out_of_order_over_frames_trace_what_the_load_time_call_traces()
+    {
+        IReadbackRenderer backend;
+        try
+        {
+            backend = TestBackend.CreateHeadless(64, 64);
+        }
+        catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
+        {
+            GpuRequirement.Skip(error.Message);
+            return;
+        }
+        using var lifetime = backend;
+        const int Frames = 4;
+
+        byte[] complete;
+        using (var pbr = new PbrRenderer(backend, new FeatureSwitches(), 64, 64))
+        {
+            var (scene, _) = AoScene(pbr);
+            pbr.BuildTraceGeometry();
+            for (var i = 0; i < Frames; i++) pbr.RenderFrame(scene);
+            complete = (byte[])backend.ReadbackColor(out _, out _).Clone();
+        }
+
+        byte[] joined;
+        using (var pbr = new PbrRenderer(backend, new FeatureSwitches(), 64, 64))
+        {
+            var (scene, floor) = AoScene(pbr);
+            var trace = pbr.TraceForTest;
+            // The floor, the first mesh uploaded, is held until the others have joined, so it is laid out last.
+            using var gate = new Gate { Holds = build => build.MeshId == floor.TraceMesh };
+            trace.BeforeBuildForTest = gate.Hold;
+            pbr.RenderFrame(scene);
+            await Assert.That(SpinWait.SpinUntil(() => trace.PendingMeshCount == 1, TimeSpan.FromSeconds(30))).IsTrue();
+            pbr.RenderFrame(scene);
+            await Assert.That(trace.BuiltMeshCount).IsEqualTo(trace.MeshCount - 1);
+            gate.Open();
+            trace.WaitForBuildsForTest();
+            pbr.RenderFrame(scene);
+            await Assert.That(trace.BuiltMeshCount).IsEqualTo(trace.MeshCount);
+            for (var i = 3; i < Frames; i++) pbr.RenderFrame(scene);
+            joined = (byte[])backend.ReadbackColor(out _, out _).Clone();
+        }
+
+        await Assert.That(joined.SequenceEqual(complete)).IsTrue();
+    }
+
+    /// <summary>A floor, a wall and a post of three meshes, lit by a flat sky through ray-traced AO alone.</summary>
+    private static (PbrScene Scene, PbrPrimitive Floor) AoScene(PbrRenderer pbr)
+    {
+        var floor = Upload(pbr, new Vector3(6, 0.1f, 6));
+        var wall = Upload(pbr, new Vector3(6, 2, 0.2f));
+        var post = Upload(pbr, new Vector3(0.3f, 1.5f, 0.3f));
+        var eye = new Vector3(0, 2.5f, 3.5f);
+        var scene = new PbrScene
+        {
+            Camera = new PbrCamera
+            {
+                View = PbrMath.LookAt(eye, Vector3.Zero, Vector3.UnitY),
+                Projection = PbrMath.Perspective(MathF.PI / 3f, 1f, 0.1f, 100f),
+                Position = eye,
+            },
+            Ambient = new PbrAmbient { Sky = Vector3.One, Equator = Vector3.One, Ground = Vector3.One, Flat = true },
+            Tonemap = new PbrTonemap { Mode = PbrTonemapMode.Linear },
+            RayTracedAo = new PbrRayTracedAo { Enabled = true, RaysPerPixel = 16, MaxDistance = 2f },
+        };
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([floor]), Model = Matrix4x4.CreateTranslation(0, -0.05f, 0) });
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([wall]), Model = Matrix4x4.CreateTranslation(0, 1, -1) });
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([post]), Model = Matrix4x4.CreateTranslation(0.8f, 0.75f, 0.2f) });
+        return (scene, floor);
+    }
+}

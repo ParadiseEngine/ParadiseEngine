@@ -54,6 +54,7 @@ jobs:
           - { name: Features, project: src/Foundation/Paradise.Features.CoyoteTest }
           - { name: Hosting, project: src/Platform/Paradise.Hosting.CoyoteTest }
           - { name: Rendering.WebGPU, project: src/Rendering/Paradise.Rendering.WebGPU.CoyoteTest }
+          - { name: Rendering.Pbr, project: src/Rendering/Paradise.Rendering.Pbr.CoyoteTest }
           - { name: ECS, project: src/Simulation/Paradise.ECS.CoyoteTest }
           - { name: ECS.Jobs, project: src/Simulation/Paradise.ECS.Jobs.CoyoteTest }
           - { name: Cli, project: src/Tools/Paradise.Cli.CoyoteTest }

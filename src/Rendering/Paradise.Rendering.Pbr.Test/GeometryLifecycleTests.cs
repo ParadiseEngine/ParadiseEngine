@@ -178,6 +178,7 @@ public class GeometryLifecycleTests
         var primitive = new PbrPrimitive(default, default, (uint)indices.Length, 0, 0, material, TraceMesh: survivor);
         var instance = new PbrInstance { Mesh = new PbrMesh([primitive]) };
         var draws = new List<FrameDraw> { (instance, primitive, 0) };
+        trace.CompleteBuilds();
         trace.BuildFrame(draws, pbr.Materials);
         var oldBuffers = trace.Bindings()[..3].ToArray().Select(binding => binding.Raw.Buffer).ToArray();
         await Assert.That(trace.RemoveMesh(removed)).IsTrue();
@@ -191,6 +192,7 @@ public class GeometryLifecycleTests
 
         trace.BuildFrame(draws, pbr.Materials);
         var referenceId = reference.AddMesh(vertices, 12, indices);
+        reference.CompleteBuilds();
         reference.BuildFrame([(instance, primitive with { TraceMesh = referenceId }, 0)], pbr.Materials);
         for (var slot = 0; slot < 4; slot++)
         {
@@ -202,30 +204,51 @@ public class GeometryLifecycleTests
             .Throws<ArgumentException>().WithMessageContaining("not live");
     }
 
-    /// <summary>Most hosts never trace, so an upload must not pay for a hierarchy: it is built by the
-    /// first frame that traces, and a mesh released before then is never built at all.</summary>
+    /// <summary>Most hosts never trace, so an upload must not pay for a hierarchy: building starts with the
+    /// first frame that traces, a mesh released before then is never built at all, and a mesh joins a frame
+    /// after its hierarchy is ready. Until then it is not traced, while the probe volume already fits it.</summary>
     [Test]
-    public async Task trace_hierarchies_wait_for_the_first_frame_that_traces()
+    public async Task trace_hierarchies_start_with_the_first_frame_that_traces_and_join_once_built()
     {
         var backend = new ResourceTrackingRenderer();
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
         using var trace = new TraceScene(backend, NullLogger.Instance);
+        using var gate = new ManualResetEventSlim();
+        var started = 0;
+        trace.BeforeBuildForTest = _ =>
+        {
+            Interlocked.Increment(ref started);
+            gate.Wait();
+        };
         var (vertices, indices) = Procedural.UnitCube();
         var material = pbr.Materials.AddDefaultMaterial(Vector4.One);
         var mesh = trace.AddMesh(vertices, 12, indices);
         var released = trace.AddMesh(vertices, 12, indices);
 
         await Assert.That(trace.MeshCount).IsEqualTo(2);
-        await Assert.That(trace.BuiltMeshCount).IsEqualTo(0);
+        await Assert.That(trace.PendingMeshCount).IsEqualTo(0);
         await Assert.That(trace.RemoveMesh(released)).IsTrue();
 
         var primitive = new PbrPrimitive(default, default, (uint)indices.Length, 0, 0, material, TraceMesh: mesh);
         var instance = new PbrInstance { Mesh = new PbrMesh([primitive]) };
         trace.BuildFrame([(instance, primitive, 0)], pbr.Materials);
 
+        await Assert.That(trace.PendingMeshCount).IsEqualTo(1);
+        await Assert.That(trace.BuiltMeshCount).IsEqualTo(0);
+        await Assert.That(trace.InstanceCount).IsEqualTo(0);
+        await Assert.That(trace.SceneBounds.Min).IsEqualTo(new Vector3(-0.5f));
+        await Assert.That(trace.SceneBounds.Max).IsEqualTo(new Vector3(0.5f));
+
+        gate.Set();
+        trace.WaitForBuildsForTest();
+        await Assert.That(trace.BuiltMeshCount).IsEqualTo(0);
+        trace.BuildFrame([(instance, primitive, 0)], pbr.Materials);
+
+        await Assert.That(Volatile.Read(ref started)).IsEqualTo(1);
         await Assert.That(trace.BuiltMeshCount).IsEqualTo(1);
         await Assert.That(trace.InstanceCount).IsEqualTo(1);
-        await Assert.That(trace.SceneBounds.IsEmpty).IsFalse();
+        await Assert.That(trace.SceneBounds.Min).IsEqualTo(new Vector3(-0.5f));
+        await Assert.That(trace.SceneBounds.Max).IsEqualTo(new Vector3(0.5f));
     }
 
     [Test]
@@ -236,6 +259,7 @@ public class GeometryLifecycleTests
         using var trace = new TraceScene(backend, NullLogger.Instance);
         var (vertices, indices) = Procedural.UnitCube();
         var mesh = trace.AddMesh(vertices, 12, indices);
+        trace.CompleteBuilds();
         var primitive = new PbrPrimitive(default, default, (uint)indices.Length, 0, 0, -1, TraceMesh: mesh);
         var instance = new PbrInstance { Mesh = new PbrMesh([primitive]) };
         var previousId = -1;
@@ -270,6 +294,7 @@ public class GeometryLifecycleTests
         using var trace = new TraceScene(backend, NullLogger.Instance);
         var (vertices, indices) = Procedural.UnitCube();
         var mesh = trace.AddMesh(vertices, 12, indices);
+        trace.CompleteBuilds();
         var visibleMaterial = pbr.Materials.AddDefaultMaterial(new Vector4(1, 0, 0, 1));
         var giMaterial = pbr.Materials.AddDefaultMaterial(new Vector4(0, 1, 0, 1));
         var visiblePrimitive = new PbrPrimitive(default, default, (uint)indices.Length, 0, 0, visibleMaterial, TraceMesh: mesh);

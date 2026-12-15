@@ -138,6 +138,8 @@ internal sealed partial class TraceScene : IDisposable
     // The merged mesh nodes moved or grew since the instance hierarchies were built over them.
     private bool _layoutChanged = true;
     private bool _separateGi;
+    // The GI instances' bounds whose meshes are still building, which GiHierarchy may not have gathered.
+    private Aabb _giPendingBounds = Aabb.Empty;
 
     /// <summary>One uploaded mesh: its source until its hierarchy is built and joins, then its hierarchy.</summary>
     /// <remarks>Building waits for the first frame that traces (or <see cref="StartBuilds"/>) because most hosts
@@ -226,12 +228,21 @@ internal sealed partial class TraceScene : IDisposable
     /// <summary>Meshes whose hierarchy is queued or building on a worker.</summary>
     public int PendingMeshCount => _builds.Outstanding;
 
+    /// <summary>Triangles one frame joins beyond its first mesh; <see cref="JoinTrianglesPerFrame"/> but in tests.</summary>
+    internal int JoinTriangleBudget { get; set; } = JoinTrianglesPerFrame;
+
     /// <summary>Runs where each build runs, before it starts: a test holds builds in flight with it.</summary>
     internal Action<TraceMeshBuild>? BeforeBuildForTest { get; set; }
 
+    /// <summary>Returns once no build is queued or running, joining none, so a test knows the next frame joins them.</summary>
+    internal void WaitForBuildsForTest() => _builds.RunToCompletion();
+
+    /// <summary>Returns once every build worker has exited, after <see cref="Dispose"/> too.</summary>
+    internal void WaitForWorkersForTest() => _builds.WaitForWorkers();
+
     /// <summary>World bounds of GI geometry, instances of meshes still building included; empty when there are no
     /// participating instances.</summary>
-    public Aabb SceneBounds => Aabb.Union(GiHierarchy.Bounds, GiHierarchy.PendingBounds);
+    public Aabb SceneBounds => Aabb.Union(GiHierarchy.Bounds, _giPendingBounds);
 
     /// <summary>Registers an interleaved vertex stream (position in floats 0..2, normal in 3..5 of each
     /// <paramref name="stride"/>-float vertex) for tracing and returns the mesh id a
@@ -317,6 +328,10 @@ internal sealed partial class TraceScene : IDisposable
         _builds.TakeFinished(_joinable);
         if (_joinable.Count == 0) return;
         _joinable.Sort(s_byMesh);
+        // Room for every mesh still to join, so joining does not copy what joined before.
+        _meshNodes.EnsureCapacity(_meshNodes.Count + _buildingTriangles / 8);
+        _triangles.EnsureCapacity(_triangles.Count + _buildingTriangles);
+        _vertices.EnsureCapacity(_vertices.Count + 2 * _buildingVertices);
         var taken = 0;
         var triangles = 0;
         ExceptionDispatchInfo? error = null;
@@ -456,7 +471,7 @@ internal sealed partial class TraceScene : IDisposable
         List<PbrInstance>? gpuInstances = null)
     {
         StartBuilds();
-        Join(JoinTrianglesPerFrame);
+        Join(JoinTriangleBudget);
         if (_geometryDirty) MergeGeometry();
         _materialSlots.Clear();
         _materialIds.Clear();
@@ -485,6 +500,7 @@ internal sealed partial class TraceScene : IDisposable
                 GatherGi(scene.Instances, materials);
             GatherGi(scene.GiGeometry.Instances, materials);
         }
+        _giPendingBounds = _gi.PendingBounds;
 
         var wasSeparate = _separateGi;
         _separateGi = !CollectionsMarshal.AsSpan(_gi.Sources)

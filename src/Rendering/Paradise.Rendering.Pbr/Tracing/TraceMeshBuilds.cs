@@ -167,6 +167,15 @@ internal sealed class TraceMeshBuilds
         }
     }
 
+    /// <summary>Returns once every worker has exited and nothing runs, whether or not the builds are closed.</summary>
+    public void WaitForWorkers()
+    {
+        lock (_gate)
+        {
+            while (_workers > 0 || _running > 0) Monitor.Wait(_gate);
+        }
+    }
+
     /// <summary>Cancels what is queued and drops what finishes from now on. Running builds are not waited for:
     /// they touch nothing but their own arrays.</summary>
     public void Close()
@@ -189,9 +198,12 @@ internal sealed class TraceMeshBuilds
             TraceMeshBuild? build;
             lock (_gate)
             {
+                // The decision to exit and the count it lowers share one hold of the lock, so an Enqueue that
+                // sees a full complement of workers always has one left that will dequeue its build.
                 if (_closed || !_queued.TryDequeue(out build))
                 {
                     _workers--;
+                    Monitor.PulseAll(_gate);
                     return;
                 }
                 _running++;

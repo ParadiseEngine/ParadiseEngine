@@ -846,7 +846,9 @@ Pipelines is Dawn's count, then Vulkan's where it differs:
   with the content and built at load could, as could a faster compile: Dawn's DXC path instead of FXC is the first
   thing to measure. That is a follow-up.
 - **Not every first-use hitch is a pipeline.** Turning probe GI on costs one frame of 470–790 ms on both backends,
-  with no pipeline built in it, whatever the cache.
+  with no pipeline built in it, whatever the cache. That frame built the trace hierarchy of every mesh in the scene
+  (`cpu.TraceBuild`). Since #540 the hierarchies build on worker threads and join a few at a time over the frames
+  that follow; the step was not measured again here.
 - **Cache outcomes.** Dawn reports unknown with the cache off; miss and partial while it fills; hit when filled, for
   all but one late pipeline (unknown, no lookup during its call). The Vulkan backend reports miss for all with an
   empty cache and hit for all 82 once filled.

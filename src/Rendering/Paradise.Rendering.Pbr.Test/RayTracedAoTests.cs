@@ -73,6 +73,7 @@ public class RayTracedAoTests
 
     private static byte[] Render(IReadbackRenderer backend, PbrRenderer pbr, PbrScene scene)
     {
+        pbr.BuildTraceGeometry();
         for (var i = 0; i < 3; i++) pbr.RenderFrame(scene);
         return (byte[])backend.ReadbackColor(out _, out _).Clone();
     }

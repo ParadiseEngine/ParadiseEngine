@@ -172,6 +172,7 @@ public class ProbeGiTests
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
         var scene = EmissiveRoom(pbr, gi: true, thickBlock: true);
         pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = pbr.Pipeline.Find<ProbeGiFeature>()!.Settings with { MaxProbes = 512 };
+        pbr.BuildTraceGeometry();
         pbr.RenderFrame(scene);
         var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
         var probes = gi.ProbeCount;
@@ -245,6 +246,7 @@ public class ProbeGiTests
 
     private static byte[] Render(IReadbackRenderer backend, PbrRenderer pbr, PbrScene scene, int frames)
     {
+        pbr.BuildTraceGeometry();
         for (var i = 0; i < frames; i++) pbr.RenderFrame(scene);
         return (byte[])backend.ReadbackColor(out _, out _).Clone();
     }
