@@ -205,8 +205,9 @@ public class GeometryLifecycleTests
     }
 
     /// <summary>Most hosts never trace, so an upload must not pay for a hierarchy: building starts with the
-    /// first frame that traces, a mesh released before then is never built at all, and a mesh joins a frame
-    /// after its hierarchy is ready. Until then it is not traced, while the probe volume already fits it.</summary>
+    /// first frame that traces, a mesh released before then is never built at all, a mesh joins a frame after its
+    /// hierarchy is ready, and is traced a frame after the instance hierarchy over it is. Until then the probe volume
+    /// already fits it.</summary>
     [Test]
     public async Task trace_hierarchies_start_with_the_first_frame_that_traces_and_join_once_built()
     {
@@ -246,7 +247,16 @@ public class GeometryLifecycleTests
 
         await Assert.That(Volatile.Read(ref started)).IsEqualTo(1);
         await Assert.That(trace.BuiltMeshCount).IsEqualTo(1);
+        // The instance hierarchy over it builds on a worker meanwhile; the volume keeps fitting the mesh.
+        await Assert.That(trace.InstanceCount).IsEqualTo(0);
+        await Assert.That(trace.SceneBounds.Min).IsEqualTo(new Vector3(-0.5f));
+        await Assert.That(trace.SceneBounds.Max).IsEqualTo(new Vector3(0.5f));
+
+        trace.WaitForHierarchiesForTest();
+        trace.BuildFrame([(instance, primitive, 0)], pbr.Materials);
+
         await Assert.That(trace.InstanceCount).IsEqualTo(1);
+        await Assert.That(trace.PendingHierarchyCount).IsEqualTo(0);
         await Assert.That(trace.SceneBounds.Min).IsEqualTo(new Vector3(-0.5f));
         await Assert.That(trace.SceneBounds.Max).IsEqualTo(new Vector3(0.5f));
     }

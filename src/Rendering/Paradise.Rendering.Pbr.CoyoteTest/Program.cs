@@ -25,6 +25,8 @@ public static class Program
             ("CancelRacingRun_HandsOverAWholeBuildOrNone", TraceMeshBuildsTests.CancelRacingRun_HandsOverAWholeBuildOrNone),
             ("CloseRacingWorkersAndTake_HandsOverNothingAfterAndLeavesNoWorker", TraceMeshBuildsTests.CloseRacingWorkersAndTake_HandsOverNothingAfterAndLeavesNoWorker),
             ("RunToCompletionBesideWorkers_ReturnsWithEveryBuildHandedOver", TraceMeshBuildsTests.RunToCompletionBesideWorkers_ReturnsWithEveryBuildHandedOver),
+            ("TakeRacingPublish_SeesWholeHierarchiesOnce", TraceHierarchyBuildsTests.TakeRacingPublish_SeesWholeHierarchiesOnce),
+            ("CancelRacingRun_HandsOverAWholeHierarchyOrNone", TraceHierarchyBuildsTests.CancelRacingRun_HandsOverAWholeHierarchyOrNone),
         };
 
         var failed = 0;

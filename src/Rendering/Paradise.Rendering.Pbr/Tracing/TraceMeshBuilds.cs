@@ -7,7 +7,7 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>One mesh's trace hierarchy, built off the frame thread from the mesh's source arrays.</summary>
 /// <remarks>A worker writes the results and then publishes the build through <see cref="TraceMeshBuilds"/>'s lock;
 /// the frame thread reads them only after taking the build from the same lock, so it never sees half a result.</remarks>
-internal sealed class TraceMeshBuild(int meshId, Vector3[] positions, Vector3[] normals, uint[] indices)
+internal sealed class TraceMeshBuild(int meshId, Vector3[] positions, Vector3[] normals, uint[] indices) : ITraceBuild
 {
     private Vector3[]? _positions = positions;
     private Vector3[]? _normals = normals;
@@ -93,24 +93,38 @@ internal sealed class TraceMeshBuild(int meshId, Vector3[] positions, Vector3[] 
     }
 }
 
-/// <summary>Runs <see cref="TraceMeshBuild"/>s on worker tasks and hands the finished ones to the frame thread.</summary>
+/// <summary>Work a <see cref="TraceBuilds{T}"/> runs on a worker: it publishes the results it wrote once <see cref="Run"/>
+/// returns, through the queue's lock.</summary>
+internal interface ITraceBuild
+{
+    void Run();
+
+    /// <summary>A build not yet started skips its work.</summary>
+    void Cancel();
+}
+
+/// <summary>Runs mesh hierarchy builds.</summary>
+internal sealed class TraceMeshBuilds(int maxWorkers) : TraceBuilds<TraceMeshBuild>(maxWorkers)
+{
+    /// <summary>Workers to use on this machine: every core but the frame thread's.</summary>
+    public static int DefaultWorkers => Math.Max(1, Environment.ProcessorCount - 1);
+}
+
+/// <summary>Runs builds on worker tasks and hands the finished ones to the frame thread.</summary>
 /// <remarks>The frame thread enqueues, takes and closes; workers only run a build and publish it. One lock guards
 /// the queue, the finished list and the counts, and no build runs under it. After <see cref="Close"/> queued
 /// builds are cancelled, a running one finishes and is dropped, and nothing more is handed over.</remarks>
-internal sealed class TraceMeshBuilds
+internal class TraceBuilds<T> where T : class, ITraceBuild
 {
     private readonly object _gate = new();
-    private readonly Queue<TraceMeshBuild> _queued = new();
-    private readonly List<TraceMeshBuild> _finished = [];
+    private readonly Queue<T> _queued = new();
+    private readonly List<T> _finished = [];
     private readonly int _maxWorkers;
     private int _workers;
     private int _running;
     private bool _closed;
 
-    public TraceMeshBuilds(int maxWorkers) => _maxWorkers = Math.Max(1, maxWorkers);
-
-    /// <summary>Workers to use on this machine: every core but the frame thread's.</summary>
-    public static int DefaultWorkers => Math.Max(1, Environment.ProcessorCount - 1);
+    public TraceBuilds(int maxWorkers) => _maxWorkers = Math.Max(1, maxWorkers);
 
     /// <summary>Builds queued or running, not yet finished.</summary>
     public int Outstanding
@@ -122,7 +136,7 @@ internal sealed class TraceMeshBuilds
     }
 
     /// <summary>Queues a build and starts a worker if fewer than the maximum are running; ignored once closed.</summary>
-    public void Enqueue(TraceMeshBuild build)
+    public void Enqueue(T build)
     {
         lock (_gate)
         {
@@ -135,7 +149,7 @@ internal sealed class TraceMeshBuilds
     }
 
     /// <summary>Moves every finished build into <paramref name="into"/>; nothing once closed.</summary>
-    public void TakeFinished(List<TraceMeshBuild> into)
+    public void TakeFinished(List<T> into)
     {
         lock (_gate)
         {
@@ -151,7 +165,7 @@ internal sealed class TraceMeshBuilds
     {
         while (true)
         {
-            TraceMeshBuild? build;
+            T? build;
             lock (_gate)
             {
                 if (_closed) return;
@@ -195,7 +209,7 @@ internal sealed class TraceMeshBuilds
     {
         while (true)
         {
-            TraceMeshBuild? build;
+            T? build;
             lock (_gate)
             {
                 // The decision to exit and the count it lowers share one hold of the lock, so an Enqueue that
@@ -212,7 +226,7 @@ internal sealed class TraceMeshBuilds
         }
     }
 
-    private void RunAndPublish(TraceMeshBuild build)
+    private void RunAndPublish(T build)
     {
         try
         {

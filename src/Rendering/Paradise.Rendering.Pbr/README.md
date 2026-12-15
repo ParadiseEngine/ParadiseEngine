@@ -336,10 +336,13 @@ Use an authored bounded probe volume when distant occluders should not enlarge p
 
 Probe GI and ray-traced AO trace a BVH for each uploaded mesh. Nothing is built until a frame first
 traces. From then on the hierarchies build on worker threads. Each frame joins the finished ones, at
-least one mesh and then up to a fixed triangle budget, so no frame waits for the whole scene. A mesh
-uploaded while tracing is on builds the same way. Until its hierarchy joins, a mesh neither occludes
-nor bounces light, but its bounds already fit the probe volume. A host that wants the whole scene
-traced from the first frame builds at load:
+least one mesh and then more for up to 1 ms, so no frame waits for the whole scene; the instance
+hierarchy over them rebuilds on a worker too while they join, and a mesh is traced a frame or two
+after it joins. A mesh uploaded while tracing is on builds the same way. Until then a mesh neither
+occludes nor bounces light, but its bounds already fit the probe volume. Probes settle against the
+partial scene meanwhile, so once everything that joined is traced the probes over it are invalidated,
+once, and converge again from there. A host that wants the whole scene traced from the first frame
+builds at load:
 
 ```csharp
 // At load, between frames: build, merge and upload every hierarchy now.

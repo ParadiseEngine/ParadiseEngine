@@ -134,11 +134,84 @@ public class TraceBuildTests
         gate.Open();
         trace.WaitForBuildsForTest();
         pbr.RenderFrame(scene);
+        // Joined, with the instance hierarchy over them building on a worker: the volume still fits them.
+        await Assert.That(trace.BuiltMeshCount).IsEqualTo(2);
+        await Assert.That(gi.ActiveVolume).IsEqualTo(volume);
+        await Assert.That(trace.SceneBounds.Max).IsEqualTo(new Vector3(10.5f, 0.5f, 0.5f));
+
+        trace.WaitForHierarchiesForTest();
+        pbr.RenderFrame(scene);
 
         await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
         await Assert.That(gi.ActiveVolume).IsEqualTo(volume);
         await Assert.That(trace.SceneBounds.Min).IsEqualTo(new Vector3(-0.5f));
         await Assert.That(trace.SceneBounds.Max).IsEqualTo(new Vector3(10.5f, 0.5f, 0.5f));
+    }
+
+    /// <summary>Probes relocated and classified against a partial scene keep that state once the rest joins (#540), so
+    /// what joined is invalidated once, in the first frame that traces all of it: not while any of it is still building
+    /// or waiting for its instance hierarchy, when the probes would only settle against a partial scene again, and never
+    /// after the load-time call.</summary>
+    [Test]
+    public async Task probes_are_invalidated_over_what_joined_once_the_frame_traces_all_of_it()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var early = Upload(pbr, Vector3.One);
+        var late = Upload(pbr, Vector3.One);
+        using var gate = new Gate { Holds = build => build.MeshId == late.TraceMesh };
+        var trace = pbr.TraceForTest;
+        trace.BeforeBuildForTest = gate.Hold;
+        var scene = GiScene(pbr, early, late);
+        scene.Instances[1].Model = Matrix4x4.CreateTranslation(1.5f, 0, 0);
+        var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
+
+        pbr.RenderFrame(scene);
+        await Assert.That(SpinWait.SpinUntil(() => trace.PendingMeshCount == 1, TimeSpan.FromSeconds(30))).IsTrue();
+        pbr.RenderFrame(scene);
+        trace.WaitForHierarchiesForTest();
+        pbr.RenderFrame(scene);
+        // The early box is traced; the late one still builds.
+        await Assert.That(trace.GiInstanceCount).IsEqualTo(1);
+        await Assert.That(trace.JoinedGiBounds.IsEmpty).IsTrue();
+        await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(0);
+
+        gate.Open();
+        trace.WaitForBuildsForTest();
+        pbr.RenderFrame(scene);
+        // Joined, but the instance hierarchy over it is still building.
+        await Assert.That(trace.BuiltMeshCount).IsEqualTo(2);
+        await Assert.That(trace.GiInstanceCount).IsEqualTo(1);
+        await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(0);
+
+        trace.WaitForHierarchiesForTest();
+        pbr.RenderFrame(scene);
+        await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
+        await Assert.That(trace.JoinedGiBounds.Min).IsEqualTo(new Vector3(-0.5f));
+        await Assert.That(trace.JoinedGiBounds.Max).IsEqualTo(new Vector3(2f, 0.5f, 0.5f));
+        // Within a probe spacing of either box: the whole 3×3×3 volume.
+        await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(27);
+
+        pbr.RenderFrame(scene);
+        await Assert.That(trace.JoinedGiBounds.IsEmpty).IsTrue();
+        await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task the_load_time_call_invalidates_no_probe()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var scene = GiScene(pbr, Upload(pbr, Vector3.One), Upload(pbr, new Vector3(2, 1, 1)));
+        var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
+
+        pbr.BuildTraceGeometry();
+        for (var i = 0; i < 3; i++)
+        {
+            pbr.RenderFrame(scene);
+            await Assert.That(pbr.TraceForTest.JoinedGiBounds.IsEmpty).IsTrue();
+            await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(0);
+        }
     }
 
     [Test]
@@ -159,6 +232,8 @@ public class TraceBuildTests
         await Assert.That(pbr.ReleasePrimitive(released)).IsTrue();
         gate.Open();
         trace.WaitForBuildsForTest();
+        pbr.RenderFrame(scene);
+        trace.WaitForHierarchiesForTest();
         pbr.RenderFrame(scene);
 
         await Assert.That(trace.MeshCount).IsEqualTo(1);
@@ -186,6 +261,8 @@ public class TraceBuildTests
         scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([added]) });
         gate.Open();
         trace.WaitForBuildsForTest();
+        pbr.RenderFrame(scene);
+        trace.WaitForHierarchiesForTest();
         pbr.RenderFrame(scene);
 
         await Assert.That(gate.Started).IsEqualTo(2);
@@ -219,8 +296,9 @@ public class TraceBuildTests
         await Assert.That(() => pbr.BuildTraceGeometry()).Throws<ObjectDisposedException>();
     }
 
-    /// <summary>A frame joins finished builds up to its triangle budget, in mesh order, and what they lay out is what
-    /// the load-time call lays out, byte for byte.</summary>
+    /// <summary>A frame joins finished builds up to its triangle budget, in mesh order, and traces them once the
+    /// instance hierarchy rebuilt on a worker over them is applied, the frame after; what they lay out is what the
+    /// load-time call lays out, byte for byte.</summary>
     [Test]
     public async Task a_frame_joins_finished_builds_within_its_budget_and_lays_them_out_as_the_load_time_call()
     {
@@ -247,8 +325,12 @@ public class TraceBuildTests
         {
             trace.BuildFrame(draws, pbr.Materials);
             await Assert.That(trace.BuiltMeshCount).IsEqualTo(frame);
-            await Assert.That(trace.InstanceCount).IsEqualTo(frame);
+            await Assert.That(trace.InstanceCount).IsEqualTo(frame - 1);
+            trace.WaitForHierarchiesForTest();
         }
+        trace.BuildFrame(draws, pbr.Materials);
+        await Assert.That(trace.InstanceCount).IsEqualTo(3);
+        await Assert.That(trace.PendingHierarchyCount).IsEqualTo(0);
         reference.CompleteBuilds();
         reference.BuildFrame(referenceDraws, pbr.Materials);
 
@@ -329,7 +411,10 @@ public class TraceBuildTests
             trace.WaitForBuildsForTest();
             pbr.RenderFrame(scene);
             await Assert.That(trace.BuiltMeshCount).IsEqualTo(trace.MeshCount);
+            // The next frame applies the instance hierarchy over every mesh.
+            trace.WaitForHierarchiesForTest();
             for (var i = 3; i < Frames; i++) pbr.RenderFrame(scene);
+            await Assert.That(trace.InstanceCount).IsEqualTo(3);
             joined = (byte[])backend.ReadbackColor(out _, out _).Clone();
         }
 

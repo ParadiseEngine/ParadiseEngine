@@ -302,9 +302,18 @@ bounds. This uses WebGPU compute, without baking or hardware ray tracing:
   workers), and each upload after it queues its own. Workers touch only a build's own arrays and
   publish it under one lock. `TraceScene.Join`, at the start of `BuildFrame`, is the only place
   results reach the frame thread. It takes finished builds in mesh order, at least one and then
-  up to `JoinTrianglesPerFrame` triangles, appends them to the merged arrays, and uploads only the
-  buffers' new tails. A mesh still building is left out of tracing, but its bounds already count
-  toward `SceneBounds`, so the probe volume does not refit as meshes join. Releasing a mesh
+  more until `JoinMillisecondsPerFrame` (1 ms) or `JoinTrianglesPerFrame` triangles are spent,
+  appends them to the merged arrays, and uploads only the buffers' new tails. While meshes join,
+  the instance hierarchies over them (12,500 instances took 14–33 ms a frame on the frame thread)
+  rebuild on a one-worker `TraceBuilds<TraceHierarchyBuild>` over a copy of the frame's instances;
+  the last one applied is traced, moved past the meshes' nodes as they grow, until the next
+  finishes, so a mesh is traced a frame or two after it joins. Outside the joining, and after a
+  release lays the meshes out again, the hierarchies build on the frame thread as before. A mesh
+  still building is left out of tracing, but its bounds already count toward `SceneBounds`, so
+  the probe volume does not refit as meshes join. Probes relocated against the partial scene keep
+  their offsets once it is whole, which cost `Gi.Trace` 70–90% for good, so the first frame that
+  traces everything that joined, with nothing GI traces left building, invalidates the probes
+  over it (`TraceScene.JoinedGiBounds`), once. Releasing a mesh
   cancels its build, and a result for a released mesh is dropped at the join. A build that
   throws is rethrown at the join, and its mesh is left out. `Dispose` closes the queue without
   waiting: a running build finishes into arrays nobody reads. `PbrRenderer.BuildTraceGeometry()`

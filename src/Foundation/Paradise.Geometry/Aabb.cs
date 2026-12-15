@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Paradise.Geometry;
 
@@ -48,6 +49,9 @@ public struct Aabb
 
     /// <summary>The bounds of <paramref name="local"/> under an affine <paramref name="transform"/>
     /// (System.Numerics row-vector convention), from its eight corners.</summary>
+    // Optimised from the first call: callers run it once per instance per frame, and its unoptimised form costs
+    // several times as much for the frames before tiered compilation catches up (#540).
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static Aabb Transform(in Aabb local, in Matrix4x4 transform)
     {
         var result = Empty;
