@@ -81,7 +81,8 @@ public sealed partial class SceneFeature
             if (_occlusion.Active)
                 encoder.DrawIndexedIndirect(CulledDraw(slot, count));
             else
-                encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, (uint)count, 0, 0, count > 1 ? (uint)slot : 0));
+                encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount,
+                    count > 1 ? (uint)_instancing.Batch(opaque: true, slot).Instances : 1u, 0, 0, count > 1 ? (uint)slot : 0));
         }
     }
 }

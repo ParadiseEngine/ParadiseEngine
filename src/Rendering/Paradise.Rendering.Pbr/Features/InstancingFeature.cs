@@ -9,7 +9,8 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>Opaque regrouping and custom shader instancing require explicit opt-in.
 /// Main-pass batches use frame draw slots; instanced prepasses build their own compact order.
 /// Instanced shaders read <c>instanceDraws[visibleInstances[SV_InstanceID]]</c>: a run's own slots in
-/// order here. With occlusion culling active and <see cref="IRenderer.SupportsIndirectFirstInstance"/>,
+/// order here. A draw the camera culled does not end a run (#541): the run draws the visible draws around it,
+/// and their slots are listed, in order, from the run's first slot on. With occlusion culling active and <see cref="IRenderer.SupportsIndirectFirstInstance"/>,
 /// opaque batches stay batched: a compute pass lists each batch's surviving slots in a culled visible
 /// list and counts them into the batch's indirect draw.</remarks>
 public sealed class InstancingFeature : IRenderFeature
@@ -32,6 +33,13 @@ public sealed class InstancingFeature : IRenderFeature
     private bool _uploadPrepared;
     private InstanceBatch[] _opaqueBatches = [];
     private InstanceBatch[] _blendBatches = [];
+    /// <summary>What <see cref="_slots"/> holds: each slot itself, but where a run with culled draws in its span
+    /// lists its visible draws' slots.</summary>
+    private uint[] _slotData = [];
+    /// <summary>The slots, from low to high, that list a run's draws rather than themselves.</summary>
+    private (int Low, int High) _listed;
+    /// <summary>The slots this frame changes in <see cref="_slots"/>: those it lists and those the last frame listed.</summary>
+    private (int Low, int High) _changed;
 
     private ComputePipelineHandle _compactPipeline;
     private BindGroupLayoutDesc? _compactGroup;
@@ -76,25 +84,30 @@ public sealed class InstancingFeature : IRenderFeature
         // draw nothing, so occlusion falls back to one indirect draw per original draw.
         var culled = occlusion.Active && _ctx.Renderer.SupportsIndirectFirstInstance;
         var resourcesPrepared = false;
+        UnlistSlots();
+        // GPU-culled opaque batches list their survivors themselves, in the culled group.
         var opaque = PrepareBucket(_ctx.Opaque, ref _opaqueBatches, visibility,
-            occlusion.Active && !culled, BlendMode.Opaque, ref resourcesPrepared);
+            occlusion.Active && !culled, BlendMode.Opaque, 0, listSlots: !culled, ref resourcesPrepared);
         var blend = PrepareBucket(_ctx.Blend, ref _blendBatches, visibility,
-            false, BlendMode.AlphaBlend, ref resourcesPrepared);
+            false, BlendMode.AlphaBlend, _ctx.Opaque.Count, listSlots: true, ref resourcesPrepared);
+        UploadListedSlots();
         _uploadPrepared = resourcesPrepared;
         var culledBatches = culled && !opaque.IsEmpty ? DeclareCulledBatches(frame, occlusion, opaque.Span) : default;
         frame.Blackboard.Publish(InstanceDrawPlan.Key,
             new InstanceDrawPlan(opaque, blend, resourcesPrepared ? _group : default, culledBatches));
     }
 
+    /// <param name="slotBase">The draw slot of the bucket's first draw.</param>
+    /// <param name="listSlots">Whether a run with culled draws in its span lists its visible draws' slots in <see cref="_slots"/>.</param>
     private ReadOnlyMemory<InstanceBatch> PrepareBucket(List<FrameDraw> bucket, ref InstanceBatch[] batches,
-        in VisibilityFrameData visibility, bool indirect, BlendMode blend, ref bool resourcesPrepared)
+        in VisibilityFrameData visibility, bool indirect, BlendMode blend, int slotBase, bool listSlots, ref bool resourcesPrepared)
     {
         var hasBatches = false;
         var opaque = blend == BlendMode.Opaque;
         for (var first = 0; first < bucket.Count;)
         {
             var visible = opaque ? visibility.OpaqueVisible(first) : visibility.BlendVisible(first);
-            var count = !visible || indirect ? 1 : RunLength(bucket, first, visibility, opaque);
+            var (count, instances) = !visible || indirect ? (1, 1) : Run(bucket, first, visibility, opaque);
             if (count > 1)
             {
                 var primitive = bucket[first].Primitive;
@@ -118,30 +131,71 @@ public sealed class InstancingFeature : IRenderFeature
                 }
                 // A run shares one primitive and one winding, so one material and one facing.
                 batches[first] = new InstanceBatch(count, _ctx.Programs.GetInstancedPipeline(
-                    programId, primitive.Skinned, blend, _ctx.Materials.FacingOf(bucket[first]), _ctx.Materials.IsCutout(primitive.MaterialId)));
+                    programId, primitive.Skinned, blend, _ctx.Materials.FacingOf(bucket[first]), _ctx.Materials.IsCutout(primitive.MaterialId)),
+                    instances);
+                if (instances < count && listSlots) ListSlots(first, count, slotBase, visibility, opaque);
             }
             first += count;
         }
         return hasBatches ? batches.AsMemory(0, bucket.Count) : ReadOnlyMemory<InstanceBatch>.Empty;
     }
 
-    private int RunLength(List<FrameDraw> bucket,
+    /// <summary>The draws a run from <paramref name="first"/> spans, and the visible ones among them it draws.</summary>
+    /// <remarks>A culled draw draws nothing, so it ends no run: the run goes on to the next visible draw that
+    /// shares its primitive, skinning and winding, and ends at the first that does not. A run of one draws as
+    /// an ordinary draw.</remarks>
+    private (int Count, int Instances) Run(List<FrameDraw> bucket,
         int first, in VisibilityFrameData visibility, bool opaque)
     {
         var draw = bucket[first];
         var primitive = draw.Primitive;
-        if (!_ctx.Materials.SupportsInstancing(primitive.MaterialId)) return 1;
+        if (!_ctx.Materials.SupportsInstancing(primitive.MaterialId)) return (1, 1);
         var skinned = _ctx.Frame.IsSkinned(draw);
         var end = first + 1;
-        while (end < bucket.Count)
+        var instances = 1;
+        for (var index = first + 1; index < bucket.Count; index++)
         {
-            var next = bucket[end];
-            if (!(opaque ? visibility.OpaqueVisible(end) : visibility.BlendVisible(end)) || next.Primitive != primitive ||
-                _ctx.Frame.IsSkinned(next) != skinned || next.Mirrored != draw.Mirrored) break;
-            end++;
+            if (!(opaque ? visibility.OpaqueVisible(index) : visibility.BlendVisible(index))) continue;
+            var next = bucket[index];
+            if (next.Primitive != primitive || _ctx.Frame.IsSkinned(next) != skinned || next.Mirrored != draw.Mirrored) break;
+            instances++;
+            end = index + 1;
         }
-        return end - first;
+        return instances > 1 ? (end - first, instances) : (1, 1);
     }
+
+    /// <summary>Lists the slots of the visible draws of the run from <paramref name="first"/>, in order, from its
+    /// own slot on.</summary>
+    private void ListSlots(int first, int count, int slotBase, in VisibilityFrameData visibility, bool opaque)
+    {
+        var at = slotBase + first;
+        var low = at;
+        for (var index = first; index < first + count; index++)
+            if (opaque ? visibility.OpaqueVisible(index) : visibility.BlendVisible(index))
+                _slotData[at++] = (uint)(slotBase + index);
+        _listed = Join(_listed, (low, at));
+        _changed = Join(_changed, (low, at));
+    }
+
+    /// <summary>Gives the slots the last frame listed back to themselves, to be uploaded with this frame's lists.</summary>
+    private void UnlistSlots()
+    {
+        var (low, high) = _listed;
+        for (var slot = low; slot < high; slot++) _slotData[slot] = (uint)slot;
+        _changed = _listed;
+        _listed = default;
+    }
+
+    private void UploadListedSlots()
+    {
+        var (low, high) = _changed;
+        _changed = default;
+        if (high <= low || !_slots.IsValid) return;
+        _ctx.Renderer.UpdateBuffer<uint>(_slots, (ulong)low * sizeof(uint), _slotData.AsSpan(low, high - low));
+    }
+
+    private static (int Low, int High) Join((int Low, int High) range, (int Low, int High) more) =>
+        range.High <= range.Low ? more : (Math.Min(range.Low, more.Low), Math.Max(range.High, more.High));
 
     private void EnsureResources()
     {
@@ -157,11 +211,11 @@ public sealed class InstancingFeature : IRenderFeature
             BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc));
         var slots = default(BufferHandle);
         BindGroupHandle group;
+        var identity = new uint[capacity];
         try
         {
-            var identity = new uint[capacity];
             for (var i = 0; i < identity.Length; i++) identity[i] = (uint)i;
-            slots = _ctx.Renderer.CreateBufferWithData<uint>(new BufferDesc("PbrInstanceSlots", 0, BufferUsage.Storage), identity);
+            slots = _ctx.Renderer.CreateBufferWithData<uint>(new BufferDesc("PbrInstanceSlots", 0, BufferUsage.Storage | BufferUsage.CopyDst), identity);
             group = CreateInstanceGroup("PbrInstances", buffer, capacity, slots);
         }
         catch
@@ -175,6 +229,9 @@ public sealed class InstancingFeature : IRenderFeature
         _buffer = buffer;
         _slots = slots;
         _group = group;
+        // The new buffer holds every slot itself; this frame lists its runs from here on.
+        _slotData = identity;
+        _listed = default;
     }
 
     private static ulong InstanceBytes(int count) => (ulong)count * (ulong)Unsafe.SizeOf<DrawUniformsGpu>();
@@ -318,5 +375,8 @@ public sealed class InstancingFeature : IRenderFeature
         _group = default;
         _slots = default;
         _buffer = default;
+        _slotData = [];
+        _listed = default;
+        _changed = default;
     }
 }

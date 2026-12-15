@@ -333,12 +333,14 @@ public sealed partial class SceneFeature : IRenderFeature
             else encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(slot * ctx.DrawStride));
             encoder.SetBindGroup(2, materials.GetBindGroup(primitive.MaterialId));
             encoder.SetGeometry(primitive);
+            // A run spans the draws the camera culled between its visible ones, and draws only those.
+            var instances = count > 1 ? batch.Instances : 1;
             if (indirect)
                 encoder.DrawIndexedIndirect(CulledDraw(originalIndex, count));
             else
-                encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, (uint)count, 0, 0,
+                encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, (uint)instances, 0, 0,
                     count > 1 ? (uint)slot : 0));
-            _ctx.Frame.DrawStatistics.CountDraw(count);
+            _ctx.Frame.DrawStatistics.CountDraw(instances);
         }
     }
 

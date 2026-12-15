@@ -2,8 +2,14 @@ using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
 
-/// <summary>A consecutive main-pass instance run and its prepared pipeline.</summary>
-public readonly record struct InstanceBatch(int Count, PipelineHandle Pipeline);
+/// <summary>A main-pass instance run and its prepared pipeline.</summary>
+/// <param name="Count">The draws the run spans from its first, which the bucket's walk steps over.</param>
+/// <param name="Pipeline">The run's instanced pipeline.</param>
+/// <param name="Instances">The span's draws the camera sees, which the run draws: one primitive, skinning and
+/// winding. Draws the camera culled do not end a run (#541), so a run's instances need not be consecutive
+/// draws; their slots are listed in the plan's <see cref="InstanceDrawPlan.Group"/>'s visible instances from
+/// the run's first slot on.</param>
+public readonly record struct InstanceBatch(int Count, PipelineHandle Pipeline, int Instances);
 
 /// <summary>Opaque instance batches that occlusion culling compacts on the GPU.</summary>
 /// <remarks>The draw slots of a batch's survivors, starting at draw slot <c>first</c>, are listed in
@@ -38,7 +44,7 @@ public readonly record struct InstanceDrawPlan(
     {
         var batches = opaque ? Opaque.Span : Blend.Span;
         var batch = batches.IsEmpty ? default : batches[index];
-        return batch.Count > 1 ? batch : new InstanceBatch(1, default);
+        return batch.Count > 1 ? batch : new InstanceBatch(1, default, 1);
     }
 
     /// <summary>The group 0 a multi-instance batch of the bucket binds.</summary>

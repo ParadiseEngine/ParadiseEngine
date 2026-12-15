@@ -136,8 +136,13 @@ Draw and instance buffers grow geometrically and retain capacity between frames.
 buffer limits. Main-pass instance resources and pipeline variants are created lazily, while enabled
 auxiliary passes create their instance resources when recorded.
 
-Frustum-culled main draws keep their uniform slots and split main-pass batches. When GPU occlusion
-is active, opaque main draws use individual indirect arguments; transparent draws can still batch.
+Frustum-culled main draws keep their uniform slots but do not split main-pass batches (#541): a run
+goes on past a culled draw to the next visible draw of its primitive, skinning and winding. The run's
+visible draws' slots are listed, in order, in the instance group's visible-instance list from the
+run's first slot on, and the run draws that many instances. When GPU
+occlusion is active and the device has indirect first instance, occlusion compacts each opaque
+batch's survivors on the GPU instead. Without indirect first instance, opaque main draws use
+individual indirect arguments; transparent draws can still batch.
 Main uniform indices and indirect arguments refer to final raster order, while the instanced
 prepass and shadow atlas use their separate compact storage indices.
 

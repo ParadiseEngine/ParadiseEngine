@@ -120,7 +120,9 @@ into the aligned uniform ring without first filling a main-draw array. Main-pass
 is allocated and filled only when an actual batch needs it. Ordinary draws and unbatched
 prepasses use the uniform-ring slots. Instanced depth and shadow passes build their own compact
 arrays from captured object values, without requiring main-draw packing. Culled main draws keep
-their slots. The 208-byte shader layout and custom material bindings remain unchanged.
+their slots and do not end a main-pass run: `InstancingFeature` lists the run's visible slots in
+`PbrInstanceSlots` (identity elsewhere, rewritten only over the ranges this and the last frame
+listed). The 208-byte shader layout and custom material bindings remain unchanged.
 
 Consecutive compatible draws instance automatically. To opt into canonical packed main-draw
 storage and also group nonconsecutive eligible opaque draws, set

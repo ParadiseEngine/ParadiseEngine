@@ -213,6 +213,73 @@ public class SkinBoundsTests
         await Assert.That(MemoryMarshal.Read<Matrix4x4>(backend.BufferData[palette])).IsEqualTo(late);
     }
 
+    public enum FrameFault { None, Extraction, Setup, BeforeSubmit, EndFrame }
+
+    /// <summary>A frame that throws after extraction captured the palette, extraction included, still applies the
+    /// writes it held and stops holding: a write between frames reaches the next frame, as it would have without it.</summary>
+    [Test]
+    [Arguments(FrameFault.Extraction)]
+    [Arguments(FrameFault.Setup)]
+    [Arguments(FrameFault.BeforeSubmit)]
+    [Arguments(FrameFault.EndFrame)]
+    public async Task a_frame_that_throws_still_applies_the_palette_writes_it_held(FrameFault fault)
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var (vertices, indices) = Procedural.UnitCube();
+        var primitive = pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddDefaultMaterial(Vector4.One));
+        var scene = new PbrScene();
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([primitive]) });
+        // Extraction asks every draw's material whether it blends; an unknown one throws there.
+        var unknownMaterial = new PbrInstance { Mesh = new PbrMesh([primitive with { MaterialId = 999 }]) };
+        if (fault == FrameFault.Extraction) scene.Instances.Add(unknownMaterial);
+        var held = Matrix4x4.CreateTranslation(4, 5, 6);
+        var writer = new FaultingWriter(pbr, held, fault);
+        pbr.Pipeline.Add(writer);
+        var palette = backend.Buffers.Single(pair => pair.Value.Name == "PbrJointPalettes").Key;
+
+        var error = await Assert.That(() => pbr.RenderFrame(scene)).Throws<Exception>();
+        await Assert.That(writer.Held).IsEqualTo(fault != FrameFault.Extraction);
+        if (fault == FrameFault.Extraction) await Assert.That(error!.StackTrace).Contains("PbrFrameData.Extract");
+
+        var between = Matrix4x4.CreateScale(3);
+        pbr.SetJointPalette(2, [between]);
+        writer.Fault = FrameFault.None;
+        writer.Enabled = false;
+        scene.Instances.Remove(unknownMaterial);
+        pbr.RenderFrame(scene);
+        var uploaded = backend.BufferData[palette];
+        await Assert.That(MemoryMarshal.Read<Matrix4x4>(uploaded)).IsEqualTo(writer.Held ? held : Matrix4x4.Identity);
+        await Assert.That(MemoryMarshal.Read<Matrix4x4>(uploaded.AsSpan(128))).IsEqualTo(between);
+    }
+
+    /// <summary>Writes a palette during Setup, which the frame holds, then throws where it is told to.</summary>
+    private sealed class FaultingWriter(PbrRenderer pbr, Matrix4x4 matrix, FrameFault fault) : IRenderFeature
+    {
+        public bool Enabled = true;
+        public FrameFault Fault = fault;
+        public bool Held;
+        public FeatureDefinition Definition { get; } = new("test.faultingWriter", true, "Writes a palette during Setup, then throws.");
+        public FrameRequirements Requires => FrameRequirements.None;
+        public void Resize(uint width, uint height) { }
+        public void Setup(in FrameContext frame)
+        {
+            if (!Enabled) return;
+            pbr.SetJointPalette(0, [matrix]);
+            Held = true;
+            if (Fault == FrameFault.Setup) throw new InvalidOperationException("Setup failed.");
+        }
+        public void BeforeSubmit()
+        {
+            if (Fault == FrameFault.BeforeSubmit) throw new InvalidOperationException("BeforeSubmit failed.");
+        }
+        public void EndFrame(bool submitted)
+        {
+            if (Fault == FrameFault.EndFrame) throw new InvalidOperationException("EndFrame failed.");
+        }
+        public void Dispose() { }
+    }
+
     private sealed class PaletteWriter(PbrRenderer pbr, Matrix4x4 matrix) : IRenderFeature
     {
         public bool Enabled = true;

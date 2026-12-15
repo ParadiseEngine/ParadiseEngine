@@ -928,6 +928,59 @@ Runs of GPU-driven groups, per view, and what broke them:
   crashes there on the 50,000-instance CPU path (at `main` too). At 500 instances the two give the same
   counts in every row.
 
+### Posed bounds for skinned draws (#541)
+
+Skinned draws on the CPU path are culled by the box of their pose each frame, by the camera and by every
+shadow view, where before they were drawn into every view. Measured on the RX 6900 XT machine above
+(Windows 11), 1280x720. Before is `main` at 5a1c15f; for `--skinned-off-view 50`, `main` with this
+change's benchmark directory, so the scene is the same. After is 5cb148b, the change before its batching
+fix (below). Each side ran twice, in the order before, after, after, before. Figures are for the Vulkan
+backend's "CPU path" row, with Dawn (D3D12) in brackets; Dawn's timestamps step by 0.066 ms.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario skinning --frames 60 --warmup 20 --passes true --backend dawn-d3d12,vulkan --only "CPU path"
+# the same with --skinned-off-view 50
+```
+
+| Figure, ms | All in view | Half out of view (`--skinned-off-view 50`) |
+|---|---|---|
+| `Shadow.Atlas` | 1.897 → 0.755 [1.901 → 0.721] | 1.897 → 0.549 [1.901 → 0.524] |
+| `Prepass.DepthNormal` | 0.506 → 0.501 | 0.496 → 0.260 [0.459 → 0.262] |
+| `MotionVectors.Geometry` | 0.537 → 0.537 | 0.518 → 0.518 [0.524 → 0.524] |
+| `Main.DepthPrime` | 0.477 → 0.472 | 0.477 → 0.238 |
+| `Main` | 0.729 → 0.727 | 0.675 → 0.411 [0.786 → 0.590] |
+| Pass sum | 4.21 → 3.05 [4.46 → 3.28] | 4.12 → 2.04 [4.19–4.26 → 2.16] |
+| Frame | 5.41–5.56 → 4.40–4.54 | 5.32–5.33 → 3.26–3.28 |
+| Shadow calls | 8 → 7 | |
+| Scene calls | 2 → 5 | 2 → 495 |
+| Submit | | 0.18 → 0.41–0.46 [0.30–0.33 → 1.14–1.15] |
+| `cpu.Partition` | 0.077–0.092 → 0.19–0.23 | |
+
+- **The four cascades skip the characters outside them.** With every character in view, `Shadow.Atlas` drops
+  from 1.90 to 0.72–0.76 ms, about the 0.745 ms the same characters cost rigid (#541). Pass sum drops from
+  4.2–4.5 to 3.1–3.3 ms.
+- **"All in view" is nearly so.** At 16:9 about 10 of the 1,000 characters, at the grid's front corners, lie
+  wholly outside the camera's frustum: a geometric estimate, not a count. They are culled now, which is
+  why scene calls go from 2 to 5 at 5cb148b.
+- **With half out of view, the camera passes halve.** The depth-normal prepass, depth priming and the main
+  pass drop by about half. Pass sum goes from 4.1 to 2.0 ms and Frame from 5.3 to 3.3 ms.
+- **The motion pass does not change.** On the CPU path it draws every draw, camera-culled ones included, for
+  rigid and skinned draws alike, as on `main`.
+- **At 5cb148b a culled draw ended a main-pass batch**, so half out of view the camera passes made 495 calls
+  and Submit more than doubled. Rigid draws had the same limit on `main`. The next commit lets a run go on
+  past culled draws. On a host without a GPU, Dawn and the Vulkan backend over lavapipe, its scene calls
+  are 2 on every row of `--skinned-off-view 50`. Its GPU and Submit times are still to be measured.
+- **Posing costs CPU in extraction**: `cpu.Partition` goes from 0.08–0.09 to 0.19–0.23 ms, and from
+  0.050–0.053 to 0.14–0.20 ms on the occlusion rows. The process's first row (Dawn, CPU path) showed
+  0.24–0.32 → 1.13–1.15 ms. That is warm-up under tiered compilation. On the GPU-less host, the first
+  row's `cpu.Partition` matched the other rows with `DOTNET_TieredCompilation=0`, and also with
+  `--warmup 400` (0.165 ms against 0.173–0.182).
+- `--scenario mixed --backend vulkan --report true`, one run each: the CPU-instanced shadow content goes
+  from 4 calls, 800 instances and 7,372,800 triangles to 3 calls, 321 instances and 2,958,336 triangles.
+  `Shadow.Atlas` goes from 3.52 to 3.30 ms and the pass sum from 9.31–9.33 to 9.08–9.11 ms.
+- Images: frames saved from `main` and from 5cb148b (`--out`, then `--diff`), at 0% and 50% off view, on both
+  backends, differ by at most 1/255. Two runs of `main` show the same difference against each other.
+
 ## Results
 
 ### AMD RX 6900 XT, native Windows: Dawn and the Vulkan backend

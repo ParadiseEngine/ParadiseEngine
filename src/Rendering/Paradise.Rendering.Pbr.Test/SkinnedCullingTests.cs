@@ -93,7 +93,7 @@ public class SkinnedCullingTests
         public readonly PbrInstance Hidden;
         private readonly int _unposedOffset;
 
-        public World(IReadbackRenderer backend, bool culling, bool instancing)
+        public World(IReadbackRenderer backend, bool culling, bool instancing, bool occlusion)
         {
             var switches = new FeatureSwitches();
             switches.Set(PbrFeatures.Instancing.Id, instancing);
@@ -119,7 +119,7 @@ public class SkinnedCullingTests
                 Ambient = new PbrAmbient { Sky = new Vector3(0.25f), Flat = true },
                 Ssao = new PbrSsao { Enabled = true },
                 Tonemap = new PbrTonemap { Mode = PbrTonemapMode.Linear },
-                Visibility = new PbrVisibility { FrustumEnabled = culling, OcclusionEnabled = culling },
+                Visibility = new PbrVisibility { FrustumEnabled = culling, OcclusionEnabled = culling && occlusion },
             };
             Scene.Lights.Add(new PbrLight
             {
@@ -219,15 +219,109 @@ public class SkinnedCullingTests
         return differing == 0 ? string.Empty : $"{differing} texels differ; first at ({first % Size}, {first / Size})";
     }
 
+    /// <summary>A row of instances of one primitive, every other one behind the camera.</summary>
+    private sealed class Row : IDisposable
+    {
+        public const int Count = 16;
+        public readonly PbrRenderer Pbr;
+        public readonly PbrScene Scene;
+
+        public Row(IReadbackRenderer backend, bool skinned, bool occlusion, bool culling)
+        {
+            Pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+            var eye = new Vector3(0f, 1f, 6f);
+            Scene = new PbrScene
+            {
+                Camera = new PbrCamera
+                {
+                    Position = eye,
+                    View = PbrMath.LookAt(eye, new Vector3(0f, 0.8f, 0f), Vector3.UnitY),
+                    Projection = PbrMath.Perspective(MathF.PI / 3f, 1f, 0.1f, 60f),
+                },
+                Ambient = new PbrAmbient { Sky = new Vector3(0.25f), Flat = true },
+                Tonemap = new PbrTonemap { Mode = PbrTonemapMode.Linear },
+                Visibility = new PbrVisibility { FrustumEnabled = culling, OcclusionEnabled = culling && occlusion },
+            };
+            Scene.Lights.Add(new PbrLight
+            {
+                Type = PbrLightType.Directional, Direction = Vector3.Normalize(new Vector3(0.4f, 1f, 0.35f)), Intensity = 2.5f,
+            });
+            var material = Pbr.Materials.AddDefaultMaterial(new Vector4(0.8f, 0.45f, 0.3f, 1f));
+            PbrMesh mesh;
+            if (skinned)
+            {
+                var column = Column();
+                mesh = new PbrMesh([Pbr.UploadSkinnedPrimitive(column.Vertices, column.JointsWeights, column.Indices, material)]);
+            }
+            else
+            {
+                var (cube, cubeIndices) = Procedural.UnitCube();
+                mesh = new PbrMesh([Pbr.UploadPrimitive(cube, cubeIndices, material)]);
+            }
+            for (var i = 0; i < Count; i++)
+            {
+                // Behind the camera, for odd i, the instance's place in the row moved 12 m back.
+                var at = Matrix4x4.CreateTranslation(-3f + i * 0.4f, 0f, i % 2 == 0 ? 0f : 12f);
+                var instance = new PbrInstance
+                {
+                    Mesh = mesh,
+                    Model = skinned ? at : Matrix4x4.CreateScale(0.3f, 1.5f, 0.3f) * Matrix4x4.CreateTranslation(0f, 0.75f, 0f) * at,
+                    JointOffset = skinned ? i * Segments : -1,
+                };
+                Scene.Instances.Add(instance);
+                if (skinned) Pbr.SetJointPalette(instance.JointOffset, Bend(0.2f + 0.02f * i, 0.05f * i, Matrix4x4.Identity));
+            }
+        }
+
+        public byte[] Render(IReadbackRenderer backend)
+        {
+            Pbr.RenderFrame(Scene);
+            return backend.ReadbackColor(out _, out _).ToArray();
+        }
+
+        public void Dispose() => Pbr.Dispose();
+    }
+
+    /// <summary>Visible instances of one primitive batch into one call however many culled ones lie between them
+    /// (#541): culled draws do not end a run, and the run lists the slots of the visible ones.</summary>
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task culling_by_posed_boxes_draws_what_drawing_everything_draws(bool instancing)
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    public async Task visible_instances_between_culled_ones_draw_in_one_call(bool skinned, bool occlusion)
     {
         using var backend = Backend();
         if (backend is null) return;
-        using var culled = new World(backend, culling: true, instancing);
-        using var unculled = new World(backend, culling: false, instancing);
+        using var culled = new Row(backend, skinned, occlusion, culling: true);
+        using var unculled = new Row(backend, skinned, occlusion, culling: false);
+        for (var frame = 0; frame < 2; frame++)
+        {
+            var image = culled.Render(backend);
+            var instancing = culled.Pbr.Pipeline.Find<InstancingFeature>()!;
+            var (calls, batched) = (instancing.DrawCalls, instancing.BatchedInstances);
+            var reference = unculled.Render(backend);
+
+            await Assert.That(culled.Pbr.Pipeline.Find<FrustumCullingFeature>()!.CulledDrawCount).IsEqualTo(Row.Count / 2);
+            // Occlusion without a first instance for indirect draws draws every draw on its own, culled or not.
+            var batches = !occlusion || backend.SupportsIndirectFirstInstance;
+            await Assert.That(calls).IsEqualTo(batches ? 1 : Row.Count / 2);
+            await Assert.That(batched).IsEqualTo(batches ? Row.Count / 2 : 0);
+            await Assert.That(unculled.Pbr.Pipeline.Find<InstancingFeature>()!.DrawCalls).IsEqualTo(1);
+            await Assert.That(FirstDifference(image, reference, 4)).IsEqualTo(string.Empty);
+        }
+    }
+
+    [Test]
+    [Arguments(true, true)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    public async Task culling_by_posed_boxes_draws_what_drawing_everything_draws(bool instancing, bool occlusion)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var culled = new World(backend, culling: true, instancing, occlusion);
+        using var unculled = new World(backend, culling: false, instancing, occlusion);
         World[] worlds = [culled, unculled];
 
         (string Name, Action<World> Change)[] steps =
@@ -272,12 +366,15 @@ public class SkinnedCullingTests
         // Skinned draws were culled, not merely drawn: the camera's culls are all characters', since the ground
         // and the wall are in view; and the characters' boxes reached the occlusion test.
         await Assert.That(cameraCulled).IsGreaterThanOrEqualTo(steps.Length);
-        var frame = culled.Pbr.FrameForTest;
-        var bounds = culled.Occlusion.Bounds;
-        var projected = 0;
-        for (var i = 0; i < bounds.Length; i++)
-            if (frame.Opaque[i].Primitive.Skinned && bounds[i].Projected != 0) projected++;
-        await Assert.That(projected).IsGreaterThan(4);
+        if (occlusion)
+        {
+            var frame = culled.Pbr.FrameForTest;
+            var bounds = culled.Occlusion.Bounds;
+            var projected = 0;
+            for (var i = 0; i < bounds.Length; i++)
+                if (frame.Opaque[i].Primitive.Skinned && bounds[i].Projected != 0) projected++;
+            await Assert.That(projected).IsGreaterThan(4);
+        }
 
         // Without the ground and the wall, every shadow cull is a character's.
         culled.Scene.Instances.RemoveAll(instance => !instance.Mesh.Primitives[0].Skinned);
