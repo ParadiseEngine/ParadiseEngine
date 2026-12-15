@@ -26,27 +26,28 @@ internal sealed class SkinBounds
     // Rounding in the shaders' blend and transform, relative to the size of the terms they add: about 84 ulps.
     private const float Tolerance = 1e-5f;
 
-    private readonly int[] _joints;
-    private readonly Vector3[] _min;
-    private readonly Vector3[] _max;
+    /// <summary>One joint's vertices: their box's center, and its half extent grown by the rounding pad the largest
+    /// coordinate of each axis needs; <see cref="Empty"/> for a joint named only with weight zero.</summary>
+    private readonly record struct JointBox(int Joint, Vector3 Center, Vector3 Half, bool Empty);
+
+    private readonly JointBox[] _boxes;
     private readonly Vector3 _restMin;
     private readonly Vector3 _restMax;
     private readonly float _leastSum;
     private readonly float _greatestSum;
 
-    private SkinBounds(int[] joints, Vector3[] min, Vector3[] max, Vector3 restMin, Vector3 restMax,
-        float leastSum, float greatestSum, bool bounded)
+    private SkinBounds(JointBox[] boxes, Vector3 restMin, Vector3 restMax, float leastSum, float greatestSum, bool bounded)
     {
-        _joints = joints;
-        _min = min;
-        _max = max;
+        _boxes = boxes;
         _restMin = restMin;
         _restMax = restMax;
         _leastSum = leastSum;
         _greatestSum = greatestSum;
         Bounded = bounded;
-        foreach (var joint in joints) JointSpan = Math.Max(JointSpan, joint + 1);
+        foreach (var box in boxes) JointSpan = Math.Max(JointSpan, box.Joint + 1);
     }
+
+    private static SkinBounds Unbounded { get; } = new([], default, default, 0f, 0f, bounded: false);
 
     /// <summary>Whether any palette can bound the primitive; false for the weights or joints described in the remarks.</summary>
     public bool Bounded { get; }
@@ -55,7 +56,7 @@ internal sealed class SkinBounds
     public int JointSpan { get; }
 
     /// <summary>The joints the primitive's skinned vertices name, each read for every pose.</summary>
-    public int JointCount => _joints.Length;
+    public int JointCount => _boxes.Length;
 
     /// <param name="vertices">The interleaved skinned stream: 12 vertex floats, four joint indices, four weights.</param>
     /// <param name="stride">Floats per vertex.</param>
@@ -108,67 +109,62 @@ internal sealed class SkinBounds
                 max[slot] = Vector3.Max(max[slot], position);
             }
         }
-        var joints = new int[slots.Count];
-        foreach (var (joint, slot) in slots) joints[slot] = joint;
+        var boxes = new JointBox[slots.Count];
+        foreach (var (joint, slot) in slots)
+        {
+            var empty = !(min[slot].X <= max[slot].X);
+            var center = empty ? Vector3.Zero : (min[slot] + max[slot]) * 0.5f;
+            var half = empty ? Vector3.Zero : (max[slot] - min[slot]) * 0.5f;
+            // |A|ᵀ·half + tolerance·(|A|ᵀ·reach + |t|), with the translation's share added when posing.
+            boxes[slot] = new JointBox(joint, center, half + (Vector3.Abs(center) + half) * Tolerance, empty);
+        }
         // Rounded outward, so the float sums hold the exact ones.
-        return new SkinBounds(joints, [.. min], [.. max], restMin, restMax,
+        return new SkinBounds(boxes, restMin, restMax,
             slots.Count == 0 ? 0f : MathF.BitDecrement((float)leastSum),
             slots.Count == 0 ? 0f : MathF.BitIncrement((float)greatestSum),
             bounded: true);
     }
 
-    private static SkinBounds Unbounded { get; } = new([], [], [], default, default, 0f, 0f, bounded: false);
-
     /// <summary>The box, in the instance's object space, holding every vertex the skinned shaders place under the
     /// palette slice at <paramref name="offset"/>; false where nothing bounds them.</summary>
     /// <param name="palette">The whole palette, as the shaders read it.</param>
+    /// <remarks>Works on the matrices' rows as four-lane vectors; the fourth lane, the projective column the shaders
+    /// drop, is carried along and ignored.</remarks>
     public bool TryPose(ReadOnlySpan<Matrix4x4> palette, int offset, out Vector3 min, out Vector3 max)
     {
         min = max = new Vector3(float.NaN);
         if (!Bounded || offset < 0 || offset > palette.Length - JointSpan) return false;
-        var low = new Vector3(float.PositiveInfinity);
-        var high = new Vector3(float.NegativeInfinity);
-        for (var k = 0; k < _joints.Length; k++)
+        var low = new Vector4(float.PositiveInfinity);
+        var high = new Vector4(float.NegativeInfinity);
+        // Finite rows add up to a finite sum; one that overflows only leaves the instance unbounded.
+        var rows = Vector4.Zero;
+        foreach (ref readonly var box in _boxes.AsSpan())
         {
-            ref readonly var m = ref palette[offset + _joints[k]];
-            if (!AffineFinite(in m)) return false;
-            var boxMin = _min[k];
-            var boxMax = _max[k];
-            if (!(boxMin.X <= boxMax.X)) continue;
-            var center = (boxMin + boxMax) * 0.5f;
-            var half = (boxMax - boxMin) * 0.5f;
-            var reach = Vector3.Abs(center) + half;
-            var x = Vector3.Abs(new Vector3(m.M11, m.M12, m.M13));
-            var y = Vector3.Abs(new Vector3(m.M21, m.M22, m.M23));
-            var z = Vector3.Abs(new Vector3(m.M31, m.M32, m.M33));
-            var extent = x * half.X + y * half.Y + z * half.Z;
-            var pad = (x * reach.X + y * reach.Y + z * reach.Z + Vector3.Abs(m.Translation)) * Tolerance;
-            var posed = Vector3.Transform(center, m);
-            low = Vector3.Min(low, posed - extent - pad);
-            high = Vector3.Max(high, posed + extent + pad);
+            ref readonly var m = ref palette[offset + box.Joint];
+            var (x, y, z, w) = (m.X, m.Y, m.Z, m.W);
+            rows += x + y + z + w;
+            if (box.Empty) continue;
+            var center = w + x * box.Center.X + y * box.Center.Y + z * box.Center.Z;
+            var spread = Vector4.Abs(x) * box.Half.X + Vector4.Abs(y) * box.Half.Y + Vector4.Abs(z) * box.Half.Z
+                + Vector4.Abs(w) * Tolerance;
+            low = Vector4.Min(low, center - spread);
+            high = Vector4.Max(high, center + spread);
         }
-        if (low.X <= high.X)
+        if (!(float.IsFinite(rows.X) && float.IsFinite(rows.Y) && float.IsFinite(rows.Z))) return false;
+        var posedMin = new Vector3(low.X, low.Y, low.Z);
+        var posedMax = new Vector3(high.X, high.Y, high.Z);
+        if (posedMin.X <= posedMax.X)
         {
             // Unnormalised weights scale the blend about the origin, by any sum between the least and the greatest.
-            var lowLeast = low * _leastSum;
-            var lowGreatest = low * _greatestSum;
-            var highLeast = high * _leastSum;
-            var highGreatest = high * _greatestSum;
-            low = Vector3.Min(lowLeast, lowGreatest);
-            high = Vector3.Max(highLeast, highGreatest);
+            (posedMin, posedMax) = (Vector3.Min(posedMin * _leastSum, posedMin * _greatestSum),
+                Vector3.Max(posedMax * _leastSum, posedMax * _greatestSum));
         }
-        low = Vector3.Min(low, _restMin);
-        high = Vector3.Max(high, _restMax);
-        if (!(float.IsFinite(low.X) && float.IsFinite(low.Y) && float.IsFinite(low.Z)
-            && float.IsFinite(high.X) && float.IsFinite(high.Y) && float.IsFinite(high.Z))) return false;
-        min = low;
-        max = high;
+        posedMin = Vector3.Min(posedMin, _restMin);
+        posedMax = Vector3.Max(posedMax, _restMax);
+        if (!(float.IsFinite(posedMin.X) && float.IsFinite(posedMin.Y) && float.IsFinite(posedMin.Z)
+            && float.IsFinite(posedMax.X) && float.IsFinite(posedMax.Y) && float.IsFinite(posedMax.Z))) return false;
+        min = posedMin;
+        max = posedMax;
         return true;
     }
-
-    private static bool AffineFinite(in Matrix4x4 m) =>
-        float.IsFinite(m.M11) && float.IsFinite(m.M12) && float.IsFinite(m.M13)
-        && float.IsFinite(m.M21) && float.IsFinite(m.M22) && float.IsFinite(m.M23)
-        && float.IsFinite(m.M31) && float.IsFinite(m.M32) && float.IsFinite(m.M33)
-        && float.IsFinite(m.M41) && float.IsFinite(m.M42) && float.IsFinite(m.M43);
 }

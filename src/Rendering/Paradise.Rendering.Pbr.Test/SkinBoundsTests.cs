@@ -164,6 +164,30 @@ public class SkinBoundsTests
         await Assert.That(max).IsEqualTo(new Vector3(5f));
     }
 
+    [Test]
+    public async Task posing_a_frame_s_skinned_draws_allocates_nothing()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var mesh = RandomMesh(new Random(5), 200, 16, static _ => 1f);
+        var indices = Enumerable.Range(0, 198).Select(i => (uint)i).ToArray();
+        var skinned = new PbrMesh([pbr.UploadSkinnedPrimitive(mesh, indices, pbr.Materials.AddDefaultMaterial(Vector4.One))]);
+        var scene = new PbrScene();
+        for (var i = 0; i < 64; i++)
+            scene.Instances.Add(new PbrInstance { Mesh = skinned, Model = Matrix4x4.CreateTranslation(i, 0, 0), JointOffset = i * 16 });
+        var palettes = Enumerable.Range(0, 64 * 16).Select(i => Matrix4x4.CreateRotationZ(i * 0.01f)).ToArray();
+        var frame = new PbrFrameData();
+        var view = Matrix4x4.Identity;
+        frame.Extract(scene, pbr.Materials, view, view, palettes, instancingEnabled: true);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        frame.Extract(scene, pbr.Materials, view, view, palettes, instancingEnabled: true);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        await Assert.That(allocated).IsEqualTo(0L);
+        await Assert.That(frame.Opaque.Count).IsEqualTo(64);
+        foreach (var draw in frame.Opaque) await Assert.That(frame.TryPosedBounds(draw, out _, out _)).IsTrue();
+    }
+
     /// <summary>A palette write made during a frame, after extraction posed its boxes, reaches the next frame: the frame
     /// uploads the palette its culling bounded.</summary>
     [Test]

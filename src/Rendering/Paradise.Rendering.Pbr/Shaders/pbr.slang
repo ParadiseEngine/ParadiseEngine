@@ -14,6 +14,8 @@ VertexOutput vertexMain(VertexInput input)
 /// Blend one vertex by its four joint weights. Returns the bind-pose matrix (identity) when the
 /// weights sum to nothing, preserving the bind-pose fallback — an unweighted vertex
 /// otherwise collapses to the origin, which reads as an exploded mesh rather than a rigging bug.
+/// SkinBounds.cs bounds the positions this blend and its twins (pbrInstanced, depthNormalPrepass,
+/// shadow, motionVectors) produce, for culling: change its weights, threshold or indexing with it.
 float4x4 skinMatrix(float4 joints, float4 weights)
 {
     float total = weights.x + weights.y + weights.z + weights.w;

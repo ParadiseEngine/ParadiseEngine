@@ -73,8 +73,10 @@ bilinear comparisons from sampling neighboring lights. The fixed 384-view metada
 budget remains. The shadow draw ring grows geometrically before recording to fit admitted views
 multiplied by opaque casters, independently of the main draw ring, and retains its capacity.
 
-On the CPU path each view tests every rigid caster's bounds against its frustum
-(`CasterCullingEnabled`), except a point light's six faces: they lie inside the cube of half-size
+On the CPU path each view tests every caster's bounds against its frustum (`CasterCullingEnabled`):
+a rigid caster's uploaded bounds, a skinned one's box of its pose this frame (#541). Dynamic casters,
+unknown bounds and skinned poses nothing bounds are drawn into every view. A point light's six faces
+are the exception: they lie inside the cube of half-size
 the light's range around it, so the light's first face lists the casters whose world box reaches
 that cube, and its faces test only those. In the benchmark's 12,500-instance field with four
 shadowed point lights this cut graph compile from 28 ms to 6 ms (#506 item 4). Casters left off the
@@ -115,7 +117,8 @@ move with the camera and are drawn every frame.
   - **Churn:** the frame is churning (above), so its casters were not compared.
   - **Deforming:** a caster without a trustworthy box is in the frame, or left it. Skinned and dynamic
     primitives, unknown bounds and non-affine models count here. Such a caster may reach any view, so
-    every local view is drawn.
+    every local view is drawn. A skinned caster's posed box culls it from views each frame, but the
+    cache does not yet compare poses between frames, so it still redraws them.
   - **Casters:** a changed caster's box meets its frustum. A change of mesh, level of detail or material arrives as
     another `PbrPrimitive` and counts as one caster leaving and another appearing.
 - **What the feature cannot see.** A mesh's vertices or a material's textures written in place, behind

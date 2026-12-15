@@ -86,7 +86,25 @@ so hosts can update the instances they own in place instead of replacing them.
 after feature `PrepareFrame` callbacks, before `Setup`. Finish instance and joint-palette changes
 before that boundary. Feature switches are snapshotted earlier, at `BeginFrame`. Changes during
 `Setup` take effect in a subsequent frame. All raster passes consume the captured values,
-including motion history.
+including motion history. A `SetJointPalette` call after the capture is held and applied when the
+frame ends, so the frame uploads the palette its skinned draws' boxes were posed under.
+
+Skinned draws are culled by posed boxes (#541). `UploadSkinnedPrimitive` keeps, in the primitive's
+`SkinBounds`, the box of the vertices each joint weighs, the box of those the shaders leave in place,
+and the least and greatest weight sum; extraction transforms the joint boxes by the instance's palette
+slice (`PbrFrameData.TryPosedBounds`), at a cost in instances times joints named, not vertices. The box
+holds what the shaders compute, not what a renderer should: the blend `Σ wᵢ·(p·Mᵢ).xyz` with the
+weights as uploaded, scaled about the origin by their sum, and the bind pose below a sum of 0.0001.
+`skinMatrix` in `pbr.slang` and its twins in `pbrInstanced`, `depthNormalPrepass`, `shadow` and
+`motionVectors` are its contract: a change to their blend, threshold or joint indexing changes
+`SkinBounds` with it, and `SkinBoundsTests` evaluates the shaders' formula against the box. Negative or
+non-finite weights, joint indices that are not whole numbers in range, a non-finite matrix or a slice
+past the palette's end leave the draw unbounded, visible everywhere, as are skinned primitives a host
+built without `UploadSkinnedPrimitive`. `DrawVisibility.TryStockBounds` (shadow casters, drawn by the
+stock shader whatever their material) and `TryCameraBounds` (which also asks the material to preserve
+mesh bounds) are the culling sites' one source of a draw's box; `SkinnedCullingTests` compares frames
+culled by them with frames that cull nothing, texel for texel. The shadow view cache still redraws
+views with skinned casters, and skinned instances stay off the GPU-driven path.
 
 `DrawPreparationFeature` selects direct or packed-and-regrouped preparation during `Setup`,
 after draw extraction and trace geometry construction. Its `PbrFeatureOrder.DrawPreparation`
@@ -162,8 +180,8 @@ and the `PackAndRegroup` option. Custom-material instancing and visibility culli
 available with this option or the draw preparation feature disabled.
 The prepass combines consecutive geometry in the final main order; shadows group by geometry.
 They retain full vertex strides and per-instance transforms/joint offsets. Camera visibility
-applies to the prepass; shadows use each light view's frustum and retain uncertain/animated
-bounds so offscreen shadow casters are not lost.
+applies to the prepass; shadows use each light view's frustum, testing skinned casters by their
+posed boxes and keeping mutable or unbounded ones, so offscreen shadow casters are not lost.
 
 The motion-vector pass batches its CPU-path draws the same way when instancing is on
 (`MotionVectorsFeature.RecordBatches`, `motionVectorsInstanced.slang`), keyed by geometry, vertex
@@ -279,7 +297,9 @@ Preserve these contracts:
 - `PbrRenderer.LastPathReport` (#524) must follow the behaviour, not describe it. Extraction takes an
   instance's `PbrPathReason` from the predicates it decides by, so a new eligibility rule is a new
   reason in `PbrFrameData.PrimitivePathOf` (or the frame's or instance's test), never a second check
-  beside it; `DrawVisibility.HasReliableBounds` is `UnreliableBounds(...) == None` for the same reason.
+  beside it. `DrawVisibility.UnreliableBounds` is the GPU-driven path's test of a primitive's uploaded bounds;
+  the CPU path culls by `TryCameraBounds` and `TryStockBounds`, which agree with it on rigid primitives and
+  pose skinned ones.
   Draws by pass come from the recorded commands, attributed by pass name in
   `PbrRenderer.GeometryPassOf`: a new raster pass that draws scene geometry needs its name there.
   Every `IGpuGroupPipelines` declares the `PbrGeometryPass` its runs count under, and a new condition

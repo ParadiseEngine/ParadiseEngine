@@ -90,8 +90,9 @@ transforms and individual joint-palette offsets. A skinned stream without an ass
 renders in bind pose using its full stream stride.
 
 Shadow caster culling tests the transformed primitive bounds against each light view, independently
-of camera visibility. Skinned, dynamic and unknown bounds remain submitted, so a camera-invisible
-caster can still cast a visible shadow. `ShadowFeature.CasterCullingEnabled` controls this culling
+of camera visibility; a skinned caster's are the box of its pose this frame, from its joints' boxes
+under its palette. Dynamic and unknown bounds, and skinned poses nothing bounds, remain submitted, so a
+camera-invisible caster can still cast a visible shadow. `ShadowFeature.CasterCullingEnabled` controls this culling
 separately from instancing and camera-frustum culling.
 
 ## Frame data and visibility
