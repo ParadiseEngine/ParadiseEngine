@@ -7,6 +7,9 @@ namespace Paradise.Rendering.Pbr.Test;
 
 /// <summary>The instanced motion pass against the one-draw-per-item pass: two renderers draw the same frames, one
 /// in batches and one without, and every texel of their motion targets must match bit for bit.</summary>
+/// <remarks>Both renderers of a case share one device (#537): a device's first frame is what costs on a GPU shared
+/// with other tests. On the hosted Metal runner it took 1.5 to 2.7 s to land, a second renderer's first frame on
+/// the same device 0.07 to 0.14 s.</remarks>
 public class MotionVectorsBatchingTests
 {
     private const uint Size = 64;
@@ -249,12 +252,10 @@ public class MotionVectorsBatchingTests
     [Arguments(true)]
     public async Task The_instanced_pass_writes_the_texels_the_per_draw_pass_does(bool gpuDriven)
     {
-        using var batchedBackend = Backend();
-        if (batchedBackend is null) return;
-        using var perDrawBackend = Backend();
-        if (perDrawBackend is null) return;
-        using var batched = new World(batchedBackend, batched: true, gpuDriven);
-        using var perDraw = new World(perDrawBackend, batched: false, gpuDriven);
+        using var backend = Backend();
+        if (backend is null) return;
+        using var batched = new World(backend, batched: true, gpuDriven);
+        using var perDraw = new World(backend, batched: false, gpuDriven);
         World[] worlds = [batched, perDraw];
 
         // Each step changes both scenes alike; the tie's second instance is new every frame, so it has no history
