@@ -196,6 +196,7 @@ public class FeatureSwitchTests
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
         var scene = BuildScene(pbr);
         pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi { Enabled = true, RaysPerProbe = 32, Hysteresis = 0.5f, MaxProbes = 512 };
+        pbr.BuildTraceGeometry();
         for (var i = 0; i < 4; i++) pbr.RenderFrame(scene);
         var withProbes = Brightness(backend);
 
@@ -226,6 +227,7 @@ public class FeatureSwitchTests
         var scene = BuildScene(pbr);
         scene.Ssao = new PbrSsao { Enabled = true, Radius = 0.6f, Intensity = 2f };
         scene.RayTracedAo = new PbrRayTracedAo { Enabled = true, RaysPerPixel = 4, MaxDistance = 1f };
+        pbr.BuildTraceGeometry();
         for (var i = 0; i < 3; i++) pbr.RenderFrame(scene);
 
         pbr.Switches.Set(PbrFeatures.Prepass.Id, false);

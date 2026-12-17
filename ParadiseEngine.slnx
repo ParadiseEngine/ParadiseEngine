@@ -96,6 +96,7 @@
   </Folder>
   <Folder Name="/Rendering/Tests/">
     <Project Path="src/Rendering/Paradise.Rendering.Browser.Test/Paradise.Rendering.Browser.Test.csproj" />
+    <Project Path="src/Rendering/Paradise.Rendering.Pbr.CoyoteTest/Paradise.Rendering.Pbr.CoyoteTest.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.Pbr.Test/Paradise.Rendering.Pbr.Test.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.Sdf.Test/Paradise.Rendering.Sdf.Test.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.Test/Paradise.Rendering.Test.csproj" />

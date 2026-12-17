@@ -36,6 +36,7 @@ public class GiGeometryTests
         var proxyMaterial = pbr.Materials.AddDefaultMaterial(new Vector4(1, 0, 0, 1));
         var primitive = pbr.UploadPrimitive(vertices, indices, material) with { TraceMesh = trace.AddMesh(vertices, 12, indices) };
         var proxy = primitive with { TraceMesh = trace.AddMesh(vertices, 12, indices), MaterialId = proxyMaterial };
+        trace.CompleteBuilds();
         var instance = new PbrInstance { Mesh = new PbrMesh([primitive]) };
         var scene = new PbrScene();
         scene.Instances.Add(instance);
@@ -121,6 +122,7 @@ public class GiGeometryTests
             RaysPerProbe = 32,
             Volume = new PbrProbeVolume(new Vector3(-2, -0.5f, -2), new Vector3(2), 3, 2, 3),
         };
+        pbr.BuildTraceGeometry();
 
         BindGroupEntryDesc[] SubmittedBindings(string name) => recording.LastPresentedFrame.Commands
             .Where(command => command.Kind == RenderCommandKind.SetBindGroup)
@@ -169,6 +171,7 @@ public class GiGeometryTests
         scene.GiGeometry.Instances.Add(new PbrInstance { Mesh = mesh, Model = Matrix4x4.CreateScale(0) });
         scene.GiGeometry.Instances.Add(new PbrInstance { Mesh = new PbrMesh([primitive with { MaterialId = blended }]) });
         scene.GiGeometry.Instances.Add(new PbrInstance { Mesh = new PbrMesh([primitive with { MaterialId = alphaTested }]) });
+        trace.CompleteBuilds();
         trace.BuildFrame([], pbr.Materials, scene);
         await Assert.That(trace.GiInstanceCount).IsEqualTo(1);
         await Assert.That(trace.InstanceCount).IsEqualTo(0);
@@ -331,6 +334,7 @@ public class GiGeometryTests
 
     private static byte[] Render(IReadbackRenderer backend, PbrRenderer pbr, PbrScene scene, int frames)
     {
+        pbr.BuildTraceGeometry();
         for (var i = 0; i < frames; i++) pbr.RenderFrame(scene);
         return (byte[])backend.ReadbackColor(out _, out _).Clone();
     }

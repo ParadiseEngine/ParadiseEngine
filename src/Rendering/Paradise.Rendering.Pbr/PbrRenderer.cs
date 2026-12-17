@@ -358,6 +358,32 @@ public sealed partial class PbrRenderer : IDisposable
         finally { _renderer.DestroyBuffer(ownership.Indices); }
     }
 
+    /// <summary>Builds the trace hierarchy of every uploaded primitive now, so the next frame that traces (probe GI,
+    /// ray-traced AO) sees the whole scene and builds nothing.</summary>
+    /// <remarks>Call between frames, at load: it builds on this thread and the build workers, and returns once
+    /// every hierarchy is built, merged and uploaded. Without it the first frame that traces starts the builds on
+    /// workers, and each primitive joins tracing in a frame after its hierarchy is ready; until then it neither
+    /// occludes nor bounces light. A host that never traces needs neither call and builds nothing.</remarks>
+    public void BuildTraceGeometry()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_rendering) throw new InvalidOperationException("Build trace geometry between frames.");
+        _ctx.Trace.CompleteBuilds();
+    }
+
+    /// <summary>Starts building every uploaded primitive's trace hierarchy on worker threads, and each primitive
+    /// uploaded later as it is uploaded, without waiting.</summary>
+    /// <remarks>A loading screen calls this, renders until <see cref="PendingTraceHierarchies"/> is zero, then
+    /// calls <see cref="BuildTraceGeometry"/>, which is left only the merge and the upload.</remarks>
+    public void StartTraceGeometry()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _ctx.Trace.StartBuilds();
+    }
+
+    /// <summary>Primitives whose trace hierarchy is queued or building on a worker.</summary>
+    public int PendingTraceHierarchies => _ctx.Trace.PendingMeshCount;
+
     /// <summary>Whether <paramref name="ownership"/>, from this renderer, holds exactly the geometry <paramref name="primitive"/> names.</summary>
     private bool Owns(PbrGeometryOwnership ownership, PbrPrimitive primitive) =>
         ReferenceEquals(ownership.Owner, _geometryOwner)

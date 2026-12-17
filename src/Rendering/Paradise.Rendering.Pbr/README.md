@@ -334,3 +334,27 @@ release unused uploads through `ReleasePrimitive` after their last raster and GI
 This API supplies participation and proxy selection; hosts own streaming, proxy creation and mesh residency budgets. GI and AO
 share mesh buffers and, when their participating sets match, their instance hierarchy too.
 Use an authored bounded probe volume when distant occluders should not enlarge probe coverage.
+
+## Trace geometry builds
+
+Probe GI and ray-traced AO trace a BVH for each uploaded mesh. Nothing is built until a frame first
+traces. From then on the hierarchies build on worker threads. Each frame joins the finished ones, at
+least one mesh and then more for up to 1 ms, so no frame waits for the whole scene; the instance
+hierarchy over them rebuilds on a worker too while they join, and a mesh is traced a frame or two
+after it joins. A mesh uploaded while tracing is on builds the same way. Until then a mesh neither
+occludes nor bounces light, but its bounds already fit the probe volume. Probes settle against the
+partial scene meanwhile, so once everything that joined is traced the probes over it are invalidated,
+once, and converge again from there. A host that wants the whole scene traced from the first frame
+builds at load:
+
+```csharp
+// At load, between frames: build, merge and upload every hierarchy now.
+renderer.BuildTraceGeometry();
+
+// Or start the builds early, show a loading screen while they run, and finish at the end.
+renderer.StartTraceGeometry();
+while (renderer.PendingTraceHierarchies > 0) RenderLoadingScreen();
+renderer.BuildTraceGeometry();
+```
+
+`ReleasePrimitive` cancels a hierarchy that is still building, and `Dispose` does not wait for one.
