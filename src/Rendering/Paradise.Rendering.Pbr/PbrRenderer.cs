@@ -39,6 +39,12 @@ public sealed partial class PbrRenderer : IDisposable
     // when the backend can multi-draw and keeps buffers of its own otherwise.
     private readonly GeometryPool? _pool;
     private bool _jointOverflowReported;  // report a full palette buffer once, not per instance
+    // Palette writes made after extraction posed the frame's boxes wait for the frame to end, so the frame
+    // uploads the matrices its culling bounded.
+    private bool _palettesCaptured;
+    private Matrix4x4[] _heldMatrices = [];
+    private int _heldMatrixCount;
+    private readonly List<(int Offset, int Start, int Count)> _heldWrites = [];
     private bool _disposed;
     private bool _rendering;
 #if PARADISE_PROFILING
@@ -167,9 +173,17 @@ public sealed partial class PbrRenderer : IDisposable
     ///
     /// Matrices use the same convention as <c>DrawUniformsGpu.Mvp</c> — a System.Numerics
     /// row-vector product, applied in the shader as <c>mul(matrix, vector)</c>.</summary>
+    /// <remarks>A write made during a frame after its extraction, from a feature's <c>Setup</c> say, is held until
+    /// the frame ends and reaches the next frame: culling bounds each skinned draw by the palette extraction saw,
+    /// so that is the palette the frame uploads.</remarks>
     public void SetJointPalette(int offset, ReadOnlySpan<Matrix4x4> matrices)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_palettesCaptured)
+        {
+            Hold(offset, matrices);
+            return;
+        }
         // Growth replaces the buffer that this frame's recorded bind groups name, so it waits for a
         // write made between frames; a write during a frame that needs more room is an overflow.
         var end = (long)offset + matrices.Length;
@@ -185,6 +199,25 @@ public sealed partial class PbrRenderer : IDisposable
         }
         matrices.CopyTo(_ctx.JointPalettes.AsSpan(offset));
         _ctx.JointHighWater = Math.Max(_ctx.JointHighWater, offset + matrices.Length);
+    }
+
+    private void Hold(int offset, ReadOnlySpan<Matrix4x4> matrices)
+    {
+        var end = _heldMatrixCount + matrices.Length;
+        if (end > _heldMatrices.Length) Array.Resize(ref _heldMatrices, Math.Max(end, _heldMatrices.Length * 2));
+        matrices.CopyTo(_heldMatrices.AsSpan(_heldMatrixCount));
+        _heldWrites.Add((offset, _heldMatrixCount, matrices.Length));
+        _heldMatrixCount = end;
+    }
+
+    /// <summary>Applies, in order, the palette writes held during the frame that just ended.</summary>
+    private void ReleaseHeldPalettes()
+    {
+        _palettesCaptured = false;
+        if (_disposed) return;
+        foreach (var (offset, start, count) in _heldWrites) SetJointPalette(offset, _heldMatrices.AsSpan(start, count));
+        _heldWrites.Clear();
+        _heldMatrixCount = 0;
     }
 
     /// <summary>Uploads a skinned primitive by interleaving 12 vertex floats with 8 joint/weight floats.</summary>
@@ -217,11 +250,16 @@ public sealed partial class PbrRenderer : IDisposable
     }
 
     /// <summary>Uploads an already-interleaved 20-float skinned stream from cooked or procedural geometry.</summary>
-    /// <remarks>The source spans are consumed synchronously and are not retained.</remarks>
+    /// <remarks>The source spans are consumed synchronously and are not retained. The primitive keeps, for each joint
+    /// its vertices name, the box of those vertices, from which each frame bounds its posed draws for culling.</remarks>
     public PbrPrimitive UploadSkinnedPrimitive(ReadOnlySpan<float> vertices, ReadOnlySpan<uint> indices, int materialId)
     {
         var primitive = UploadPrimitive(vertices, indices, materialId, stride: SkinnedFloatsPerVertex);
-        return primitive with { Skinned = true };
+        return primitive with
+        {
+            Skinned = true,
+            SkinBounds = SkinBounds.Build(vertices, SkinnedFloatsPerVertex, MaxSkinnedJoints),
+        };
     }
 
     /// <summary>Upload one interleaved primitive (12 floats per vertex: pos3/normal3/uv2/tan4 —
@@ -445,7 +483,11 @@ public sealed partial class PbrRenderer : IDisposable
             finally
             {
                 try { _ctx.EndFrame(submitted); }
-                finally { _rendering = false; }
+                finally
+                {
+                    _rendering = false;
+                    ReleaseHeldPalettes();
+                }
             }
         }
         ReportFramePipelines(pipelines, submitted);
@@ -468,8 +510,9 @@ public sealed partial class PbrRenderer : IDisposable
             : !_renderer.SupportsIndirectFirstInstance ? PbrPathReason.NoIndirectFirstInstance
             : PbrPathReason.None;
         var gpuOcclusion = scene.Visibility.OcclusionEnabled && Pipeline.IsEnabled(PbrFeatures.OcclusionCulling.Id);
-        _ctx.Frame.Extract(scene, Materials, _ctx.View, _ctx.ViewProjection, Pipeline.IsEnabled(PbrFeatures.Instancing.Id),
-            gpuPath, gpuOcclusion);
+        _palettesCaptured = true;
+        _ctx.Frame.Extract(scene, Materials, _ctx.View, _ctx.ViewProjection, _ctx.JointPalettes,
+            Pipeline.IsEnabled(PbrFeatures.Instancing.Id), gpuPath, gpuOcclusion);
         var opaque = _ctx.Opaque;
         _ctx.EnsureDrawCapacity(_ctx.Frame.DrawCount);
 

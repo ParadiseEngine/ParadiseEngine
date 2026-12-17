@@ -26,8 +26,10 @@ instances without a CPU readback. Moving objects and camera cuts therefore need 
 invalidation or delayed visibility recovery. The graph tracks depth, tile and argument
 buffer dependencies; the visibility passes disappear when their scene consumer disappears.
 
-Unknown bounds, mutable vertex streams, skinned geometry, and custom vertex programs stay
-visible. Bounds crossing the eye or near plane also bypass occlusion. Alpha cutouts,
+Unknown bounds, mutable vertex streams and custom vertex programs stay visible. Skinned geometry
+is tested by the box of its pose this frame, from the box of each joint's vertices under the
+instance's palette (#541); a pose nothing bounds stays visible. Bounds crossing the eye or near
+plane also bypass occlusion. Skinned geometry still never contributes occluder depth. Alpha cutouts,
 transparent/transmissive surfaces, custom shaders and deformed geometry never contribute
 occluder depth. Fully covered tiles are required: background pixels, silhouettes and holes
 can reduce culling efficiency but cannot hide geometry through an uncovered pixel.
@@ -137,8 +139,9 @@ var mainRuns = report.Runs(PbrGeometryPass.Main);              // runs, and the 
   shadows-only; more levels than the path holds; then the earliest of any primitive of any level:
   skinned, dynamic geometry, missing bounds, a program that may move vertices beyond the bounds,
   blended, cutout, a program without an instanced entry. The reasons come from the predicates
-  extraction decides by (`DrawVisibility.UnreliableBounds`, behind `HasReliableBounds`, and the material
-  cache's), so the report cannot disagree with what the path takes. Triangles are those of the level the
+  extraction decides by (`DrawVisibility.UnreliableBounds` and the material cache's), so the report cannot
+  disagree with what the path takes. Skinned is a reason for the GPU-driven path only: the CPU path culls
+  skinned draws by the box of their pose each frame. Triangles are those of the level the
   camera draws; for GPU-driven instances, whose level the GPU selects, of level 0.
 - **Draws by pass and path.** The main pass, depth priming, the depth-normal prepass, the shadow atlas,
   motion vectors and CPU-path occlusion's occluder depth, each split into GPU-driven, CPU instanced (more

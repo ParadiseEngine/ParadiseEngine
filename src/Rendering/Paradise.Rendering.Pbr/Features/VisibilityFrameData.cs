@@ -1,3 +1,4 @@
+using System.Numerics;
 using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
@@ -25,10 +26,35 @@ public readonly record struct PrepassFrameData(BufferHandle SsaoUniformBuffer)
 
 internal static class DrawVisibility
 {
-    public static bool HasReliableBounds(in PbrPrimitive primitive, MaterialResourceCache materials) =>
-        UnreliableBounds(primitive, materials) == PbrPathReason.None;
+    /// <summary>The object-space box of every vertex the draw's stock vertex shaders place this frame, which shadow
+    /// casters are drawn with whatever their material; false where none is known.</summary>
+    /// <remarks>A skinned draw's is the box extraction posed under the frame's palette (<see cref="PbrFrameData.TryPosedBounds"/>).</remarks>
+    public static bool TryStockBounds(PbrFrameData frame, in FrameDraw draw, out Vector3 min, out Vector3 max)
+    {
+        var primitive = draw.Primitive;
+        if (primitive.Dynamic)
+        {
+            min = max = new Vector3(float.NaN);
+            return false;
+        }
+        if (primitive.Skinned) return frame.TryPosedBounds(in draw, out min, out max);
+        min = primitive.LocalMin;
+        max = primitive.LocalMax;
+        return !(min == default && max == default);
+    }
+
+    /// <summary>The object-space box of every vertex the draw's material places this frame, for the camera's culling;
+    /// false where none is known, as for a program that may move vertices beyond its mesh's bounds.</summary>
+    public static bool TryCameraBounds(PbrFrameData frame, MaterialResourceCache materials, in FrameDraw draw,
+        out Vector3 min, out Vector3 max)
+    {
+        if (materials.PreservesMeshBounds(draw.Primitive.MaterialId)) return TryStockBounds(frame, in draw, out min, out max);
+        min = max = new Vector3(float.NaN);
+        return false;
+    }
 
     /// <summary>Why the primitive's uploaded bounds may not hold what it draws, the first that applies; <see cref="PbrPathReason.None"/> where they hold it.</summary>
+    /// <remarks>The GPU-driven path's test, which takes no skinned primitive: the CPU path culls those by their posed boxes.</remarks>
     public static PbrPathReason UnreliableBounds(in PbrPrimitive primitive, MaterialResourceCache materials) =>
         primitive.Skinned ? PbrPathReason.Skinned
         : primitive.Dynamic ? PbrPathReason.DynamicGeometry

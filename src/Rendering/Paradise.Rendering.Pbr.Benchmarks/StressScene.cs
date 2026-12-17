@@ -150,7 +150,10 @@ internal static class StressScene
         }
     }
 
-    /// <summary>Skinned characters on a grid 30–130 m ahead of the camera, each with a palette of its own.</summary>
+    /// <summary>Skinned characters on a grid 30–130 m ahead of the camera, each with a palette of its own; with
+    /// <see cref="Options.SkinnedOffView"/>, that share of them, spread evenly through the grid, stand out of view
+    /// instead: in turn 15–55 m behind the camera, and 150–190 m to the side of the field, where the camera's
+    /// frustum is at most 134 m wide.</summary>
     private static Characters? AddCharacters(PbrRenderer pbr, PbrScene scene, Options options, int material)
     {
         if (options.Skinned == 0) return null;
@@ -159,10 +162,19 @@ internal static class StressScene
         var columns = (int)MathF.Ceiling(MathF.Sqrt(options.Skinned));
         var rows = (options.Skinned + columns - 1) / columns;
         var instances = new PbrInstance[options.Skinned];
+        var offView = 0;
         for (var i = 0; i < instances.Length; i++)
         {
             var x = columns == 1 ? 0f : -40f + 80f * (i % columns) / (columns - 1);
             var z = rows == 1 ? 80f : 130f - 100f * (i / columns) / (rows - 1);
+            if ((i + 1) * options.SkinnedOffView / 100 > i * options.SkinnedOffView / 100)
+            {
+                // Behind the camera at z 160, or beside the field: the grid's own place, moved.
+                var spot = offView++;
+                (x, z) = (spot % 2) == 0
+                    ? (x, 175f + 40f * (z - 30f) / 100f)
+                    : ((spot / 2 % 2 == 0 ? 1f : -1f) * (150f + (x + 40f) / 2f), z);
+            }
             instances[i] = new PbrInstance
             {
                 Mesh = mesh,

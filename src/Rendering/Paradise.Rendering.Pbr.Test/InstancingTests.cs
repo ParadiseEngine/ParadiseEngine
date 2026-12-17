@@ -668,7 +668,7 @@ public class InstancingTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task visibility_preserves_original_slots_and_splits_batches(bool occlusion)
+    public async Task visibility_preserves_original_slots_and_batches_past_culled_draws(bool occlusion)
     {
         using var backend = Backend();
         if (backend is null) return;
@@ -683,12 +683,14 @@ public class InstancingTests
         // Without IndirectFirstInstance occlusion keeps one indirect draw per original draw.
         var perDraw = occlusion && !backend.SupportsIndirectFirstInstance;
         await Assert.That(pbr.Pipeline.Find<FrustumCullingFeature>()!.CulledDrawCount).IsEqualTo(1);
-        await Assert.That(feature.DrawCalls).IsEqualTo(perDraw ? 5 : 2);
-        await Assert.That(feature.SavedDrawCalls).IsEqualTo(perDraw ? 0 : 3);
+        // The culled third draw does not end the run (#541): the five visible draws are one batch.
+        await Assert.That(feature.DrawCalls).IsEqualTo(perDraw ? 5 : 1);
+        await Assert.That(feature.SavedDrawCalls).IsEqualTo(perDraw ? 0 : 4);
+        await Assert.That(feature.BatchedInstances).IsEqualTo(perDraw ? 0 : 5);
         // Each of the depth-priming and main passes draws every batch, or every visible original
         // draw, through one indirect record.
         await Assert.That(recording.LastPresentedFrame.Commands.Count(c => c.Kind == RenderCommandKind.DrawIndexedIndirect))
-            .IsEqualTo(!occlusion ? 0 : perDraw ? 10 : 4);
+            .IsEqualTo(!occlusion ? 0 : perDraw ? 10 : 2);
         scene.Instancing = new PbrInstancing { Enabled = false };
         scene.Visibility.FrustumEnabled = false;
         scene.Visibility.OcclusionEnabled = false;
@@ -728,10 +730,11 @@ public class InstancingTests
         var feature = pbr.Pipeline.Find<InstancingFeature>()!;
         var perDraw = occlusion && !backend.SupportsIndirectFirstInstance;
         await Assert.That(pbr.Pipeline.Find<FrustumCullingFeature>()!.CulledDrawCount).IsEqualTo(1);
-        await Assert.That(feature.DrawCalls).IsEqualTo(perDraw ? 5 : 3);
-        await Assert.That(feature.SavedDrawCalls).IsEqualTo(perDraw ? 0 : 2);
+        // The A draws batch past the culled one between them (#541), and the B draws batch.
+        await Assert.That(feature.DrawCalls).IsEqualTo(perDraw ? 5 : 2);
+        await Assert.That(feature.SavedDrawCalls).IsEqualTo(perDraw ? 0 : 3);
         await Assert.That(recording.LastPresentedFrame.Commands.Count(command => command.Kind == RenderCommandKind.DrawIndexedIndirect))
-            .IsEqualTo(!occlusion ? 0 : perDraw ? 10 : 6);
+            .IsEqualTo(!occlusion ? 0 : perDraw ? 10 : 4);
 
         scene.Instancing = new PbrInstancing { Enabled = false };
         scene.Visibility.FrustumEnabled = false;

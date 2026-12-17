@@ -105,7 +105,8 @@ public sealed class ShadowFeature : IRenderFeature
     public FeatureDefinition Definition => PbrFeatures.Shadows;
     public FrameRequirements Requires => FrameRequirements.None;
 
-    /// <summary>Rejects rigid casters outside each light view, independently of camera visibility.</summary>
+    /// <summary>Rejects casters outside each light view, independently of camera visibility: rigid ones by their
+    /// bounds, skinned ones by the box of their pose this frame.</summary>
     public bool CasterCullingEnabled { get; set; } = true;
     public int DrawCalls { get; private set; }
     public int SavedDrawCalls { get; private set; }
@@ -463,7 +464,7 @@ public sealed class ShadowFeature : IRenderFeature
             if (!draw.CastsShadow) continue;
             var primitive = draw.Primitive;
             ref readonly var data = ref objects[draw.ObjectIndex];
-            if (!CasterVisible(primitive, data.Model * vp)) continue;
+            if (!CasterVisible(in draw, data.Model * vp)) continue;
             var skinned = primitive.Skinned;
             var cutout = _ctx.Materials.IsCutout(primitive.MaterialId);
             var pipelineKey = (cutout ? 2 : 0) + (skinned ? 1 : 0);
@@ -548,8 +549,8 @@ public sealed class ShadowFeature : IRenderFeature
         _listedLight = lightIndex;
     }
 
-    /// <summary>Each caster's world box, from its object box and model transform; NaN for one
-    /// <see cref="CasterVisible"/> never culls, or whose transform is not affine.</summary>
+    /// <summary>Each caster's world box, from its object box (posed, for a skinned caster) and model transform; NaN for
+    /// one <see cref="CasterVisible"/> never culls, or whose transform is not affine.</summary>
     private void EnsureCasterBounds(int count)
     {
         if (_casterBoundsReady) return;
@@ -565,17 +566,20 @@ public sealed class ShadowFeature : IRenderFeature
         {
             var draw = Caster(i);
             // Infinite or NaN boxes (a degenerate model) stay on every face's list.
-            ShadowViewCache.TryWorldBox(draw.Primitive, in objects[draw.ObjectIndex].Model, out _casterMin[i], out _casterMax[i]);
+            if (DrawVisibility.TryStockBounds(_ctx.Frame, in draw, out var min, out var max))
+                ShadowViewCache.TryWorldBox(min, max, in objects[draw.ObjectIndex].Model, out _casterMin[i], out _casterMax[i]);
+            else
+                _casterMin[i] = _casterMax[i] = new Vector3(float.NaN);
         }
     }
 
-    private bool CasterVisible(PbrPrimitive primitive, in Matrix4x4 lightMvp)
+    private bool CasterVisible(in FrameDraw draw, in Matrix4x4 lightMvp)
     {
-        // This pass always uses the common caster vertex shader, even for custom materials.
-        // Animated and mutable streams lack conservative posed bounds and remain visible.
-        var visible = !CasterCullingEnabled || primitive.Skinned || primitive.Dynamic
-            || (primitive.LocalMin == default && primitive.LocalMax == default)
-            || Visibility.IntersectsFrustum(primitive.LocalMin, primitive.LocalMax, lightMvp);
+        // This pass always uses the common caster vertex shader, even for custom materials. Mutable streams, and
+        // skinned ones whose palette nothing bounds, remain visible.
+        var visible = !CasterCullingEnabled
+            || !DrawVisibility.TryStockBounds(_ctx.Frame, in draw, out var min, out var max)
+            || Visibility.IntersectsFrustum(min, max, lightMvp);
         if (!visible) CulledDrawCount++;
         return visible;
     }
@@ -605,7 +609,7 @@ public sealed class ShadowFeature : IRenderFeature
             var draw = Caster(i);
             if (!draw.CastsShadow) continue;
             ref readonly var data = ref objects[draw.ObjectIndex];
-            if (!CasterVisible(draw.Primitive, data.Model * item.Vp)) continue;
+            if (!CasterVisible(in draw, data.Model * item.Vp)) continue;
             // Casters render both sides whatever the material says: a single-sided wall still
             // blocks light arriving from behind it.
             var materialId = draw.Primitive.MaterialId;

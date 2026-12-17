@@ -409,13 +409,21 @@ internal sealed class ShadowViewCache
     /// <see cref="HasBox"/> is false or the box is not finite (a degenerate model).</summary>
     internal static bool TryWorldBox(PbrPrimitive primitive, in Matrix4x4 model, out Vector3 min, out Vector3 max)
     {
-        if (!HasBox(primitive, in model))
+        if (HasBox(primitive, in model)) return TryWorldBox(primitive.LocalMin, primitive.LocalMax, in model, out min, out max);
+        min = max = new Vector3(float.NaN);
+        return false;
+    }
+
+    /// <summary>The world box of an object box under <paramref name="model"/>; false, with NaN corners, for an empty box,
+    /// a model that is not affine, or a box that is not finite.</summary>
+    internal static bool TryWorldBox(Vector3 localMin, Vector3 localMax, in Matrix4x4 model, out Vector3 min, out Vector3 max)
+    {
+        if (!(localMin.X <= localMax.X && localMin.Y <= localMax.Y && localMin.Z <= localMax.Z)
+            || model.M14 != 0f || model.M24 != 0f || model.M34 != 0f || model.M44 != 1f)
         {
             min = max = new Vector3(float.NaN);
             return false;
         }
-        var localMin = primitive.LocalMin;
-        var localMax = primitive.LocalMax;
         var center = Vector3.Transform((localMin + localMax) * 0.5f, model);
         var half = (localMax - localMin) * 0.5f;
         var extent = new Vector3(

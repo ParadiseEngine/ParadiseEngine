@@ -81,6 +81,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>Skinned characters in the near field, each posed every frame through a palette of its own.</summary>
     public int Skinned { get; init; }
 
+    /// <summary>The percentage of <see cref="Skinned"/> placed out of the camera's view, half behind it and half beside the field.</summary>
+    public int SkinnedOffView { get; init; }
+
     /// <summary>Alpha-blended instances in the near field.</summary>
     public int Transparent { get; init; }
 
@@ -136,7 +139,8 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (PointLights > 0) parts.Add($"{PointLights} point lights in view{(ShadowedLights > 0 ? $" ({ShadowedLights} shadowed)" : "")}");
         if (OffScreenLights > 0) parts.Add($"{OffScreenLights} point lights off screen");
         if (SpotLights > 0) parts.Add($"{SpotLights} spot lights in view{(ShadowedSpotLights > 0 ? $" ({ShadowedSpotLights} shadowed)" : "")}");
-        if (Skinned > 0) parts.Add($"{Skinned} skinned characters of {StressScene.CharacterJoints} joints");
+        if (Skinned > 0) parts.Add($"{Skinned} skinned characters of {StressScene.CharacterJoints} joints"
+            + (SkinnedOffView > 0 ? $" ({SkinnedOffView}% out of view)" : ""));
         if (Transparent > 0) parts.Add($"{Transparent} transparent instances");
         if (Debris > 0) parts.Add($"{Debris} small objects");
         if ((With & SceneFeatures.Gi) != 0) parts.Add(GiProbesPerFrame > 0 ? $"{GiProbesPerFrame} probes a frame" : "whole probe volume each frame");
@@ -176,6 +180,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--spot-lights" => options with { SpotLights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--shadowed-spot-lights" => options with { ShadowedSpotLights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--skinned" => options with { Skinned = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--skinned-off-view" => options with { SkinnedOffView = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--transparent" => options with { Transparent = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--debris" => options with { Debris = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--gi-probes-per-frame" => options with { GiProbesPerFrame = int.Parse(value, CultureInfo.InvariantCulture) },
@@ -206,6 +211,8 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
             throw new ArgumentException($"Unknown CPU phase '{series[4..]}' in --series; use cpu. and one of {string.Join(", ", CpuPhases.Names)}.");
         if (options.ShadowedLights > options.PointLights)
             throw new ArgumentException("--shadowed-lights counts among --point-lights, so it cannot exceed them.");
+        if (options.SkinnedOffView is < 0 or > 100)
+            throw new ArgumentException("--skinned-off-view is a percentage, 0 to 100.");
         if (options.ShadowedSpotLights > options.SpotLights)
             throw new ArgumentException("--shadowed-spot-lights counts among --spot-lights, so it cannot exceed them.");
         // The sun takes one of the scene's light slots.

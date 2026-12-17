@@ -380,7 +380,9 @@ public class VisibilityTests
         var args = Arguments(backend, culling);
         await Assert.That(args[1]).IsEqualTo(1u);
         await Assert.That(args[6]).IsEqualTo(1u);
-        await Assert.That(culling.Bounds.ToArray().All(x => x.Projected == 0)).IsTrue();
+        // The box without bounds is never projected; the skinned one is, where its palette puts it.
+        await Assert.That(culling.Bounds[0].Projected).IsEqualTo(0u);
+        await Assert.That(culling.Bounds[1].Projected).IsEqualTo(1u);
         await Assert.That(pbr.Pipeline.Find<FrustumCullingFeature>()!.CulledDrawCount).IsEqualTo(0);
         var pixels = backend.ReadbackColor(out _, out _).ToArray();
         scene.Visibility.FrustumEnabled = false;
