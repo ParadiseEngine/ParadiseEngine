@@ -39,6 +39,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Paradise.Rendering.Pbr.Test" />
+    <InternalsVisibleTo Include="Paradise.Rendering.Pbr.CoyoteTest" />
   </ItemGroup>
 
   <ItemGroup>

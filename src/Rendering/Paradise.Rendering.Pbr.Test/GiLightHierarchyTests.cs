@@ -163,6 +163,7 @@ public class GiLightHierarchyTests
         var scene = LitRoom(pbr);
         var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
         gi.Settings = gi.Settings with { LightCullingEnabled = culling, Intensity = intensity };
+        pbr.BuildTraceGeometry();
         for (var frame = 0; frame < 8; frame++) pbr.RenderFrame(scene);
         return (byte[])backend.ReadbackColor(out _, out _).Clone();
     }

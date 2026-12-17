@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging;
 using Paradise.Geometry;
 using Paradise.Rendering.Graph;
@@ -100,13 +101,41 @@ internal sealed partial class TraceScene : IDisposable
             .End();
     }
 
+    /// <summary>Triangles of finished builds one frame joins, beyond its first: the bound on what a frame copies into
+    /// the merged geometry and uploads while meshes join.</summary>
+    internal const int JoinTrianglesPerFrame = 1 << 18;
+
+    /// <summary>Time one frame spends joining finished builds, beyond its first: they stop once it is spent.</summary>
+    internal const double JoinMillisecondsPerFrame = 1.0;
+
+    // The material slot of instances whose material was released while the hierarchy holding them is still traced.
+    private const int ReleasedMaterial = -1;
+
+    private static readonly IComparer<TraceMeshBuild> s_byMesh =
+        Comparer<TraceMeshBuild>.Create(static (a, b) => a.MeshId.CompareTo(b.MeshId));
+
     private readonly IRenderer _renderer;
     private readonly ILogger _log;
     private readonly List<BvhNode> _meshNodes = [];
     private readonly List<TraceTriangleGpu> _triangles = [];
     private readonly List<Vector4> _vertices = [];
     private readonly Dictionary<int, MeshGeometry> _meshes = [];
+    private readonly TraceMeshBuilds _builds;
+    // One worker: a frame queues at most one rebuild per hierarchy, and applies only the newest.
+    private readonly TraceBuilds<TraceHierarchyBuild> _hierarchyBuilds = new(1);
+    private readonly List<TraceHierarchyBuild> _finishedHierarchies = [];
+    // Finished builds taken from the workers and not yet joined, in mesh order.
+    private readonly List<TraceMeshBuild> _joinable = [];
     private int _nextMeshId;
+    // BuildFrame calls so far: what MeshGeometry.JoinedFrame compares with.
+    private long _frame;
+    private bool _buildsStarted;
+    // Of meshes whose build has not joined yet: what the merged buffers will grow by.
+    private int _buildingTriangles;
+    private int _buildingVertices;
+    private int _uploadedNodes;
+    private int _uploadedTriangles;
+    private int _uploadedVertices;
     private readonly Hierarchy _visible;
     private readonly Hierarchy _gi;
     private readonly GraphBinding[] _visibleBindings = new GraphBinding[6];
@@ -115,42 +144,69 @@ internal sealed partial class TraceScene : IDisposable
     private readonly Dictionary<int, int> _materialSlots = [];
     private readonly List<int> _materialIds = [];
     private TraceMaterialGpu[] _materials = [];
-    private bool _geometryDirty = true;
+    // A mesh left the merged geometry: merge the others again.
+    private bool _geometryDirty;
+    // The merged mesh nodes moved or grew since the instance hierarchies were built over them.
+    private bool _layoutChanged = true;
+    // The merged mesh nodes were laid out again, which moves meshes an instance hierarchy points at.
+    private bool _layoutMoved;
     private bool _separateGi;
+    // The GI instances' bounds whose meshes are still building, which GiHierarchy may not have gathered.
+    private Aabb _giPendingBounds = Aabb.Empty;
+    // The GI instances that joined since the scene last had nothing GI traces left building.
+    private Aabb _giJoinedWindow = Aabb.Empty;
 
-    /// <summary>One uploaded mesh: its source until a tracing frame first needs it, then its hierarchy.</summary>
-    /// <remarks>Building is deferred because most hosts never trace: an upload keeps positions, normals and
-    /// indices (24 B per vertex, 12 B per triangle) and pays for no hierarchy at all.</remarks>
-    private sealed class MeshGeometry(Vector3[] positions, Vector3[] normals, uint[] indices)
+    /// <summary>One uploaded mesh: its source until its hierarchy is built and joins, then its hierarchy.</summary>
+    /// <remarks>Building waits for the first frame that traces (or <see cref="StartBuilds"/>) because most hosts
+    /// never trace: an upload keeps positions, normals and indices (24 B per vertex, 12 B per triangle) and pays for
+    /// no hierarchy at all.</remarks>
+    private sealed class MeshGeometry(Vector3[] positions, Vector3[] normals, uint[] indices, Aabb sourceBounds)
     {
         public uint RootNode;
         public Vector3[]? Positions = positions;
         public Vector3[]? Normals = normals;
         public uint[]? Indices = indices;
+        public TraceMeshBuild? Build;
+        // The triangles' bounds, which the hierarchy will have: a mesh still building fits the probe volume already.
+        public readonly Aabb SourceBounds = sourceBounds;
         public BvhNode[] Nodes = [];
         public TraceTriangleGpu[] Triangles = [];
         public Vector4[] Vertices = [];
         public Aabb Bounds = Aabb.Empty;
+        // The frame whose join took the mesh in; -1 for one the load-time call joined, which no probe saw missing.
+        public long JoinedFrame = -1;
 
         public bool IsBuilt => Positions is null;
     }
 
     private sealed class Hierarchy(IRenderer renderer, string name)
     {
-        public readonly List<InstanceSource> Sources = [];
-        public readonly List<InstanceSource> PreviousSources = [];
+        public readonly List<TraceInstanceSource> Sources = [];
+        public readonly List<TraceInstanceSource> PreviousSources = [];
         public readonly List<TraceInstanceGpu> Instances = [];
         public BvhNode[] Nodes = [];
         public Aabb Bounds = Aabb.Empty;
+        // Instances of meshes still building, which this frame's hierarchy leaves out.
+        public Aabb PendingBounds = Aabb.Empty;
+        // Instances of meshes that joined this frame: traced now, missing from every earlier frame.
+        public Aabb JoinedBounds = Aabb.Empty;
         public uint Root;
+        // Per instance, in leaf order: its material, which a frame maps to its slot again (see RemapMaterials).
+        public readonly List<int> MaterialIds = [];
+        // The rebuild running on a worker while meshes join; this hierarchy is traced as it is until it finishes.
+        public TraceHierarchyBuild? InFlight;
+        // That rebuild, finished and taken from the worker: the frame applies it.
+        public TraceHierarchyBuild? Ready;
+        // Instances that joined since the applied hierarchy's instances were gathered, which its bounds miss, and
+        // those that joined since the rebuild in flight was queued, which its bounds will miss.
+        public Aabb Unapplied = Aabb.Empty;
+        public Aabb SinceQueued = Aabb.Empty;
         public BufferHandle InstanceBuffer;
         public int InstanceCapacity;
         public readonly BufferHandle UniformBuffer = renderer.CreateBuffer(new BufferDesc(
             name, (ulong)Unsafe.SizeOf<TraceUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
     }
 
-    // Copy values: scene instances and primitive arrays may be edited in place by the host.
-    private readonly record struct InstanceSource(Matrix4x4 Model, int TraceMesh, int MaterialId, int MaterialSlot);
 
     private BufferHandle _nodeBuffer;
     private BufferHandle _triangleBuffer;
@@ -161,10 +217,14 @@ internal sealed partial class TraceScene : IDisposable
     private int _vertexCapacity;
     private int _materialCapacity;
 
-    public TraceScene(IRenderer renderer, ILogger log)
+    /// <param name="renderer">Where the merged geometry is uploaded.</param>
+    /// <param name="log">Where a mesh left out of tracing is reported.</param>
+    /// <param name="buildWorkers">Worker tasks that build hierarchies; zero for every core but one.</param>
+    public TraceScene(IRenderer renderer, ILogger log, int buildWorkers = 0)
     {
         _renderer = renderer;
         _log = log;
+        _builds = new TraceMeshBuilds(buildWorkers > 0 ? buildWorkers : TraceMeshBuilds.DefaultWorkers);
         _visible = new Hierarchy(renderer, "PbrTraceUniforms");
         _gi = new Hierarchy(renderer, "PbrGiTraceUniforms");
     }
@@ -172,7 +232,7 @@ internal sealed partial class TraceScene : IDisposable
     /// <summary>Live uploaded meshes; released identifiers are never reused.</summary>
     public int MeshCount => _meshes.Count;
 
-    /// <summary>Meshes whose hierarchy has been built; the rest wait for the first frame that traces.</summary>
+    /// <summary>Meshes whose hierarchy has been built and joined the merged geometry.</summary>
     public int BuiltMeshCount
     {
         get
@@ -192,13 +252,57 @@ internal sealed partial class TraceScene : IDisposable
 
     private Hierarchy GiHierarchy => _separateGi ? _gi : _visible;
 
-    /// <summary>World bounds of GI geometry; empty when there are no participating instances.</summary>
-    public Aabb SceneBounds => GiHierarchy.Bounds;
+    /// <summary>Meshes whose hierarchy is queued or building on a worker.</summary>
+    public int PendingMeshCount => _builds.Outstanding;
+
+    /// <summary>Triangles one frame joins beyond its first mesh; <see cref="JoinTrianglesPerFrame"/> but in tests.</summary>
+    internal int JoinTriangleBudget { get; set; } = JoinTrianglesPerFrame;
+
+    /// <summary>Milliseconds one frame joins for beyond its first mesh; <see cref="JoinMillisecondsPerFrame"/> but in tests.</summary>
+    internal double JoinTimeBudget { get; set; } = JoinMillisecondsPerFrame;
+
+    /// <summary>Instance hierarchy rebuilds queued or running on the worker.</summary>
+    internal int PendingHierarchyCount => _hierarchyBuilds.Outstanding;
+
+    /// <summary>Returns once no instance hierarchy rebuild is queued or running, so a test knows the next frame applies it.</summary>
+    internal void WaitForHierarchiesForTest() => _hierarchyBuilds.RunToCompletion();
+
+    /// <summary>Runs where each build runs, before it starts: a test holds builds in flight with it.</summary>
+    internal Action<TraceMeshBuild>? BeforeBuildForTest { get; set; }
+
+    /// <summary>Returns once no build is queued or running, joining none, so a test knows the next frame joins them.</summary>
+    internal void WaitForBuildsForTest() => _builds.RunToCompletion();
+
+    /// <summary>Returns once every build worker has exited, after <see cref="Dispose"/> too.</summary>
+    internal void WaitForWorkersForTest() => _builds.WaitForWorkers();
+
+    /// <summary>World bounds of GI geometry, instances of meshes still building included; empty when there are no
+    /// participating instances.</summary>
+    public Aabb SceneBounds => Aabb.Union(Aabb.Union(GiHierarchy.Bounds, _giPendingBounds), GiHierarchy.Unapplied);
+
+    /// <summary>World bounds of the GI instances whose meshes joined while the scene's were building, set in the first
+    /// frame that traces all of them with nothing GI traces left building and held until
+    /// <see cref="TakeJoinedGiBounds"/>; empty otherwise.</summary>
+    /// <remarks>Probes are traced, relocated and classified against the part of the scene that has joined, and a probe
+    /// relocated against a partial scene keeps its offset once the rest joins (#540); the probe volume invalidates
+    /// these bounds so that state lasts no longer than the joining does. Each mesh as it joins would not do: the
+    /// probes would only be relocated against a scene still partial again.</remarks>
+    public Aabb JoinedGiBounds { get; private set; } = Aabb.Empty;
+
+    /// <summary>Returns <see cref="JoinedGiBounds"/> and clears it: the probe volume calls it once it has a volume to
+    /// invalidate.</summary>
+    public Aabb TakeJoinedGiBounds()
+    {
+        var bounds = JoinedGiBounds;
+        JoinedGiBounds = Aabb.Empty;
+        return bounds;
+    }
 
     /// <summary>Registers an interleaved vertex stream (position in floats 0..2, normal in 3..5 of each
     /// <paramref name="stride"/>-float vertex) for tracing and returns the mesh id a
-    /// <see cref="PbrPrimitive"/> carries. Its hierarchy is built the first time a frame traces; a mesh
-    /// the shader walk could not hold is logged then and renders without taking part in tracing.</summary>
+    /// <see cref="PbrPrimitive"/> carries. Its hierarchy is built on a worker once builds have started (the first
+    /// frame that traces, or <see cref="StartBuilds"/>) and joins a frame after; a mesh the shader walk could not
+    /// hold is logged then and renders without taking part in tracing.</summary>
     public int AddMesh(ReadOnlySpan<float> vertices, int stride, ReadOnlySpan<uint> indices)
     {
         if (stride < 6)
@@ -226,63 +330,125 @@ internal sealed partial class TraceScene : IDisposable
             normals[v] = n.LengthSquared() > 1e-12f ? Vector3.Normalize(n) : Vector3.UnitY;
         }
 
+        var sourceBounds = Aabb.Empty;
+        foreach (var index in indices) sourceBounds.Include(positions[index]);
+
         var id = _nextMeshId;
         _nextMeshId = checked(id + 1);
-        _meshes.Add(id, new MeshGeometry(positions, normals, indices.ToArray()));
-        _geometryDirty = true;
+        var mesh = new MeshGeometry(positions, normals, indices.ToArray(), sourceBounds);
+        _meshes.Add(id, mesh);
+        if (_buildsStarted) Schedule(id, mesh);
         return id;
     }
 
-    /// <summary>Builds the hierarchy of a mesh registered since the last tracing frame.</summary>
-    private void Build(MeshGeometry mesh)
+    /// <summary>Starts building every mesh's hierarchy on workers, and each mesh added from now on as it is added.
+    /// The first frame that traces calls it; a host that knows it will trace may call it earlier.</summary>
+    public void StartBuilds()
     {
-        var positions = mesh.Positions!;
-        var normals = mesh.Normals!;
-        var indices = mesh.Indices!;
+        if (_buildsStarted) return;
+        _buildsStarted = true;
+        foreach (var (id, mesh) in _meshes)
+            if (!mesh.IsBuilt && mesh.Build is null) Schedule(id, mesh);
+    }
+
+    /// <summary>Builds every mesh's hierarchy now, on this thread and the workers, joins them all and uploads the
+    /// merged geometry, so the next frame that traces sees the whole scene and copies nothing.</summary>
+    public void CompleteBuilds()
+    {
+        StartBuilds();
+        _builds.RunToCompletion();
+        Join(int.MaxValue, double.PositiveInfinity, frame: -1);
+        // The next frame builds the instance hierarchies over everything, on its own thread, as one that follows
+        // no join does.
+        CancelHierarchies();
+        if (_geometryDirty) MergeGeometry();
+        // The instance hierarchies follow the meshes in the node buffer; room for them spares the next frame
+        // replacing the buffer and uploading every mesh's nodes again.
+        UploadGeometry(Math.Max(_visible.Nodes.Length + _gi.Nodes.Length, _meshNodes.Count / 8));
+    }
+
+    private void Schedule(int id, MeshGeometry mesh)
+    {
+        var build = new TraceMeshBuild(id, mesh.Positions!, mesh.Normals!, mesh.Indices!) { BeforeBuildForTest = BeforeBuildForTest };
+        mesh.Build = build;
+        _buildingTriangles += build.TriangleCount;
+        _buildingVertices += build.VertexCount;
+        _builds.Enqueue(build);
+    }
+
+    /// <summary>Joins finished builds in mesh order: the first, then more while <paramref name="triangleBudget"/> and
+    /// <paramref name="milliseconds"/> last; a frame overruns the time by at most one mesh's copy. The rest wait for the
+    /// next frame. Returns whether any joined.</summary>
+    /// <remarks>The merged arrays grow as lists do rather than reserving room for every mesh still building at once:
+    /// that reservation took 13 ms in one frame of the benchmark scene.</remarks>
+    /// <remarks>The one point where workers' results reach the frame thread's state. A build whose mesh was
+    /// released meanwhile is dropped.</remarks>
+    private bool Join(int triangleBudget, double milliseconds, long frame)
+    {
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        _builds.TakeFinished(_joinable);
+        if (_joinable.Count == 0) return false;
+        _joinable.Sort(s_byMesh);
+        var taken = 0;
+        var triangles = 0;
+        ExceptionDispatchInfo? error = null;
+        for (; taken < _joinable.Count; taken++)
+        {
+            var build = _joinable[taken];
+            if (!_meshes.TryGetValue(build.MeshId, out var mesh) || mesh.Build != build) continue;
+            if (triangles > 0 && (triangles + build.TriangleCount > triangleBudget
+                || System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= milliseconds)) break;
+            triangles += Math.Max(build.TriangleCount, 1);
+            error ??= Join(mesh, build, frame);
+        }
+        _joinable.RemoveRange(0, taken);
+        error?.Throw();
+        return triangles > 0;
+    }
+
+    private ExceptionDispatchInfo? Join(MeshGeometry mesh, TraceMeshBuild build, long frame)
+    {
+        mesh.Build = null;
+        mesh.JoinedFrame = frame;
         mesh.Positions = null;
         mesh.Normals = null;
         mesh.Indices = null;
-
-        var bvh = TriangleBvh.Build(positions, indices);
+        _buildingTriangles -= build.TriangleCount;
+        _buildingVertices -= build.VertexCount;
+        // A mesh whose build failed is left out, as one too deep is: empty bounds keep its instances out of every
+        // hierarchy.
+        if (build.Error is { } error) return error;
         // The shader walk has a fixed stack; a hierarchy it cannot hold would drop children and
         // miss occluders by direction, so the mesh is left out of tracing rather than traced wrong.
-        // Empty bounds keep its instances out of every hierarchy.
-        if (bvh.RequiredStackDepth > BvhTraversal.StackDepth)
+        if (build.RequiredStackDepth > BvhTraversal.StackDepth)
         {
-            LogUntraceableMesh(_log, indices.Length / 3, bvh.Height, bvh.RequiredStackDepth, BvhTraversal.StackDepth);
-            return;
+            LogUntraceableMesh(_log, build.TriangleCount, build.Height, build.RequiredStackDepth, BvhTraversal.StackDepth);
+            return null;
         }
-
-        var vertexCount = positions.Length;
-        var triangles = new TraceTriangleGpu[bvh.ItemOrder.Length];
-        // Triangles in leaf order, so a leaf's run is contiguous.
-        for (var slot = 0; slot < bvh.ItemOrder.Length; slot++)
-        {
-            var triangle = bvh.ItemOrder[slot];
-            triangles[slot] = new TraceTriangleGpu
-            {
-                V0 = indices[triangle * 3],
-                V1 = indices[triangle * 3 + 1],
-                V2 = indices[triangle * 3 + 2],
-            };
-        }
-        var packedVertices = new Vector4[vertexCount * 2];
-        for (var v = 0; v < vertexCount; v++)
-        {
-            packedVertices[v * 2] = new Vector4(positions[v], 0f);
-            packedVertices[v * 2 + 1] = new Vector4(normals[v], 0f);
-        }
-
-        mesh.Nodes = bvh.Nodes;
-        mesh.Triangles = triangles;
-        mesh.Vertices = packedVertices;
-        mesh.Bounds = bvh.Bounds;
+        mesh.Nodes = build.Nodes;
+        mesh.Triangles = build.Triangles;
+        mesh.Vertices = build.Vertices;
+        mesh.Bounds = build.Bounds;
+        // After a release the next merge lays every joined mesh out again, this one included.
+        if (!_geometryDirty) Append(mesh);
+        return null;
     }
 
-    /// <summary>Reclaims one mesh and defers merging survivors until the next trace frame.</summary>
+    /// <summary>Reclaims one mesh. A mesh that had joined is merged out with the next trace frame; one still
+    /// building is dropped where it is.</summary>
     public bool RemoveMesh(int meshId)
     {
-        if (!_meshes.Remove(meshId)) return false;
+        if (!_meshes.Remove(meshId, out var mesh)) return false;
+        if (!mesh.IsBuilt)
+        {
+            if (mesh.Build is { } build)
+            {
+                build.Cancel();
+                _buildingTriangles -= build.TriangleCount;
+                _buildingVertices -= build.VertexCount;
+            }
+            return true;
+        }
         ReleaseBottomLevel(meshId);
         _meshNodes.Clear();
         _triangles.Clear();
@@ -303,29 +469,48 @@ internal sealed partial class TraceScene : IDisposable
         _meshNodes.Clear();
         _triangles.Clear();
         _vertices.Clear();
+        _uploadedNodes = 0;
+        _uploadedTriangles = 0;
+        _uploadedVertices = 0;
         foreach (var mesh in _meshes.Values)
+            if (mesh.IsBuilt) Append(mesh);
+        _geometryDirty = false;
+        _layoutChanged = true;
+        _layoutMoved = true;
+    }
+
+    /// <summary>Lays a joined mesh out after the merged geometry, rebased to its place there.</summary>
+    private void Append(MeshGeometry mesh)
+    {
+        mesh.RootNode = (uint)_meshNodes.Count;
+        var triangleBase = (uint)_triangles.Count;
+        var vertexBase = (uint)(_vertices.Count / 2);
+        var nodes = Extend(_meshNodes, mesh.Nodes.Length);
+        for (var i = 0; i < nodes.Length; i++)
         {
-            if (!mesh.IsBuilt) Build(mesh);
-            mesh.RootNode = (uint)_meshNodes.Count;
-            var triangleBase = (uint)_triangles.Count;
-            var vertexBase = (uint)(_vertices.Count / 2);
-            foreach (var source in mesh.Nodes)
-            {
-                var node = source;
-                node.ChildBase += mesh.RootNode;
-                node.LeafBase += triangleBase;
-                _meshNodes.Add(node);
-            }
-            foreach (var source in mesh.Triangles)
-            {
-                var triangle = source;
-                triangle.V0 += vertexBase;
-                triangle.V1 += vertexBase;
-                triangle.V2 += vertexBase;
-                _triangles.Add(triangle);
-            }
-            _vertices.AddRange(mesh.Vertices);
+            var node = mesh.Nodes[i];
+            node.ChildBase += mesh.RootNode;
+            node.LeafBase += triangleBase;
+            nodes[i] = node;
         }
+        var triangles = Extend(_triangles, mesh.Triangles.Length);
+        for (var i = 0; i < triangles.Length; i++)
+        {
+            var triangle = mesh.Triangles[i];
+            triangle.V0 += vertexBase;
+            triangle.V1 += vertexBase;
+            triangle.V2 += vertexBase;
+            triangles[i] = triangle;
+        }
+        mesh.Vertices.CopyTo(Extend(_vertices, mesh.Vertices.Length));
+        _layoutChanged = true;
+    }
+
+    private static Span<T> Extend<T>(List<T> list, int count)
+    {
+        var start = list.Count;
+        CollectionsMarshal.SetCount(list, start + count);
+        return CollectionsMarshal.AsSpan(list).Slice(start, count);
     }
 
     private void ReleaseBuffer(ref BufferHandle buffer, ref int capacity)
@@ -335,18 +520,26 @@ internal sealed partial class TraceScene : IDisposable
         capacity = 0;
     }
 
-    /// <summary>Gather the frame's participating instances, build the hierarchy over them, and
-    /// upload whatever changed. Call before features set up; they bind through
+    /// <summary>Join the meshes whose hierarchy is ready, gather the frame's participating instances, build the
+    /// hierarchy over them, and upload whatever changed. Call before features set up; they bind through
     /// <see cref="Bindings"/>.</summary>
+    /// <remarks>The first call starts every mesh's build (<see cref="StartBuilds"/>). Until a mesh's build joins,
+    /// its instances are left out: they occlude nothing and bounce nothing, while the probe volume is already
+    /// fitted to them (<see cref="SceneBounds"/>).</remarks>
     /// <param name="gpuInstances">Instances the GPU-driven path draws, which ray-traced AO traces at level 0.</param>
     public void BuildFrame(List<FrameDraw> opaque,
         MaterialResourceCache materials, PbrScene? scene = null, bool rayTracedAo = true, bool globalIllumination = true,
         List<PbrInstance>? gpuInstances = null)
     {
+        StartBuilds();
+        _frame++;
+        var joined = Join(JoinTriangleBudget, JoinTimeBudget, _frame);
         if (_geometryDirty) MergeGeometry();
         _materialSlots.Clear();
         _materialIds.Clear();
         _visible.Sources.Clear();
+        _visible.PendingBounds = Aabb.Empty;
+        _visible.JoinedBounds = Aabb.Empty;
         if (rayTracedAo)
         {
             foreach (var (instance, primitive, _) in opaque)
@@ -358,27 +551,65 @@ internal sealed partial class TraceScene : IDisposable
         }
 
         _gi.Sources.Clear();
+        _gi.PendingBounds = Aabb.Empty;
+        _gi.JoinedBounds = Aabb.Empty;
         if (scene is null || !globalIllumination)
+        {
             _gi.Sources.AddRange(_visible.Sources);
+            _gi.PendingBounds = _visible.PendingBounds;
+            _gi.JoinedBounds = _visible.JoinedBounds;
+        }
         else
         {
             if (scene.GiGeometry.IncludeSceneInstances)
                 GatherGi(scene.Instances, materials);
             GatherGi(scene.GiGeometry.Instances, materials);
         }
+        _giPendingBounds = _gi.PendingBounds;
 
         var wasSeparate = _separateGi;
         _separateGi = !CollectionsMarshal.AsSpan(_gi.Sources)
             .SequenceEqual(CollectionsMarshal.AsSpan(_visible.Sources));
-        var visibleChanged = _geometryDirty || SourcesChanged(_visible);
-        if (visibleChanged) BuildHierarchy(_visible, (uint)_meshNodes.Count);
-        // A changed visible hierarchy can move the GI hierarchy's node range in the shared buffer.
-        var giChanged = _separateGi && (_geometryDirty || visibleChanged || !wasSeparate || SourcesChanged(_gi));
-        if (giChanged) BuildHierarchy(_gi, (uint)(_meshNodes.Count + _visible.Nodes.Length));
+        var visibleSourcesChanged = _layoutChanged || SourcesChanged(_visible);
+        bool visibleChanged, giChanged;
+        // While meshes join, a frame's instances change each time some do, and rebuilding a hierarchy over all of
+        // them costs as much as the join's whole share of the frame; so it is rebuilt on a worker and the last one
+        // applied is traced until then. A frame that lays the meshes out again cannot keep it.
+        if (!_layoutMoved && (joined || _joinable.Count > 0 || _builds.Outstanding > 0
+            || _visible.InFlight is not null || _gi.InFlight is not null || _visible.Ready is not null || _gi.Ready is not null))
+        {
+            TakeHierarchies();
+            visibleChanged = Defer(_visible, 0, (uint)_meshNodes.Count, materials);
+            giChanged = _separateGi && Defer(_gi, 1, (uint)(_meshNodes.Count + _visible.Nodes.Length), materials);
+        }
+        else
+        {
+            CancelHierarchies();
+            visibleChanged = visibleSourcesChanged;
+            if (visibleChanged) BuildHierarchy(_visible, (uint)_meshNodes.Count);
+            // A changed visible hierarchy can move the GI hierarchy's node range in the shared buffer.
+            giChanged = _separateGi && (visibleChanged || !wasSeparate || SourcesChanged(_gi));
+            if (giChanged) BuildHierarchy(_gi, (uint)(_meshNodes.Count + _visible.Nodes.Length));
+        }
+        _layoutChanged = false;
+        _layoutMoved = false;
+
+        _giJoinedWindow.Include(_gi.JoinedBounds);
+        if (!_giJoinedWindow.IsEmpty && _giPendingBounds.IsEmpty && GiHierarchy.Unapplied.IsEmpty)
+        {
+            // Kept until the probe volume takes it: a frame without GI, or without a volume, must not lose it.
+            JoinedGiBounds = Aabb.Union(JoinedGiBounds, _giJoinedWindow);
+            _giJoinedWindow = Aabb.Empty;
+        }
 
         if (_materials.Length < _materialIds.Count) _materials = new TraceMaterialGpu[_materialIds.Count];
         for (var m = 0; m < _materialIds.Count; m++)
         {
+            if (_materialIds[m] == ReleasedMaterial)
+            {
+                _materials[m] = default;
+                continue;
+            }
             var surface = materials.GetTraceSurface(_materialIds[m]);
             _materials[m] = new TraceMaterialGpu
             {
@@ -388,12 +619,15 @@ internal sealed partial class TraceScene : IDisposable
         }
 
         Upload(_materialIds.Count, visibleChanged, giChanged);
-        if (rayTracedAo) BuildHardware(visibleChanged);
+        if (rayTracedAo) BuildHardware(visibleSourcesChanged);
     }
 
     private static bool SourcesChanged(Hierarchy hierarchy) => !CollectionsMarshal.AsSpan(hierarchy.Sources)
         .SequenceEqual(CollectionsMarshal.AsSpan(hierarchy.PreviousSources));
 
+    // Optimised from the first call: every frame runs these once per instance, and tiered compilation would leave the
+    // frames meshes join in (often a process's first frames) on unoptimised code, at several times the cost (#540).
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void GatherGi(List<PbrInstance> instances, MaterialResourceCache materials)
     {
         foreach (var instance in instances)
@@ -406,22 +640,24 @@ internal sealed partial class TraceScene : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void AddInstance(Hierarchy hierarchy, PbrInstance instance, PbrPrimitive primitive)
     {
         if (primitive.TraceMesh < 0 || instance.GiMode != PbrGiMode.Static) return;
         if (!_meshes.TryGetValue(primitive.TraceMesh, out var mesh))
             throw new ArgumentException($"Trace mesh {primitive.TraceMesh} is not live.", nameof(primitive));
         // Empty bounds transform into NaN, while a singular model cannot take a ray into object space.
-        if (mesh.Bounds.IsEmpty || !Matrix4x4.Invert(instance.Model, out _)) return;
-        if (!_materialSlots.TryGetValue(primitive.MaterialId, out var materialSlot))
+        if ((mesh.IsBuilt ? mesh.Bounds : mesh.SourceBounds).IsEmpty || !Matrix4x4.Invert(instance.Model, out _)) return;
+        if (!mesh.IsBuilt)
         {
-            materialSlot = _materialIds.Count;
-            _materialSlots.Add(primitive.MaterialId, materialSlot);
-            _materialIds.Add(primitive.MaterialId);
+            hierarchy.PendingBounds.Include(Aabb.Transform(mesh.SourceBounds, instance.Model));
+            return;
         }
+        if (mesh.JoinedFrame == _frame) hierarchy.JoinedBounds.Include(Aabb.Transform(mesh.Bounds, instance.Model));
+        var materialSlot = MaterialSlot(primitive.MaterialId);
         // Dense slots keep storage bounded by live traced materials; capturing the slot also
         // invalidates cached instance metadata when another participant changes the mapping.
-        hierarchy.Sources.Add(new InstanceSource(instance.Model, primitive.TraceMesh, primitive.MaterialId, materialSlot));
+        hierarchy.Sources.Add(new TraceInstanceSource(instance.Model, primitive.TraceMesh, primitive.MaterialId, materialSlot));
     }
 
     private void BuildHierarchy(Hierarchy hierarchy, uint nodeBase)
@@ -439,47 +675,163 @@ internal sealed partial class TraceScene : IDisposable
         hierarchy.Root = nodeBase;
 
         hierarchy.Instances.Clear();
+        hierarchy.MaterialIds.Clear();
         foreach (var slot in tlas.ItemOrder)
         {
-            var (model, traceMesh, _, materialSlot) = hierarchy.Sources[slot];
-            Matrix4x4.Invert(model, out var worldToObject); // singular models were skipped above
-            hierarchy.Instances.Add(new TraceInstanceGpu
-            {
-                WorldToObject = worldToObject,
-                NormalMatrix = PbrMath.NormalMatrix(model),
-                RootNode = _meshes[traceMesh].RootNode,
-                Material = (uint)materialSlot,
-            });
+            var source = hierarchy.Sources[slot];
+            hierarchy.Instances.Add(Instance(source, _meshes[source.TraceMesh].RootNode));
+            hierarchy.MaterialIds.Add(source.MaterialId);
         }
         hierarchy.PreviousSources.Clear();
         hierarchy.PreviousSources.AddRange(hierarchy.Sources);
     }
 
+    /// <summary>One instance's entry in the tracer's instance table.</summary>
+    internal static TraceInstanceGpu Instance(in TraceInstanceSource source, uint rootNode)
+    {
+        Matrix4x4.Invert(source.Model, out var worldToObject); // singular models are never gathered
+        return new TraceInstanceGpu
+        {
+            WorldToObject = worldToObject,
+            NormalMatrix = PbrMath.NormalMatrix(source.Model),
+            RootNode = rootNode,
+            Material = (uint)source.MaterialSlot,
+        };
+    }
+
+    /// <summary>A frame's step for one hierarchy while meshes join: applies the rebuild that finished, queues one
+    /// over this frame's instances unless one is running, and keeps what it traces placed after the meshes' nodes
+    /// and mapped to this frame's material slots. Returns whether anything to upload changed.</summary>
+    private bool Defer(Hierarchy hierarchy, int slot, uint nodeBase, MaterialResourceCache materials)
+    {
+        var changed = false;
+        hierarchy.Unapplied.Include(hierarchy.JoinedBounds);
+        hierarchy.SinceQueued.Include(hierarchy.JoinedBounds);
+        if (hierarchy.Ready is { } ready)
+        {
+            hierarchy.Ready = null;
+            changed = Apply(hierarchy, ready);
+            if (changed) hierarchy.Unapplied = hierarchy.SinceQueued;
+        }
+        if (hierarchy.InFlight is null && SourcesChanged(hierarchy))
+        {
+            hierarchy.SinceQueued = Aabb.Empty;
+            var sources = hierarchy.Sources.ToArray();
+            var bounds = new Aabb[sources.Length];
+            for (var i = 0; i < sources.Length; i++) bounds[i] = _meshes[sources[i].TraceMesh].Bounds;
+            hierarchy.InFlight = new TraceHierarchyBuild(slot, sources, bounds);
+            _hierarchyBuilds.Enqueue(hierarchy.InFlight);
+        }
+        if (hierarchy.Root != nodeBase)
+        {
+            // Meshes joined after the hierarchy's nodes: they move up past them, child offsets with them.
+            var delta = nodeBase - hierarchy.Root;
+            for (var i = 0; i < hierarchy.Nodes.Length; i++) hierarchy.Nodes[i].ChildBase += delta;
+            hierarchy.Root = nodeBase;
+            changed = true;
+        }
+        return RemapMaterials(hierarchy, materials) | changed;
+    }
+
+    /// <summary>Marks finished rebuilds ready; a rebuild a hierarchy no longer waits for is dropped.</summary>
+    private void TakeHierarchies()
+    {
+        _hierarchyBuilds.TakeFinished(_finishedHierarchies);
+        foreach (var build in _finishedHierarchies)
+        {
+            var hierarchy = build.Slot == 0 ? _visible : _gi;
+            if (hierarchy.InFlight != build) continue;
+            hierarchy.InFlight = null;
+            // A build that failed is reported here, on the frame thread; one cancelled never ran, and the hierarchy
+            // queues another.
+            if (build.Error is { } error)
+            {
+                _finishedHierarchies.Clear();
+                error.Throw();
+            }
+            if (build.Ran) hierarchy.Ready = build;
+        }
+        _finishedHierarchies.Clear();
+    }
+
+    private bool Apply(Hierarchy hierarchy, TraceHierarchyBuild build)
+    {
+        if (build.RequiredStackDepth > BvhTraversal.StackDepth)
+            throw new InvalidOperationException(
+                $"Instance hierarchy over {build.Sources.Length} instances needs a traversal stack of {build.RequiredStackDepth}, above the shader's {BvhTraversal.StackDepth}.");
+        // Joined meshes stay where they are until a release lays them out again, which applies nothing.
+        foreach (var source in build.Sources)
+            if (!_meshes.TryGetValue(source.TraceMesh, out var mesh) || !mesh.IsBuilt) return false;
+        hierarchy.Nodes = build.Nodes;
+        hierarchy.Root = 0;
+        hierarchy.Bounds = build.Bounds;
+        hierarchy.Instances.Clear();
+        hierarchy.MaterialIds.Clear();
+        for (var i = 0; i < build.Instances.Length; i++)
+        {
+            var source = build.Sources[build.ItemOrder[i]];
+            var instance = build.Instances[i];
+            instance.RootNode = _meshes[source.TraceMesh].RootNode;
+            hierarchy.Instances.Add(instance);
+            hierarchy.MaterialIds.Add(source.MaterialId);
+        }
+        hierarchy.PreviousSources.Clear();
+        hierarchy.PreviousSources.AddRange(build.Sources);
+        return true;
+    }
+
+    /// <summary>Points a hierarchy's instances at this frame's material slots, which change as instances join.</summary>
+    /// <remarks>The hierarchy traced can hold instances the host has removed since, whose material it may have released
+    /// too: those trace as a black, unlit surface until the next hierarchy is applied, which no longer holds them.</remarks>
+    private bool RemapMaterials(Hierarchy hierarchy, MaterialResourceCache materials)
+    {
+        var changed = false;
+        var instances = CollectionsMarshal.AsSpan(hierarchy.Instances);
+        for (var i = 0; i < instances.Length; i++)
+        {
+            var materialId = hierarchy.MaterialIds[i];
+            var slot = (uint)MaterialSlot(materials.IsLive(materialId) ? materialId : ReleasedMaterial);
+            if (instances[i].Material == slot) continue;
+            instances[i].Material = slot;
+            changed = true;
+        }
+        return changed;
+    }
+
+    private int MaterialSlot(int materialId)
+    {
+        if (!_materialSlots.TryGetValue(materialId, out var slot))
+        {
+            slot = _materialIds.Count;
+            _materialSlots.Add(materialId, slot);
+            _materialIds.Add(materialId);
+        }
+        return slot;
+    }
+
+    /// <summary>Drops the rebuilds in flight: the frame builds what it needs itself.</summary>
+    private void CancelHierarchies()
+    {
+        Cancel(_visible);
+        Cancel(_gi);
+
+        static void Cancel(Hierarchy hierarchy)
+        {
+            hierarchy.InFlight?.Cancel();
+            hierarchy.InFlight = null;
+            hierarchy.Ready = null;
+            hierarchy.Unapplied = Aabb.Empty;
+            hierarchy.SinceQueued = Aabb.Empty;
+        }
+    }
+
     private void Upload(int materialCount, bool visibleChanged, bool giChanged)
     {
-        var totalNodes = _meshNodes.Count + _visible.Nodes.Length + (_separateGi ? _gi.Nodes.Length : 0);
-        var nodesGrew = EnsureBuffer(ref _nodeBuffer, ref _nodeCapacity, totalNodes, NodeSize, "PbrTraceNodes");
-        if (nodesGrew || _geometryDirty)
-        {
-            if (_meshNodes.Count > 0)
-                _renderer.UpdateBuffer<BvhNode>(_nodeBuffer, 0, CollectionsMarshal.AsSpan(_meshNodes));
-        }
+        var nodesGrew = UploadGeometry(_visible.Nodes.Length + (_separateGi ? _gi.Nodes.Length : 0));
         if (nodesGrew || visibleChanged)
             _renderer.UpdateBuffer<BvhNode>(_nodeBuffer, (ulong)_visible.Root * NodeSize, _visible.Nodes);
         if (_separateGi && (nodesGrew || giChanged))
             _renderer.UpdateBuffer<BvhNode>(_nodeBuffer, (ulong)_gi.Root * NodeSize, _gi.Nodes);
-
-        if (EnsureBuffer(ref _triangleBuffer, ref _triangleCapacity, _triangles.Count, 16, "PbrTraceTriangles") || _geometryDirty)
-        {
-            if (_triangles.Count > 0)
-                _renderer.UpdateBuffer<TraceTriangleGpu>(_triangleBuffer, 0, CollectionsMarshal.AsSpan(_triangles));
-        }
-        if (EnsureBuffer(ref _vertexBuffer, ref _vertexCapacity, _vertices.Count, 16, "PbrTraceVertices") || _geometryDirty)
-        {
-            if (_vertices.Count > 0)
-                _renderer.UpdateBuffer<Vector4>(_vertexBuffer, 0, CollectionsMarshal.AsSpan(_vertices));
-        }
-        _geometryDirty = false;
 
         UploadHierarchy(_visible, visibleChanged, "PbrTraceInstances");
         if (_separateGi) UploadHierarchy(_gi, giChanged, "PbrGiTraceInstances");
@@ -487,6 +839,33 @@ internal sealed partial class TraceScene : IDisposable
         EnsureBuffer(ref _materialBuffer, ref _materialCapacity, materialCount, MaterialSize, "PbrTraceMaterials");
         if (materialCount > 0)
             _renderer.UpdateBuffer<TraceMaterialGpu>(_materialBuffer, 0, _materials.AsSpan(0, materialCount));
+    }
+
+    /// <summary>Uploads what the merged mesh geometry gained since the last upload, or all of it into a buffer that
+    /// had to grow, and returns whether the node buffer was replaced.</summary>
+    /// <remarks>Buffers grow to hold the meshes still building as well, so they are not replaced while those join.</remarks>
+    /// <param name="hierarchyNodes">Instance hierarchy nodes the node buffer holds after the meshes'.</param>
+    private bool UploadGeometry(int hierarchyNodes)
+    {
+        var nodes = _meshNodes.Count + hierarchyNodes;
+        // A built mesh has about a tenth as many nodes as triangles; an eighth errs on the side of room.
+        var nodesGrew = EnsureBuffer(ref _nodeBuffer, ref _nodeCapacity, nodes, NodeSize, "PbrTraceNodes", nodes + _buildingTriangles / 8);
+        if (nodesGrew) _uploadedNodes = 0;
+        UploadTail(_nodeBuffer, _meshNodes, ref _uploadedNodes, NodeSize);
+        if (EnsureBuffer(ref _triangleBuffer, ref _triangleCapacity, _triangles.Count, 16, "PbrTraceTriangles",
+            _triangles.Count + _buildingTriangles)) _uploadedTriangles = 0;
+        UploadTail(_triangleBuffer, _triangles, ref _uploadedTriangles, 16);
+        if (EnsureBuffer(ref _vertexBuffer, ref _vertexCapacity, _vertices.Count, 16, "PbrTraceVertices",
+            _vertices.Count + 2 * _buildingVertices)) _uploadedVertices = 0;
+        UploadTail(_vertexBuffer, _vertices, ref _uploadedVertices, 16);
+        return nodesGrew;
+    }
+
+    private void UploadTail<T>(BufferHandle buffer, List<T> items, ref int uploaded, int elementSize) where T : unmanaged
+    {
+        if (uploaded >= items.Count) return;
+        _renderer.UpdateBuffer<T>(buffer, (ulong)uploaded * (ulong)elementSize, CollectionsMarshal.AsSpan(items)[uploaded..]);
+        uploaded = items.Count;
     }
 
     private void UploadHierarchy(Hierarchy hierarchy, bool changed, string name)
@@ -502,14 +881,14 @@ internal sealed partial class TraceScene : IDisposable
     }
 
     /// <summary>(Re)create <paramref name="buffer"/> when <paramref name="count"/> elements exceed its
-    /// capacity. Never below one element: WebGPU rejects a zero-sized storage binding, and a
-    /// scene with nothing to trace still binds every buffer.</summary>
-    private bool EnsureBuffer(ref BufferHandle buffer, ref int capacity, int count, int elementSize, string name)
+    /// capacity, with room for at least <paramref name="reserve"/>. Never below one element: WebGPU rejects a
+    /// zero-sized storage binding, and a scene with nothing to trace still binds every buffer.</summary>
+    private bool EnsureBuffer(ref BufferHandle buffer, ref int capacity, int count, int elementSize, string name, int reserve = 0)
     {
         var needed = Math.Max(count, 1);
         if (buffer.IsValid && needed <= capacity) return false;
         if (buffer.IsValid) _renderer.DestroyBuffer(buffer);
-        capacity = Math.Max(needed, capacity + capacity / 2);
+        capacity = Math.Max(Math.Max(needed, reserve), capacity + capacity / 2);
         buffer = _renderer.CreateBuffer(new BufferDesc(name, (ulong)capacity * (ulong)elementSize, BufferUsage.Storage | BufferUsage.CopyDst));
         return true;
     }
@@ -538,6 +917,8 @@ internal sealed partial class TraceScene : IDisposable
 
     public void Dispose()
     {
+        _builds.Close();
+        _hierarchyBuilds.Close();
         if (_nodeBuffer.IsValid) _renderer.DestroyBuffer(_nodeBuffer);
         if (_triangleBuffer.IsValid) _renderer.DestroyBuffer(_triangleBuffer);
         if (_vertexBuffer.IsValid) _renderer.DestroyBuffer(_vertexBuffer);

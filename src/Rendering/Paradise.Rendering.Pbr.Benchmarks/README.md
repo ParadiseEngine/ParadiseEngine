@@ -846,7 +846,20 @@ Pipelines is Dawn's count, then Vulkan's where it differs:
   with the content and built at load could, as could a faster compile: Dawn's DXC path instead of FXC is the first
   thing to measure. That is a follow-up.
 - **Not every first-use hitch is a pipeline.** Turning probe GI on costs one frame of 470–790 ms on both backends,
-  with no pipeline built in it, whatever the cache.
+  with no pipeline built in it, whatever the cache. That frame built the trace hierarchy of every mesh in the scene
+  (`cpu.TraceBuild`). Since #540 the hierarchies build on worker threads and join a few at a time over the frames
+  that follow, at most 1 ms of joining a frame, with the instance hierarchy over them rebuilt on a worker as well.
+  RX 6900 XT, two runs a side, `main` at 5a1c15f against #540:
+  - `--instances 12500 --only "CPU path" --with gi --warmup 0 --frames 16 --series cpu.TraceBuild`: the worst
+    `cpu.TraceBuild` frame goes from 415–631 ms (frame 1) to 12–36 ms on Dawn (the process's first frame, which
+    joins nothing) and 4–6 ms on the Vulkan backend; every frame after it in those 16 took at most 10.0 ms. In
+    instrumented runs the scene's 601 meshes took from 8 to more than 20 frames to join.
+  - With `--warmup 300 --frames 60 --passes true`, `Gi.Trace` is unchanged: 1.95–2.03 ms against 1.99–2.00 ms on
+    the Vulkan backend, 5.05–5.24 ms against 5.05–5.11 ms on Dawn.
+  - The traversal's "probe GI" step takes 101–107 ms on Dawn and 49–55 ms on the Vulkan backend, from 746–788 and
+    463 ms; what is left of it is not the trace build and was not broken down here.
+  - `PbrRenderer.BuildTraceGeometry()` for the same scene, at load: 226–309 ms in a process's first rows, 100–116 ms
+    in later ones, and the first frame after it 10–40 ms of `cpu.TraceBuild`.
 - **Cache outcomes.** Dawn reports unknown with the cache off; miss and partial while it fills; hit when filled, for
   all but one late pipeline (unknown, no lookup during its call). The Vulkan backend reports miss for all with an
   empty cache and hit for all 82 once filled.

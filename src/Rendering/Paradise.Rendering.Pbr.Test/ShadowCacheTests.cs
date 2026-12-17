@@ -288,6 +288,7 @@ public class ShadowCacheTests
             };
             return room;
         });
+        pair.Change(room => room.Renderer.BuildTraceGeometry());
         pair.Frame();
         await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
         pair.Change(room => room.Door.Model *= Matrix4x4.CreateTranslation(0.3f, 0, 0));

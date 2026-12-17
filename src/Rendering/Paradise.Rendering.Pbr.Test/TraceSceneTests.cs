@@ -30,6 +30,7 @@ public class TraceSceneTests
         var otherMaterial = pbr.Materials.AddDefaultMaterial(new Vector4(1, 0, 0, 1));
         var primitive = pbr.UploadPrimitive(vertices, indices, material);
         var traceMesh = trace.AddMesh(vertices, 12, indices);
+        trace.CompleteBuilds();
         primitive = primitive with { TraceMesh = traceMesh };
         var instance = new PbrInstance { Mesh = new PbrMesh([primitive]) };
         var opaque = new List<FrameDraw> { (instance, primitive, 0) };
@@ -69,6 +70,7 @@ public class TraceSceneTests
 
         var oldRoot = trace.TlasRoot;
         var otherMesh = trace.AddMesh(vertices, 12, indices);
+        trace.CompleteBuilds();
         Build();
         await Assert.That(trace.TlasRoot).IsGreaterThan(oldRoot);
         opaque[0] = (instance, primitive with { TraceMesh = otherMesh }, 0);

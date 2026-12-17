@@ -221,6 +221,9 @@ public sealed class ProbeGiFeature : IRenderFeature
 
         EnsureVolume(fit, gi);
         fit = _fitted!;
+        // Probes traced, relocated and classified while meshes were joining: their state must not outlive the
+        // joining, as it would not outlive any other streamed geometry (#540).
+        Invalidate(_ctx.Trace.TakeJoinedGiBounds());
         ApplyInvalidations();
         _lightHierarchy.Build(_ctx.Scene.Lights, gi.LightCullingEnabled);
         ref readonly var lightTree = ref _lightHierarchy.Data;
@@ -523,8 +526,12 @@ public sealed class ProbeGiFeature : IRenderFeature
         _invalidations.Add(bounds);
     }
 
+    /// <summary>Probes the last frame's invalidations reset.</summary>
+    internal int InvalidatedProbesForTest { get; private set; }
+
     private void ApplyInvalidations()
     {
+        InvalidatedProbesForTest = 0;
         foreach (var bounds in _invalidations)
         {
             var min = bounds.Min - _fitted!.Spacing;
@@ -533,7 +540,11 @@ public sealed class ProbeGiFeature : IRenderFeature
             {
                 var position = _grid.Position(probe);
                 if (position.X >= min.X && position.Y >= min.Y && position.Z >= min.Z
-                    && position.X <= max.X && position.Y <= max.Y && position.Z <= max.Z) ResetProbe(probe);
+                    && position.X <= max.X && position.Y <= max.Y && position.Z <= max.Z)
+                {
+                    ResetProbe(probe);
+                    InvalidatedProbesForTest++;
+                }
             }
         }
         _invalidations.Clear();
