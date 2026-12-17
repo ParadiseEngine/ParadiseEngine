@@ -20,7 +20,8 @@ public struct TraceInstanceGpu
     private uint _pad;
 }
 
-/// <summary>Mirror of bvh.slang <c>TraceMaterial</c> (32 B).</summary>
+/// <summary>Mirror of bvh.slang <c>TraceMaterial</c> (32 B), two elements of <c>traceVertices</c> past
+/// <c>TraceUniforms.materialBase</c>.</summary>
 [StructLayout(LayoutKind.Sequential, Size = 32)]
 public struct TraceMaterialGpu
 {
@@ -34,7 +35,7 @@ public struct TraceUniformsGpu
 {
     public uint TlasRoot;
     public uint InstanceCount;
-    private uint _pad0;
+    public uint MaterialBase;
     private uint _pad1;
 }
 
@@ -56,7 +57,8 @@ internal sealed partial class TraceScene : IDisposable
 {
     private const int NodeSize = 96;
     private static readonly int InstanceSize = Unsafe.SizeOf<TraceInstanceGpu>();
-    private static readonly int MaterialSize = Unsafe.SizeOf<TraceMaterialGpu>();
+    // Vertex buffer elements (float4) a material takes.
+    private static readonly int MaterialElements = Unsafe.SizeOf<TraceMaterialGpu>() / 16;
 
     /// <summary>Checks the tracer's buffers in a program that includes <c>Common/bvh.slang</c>.</summary>
     public static void ValidateLayout(ShaderProgramDesc program)
@@ -86,17 +88,11 @@ internal sealed partial class TraceScene : IDisposable
             .Padding("pad")
             .End();
 
-        var material = default(TraceMaterialGpu);
-        ShaderMirror.Storage(program, "traceMaterials", ref material)
-            .Field("baseColor", ref material.BaseColor)
-            .Field("emissive", ref material.Emissive)
-            .End();
-
         var uniforms = default(TraceUniformsGpu);
         ShaderMirror.Uniform(program, "trace", ref uniforms)
             .Field("tlasRoot", ref uniforms.TlasRoot)
             .Field("instanceCount", ref uniforms.InstanceCount)
-            .Padding("pad0")
+            .Field("materialBase", ref uniforms.MaterialBase)
             .Padding("pad1")
             .End();
     }
@@ -138,8 +134,8 @@ internal sealed partial class TraceScene : IDisposable
     private int _uploadedVertices;
     private readonly Hierarchy _visible;
     private readonly Hierarchy _gi;
-    private readonly GraphBinding[] _visibleBindings = new GraphBinding[6];
-    private readonly GraphBinding[] _giBindings = new GraphBinding[6];
+    private readonly GraphBinding[] _visibleBindings = new GraphBinding[5];
+    private readonly GraphBinding[] _giBindings = new GraphBinding[5];
     private readonly List<Aabb> _instanceBounds = [];
     private readonly Dictionary<int, int> _materialSlots = [];
     private readonly List<int> _materialIds = [];
@@ -203,6 +199,8 @@ internal sealed partial class TraceScene : IDisposable
         public Aabb SinceQueued = Aabb.Empty;
         public BufferHandle InstanceBuffer;
         public int InstanceCapacity;
+        // The material base its uniforms hold: they are uploaded again when the vertex buffer moves the materials.
+        public uint MaterialBase = uint.MaxValue;
         public readonly BufferHandle UniformBuffer = renderer.CreateBuffer(new BufferDesc(
             name, (ulong)Unsafe.SizeOf<TraceUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
     }
@@ -210,8 +208,8 @@ internal sealed partial class TraceScene : IDisposable
 
     private BufferHandle _nodeBuffer;
     private BufferHandle _triangleBuffer;
+    // The merged vertices, then the frame's material table from element _vertexCapacity on.
     private BufferHandle _vertexBuffer;
-    private BufferHandle _materialBuffer;
     private int _nodeCapacity;
     private int _triangleCapacity;
     private int _vertexCapacity;
@@ -364,7 +362,7 @@ internal sealed partial class TraceScene : IDisposable
         if (_geometryDirty) MergeGeometry();
         // The instance hierarchies follow the meshes in the node buffer; room for them spares the next frame
         // replacing the buffer and uploading every mesh's nodes again.
-        UploadGeometry(Math.Max(_visible.Nodes.Length + _gi.Nodes.Length, _meshNodes.Count / 8));
+        UploadGeometry(Math.Max(_visible.Nodes.Length + _gi.Nodes.Length, _meshNodes.Count / 8), _materialIds.Count);
     }
 
     private void Schedule(int id, MeshGeometry mesh)
@@ -460,6 +458,7 @@ internal sealed partial class TraceScene : IDisposable
         ReleaseBuffer(ref _nodeBuffer, ref _nodeCapacity);
         ReleaseBuffer(ref _triangleBuffer, ref _triangleCapacity);
         ReleaseBuffer(ref _vertexBuffer, ref _vertexCapacity);
+        _materialCapacity = 0;
         _geometryDirty = true;
         return true;
     }
@@ -827,7 +826,7 @@ internal sealed partial class TraceScene : IDisposable
 
     private void Upload(int materialCount, bool visibleChanged, bool giChanged)
     {
-        var nodesGrew = UploadGeometry(_visible.Nodes.Length + (_separateGi ? _gi.Nodes.Length : 0));
+        var nodesGrew = UploadGeometry(_visible.Nodes.Length + (_separateGi ? _gi.Nodes.Length : 0), materialCount);
         if (nodesGrew || visibleChanged)
             _renderer.UpdateBuffer<BvhNode>(_nodeBuffer, (ulong)_visible.Root * NodeSize, _visible.Nodes);
         if (_separateGi && (nodesGrew || giChanged))
@@ -836,16 +835,16 @@ internal sealed partial class TraceScene : IDisposable
         UploadHierarchy(_visible, visibleChanged, "PbrTraceInstances");
         if (_separateGi) UploadHierarchy(_gi, giChanged, "PbrGiTraceInstances");
 
-        EnsureBuffer(ref _materialBuffer, ref _materialCapacity, materialCount, MaterialSize, "PbrTraceMaterials");
         if (materialCount > 0)
-            _renderer.UpdateBuffer<TraceMaterialGpu>(_materialBuffer, 0, _materials.AsSpan(0, materialCount));
+            _renderer.UpdateBuffer<TraceMaterialGpu>(_vertexBuffer, (ulong)_vertexCapacity * 16, _materials.AsSpan(0, materialCount));
     }
 
     /// <summary>Uploads what the merged mesh geometry gained since the last upload, or all of it into a buffer that
     /// had to grow, and returns whether the node buffer was replaced.</summary>
     /// <remarks>Buffers grow to hold the meshes still building as well, so they are not replaced while those join.</remarks>
     /// <param name="hierarchyNodes">Instance hierarchy nodes the node buffer holds after the meshes'.</param>
-    private bool UploadGeometry(int hierarchyNodes)
+    /// <param name="materials">Materials the vertex buffer holds after the vertices.</param>
+    private bool UploadGeometry(int hierarchyNodes, int materials)
     {
         var nodes = _meshNodes.Count + hierarchyNodes;
         // A built mesh has about a tenth as many nodes as triangles; an eighth errs on the side of room.
@@ -855,11 +854,35 @@ internal sealed partial class TraceScene : IDisposable
         if (EnsureBuffer(ref _triangleBuffer, ref _triangleCapacity, _triangles.Count, 16, "PbrTraceTriangles",
             _triangles.Count + _buildingTriangles)) _uploadedTriangles = 0;
         UploadTail(_triangleBuffer, _triangles, ref _uploadedTriangles, 16);
-        if (EnsureBuffer(ref _vertexBuffer, ref _vertexCapacity, _vertices.Count, 16, "PbrTraceVertices",
-            _vertices.Count + 2 * _buildingVertices)) _uploadedVertices = 0;
+        if (EnsureVertexBuffer(_vertices.Count, _vertices.Count + 2 * _buildingVertices, materials)) _uploadedVertices = 0;
         UploadTail(_vertexBuffer, _vertices, ref _uploadedVertices, 16);
         return nodesGrew;
     }
+
+    /// <summary>(Re)creates the vertex buffer when the vertices, or the material table after them, outgrow it, each
+    /// part growing as <see cref="EnsureBuffer"/> grows a buffer; returns whether it did, which moves the materials and
+    /// leaves the vertices to upload again.</summary>
+    private bool EnsureVertexBuffer(int vertices, int reserve, int materials)
+    {
+        var neededVertices = Math.Max(vertices, 1);
+        var neededMaterials = Math.Max(materials, 1);
+        if (_vertexBuffer.IsValid && neededVertices <= _vertexCapacity && neededMaterials <= _materialCapacity) return false;
+        if (_vertexBuffer.IsValid) _renderer.DestroyBuffer(_vertexBuffer);
+        if (neededVertices > _vertexCapacity)
+            _vertexCapacity = Math.Max(Math.Max(neededVertices, reserve), _vertexCapacity + _vertexCapacity / 2);
+        if (neededMaterials > _materialCapacity)
+            _materialCapacity = Math.Max(neededMaterials, _materialCapacity + _materialCapacity / 2);
+        _vertexBuffer = _renderer.CreateBuffer(new BufferDesc("PbrTraceVertices", VertexBufferBytes, BufferUsage.Storage | BufferUsage.CopyDst));
+        return true;
+    }
+
+    private ulong VertexBufferBytes => (ulong)(_vertexCapacity + _materialCapacity * MaterialElements) * 16;
+
+    /// <summary>The vertex buffer element the material table starts at, for tests.</summary>
+    internal int MaterialBaseForTest => _vertexCapacity;
+
+    /// <summary>Materials the vertex buffer has room for after the vertices, for tests.</summary>
+    internal int MaterialCapacityForTest => _materialCapacity;
 
     private void UploadTail<T>(BufferHandle buffer, List<T> items, ref int uploaded, int elementSize) where T : unmanaged
     {
@@ -873,10 +896,15 @@ internal sealed partial class TraceScene : IDisposable
         EnsureBuffer(ref hierarchy.InstanceBuffer, ref hierarchy.InstanceCapacity, hierarchy.Instances.Count, InstanceSize, name);
         if (changed && hierarchy.Instances.Count > 0)
             _renderer.UpdateBuffer<TraceInstanceGpu>(hierarchy.InstanceBuffer, 0, CollectionsMarshal.AsSpan(hierarchy.Instances));
-        if (changed)
+        var materialBase = (uint)_vertexCapacity;
+        if (changed || hierarchy.MaterialBase != materialBase)
         {
-            var uniforms = new TraceUniformsGpu { TlasRoot = hierarchy.Root, InstanceCount = (uint)hierarchy.Instances.Count };
+            var uniforms = new TraceUniformsGpu
+            {
+                TlasRoot = hierarchy.Root, InstanceCount = (uint)hierarchy.Instances.Count, MaterialBase = materialBase,
+            };
             _renderer.UpdateBuffer<TraceUniformsGpu>(hierarchy.UniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
+            hierarchy.MaterialBase = materialBase;
         }
     }
 
@@ -893,7 +921,7 @@ internal sealed partial class TraceScene : IDisposable
         return true;
     }
 
-    /// <summary>The six bindings bvh.slang declares, in its order, for a tracing pass's trace group.
+    /// <summary>The five bindings bvh.slang declares, in its order, for a tracing pass's trace group.
     /// Valid after <see cref="BuildFrame"/>; the sizes are the buffers' current capacities, so a
     /// grown buffer is a different group by content and the cache rebuilds it.</summary>
     /// <remarks>Each hierarchy refills its own buffer, so the span stays valid until the next call
@@ -904,10 +932,9 @@ internal sealed partial class TraceScene : IDisposable
         var bindings = globalIllumination ? _giBindings : _visibleBindings;
         bindings[0] = GraphBinding.Buffer(0, _nodeBuffer, 0, (ulong)_nodeCapacity * NodeSize);
         bindings[1] = GraphBinding.Buffer(1, _triangleBuffer, 0, (ulong)_triangleCapacity * 16);
-        bindings[2] = GraphBinding.Buffer(2, _vertexBuffer, 0, (ulong)_vertexCapacity * 16);
+        bindings[2] = GraphBinding.Buffer(2, _vertexBuffer, 0, VertexBufferBytes);
         bindings[3] = GraphBinding.Buffer(3, hierarchy.InstanceBuffer, 0, (ulong)hierarchy.InstanceCapacity * (ulong)InstanceSize);
-        bindings[4] = GraphBinding.Buffer(4, _materialBuffer, 0, (ulong)_materialCapacity * (ulong)MaterialSize);
-        bindings[5] = GraphBinding.Buffer(5, hierarchy.UniformBuffer, 0, (ulong)Unsafe.SizeOf<TraceUniformsGpu>());
+        bindings[4] = GraphBinding.Buffer(4, hierarchy.UniformBuffer, 0, (ulong)Unsafe.SizeOf<TraceUniformsGpu>());
         return bindings;
     }
 
@@ -924,7 +951,6 @@ internal sealed partial class TraceScene : IDisposable
         if (_vertexBuffer.IsValid) _renderer.DestroyBuffer(_vertexBuffer);
         if (_visible.InstanceBuffer.IsValid) _renderer.DestroyBuffer(_visible.InstanceBuffer);
         if (_gi.InstanceBuffer.IsValid) _renderer.DestroyBuffer(_gi.InstanceBuffer);
-        if (_materialBuffer.IsValid) _renderer.DestroyBuffer(_materialBuffer);
         _renderer.DestroyBuffer(_visible.UniformBuffer);
         _renderer.DestroyBuffer(_gi.UniformBuffer);
         DisposeHardware();

@@ -1,39 +1,16 @@
 namespace Paradise.Rendering.Pbr;
 
-/// <summary>Validates the PBR program's reflected draw, frame and material blocks against their CPU mirrors.</summary>
+/// <summary>Validates the PBR program's reflected draw, frame and material blocks and its frame lights against their CPU mirrors.</summary>
 /// <remarks>Offsets and sizes are measured on the mirror structs (<see cref="ShaderMirror"/>), so a
 /// field that moves in <c>PbrUniforms</c> without moving in the shader fails here.</remarks>
 public static class UniformLayoutValidator
 {
-    /// <summary>Validate the three uniform blocks every PBR material program declares. Call once
-    /// per program; throws <see cref="InvalidOperationException"/> naming the first divergence.</summary>
+    /// <summary>Validate the three uniform blocks and the frame lights every PBR material program declares.
+    /// Call once per program; throws <see cref="InvalidOperationException"/> naming the first divergence.</summary>
     public static void Validate(ShaderProgramDesc program)
     {
         ValidateDraw(program);
-
-        var frame = default(FrameUniformsGpu);
-        ShaderMirror.Uniform(program, "frame", ref frame)
-            .Field("cameraPos", ref frame.CameraPos)
-            .Field("ambient", ref frame.Ambient)
-            .Field("ambientEquator", ref frame.AmbientEquator)
-            .Field("ambientGround", ref frame.AmbientGround)
-            .Field("aaSettings", ref frame.AaSettings)
-            .Field("ambientSh", ref frame.AmbientSh)
-            .Field("cameraForward", ref frame.CameraForward)
-            .Field("clusterParams", ref frame.ClusterParams)
-            .Field("sceneLights", ref frame.Lights)
-            .Field("shadowSettings", ref frame.ShadowSettings)
-            .Field("sceneLightShadowMatrices", ref frame.SceneLightShadowMatrices)
-            .Field("time", ref frame.Time)
-            .Field("shadowFilter", ref frame.ShadowFilter)
-            .Field("invViewProj", ref frame.InvViewProj)
-            .Field("shadowViewRects", ref frame.ShadowViewRects)
-            .Field("shadowViewData", ref frame.ShadowViewData)
-            .Field("shadowViewDepth", ref frame.ShadowViewDepth)
-            .Field("viewProj", ref frame.ViewProj)
-            .Field("contactShadowSettings", ref frame.ContactShadowSettings)
-            .Field("lightMasks", ref frame.LightMasks)
-            .End();
+        ValidateFrame(program);
 
         var material = default(MaterialUniformsGpu);
         ShaderMirror.Uniform(program, "material", ref material)
@@ -48,6 +25,38 @@ public static class UniformLayoutValidator
             .Field("procColorA", ref material.ProcColorA)
             .Field("procColorB", ref material.ProcColorB)
             .Field("procParams", ref material.ProcParams)
+            .End();
+    }
+
+    /// <summary>Validates the frame uniforms and the frame lights of a program that includes <c>Common/lighting.slang</c>.</summary>
+    internal static void ValidateFrame(ShaderProgramDesc program)
+    {
+        var frame = default(FrameUniformsGpu);
+        ShaderMirror.Uniform(program, "frame", ref frame)
+            .Field("cameraPos", ref frame.CameraPos)
+            .Field("ambient", ref frame.Ambient)
+            .Field("ambientEquator", ref frame.AmbientEquator)
+            .Field("ambientGround", ref frame.AmbientGround)
+            .Field("aaSettings", ref frame.AaSettings)
+            .Field("ambientSh", ref frame.AmbientSh)
+            .Field("cameraForward", ref frame.CameraForward)
+            .Field("clusterParams", ref frame.ClusterParams)
+            .Field("shadowSettings", ref frame.ShadowSettings)
+            .Field("time", ref frame.Time)
+            .Field("shadowFilter", ref frame.ShadowFilter)
+            .Field("invViewProj", ref frame.InvViewProj)
+            .Field("viewProj", ref frame.ViewProj)
+            .Field("contactShadowSettings", ref frame.ContactShadowSettings)
+            .Field("lightMasks", ref frame.LightMasks)
+            .End();
+
+        var light = default(FrameLightGpu);
+        ShaderMirror.Storage(program, "frameLights", ref light)
+            .Field("light", ref light.Light)
+            .Field("shadowViewProj", ref light.ShadowViewProj)
+            .Field("shadowViewRect", ref light.ShadowViewRect)
+            .Field("shadowViewData", ref light.ShadowViewData)
+            .Field("shadowViewDepth", ref light.ShadowViewDepth)
             .End();
     }
 

@@ -273,7 +273,7 @@ public class GeometryLifecycleTests
         var primitive = new PbrPrimitive(default, default, (uint)indices.Length, 0, 0, -1, TraceMesh: mesh);
         var instance = new PbrInstance { Mesh = new PbrMesh([primitive]) };
         var previousId = -1;
-        var materialBuffer = default(BufferHandle);
+        var vertexBuffer = default(BufferHandle);
         for (var i = 0; i < 64; i++)
         {
             var color = new Vector4(i / 64f, 0.25f, 0.75f, 1);
@@ -282,13 +282,14 @@ public class GeometryLifecycleTests
             trace.BuildFrame([(instance, primitive with { MaterialId = material }, 0)], pbr.Materials);
             var bindings = trace.Bindings().ToArray();
             var uploadedInstance = MemoryMarshal.Read<TraceInstanceGpu>(backend.BufferData[bindings[3].Raw.Buffer]);
-            var uploadedMaterial = MemoryMarshal.Read<TraceMaterialGpu>(backend.BufferData[bindings[4].Raw.Buffer]);
+            var uploadedMaterial = MaterialAt(backend, trace, 0);
             await Assert.That(uploadedInstance.Material).IsEqualTo(0u);
             await Assert.That(uploadedMaterial.BaseColor.X).IsEqualTo(color.X);
             await Assert.That(uploadedMaterial.BaseColor.Y).IsEqualTo(color.Y);
-            await Assert.That(backend.Buffers[bindings[4].Raw.Buffer].Size).IsEqualTo(32ul);
-            if (i > 0) await Assert.That(bindings[4].Raw.Buffer).IsEqualTo(materialBuffer);
-            materialBuffer = bindings[4].Raw.Buffer;
+            await Assert.That(trace.MaterialCapacityForTest).IsEqualTo(1);
+            await Assert.That(backend.Buffers[bindings[2].Raw.Buffer].Size).IsEqualTo((ulong)(trace.MaterialBaseForTest + 2) * 16);
+            if (i > 0) await Assert.That(bindings[2].Raw.Buffer).IsEqualTo(vertexBuffer);
+            vertexBuffer = bindings[2].Raw.Buffer;
             await Assert.That(pbr.Materials.ReleaseMaterial(material)).IsTrue();
             previousId = material;
         }
@@ -320,10 +321,17 @@ public class GeometryLifecycleTests
         trace.BuildFrame([], pbr.Materials, scene);
         await Assert.That(trace.Bindings(globalIllumination: true)[3].Raw.Buffer).IsEqualTo(giBuffer);
         await Assert.That(MemoryMarshal.Read<TraceInstanceGpu>(backend.BufferData[giBuffer]).Material).IsEqualTo(0u);
-        var materialBuffer = trace.Bindings()[4].Raw.Buffer;
-        var material = MemoryMarshal.Read<TraceMaterialGpu>(backend.BufferData[materialBuffer]);
+        var material = MaterialAt(backend, trace, 0);
         await Assert.That(material.BaseColor.X).IsEqualTo(0f);
         await Assert.That(material.BaseColor.Y).IsEqualTo(1f);
-        await Assert.That(backend.Buffers[materialBuffer].Size).IsEqualTo(64ul);
+        await Assert.That(trace.MaterialCapacityForTest).IsEqualTo(2);
+    }
+
+    /// <summary>The material table follows the vertices in the vertex buffer, from the base the trace uniforms carry.</summary>
+    private static TraceMaterialGpu MaterialAt(ResourceTrackingRenderer backend, TraceScene trace, int slot)
+    {
+        var vertices = backend.BufferData[trace.Bindings()[2].Raw.Buffer];
+        var uniforms = MemoryMarshal.Read<TraceUniformsGpu>(backend.BufferData[trace.Bindings()[4].Raw.Buffer]);
+        return MemoryMarshal.Read<TraceMaterialGpu>(vertices.AsSpan((int)(uniforms.MaterialBase * 16) + slot * 32));
     }
 }

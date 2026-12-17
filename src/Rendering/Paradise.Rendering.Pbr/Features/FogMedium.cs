@@ -41,7 +41,7 @@ internal readonly record struct FogInputs(
 internal sealed class FogMedium(PbrContext ctx) : IDisposable
 {
     private readonly FogVolumeGpu[] _volumes = new FogVolumeGpu[PbrFogVolume.MaxPerScene];
-    private readonly GraphBinding[] _lightingBindings = new GraphBinding[4];
+    private readonly GraphBinding[] _lightingBindings = new GraphBinding[5];
     private BufferHandle _uniformBuffer;
     private BufferHandle _volumeBuffer;
 
@@ -100,13 +100,14 @@ internal sealed class FogMedium(PbrContext ctx) : IDisposable
 
     public GraphBinding VolumeBinding(uint binding) => GraphBinding.Buffer(binding, _volumeBuffer, 0, VolumeBytes);
 
-    /// <summary>Group 1 of a program that lights the medium: frame lighting, the shadow atlas and the light grid.</summary>
+    /// <summary>Group 1 of a program that lights the medium: frame uniforms and lights, the shadow atlas and the light grid.</summary>
     public ReadOnlySpan<GraphBinding> LightingBindings(in FogInputs inputs)
     {
         _lightingBindings[0] = GraphBinding.TrackedBuffer(0, inputs.Lighting.Uniforms, 0, inputs.Lighting.BufferBytes);
         _lightingBindings[1] = GraphBinding.TextureArray(1, inputs.Shadows.Atlas);
         _lightingBindings[2] = GraphBinding.Sampler(2, inputs.Shadows.Sampler);
         _lightingBindings[3] = GraphBinding.TrackedBuffer(3, inputs.LightGrid.Masks, 0, inputs.LightGrid.BufferBytes);
+        _lightingBindings[4] = GraphBinding.TrackedBuffer(9, inputs.Lighting.Lights, 0, inputs.Lighting.LightBytes);
         return _lightingBindings;
     }
 
@@ -131,6 +132,8 @@ internal sealed class FogMedium(PbrContext ctx) : IDisposable
             .Field("previousInvViewProj", ref uniforms.PreviousInvViewProj)
             .End();
         if (!volumes) return program;
+        // Common/fogMedium.slang declares the volumes and lights them with the frame's lights.
+        UniformLayoutValidator.ValidateFrame(program);
         var volume = default(FogVolumeGpu);
         ShaderMirror.Storage(program, "fogVolumes", ref volume)
             .Field("inverseTransform", ref volume.InverseTransform)

@@ -220,7 +220,7 @@ public sealed partial class SceneFeature : IRenderFeature
         DeclareLightingGroup(pass, prepassNormal, prepassDepth, rtao, ssr, giIrradiance, giVisibility);
     }
 
-    /// <summary>Group 1, the frame's lighting, shadows, joint palette and decals.</summary>
+    /// <summary>Group 1, the frame's uniforms, lights, shadows, joint palette and decals.</summary>
     /// <remarks>Its buffers grow, so their sizes are read here each frame and a grown buffer is a
     /// different group by content.</remarks>
     private void DeclareFrameGroup(FrameGraph.PassBuilder pass, GraphTexture shadows) =>
@@ -235,6 +235,7 @@ public sealed partial class SceneFeature : IRenderFeature
             GraphBinding.Buffer(6, _decals.DecalBuffer, 0, _decals.DecalBufferBytes),
             GraphBinding.View(7, _decals.TextureView),
             GraphBinding.Sampler(8, _decals.Sampler),
+            GraphBinding.TrackedBuffer(9, _lighting.Lights, 0, _lighting.LightBytes),
         ]);
 
     private void DeclareLightingGroup(FrameGraph.PassBuilder pass, GraphTexture prepassNormal, GraphTexture prepassDepth,

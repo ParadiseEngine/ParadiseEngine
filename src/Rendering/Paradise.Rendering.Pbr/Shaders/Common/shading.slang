@@ -253,7 +253,7 @@ float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
             lightMask.y &= lightMask.y - 1u;
         }
         Lo += evaluateDirectLight(
-            frame.sceneLights[i],
+            sceneLight(i),
             i,
             input.worldPos,
             N,
@@ -363,7 +363,7 @@ float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
         if (any(directional != uint2(0u, 0u)))
         {
             int li = directional.x != 0u ? (int)firstbitlow(directional.x) : 32 + (int)firstbitlow(directional.y);
-            float cosToSun = dot(R, normalize(frame.sceneLights[li].directionAndRange.xyz));
+            float cosToSun = dot(R, normalize(sceneLight(li).directionAndRange.xyz));
             prefiltered += skySpecularLut.SampleLevel(skySpecularSampler,
                 float2(cosToSun * 0.5 + 0.5, 0.5 + vHalf), 0.0).rgb * 4.0;
         }

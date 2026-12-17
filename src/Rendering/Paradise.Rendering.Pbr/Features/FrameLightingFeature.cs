@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Paradise.Features;
 using Paradise.Rendering.Graph;
@@ -6,13 +7,26 @@ using Paradise.Rendering.Graph;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Publishes shared camera, light and shadow uniforms for all lighting consumers.</summary>
+/// <remarks>The camera and frame constants go in a uniform block; the lights and shadow views in the
+/// <c>frameLights</c> storage buffer, which grows between frames to what a frame holds.</remarks>
 public sealed class FrameLightingFeature : IRenderFeature
 {
+    internal const int InitialLightCapacity = 16;
+    private static readonly ulong LightStride = (ulong)Unsafe.SizeOf<FrameLightGpu>();
+
     private readonly PbrContext _ctx;
     private ShadowFrameData _shadows;
     private LightGridFrameData _lightCulling;
+    private FrameLightGpu[] _lights = new FrameLightGpu[InitialLightCapacity];
+    private BufferHandle _lightBuffer;
+    private int _lightCount;
+    private LightSlotMasksGpu _lightMasks;
 
-    internal FrameLightingFeature(PbrContext ctx) => _ctx = ctx;
+    internal FrameLightingFeature(PbrContext ctx)
+    {
+        _ctx = ctx;
+        _lightBuffer = CreateLightBuffer();
+    }
 
     public FeatureDefinition Definition => PbrFeatures.FrameLighting;
     public FrameRequirements Requires => FrameRequirements.None;
@@ -23,29 +37,36 @@ public sealed class FrameLightingFeature : IRenderFeature
             ? shadows : _ctx.Fallbacks.Shadows(frame.Graph);
         _lightCulling = frame.Blackboard.TryGet(LightGridFrameData.Key, out var grid)
             ? grid : _ctx.Fallbacks.LightGrid(frame.Graph);
+        UploadLights(_ctx.Scene);
         UploadFrameUniforms(_ctx.Scene, frame.Blackboard.TryGet(ContactShadowFeature.Result, out _));
-        frame.Blackboard.Publish(FrameLightingData.Key,
-            new FrameLightingData(frame.Graph.ImportBuffer(_ctx.FrameUniformBuffer), PbrContext.FrameUniformBytes));
+        frame.Blackboard.Publish(FrameLightingData.Key, new FrameLightingData(
+            frame.Graph.ImportBuffer(_ctx.FrameUniformBuffer), PbrContext.FrameUniformBytes,
+            frame.Graph.ImportBuffer(_lightBuffer), LightBufferBytes));
     }
 
     public void Resize(uint width, uint height) { }
-    public void Dispose() { }
 
-    // The frame UBO's CPU mirror lives in a FIELD, never in a local. FrameUniformsGpu is 49 KB (64
-    // lights + 384 shadow views), and Mono's wasm interpreter aborts the ENTIRE runtime when it
-    // tiers up a method whose locals exceed its frame budget: "Unable to run method
-    // UploadFrameUniforms: locals size too big". The abort lands a couple of seconds into steady
-    // rendering — long after the method has been interpreting happily, and long after any short
-    // smoke test has reported success — so it reads as a random browser crash rather than a struct
-    // size problem. Filling this in place also saves a 49 KB stack copy per frame on every backend.
+    public void Dispose() => _ctx.Renderer.DestroyBuffer(_lightBuffer);
+
+    /// <summary>Elements the light buffer holds; it grows, never shrinks.</summary>
+    internal int LightCapacity => _lights.Length;
+
+    /// <summary>Elements the last frame uploaded: as many as it had lights or shadow views, whichever is more.</summary>
+    internal int LightCount => _lightCount;
+
+    private ulong LightBufferBytes => (ulong)_lights.Length * LightStride;
+
+    private BufferHandle CreateLightBuffer() => _ctx.Renderer.CreateBuffer(new BufferDesc(
+        "PbrFrameLights", LightBufferBytes, BufferUsage.Storage | BufferUsage.CopyDst));
+
+    // The frame UBO's CPU mirror lives in a field and is filled in place, never through a local: when
+    // it held the lights and shadow views it was 49 KB, and Mono's wasm interpreter aborts the whole
+    // runtime when it tiers up a method whose locals exceed its frame budget ("locals size too big"),
+    // seconds into steady rendering. Keep it a field should the block grow again.
     private FrameUniformsGpu _frameUniforms;
 
-    // Test-only readback of the per-frame packed light array (e.g. to assert ShadowAtlas.X survives
-    // the shadow-caster rebuild). Off by default so production frames never pay the array copy.
-    internal bool CaptureFrameLightsForTest;
-    private SceneLightArray _lastFrameLightsForTest;
-    internal Vector4 GetLightShadowAtlasForTest(int lightIndex) => _lastFrameLightsForTest[lightIndex].ShadowAtlas;
-    internal Vector4 GetLightSizeParamsForTest(int lightIndex) => _lastFrameLightsForTest[lightIndex].SizeParams;
+    /// <summary>The light in slot <paramref name="lightIndex"/> as the last frame uploaded it, for tests.</summary>
+    internal SceneLightGpu LightForTest(int lightIndex) => _lights[lightIndex].Light;
 
     // World-space camera forward from the row-vector view matrix (third column is -forward).
     private static Vector3 CameraForward(in Matrix4x4 view) =>
@@ -53,8 +74,7 @@ public sealed class FrameLightingFeature : IRenderFeature
 
     private void UploadFrameUniforms(PbrScene scene, bool contactActive)
     {
-        // Filled IN PLACE through a ref to the field — never `var frame = new FrameUniformsGpu {…}`.
-        // See _frameUniforms: a 49 KB local kills the wasm runtime at tier-up time.
+        // Filled in place through a ref to the field (see _frameUniforms).
         ref var frame = ref _frameUniforms;
         // The field persists between frames, so start from zero to keep the semantics of the fresh
         // struct this used to allocate. AmbientSh is the one that would actually bite: it is written
@@ -97,19 +117,53 @@ public sealed class FrameLightingFeature : IRenderFeature
                 frame.AmbientSh[i] = new Vector4(sh[i], 0f);
             }
         }
+        frame.LightMasks = _lightMasks;
+        frame.ViewProj = _ctx.ViewProjection;
+        var contact = scene.ContactShadows;
+        frame.ContactShadowSettings = new Vector4(Math.Clamp(contact.Length, 0.001f, 10f),
+            Math.Clamp(contact.Thickness, 0.001f, 1f), Math.Clamp(contact.Steps, 4, 64),
+            contactActive ? Math.Clamp(contact.Strength, 0, 1) : 0);
+        _ctx.Renderer.UpdateBuffer<FrameUniformsGpu>(_ctx.FrameUniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref frame, 1));
+    }
+
+    /// <summary>Fills and uploads the frame's lights and shadow views, as many elements as it has of
+    /// either, growing the buffer first if they do not fit.</summary>
+    private void UploadLights(PbrScene scene)
+    {
+        var lights = Math.Min(scene.Lights.Count, FrameUniformsGpu.MaxSceneLights);
+        var views = _shadows.Views.Count;
+        _lightCount = Math.Max(Math.Max(lights, views), 1);
+        EnsureLightCapacity(_lightCount);
+        var records = _lights.AsSpan(0, _lightCount);
+        // Halves past the frame's lights or views are never read; cleared so the upload is the frame's alone.
+        records.Clear();
         // The shader visits the set bits of these masks, not every slot: a directional light is in
         // every fragment's set, a point or spot light only where its froxel bit is set.
         ulong directional = 0, live = 0;
-        for (var i = 0; i < scene.Lights.Count && i < FrameUniformsGpu.MaxSceneLights; i++)
+        for (var i = 0; i < lights; i++)
         {
             var source = scene.Lights[i];
-            frame.Lights[i] = source.ToGpu();
-            frame.Lights[i].SpotAngles.W = source.CastsShadows ? Math.Clamp(source.ShadowStrength, 0, 1) : 0;
+            ref var light = ref records[i].Light;
+            light = source.ToGpu();
+            light.SpotAngles.W = source.CastsShadows ? Math.Clamp(source.ShadowStrength, 0, 1) : 0;
             live |= 1ul << i;
             // The shader's own test for a directional light, so the two cannot disagree.
-            if (frame.Lights[i].PositionAndType.W < 0.5f) directional |= 1ul << i;
+            if (light.PositionAndType.W < 0.5f) directional |= 1ul << i;
+            // Per-light shadow params: base view index (spotAngles.z), strength (spotAngles.w),
+            // face count (shadowAtlas.y), soft-shadow flag (shadowAtlas.w) and shadow texel world
+            // size (sizeParams.y — the bias scale, see ShadowFeature). shadowAtlas.x carries
+            // the distance-attenuation decay, .z the LIGHT_PARAM_SPECULAR amount and sizeParams.x
+            // the light's angular/world size (all set by ToGpu) and must be preserved here.
+            if (_shadows.FirstView(i) < 0) continue;
+            light.SpotAngles.Z = _shadows.FirstView(i);
+            light.SpotAngles.W = Math.Clamp(source.ShadowStrength, 0f, 1f);
+            light.ShadowAtlas = new Vector4(light.ShadowAtlas.X, _shadows.ViewCount(i), light.ShadowAtlas.Z, source.SoftShadows ? 1f : 0f);
+            light.SizeParams.Y = _shadows.TexelWorld(i);
+            light.SizeParams.W = source.Type == PbrLightType.Directional
+                ? MathF.Tan(Math.Clamp(source.ShadowAngularDiameter, 0, 45) * MathF.PI / 360f)
+                : Math.Clamp(source.ShadowSourceRadius, 0, 100f);
         }
-        frame.LightMasks = new LightSlotMasksGpu
+        _lightMasks = new LightSlotMasksGpu
         {
             Directional0 = (uint)directional, Directional1 = (uint)(directional >> 32),
             Live0 = (uint)live, Live1 = (uint)(live >> 32),
@@ -117,47 +171,38 @@ public sealed class FrameLightingFeature : IRenderFeature
 
         // Compact view indices address matrices and tile metadata together; physical atlas
         // allocation can move without changing a light's identity or its cube-face order.
-        for (var index = 0; index < _shadows.Views.Count; index++)
+        var atlasSize = (float)_shadows.AtlasSize;
+        for (var index = 0; index < views; index++)
         {
             var view = _shadows.Views[index];
             var tile = view.Tile;
-            var atlasSize = (float)_shadows.AtlasSize;
-            frame.SceneLightShadowMatrices[index] = view.Vp;
-            frame.ShadowViewRects[index] = new Vector4(tile.X + 1, tile.Y + 1, tile.Size - 2, tile.Size - 2) / atlasSize;
-            frame.ShadowViewData[index] = new Vector4(view.TexelWorld, view.SplitNear, view.SplitFar, 0);
-            frame.ShadowViewDepth[index] = new Vector4(view.DepthRange, view.Perspective ? 1 : 0, tile.Size - 2);
+            ref var record = ref records[index];
+            record.ShadowViewProj = view.Vp;
+            record.ShadowViewRect = new Vector4(tile.X + 1, tile.Y + 1, tile.Size - 2, tile.Size - 2) / atlasSize;
+            record.ShadowViewData = new Vector4(view.TexelWorld, view.SplitNear, view.SplitFar, 0);
+            record.ShadowViewDepth = new Vector4(view.DepthRange, view.Perspective ? 1 : 0, tile.Size - 2);
         }
-        frame.ViewProj = _ctx.ViewProjection;
-        var contact = scene.ContactShadows;
-        frame.ContactShadowSettings = new Vector4(Math.Clamp(contact.Length, 0.001f, 10f),
-            Math.Clamp(contact.Thickness, 0.001f, 1f), Math.Clamp(contact.Steps, 4, 64),
-            contactActive ? Math.Clamp(contact.Strength, 0, 1) : 0);
-        // Per-light shadow params: base view index (spotAngles.z), strength (spotAngles.w),
-        // face count (shadowAtlas.y), soft-shadow flag (shadowAtlas.w) and shadow texel world
-        // size (sizeParams.y — the bias scale, see ShadowFeature). shadowAtlas.x carries
-        // the distance-attenuation decay, .z the LIGHT_PARAM_SPECULAR amount and sizeParams.x
-        // the light's angular/world size (all set by ToGpu) and must be preserved here.
-        for (var i = 0; i < scene.Lights.Count && i < FrameUniformsGpu.MaxSceneLights; i++)
-        {
-            if (_shadows.FirstView(i) < 0) continue;
-            var light = frame.Lights[i];
-            light.SpotAngles.Z = _shadows.FirstView(i);
-            light.SpotAngles.W = Math.Clamp(scene.Lights[i].ShadowStrength, 0f, 1f);
-            light.ShadowAtlas = new Vector4(light.ShadowAtlas.X, _shadows.ViewCount(i), light.ShadowAtlas.Z, scene.Lights[i].SoftShadows ? 1f : 0f);
-            light.SizeParams.Y = _shadows.TexelWorld(i);
-            light.SizeParams.W = scene.Lights[i].Type == PbrLightType.Directional
-                ? MathF.Tan(Math.Clamp(scene.Lights[i].ShadowAngularDiameter, 0, 45) * MathF.PI / 360f)
-                : Math.Clamp(scene.Lights[i].ShadowSourceRadius, 0, 100f);
-            frame.Lights[i] = light;
-        }
-        _ctx.Renderer.UpdateBuffer<FrameUniformsGpu>(_ctx.FrameUniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref frame, 1));
-        if (CaptureFrameLightsForTest) _lastFrameLightsForTest = frame.Lights;
+        _ctx.Renderer.UpdateBuffer<FrameLightGpu>(_lightBuffer, 0, records);
     }
 
+    /// <summary>Doubles the light buffer until it holds <paramref name="required"/> elements. Runs in
+    /// setup, before any pass of the frame binds it; work already submitted keeps the old one alive.</summary>
+    private void EnsureLightCapacity(int required)
+    {
+        if (required <= _lights.Length) return;
+        var capacity = _lights.Length;
+        while (capacity < required) capacity *= 2;
+        _lights = new FrameLightGpu[capacity];
+        _ctx.Renderer.DestroyBuffer(_lightBuffer);
+        _lightBuffer = CreateLightBuffer();
+    }
 }
 
-/// <summary>The frame's uploaded camera, light and shadow parameters.</summary>
-public readonly record struct FrameLightingData(GraphBuffer Uniforms, ulong BufferBytes)
+/// <summary>The frame's uploaded camera and frame constants (<paramref name="Uniforms"/>) and its lights and
+/// shadow views (<paramref name="Lights"/>, elements of <see cref="FrameLightGpu"/>).</summary>
+/// <remarks><paramref name="LightBytes"/> is the light buffer's capacity, which changes only when it grows, so a
+/// group that binds it is rebuilt only then.</remarks>
+public readonly record struct FrameLightingData(GraphBuffer Uniforms, ulong BufferBytes, GraphBuffer Lights, ulong LightBytes)
 {
     public static FrameDataKey<FrameLightingData> Key { get; } = new("Pbr.FrameLighting");
 }

@@ -28,7 +28,7 @@ struct TraceInstance
     float4x4 worldToObject; // the ray moves into the mesh's space; t is preserved (no renormalizing)
     float4x4 normalMatrix;  // inverse-transpose of the model matrix, for object-space normals
     uint rootNode;          // this mesh's BVH root in traceNodes
-    uint material;          // index into traceMaterials
+    uint material;          // index of its TraceMaterial (traceMaterial)
     uint flags;
     uint pad;
 };
@@ -43,7 +43,7 @@ struct TraceUniforms
 {
     uint tlasRoot;      // the instance hierarchy's root node in traceNodes
     uint instanceCount; // 0 disables tracing: every ray misses
-    uint pad0;
+    uint materialBase;  // the first material's element in traceVertices
     uint pad1;
 };
 
@@ -53,7 +53,9 @@ StructuredBuffer<BvhNode> traceNodes;
 [[vk::binding(1, PARADISE_TRACE_GROUP)]]
 StructuredBuffer<uint4> traceTriangles; // xyz: vertex indices into traceVertices, w unused
 
-// Two float4 per vertex: [2i] = position (w unused), [2i+1] = source normal (w unused).
+// Two float4 per vertex: [2i] = position (w unused), [2i+1] = source normal (w unused). The
+// material table follows the vertices from trace.materialBase, two float4 a material: one
+// storage buffer fewer, which keeps the probe trace within WebGPU's eight a stage.
 [[vk::binding(2, PARADISE_TRACE_GROUP)]]
 StructuredBuffer<float4> traceVertices;
 
@@ -61,10 +63,15 @@ StructuredBuffer<float4> traceVertices;
 StructuredBuffer<TraceInstance> traceInstances;
 
 [[vk::binding(4, PARADISE_TRACE_GROUP)]]
-StructuredBuffer<TraceMaterial> traceMaterials;
-
-[[vk::binding(5, PARADISE_TRACE_GROUP)]]
 ConstantBuffer<TraceUniforms> trace;
+
+TraceMaterial traceMaterial(uint index)
+{
+    TraceMaterial material;
+    material.baseColor = traceVertices[trace.materialBase + index * 2];
+    material.emissive = traceVertices[trace.materialBase + index * 2 + 1];
+    return material;
+}
 
 static const uint BvhLeafFlag = 0x8000u;
 static const uint BvhInternalFlag = 0x4000u;
