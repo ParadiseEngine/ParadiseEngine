@@ -944,55 +944,89 @@ Runs of GPU-driven groups, per view, and what broke them:
 ### Posed bounds for skinned draws (#541)
 
 Skinned draws on the CPU path are culled by the box of their pose each frame, by the camera and by every
-shadow view, where before they were drawn into every view. Measured on the RX 6900 XT machine above
-(Windows 11), 1280x720. Before is `main` at 5a1c15f; for `--skinned-off-view 50`, `main` with this
-change's benchmark directory, so the scene is the same. After is 5cb148b, the change before its batching
-fix (below). Each side ran twice, in the order before, after, after, before. Figures are for the Vulkan
-backend's "CPU path" row, with Dawn (D3D12) in brackets; Dawn's timestamps step by 0.066 ms.
+shadow view; before, they were drawn into every view. With this change, an instanced main-pass run also
+goes on past draws the camera culled, for rigid draws as well as skinned ones; before, a culled draw ended
+the run. Measured on the RX 6900 XT machine above (Windows 11), 1280x720. Before is `main` at 5a1c15f
+with this change's benchmark directory, so the scenes are the same; after is ed12345. Each side ran twice,
+in the order before, after, after, before. Figures are for the Vulkan backend's "CPU path" row, with Dawn
+(D3D12) in brackets; Dawn's timestamps step by 0.066 ms.
 
 ```sh
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario skinning --frames 60 --warmup 20 --passes true --backend dawn-d3d12,vulkan --only "CPU path"
 # the same with --skinned-off-view 50
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario culling --frames 40 --warmup 20 --backend dawn-d3d12,vulkan
 ```
 
-| Figure, ms | All in view | Half out of view (`--skinned-off-view 50`) |
-|---|---|---|
-| `Shadow.Atlas` | 1.897 → 0.755 [1.901 → 0.721] | 1.897 → 0.549 [1.901 → 0.524] |
-| `Prepass.DepthNormal` | 0.506 → 0.501 | 0.496 → 0.260 [0.459 → 0.262] |
-| `MotionVectors.Geometry` | 0.537 → 0.537 | 0.518 → 0.518 [0.524 → 0.524] |
-| `Main.DepthPrime` | 0.477 → 0.472 | 0.477 → 0.238 |
-| `Main` | 0.729 → 0.727 | 0.675 → 0.411 [0.786 → 0.590] |
-| Pass sum | 4.21 → 3.05 [4.46 → 3.28] | 4.12 → 2.04 [4.19–4.26 → 2.16] |
-| Frame | 5.41–5.56 → 4.40–4.54 | 5.32–5.33 → 3.26–3.28 |
-| Shadow calls | 8 → 7 | |
-| Scene calls | 2 → 5 | 2 → 495 |
-| Submit | | 0.18 → 0.41–0.46 [0.30–0.33 → 1.14–1.15] |
-| `cpu.Partition` | 0.077–0.092 → 0.19–0.23 | |
+`--scenario skinning`, every character in view:
+
+| | Before | After |
+|---|---:|---:|
+| `Shadow.Atlas`, ms | 1.897 [1.901] | 0.756 [0.721–0.786] |
+| Pass sum, ms | 4.20 [4.46] | 3.05 [3.28] |
+| Frame, ms | 5.44–5.55 | 4.37–4.45 |
+| Frame, Dawn "CPU path, occlusion" row, ms | 5.86–5.93 | 5.00–5.09 |
+| Scene calls / shadow calls | 2 / 8 | 2 / 7 |
+| `cpu.Partition`, ms | 0.076–0.090 | 0.19–0.21 |
+| `cpu.Setup`, ms | 0.15–0.18 | 0.19 |
+
+`--scenario skinning --skinned-off-view 50`, half the characters out of view:
+
+| | Before | After |
+|---|---:|---:|
+| `Shadow.Atlas`, ms | 1.896 [1.901] | 0.549 [0.524] |
+| `Prepass.DepthNormal`, ms | 0.501 [0.459] | 0.260 [0.262] |
+| `Main.DepthPrime`, ms | 0.477 [0.459] | 0.238 [0.262] |
+| `Main`, ms | 0.675 [0.786] | 0.421 [0.590] |
+| `MotionVectors.Geometry`, ms | 0.518 [0.524] | 0.518 [0.524] |
+| Pass sum, ms | 4.13 [4.26] | 2.05 [2.23] |
+| Scene calls | 2 | 2 |
+| Submit, ms | 0.20–0.21 [0.32–0.33] | 0.17–0.18 [0.31–0.34] |
+| Frame, ms | 5.31–5.37 [8.09–8.55] | 3.26–3.31 [7.03–7.11] |
+| Frame, Dawn "CPU path, occlusion" row, ms | 5.66–5.70 | 3.79–3.81 |
+
+`--scenario culling`: 50,000 instances and 50,000 small objects on the CPU path, rigid draws only:
+
+| | Before | After |
+|---|---:|---:|
+| Scene calls | 44,624 | 33,246 |
+| Submit, ms | 16.1–16.5 [80.2–80.4] | 9.8–9.9 [56.6–62.1] |
+| Submit with occlusion, ms | 24.3–24.7 [185.6–189.1] | 17.1–17.2 [103.4–105.5] |
+| `Main`, ms | 7.52 [7.34] | 3.09 [3.15–3.21] |
+| Pass sum, ms | 13.68 [13.96–14.09] | 9.03 [9.11] |
+| Pass sum with occlusion, ms | 16.42 [20.58–20.71] | 11.18 [11.53–11.60] |
+| Frame, ms | 75.4–77.5 [142.4–143.1] | 67.8–68.6 [119.4–128.9] |
+| Frame with occlusion, ms | 93.0–95.5 [261.6–267.4] | 82.3–84.8 [172.7–176.9] |
+| `cpu.Setup`, ms | 9.2–9.4 [9.9–10.0] | 10.1 [10.7–11.1] |
 
 - **The four cascades skip the characters outside them.** With every character in view, `Shadow.Atlas` drops
-  from 1.90 to 0.72–0.76 ms, about the 0.745 ms the same characters cost rigid (#541). Pass sum drops from
-  4.2–4.5 to 3.1–3.3 ms.
-- **"All in view" is nearly so.** At 16:9 about 10 of the 1,000 characters, at the grid's front corners, lie
-  wholly outside the camera's frustum: a geometric estimate, not a count. They are culled now, which is
-  why scene calls go from 2 to 5 at 5cb148b.
+  from 1.90 to 0.72–0.79 ms, about the 0.745 ms the same characters cost rigid (#541). The four camera
+  passes are unchanged within 0.005 ms, and the pass sum drops from 4.2–4.5 to 3.1–3.3 ms.
 - **With half out of view, the camera passes halve.** The depth-normal prepass, depth priming and the main
-  pass drop by about half. Pass sum goes from 4.1 to 2.0 ms and Frame from 5.3 to 3.3 ms.
+  pass drop by about half, and the scene still draws in 2 calls. The pass sum goes from 4.1 to 2.1 ms and
+  the frame from 5.3 to 3.3 ms.
 - **The motion pass does not change.** On the CPU path it draws every draw, camera-culled ones included, for
   rigid and skinned draws alike, as on `main`.
-- **At 5cb148b a culled draw ended a main-pass batch**, so half out of view the camera passes made 495 calls
-  and Submit more than doubled. Rigid draws had the same limit on `main`. The next commit lets a run go on
-  past culled draws. On a host without a GPU, Dawn and the Vulkan backend over lavapipe, its scene calls
-  are 2 on every row of `--skinned-off-view 50`. Its GPU and Submit times are still to be measured.
-- **Posing costs CPU in extraction**: `cpu.Partition` goes from 0.08–0.09 to 0.19–0.23 ms, and from
-  0.050–0.053 to 0.14–0.20 ms on the occlusion rows. The process's first row (Dawn, CPU path) showed
-  0.24–0.32 → 1.13–1.15 ms. That is warm-up under tiered compilation. On the GPU-less host, the first
-  row's `cpu.Partition` matched the other rows with `DOTNET_TieredCompilation=0`, and also with
-  `--warmup 400` (0.165 ms against 0.173–0.182).
+- **Runs that span culled draws matter most for rigid scenes.** In `culling`, scene calls fall from 44,624 to
+  33,246. Submit goes from 16.1–16.5 to 9.8–9.9 ms on the Vulkan backend and from 80.2–80.4 to 56.6–62.1 ms
+  on Dawn (D3D12). `Main` goes from 7.5 to 3.1 ms. Listing the runs' slots costs 0.7–1.1 ms of `cpu.Setup`
+  in that scene.
+- **In the default scene (`--instances 12500 --only "CPU path"`) few runs hold a culled draw.** Scene calls go
+  from 8,259 to 8,248, the GPU passes are unchanged, and `cpu.Setup` is 0.1–0.2 ms higher (1.12–1.22 →
+  1.30–1.32 on the Vulkan row). Its Engine and Frame times swing more from run to run than the two builds
+  differ, so no other CPU change is claimed for it.
+- **Posing costs CPU in extraction**: `cpu.Partition` goes from 0.08–0.09 to 0.19–0.21 ms. On the process's
+  first row (Dawn, CPU path) it is 0.21–0.31 ms before and 1.18–1.20 after. That is warm-up under tiered
+  compilation: on a host without a GPU, the first row's `cpu.Partition` matched the other rows with
+  `DOTNET_TieredCompilation=0`, and also with `--warmup 400` (0.165 ms against 0.173–0.182).
 - `--scenario mixed --backend vulkan --report true`, one run each: the CPU-instanced shadow content goes
   from 4 calls, 800 instances and 7,372,800 triangles to 3 calls, 321 instances and 2,958,336 triangles.
   `Shadow.Atlas` goes from 3.52 to 3.30 ms and the pass sum from 9.31–9.33 to 9.08–9.11 ms.
-- Images: frames saved from `main` and from 5cb148b (`--out`, then `--diff`), at 0% and 50% off view, on both
-  backends, differ by at most 1/255. Two runs of `main` show the same difference against each other.
+- **Images:** frames from `main` and from ed12345 (`--out`, then `--diff`) were compared on both backends.
+  The default scene, `culling`, `mixed` and `skinning` at half out of view differ in no pixel. `skinning`
+  with every character in view differs by at most 1/255, as two runs of `main` do against each other.
+- **History:** at 5cb148b a culled draw still ended a run, so with half the characters out of view the
+  camera passes made 495 calls, and Submit went from 0.18 to 0.41–0.46 ms (0.30–0.33 to 1.14–1.15 on Dawn).
+  ed12345 lets runs span culled draws.
 
 ## Results
 
