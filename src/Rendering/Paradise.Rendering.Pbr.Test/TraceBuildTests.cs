@@ -207,6 +207,54 @@ public class TraceBuildTests
         await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(9);
     }
 
+    /// <summary>An authored volume updates over an empty scene too, as while a host shows a menu; a start over owes only
+    /// the frames that had GI geometry, traced or building, as the load-time path's frame count starts with its
+    /// geometry (#549 review).</summary>
+    [Test]
+    public async Task a_start_over_owes_only_the_frames_that_had_gi_geometry()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var trace = pbr.TraceForTest;
+        var late = Upload(pbr, Vector3.One);
+        var scene = GiScene(pbr, Upload(pbr, Vector3.One), late);
+        scene.Instances[1].Model = Matrix4x4.CreateTranslation(1.5f, 0, 0);
+        var instances = scene.Instances.ToList();
+        scene.Instances.Clear();
+        var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
+        // The uploaded meshes build from the first frame that traces, the late one held back from joining.
+        var joinLate = false;
+        trace.CanJoinForTest = mesh => mesh != late.TraceMesh || joinLate;
+
+        for (var frame = 0; frame < 20; frame++) pbr.RenderFrame(scene);
+        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(20);
+
+        scene.Instances.AddRange(instances);
+        var withGeometry = 0;
+        for (; withGeometry < 3; withGeometry++)
+        {
+            pbr.RenderFrame(scene);
+            trace.WaitForBuildsForTest();
+            trace.WaitForHierarchiesForTest();
+        }
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(0);
+        joinLate = true;
+        for (var frame = 0; frame < 10 && gi.StartsOverForTest == 0; frame++)
+        {
+            trace.WaitForBuildsForTest();
+            pbr.RenderFrame(scene);
+            withGeometry++;
+            trace.WaitForHierarchiesForTest();
+        }
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(1);
+
+        // Owed: the frames with geometry before the start over, less the one the start over's frame made up.
+        await Assert.That(gi.BehindForTest).IsEqualTo(withGeometry - 2);
+        for (var frame = 0; frame < withGeometry && gi.BehindForTest > 0; frame++) pbr.RenderFrame(scene);
+        await Assert.That(gi.BehindForTest).IsEqualTo(0);
+        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(2 * withGeometry - 2);
+    }
+
     /// <summary>A mesh that joins once the probes have settled against the whole scene streams into it: the probes its
     /// rays could reach are reset, the rest keep their history, and nothing starts over.</summary>
     [Test]
