@@ -395,6 +395,23 @@ Preserve these contracts:
   (as `probeTrace.slang` does): the froxel mask, ANDed with the live slots and ORed with the
   directional ones (`frame.lightMasks`, filled by `FrameLightingFeature`). Ascending order keeps
   the floating-point sum of the loop over every slot it replaced, so the image does not change.
+- Lights and shadow views are one storage buffer, `frameLights` (group 1, binding 9, `FrameLightGpu`),
+  so they cost one storage buffer a stage: the frame's lights first, slot i at element i, then its
+  shadow views from element `frame.shadowFilter.z` (the light count) on. An element is seven
+  `float4`s (112 B), what a view needs; a light uses six. Shaders read them through `sceneLight(i)`
+  and `shadowViewClip`/`shadowViewRect`/`shadowViewData`/`shadowViewDepth(v)` in `lighting.slang`,
+  never the words directly. The uniform block keeps only per-frame values. `FrameLightingFeature`
+  uploads lights plus views and doubles the buffer between frames; consumers bind
+  `FrameLightingData.Lights` with `LightBytes`, which changes only when it grows. WebGPU's default is
+  eight storage buffers a stage and `probeTrace` uses all eight, so the trace materials ride in the
+  trace vertex buffer after the vertices (`TraceUniforms.materialBase`). `StorageBufferBudgetTests`
+  counts every embedded program's storage buffers from its layout; a new one must fit or free a slot.
+- `frameLights` costs every program that shades a slot it did not use before #545: `pbr` goes from
+  4 to 5, `pbrInstanced` from 6 to 7 a stage. A custom instanced material shares `pbrInstanced`'s
+  groups 0, 1 and 3, so it now has room for **one** storage buffer of its own in group 2 within
+  the default of eight, where it had two; a game shader that declares two fails pipeline creation
+  on a device at the default limit. `the_instanced_scene_program_leaves_a_custom_material_one_storage_buffer`
+  holds that line.
 - Orthographic froxels keep constant tile XY bounds across depth; perspective tiles expand.
   Both use `ViewDepthMapping`: `viewXY = origin(ndc) + depth * slope(ndc)`, with coefficients
   derived once from the validated projection and uploaded as two `float4`s. CPU and GPU binning

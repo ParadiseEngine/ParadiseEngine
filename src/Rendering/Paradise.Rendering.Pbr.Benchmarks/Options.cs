@@ -114,6 +114,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>Where the backends keep compiled pipelines between runs: null for their own default, <c>off</c> for nowhere, or a directory.</summary>
     public string? PipelineCache { get; init; }
 
+    /// <summary><c>true</c> builds every trace hierarchy with <see cref="PbrRenderer.BuildTraceGeometry"/> before the
+    /// first frame (<c>--trace-geometry load</c>); otherwise frames join them as they finish (<c>frame</c>).</summary>
+    public bool TraceGeometryAtLoad { get; init; }
+
     /// <summary>Isolated frames, each between two drains of the GPU, or continuous ones, back to back (#526).</summary>
     public FrameMode Mode { get; init; }
 
@@ -191,6 +195,15 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--out" => options with { OutDirectory = value },
                 "--report" => options with { Report = bool.Parse(value) },
                 "--pipeline-cache" => options with { PipelineCache = value },
+                "--trace-geometry" => options with
+                {
+                    TraceGeometryAtLoad = value.ToLowerInvariant() switch
+                    {
+                        "load" => true,
+                        "frame" => false,
+                        _ => throw new ArgumentException($"--trace-geometry takes load or frame, not {value}."),
+                    },
+                },
                 "--mode" => options with { Mode = Enum.Parse<FrameMode>(value, ignoreCase: true) },
                 "--in-flight" => options with { InFlight = Math.Clamp(int.Parse(value, CultureInfo.InvariantCulture), 1, 4) },
                 "--control" => options with { Control = bool.Parse(value) },

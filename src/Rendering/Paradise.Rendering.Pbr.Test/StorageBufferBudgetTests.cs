@@ -1,0 +1,66 @@
+namespace Paradise.Rendering.Pbr.Test;
+
+/// <summary>Storage buffers each program binds a shader stage, counted from its reflected layout, against
+/// WebGPU's default <c>maxStorageBuffersPerShaderStage</c>, which the renderer does not ask the device to raise.</summary>
+/// <remarks>Dawn counts every storage binding of the pipeline layout a stage can see, read-only or not, whether or
+/// not the stage reads it; the loader gives each entry its file's visibility, so the layout is what counts.</remarks>
+public class StorageBufferBudgetTests
+{
+    private const int DefaultLimit = 8;
+
+    private static IEnumerable<string> Programs() =>
+        typeof(PbrRenderer).Assembly.GetManifestResourceNames()
+            .Where(resource => resource.EndsWith(".reflection.json", StringComparison.Ordinal))
+            .Select(resource => resource[..^".reflection.json".Length])
+            .Order(StringComparer.Ordinal);
+
+    private static int StorageBuffers(ShaderProgramDesc program, ShaderStage stage)
+    {
+        var count = 0;
+        foreach (var group in program.Layout.Groups)
+            foreach (var entry in group.Entries)
+                if (entry.Type is BindingResourceType.StorageBuffer or BindingResourceType.ReadonlyStorageBuffer
+                    && (entry.Visibility & stage) != 0)
+                    count += (int)Math.Max(entry.Count, 1);
+        return count;
+    }
+
+    [Test]
+    public async Task every_program_stays_within_the_default_storage_buffers_a_stage()
+    {
+        var over = new List<string>();
+        var programs = 0;
+        foreach (var name in Programs())
+        {
+            var program = ShaderPrograms.Load(name);
+            programs++;
+            foreach (var stage in new[] { ShaderStage.Vertex, ShaderStage.Fragment, ShaderStage.Compute })
+            {
+                var count = StorageBuffers(program, stage);
+                if (count > DefaultLimit) over.Add($"{name} {stage}: {count}");
+            }
+        }
+        await Assert.That(programs).IsGreaterThan(40);
+        await Assert.That(over).IsEmpty();
+    }
+
+    /// <summary>The probe trace is the program with the least room: the frame's lights and shadow views share one
+    /// buffer, and the trace materials ride in the vertex buffer, so that it binds no more than the limit.</summary>
+    [Test]
+    public async Task the_probe_trace_binds_the_lights_within_the_limit()
+    {
+        var trace = ShaderPrograms.Load("Shaders.probeTrace");
+        await Assert.That(StorageBuffers(trace, ShaderStage.Compute)).IsLessThanOrEqualTo(DefaultLimit);
+        await Assert.That(ShaderPrograms.FindGroup(trace, 1).Entries.Any(entry => entry.Binding == 9)).IsTrue();
+    }
+
+    /// <summary>A custom instanced material program shares the built-in groups 0, 1 and 3 of the instanced program,
+    /// and may add storage buffers of its own in group 2 only as far as these leave room.</summary>
+    [Test]
+    public async Task the_instanced_scene_program_leaves_a_custom_material_one_storage_buffer()
+    {
+        var instanced = ShaderPrograms.Load("Shaders.pbrInstanced");
+        foreach (var stage in new[] { ShaderStage.Vertex, ShaderStage.Fragment })
+            await Assert.That(StorageBuffers(instanced, stage)).IsLessThanOrEqualTo(DefaultLimit - 1);
+    }
+}

@@ -1,14 +1,16 @@
-// Shared raster and probe-tracer lighting: frame uniforms, attenuation and shadow lookup. Only
-// group-1 bindings 0..2 belong here; Slang retains included globals, so raster-only bindings stay
-// in uniforms.slang.
+// Shared raster and probe-tracer lighting: frame uniforms, lights, attenuation and shadow lookup.
+// Only group-1 bindings 0..2 and 9 belong here; Slang retains included globals, so raster-only
+// bindings stay in uniforms.slang.
 #ifndef PARADISE_LIGHTING_SLANG
 #define PARADISE_LIGHTING_SLANG
 
 static const float PI = 3.14159265359;
+// The froxel masks' width (two words a froxel, lightMasks) and the CPU tables' size: no buffer
+// layout depends on it. Mirrored by FrameUniformsGpu.MaxSceneLights.
 static const int MaxSceneLights = 64;
 
-// Shadow metadata budget is independent of the light count and physical atlas extent.
-// Mirrored by FrameUniformsGpu.MaxShadowViews and checked by UniformLayoutValidator.
+// Shadow views a frame may plan, independent of the light count and the physical atlas extent.
+// Mirrored by FrameUniformsGpu.MaxShadowViews.
 static const int MaxShadowViews = 384;
 
 struct SceneLight
@@ -35,30 +37,75 @@ struct FrameUniforms
     float4   ambientSh[9];
     // Forward+ clustering (Godot's froxel model, binned in compute by lightCull.slang): the screen
     // is tiled 32x32 px and view depth is split into logarithmic slices; clusterMasks holds TWO
-    // uint bitmask words per froxel (word i>>5, bit i&31 = sceneLights[i] overlaps it).
+    // uint bitmask words per froxel (word i>>5, bit i&31 = sceneLight(i) overlaps it).
     // Directional lights are never clustered.
     float4   cameraForward;  // xyz: world-space camera forward (unit), w: cluster near
     float4   clusterParams;  // x: tilesX, y: tilesY, z: zSlices, w: cluster far (x<1 disables)
-    SceneLight sceneLights[MaxSceneLights];
     float4   shadowSettings; // x: 1/atlasSize, y: tonemap mode, z: exposure, w: white
-    float4x4 sceneLightShadowMatrices[MaxShadowViews]; // one per shadow view; index = light.spotAngles.z + face
     float4   time;           // x: elapsed seconds (procedural material animation), y: TAA sample (0 without TAA), zw unused
-    float4   shadowFilter;   // x: maximum PCSS radius in texels, y: cascade blend fraction
+    float4   shadowFilter;   // x: maximum PCSS radius in texels, y: cascade blend fraction, z: frameLights element of shadow view 0
     // Inverse of the camera view-projection: how a screen-space effect turns a pre-pass depth
     // back into a world position, instead of storing positions at 32-bit float per pixel.
     float4x4 invViewProj;
-    float4 shadowViewRects[MaxShadowViews]; // xy offset, zw extent of the inset viewport
-    float4 shadowViewData[MaxShadowViews];  // x world texel, yz camera split near/far, w physical array layer
-    float4 shadowViewDepth[MaxShadowViews]; // xy light near/far, z perspective flag, w viewport resolution
     float4x4 viewProj;
     float4 contactShadowSettings; // x length, y thickness, z steps, w strength (zero disables)
-    // Slot bitmasks, word i>>5 and bit i&31 for sceneLights[i]: xy the lights no froxel mask
+    // Slot bitmasks, word i>>5 and bit i&31 for sceneLight(i): xy the lights no froxel mask
     // holds (directional), zw every live slot (i < scene light count).
     uint4 lightMasks;
 };
 
 [[vk::binding(0, 1)]]
 ConstantBuffer<FrameUniforms> frame;
+
+// The frame's lights, then its shadow views, in one storage buffer: the probe trace already binds
+// seven others, and WebGPU's default is eight a stage. Scene light slot i is element i, and shadow
+// view v is element frame.shadowFilter.z + v, just past the lights. An element is seven words, as
+// many as a view needs; a light uses six (SceneLight) and leaves the seventh unused. A view's words
+// are its world-to-clip matrix row by row as the CPU's row-vector convention writes it, then its
+// rect, data and depth (shadowViewRect, shadowViewData, shadowViewDepth below).
+struct FrameLight
+{
+    float4 words[7];
+};
+
+[[vk::binding(9, 1)]]
+StructuredBuffer<FrameLight> frameLights;
+
+/// Scene light slot i, for i below the scene light count (frame.ambientEquator.w).
+SceneLight sceneLight(int i)
+{
+    SceneLight light;
+    light.positionAndType = frameLights[i].words[0];
+    light.directionAndRange = frameLights[i].words[1];
+    light.colorAndIntensity = frameLights[i].words[2];
+    light.spotAngles = frameLights[i].words[3];
+    light.shadowAtlas = frameLights[i].words[4];
+    light.sizeParams = frameLights[i].words[5];
+    return light;
+}
+
+/// Shadow view v's element of frameLights; a light's views are v = light.spotAngles.z + face.
+int shadowViewElement(int view)
+{
+    return int(frame.shadowFilter.z) + view;
+}
+
+/// Shadow view v's clip-space position of a world-space point.
+float4 shadowViewClip(int view, float3 position)
+{
+    int e = shadowViewElement(view);
+    float4x4 rows = float4x4(frameLights[e].words[0], frameLights[e].words[1], frameLights[e].words[2], frameLights[e].words[3]);
+    return mul(float4(position, 1), rows);
+}
+
+/// xy offset, zw extent of shadow view v's inset viewport in the atlas.
+float4 shadowViewRect(int view) { return frameLights[shadowViewElement(view)].words[4]; }
+
+/// x world texel, yz camera split near/far, w physical array layer.
+float4 shadowViewData(int view) { return frameLights[shadowViewElement(view)].words[5]; }
+
+/// xy light near/far, z perspective flag, w viewport resolution.
+float4 shadowViewDepth(int view) { return frameLights[shadowViewElement(view)].words[6]; }
 
 // Shadow atlas (a single Depth32Float 2D array with one physical layer) + comparison
 // sampler occupy group-1 bindings 1 and 2. The generated WGSL
@@ -209,16 +256,16 @@ float pcssFilterTap(PcssTaps t, int k, float radius)
 float sampleShadowView(SceneLight light, int index, float3 worldPos, float3 geoN,
                        float3 surfaceToLight, float2 fragCoord)
 {
-    float4 rect = frame.shadowViewRects[index];
-    float4 data = frame.shadowViewData[index];
-    float4 projection = frame.shadowViewDepth[index];
+    float4 rect = shadowViewRect(index);
+    float4 data = shadowViewData(index);
+    float4 projection = shadowViewDepth(index);
     float texelWorld = data.x;
     if (light.positionAndType.w > 0.5) texelWorld *= length(light.positionAndType.xyz - worldPos);
     float ndotl = saturate(dot(geoN, surfaceToLight));
     float slope = sqrt(saturate(1.0 - ndotl * ndotl)) / max(ndotl, 0.05);
     float biasTexels = light.shadowAtlas.w > 0.5 ? ShadowNormalBiasTexels : ShadowNormalBiasTexelsHard;
     float3 samplePos = worldPos + geoN * (texelWorld * min(biasTexels * (1.0 + slope), ShadowMaxSlopeTexels));
-    float4 shadowPos = mul(frame.sceneLightShadowMatrices[index], float4(samplePos, 1));
+    float4 shadowPos = shadowViewClip(index, samplePos);
     if (shadowPos.w <= 0) return 1;
     float3 ndc = shadowPos.xyz / shadowPos.w;
     float2 localUv = ndc.xy * float2(0.5, -0.5) + 0.5;
@@ -235,8 +282,8 @@ float sampleShadowView(SceneLight light, int index, float3 worldPos, float3 geoN
     float3 t1 = normalize(cross(geoN, abs(geoN.y) < 0.9 ? float3(0,1,0) : float3(1,0,0)));
     float3 t2 = cross(geoN, t1);
     float step = max(texelWorld, 1e-4);
-    float4 q1 = mul(frame.sceneLightShadowMatrices[index], float4(samplePos + t1 * step, 1));
-    float4 q2 = mul(frame.sceneLightShadowMatrices[index], float4(samplePos + t2 * step, 1));
+    float4 q1 = shadowViewClip(index, samplePos + t1 * step);
+    float4 q2 = shadowViewClip(index, samplePos + t2 * step);
     float3 e1 = q1.xyz / max(q1.w, 1e-6) - ndc;
     float3 e2 = q2.xyz / max(q2.w, 1e-6) - ndc;
     float det = e1.x * e2.y - e1.y * e2.x;
@@ -282,15 +329,15 @@ float sampleSceneLightShadow(SceneLight light, int lightIndex, float3 worldPos, 
     float cameraDepth = dot(worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz);
     if (light.positionAndType.w < 0.5)
     {
-        if (cameraDepth > frame.shadowViewData[first + count - 1].z) return 1;
+        if (cameraDepth > shadowViewData(first + count - 1).z) return 1;
         [unroll] for (int c = 0; c < 3; c++)
-            if (c < count - 1 && cameraDepth > frame.shadowViewData[first + c].z) face = c + 1;
+            if (c < count - 1 && cameraDepth > shadowViewData(first + c).z) face = c + 1;
     }
     else if (light.positionAndType.w > 0.5 && light.positionAndType.w < 1.5)
     {
         // Choose the cube face from the biased receiver, keeping cube seams consistent with
         // the projection performed by sampleShadowView.
-        float texelWorld = frame.shadowViewData[first].x * length(light.positionAndType.xyz - worldPos);
+        float texelWorld = shadowViewData(first).x * length(light.positionAndType.xyz - worldPos);
         float ndotl = saturate(dot(geoN, surfaceToLight));
         float slope = sqrt(saturate(1 - ndotl * ndotl)) / max(ndotl, 0.05);
         float bias = light.shadowAtlas.w > 0.5 ? ShadowNormalBiasTexels : ShadowNormalBiasTexelsHard;
@@ -299,7 +346,7 @@ float sampleSceneLightShadow(SceneLight light, int lightIndex, float3 worldPos, 
     float lit = sampleShadowView(light, first + face, worldPos, geoN, surfaceToLight, fragCoord);
     if (light.positionAndType.w < 0.5)
     {
-        float4 split = frame.shadowViewData[first + face];
+        float4 split = shadowViewData(first + face);
         float blend = saturate((cameraDepth - (split.z - (split.z - split.y) * frame.shadowFilter.y)) /
                               max((split.z - split.y) * frame.shadowFilter.y, 1e-5));
         if (blend > 0)

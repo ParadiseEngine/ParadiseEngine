@@ -152,6 +152,7 @@ static Result? Measure(Options options, string backendName, Configuration config
     using var pbr = new PbrRenderer(backend, new FeatureSwitches(FeatureOverrides.Parse(options.Features)), options.Width, options.Height);
     var creation = started.Elapsed.TotalMilliseconds;
     var content = StressScene.Build(pbr, options, instanceCount);
+    if (options.TraceGeometryAtLoad) pbr.BuildTraceGeometry();
     var shadowCache = new ShadowCacheReport(pbr, options);
     var scene = content.Scene;
     scene.Visibility.GpuDriven = configuration.GpuDriven;

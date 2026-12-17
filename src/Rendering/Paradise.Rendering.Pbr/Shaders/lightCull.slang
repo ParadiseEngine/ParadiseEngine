@@ -18,7 +18,7 @@ struct CullUniforms
 struct CullLight
 {
     float4 viewPositionRange; // xyz: view-space centre, w: range
-    uint4 slot;               // x: index in frame.sceneLights — the bit this light owns
+    uint4 slot;               // x: scene light slot (frameLights) — the bit this light owns
 };
 
 [[vk::binding(0, 0)]]

@@ -64,7 +64,7 @@ float3 directLight(float3 worldPos, float3 N, float2 noiseCoord)
             i = 32 + firstbitlow(mask.y);
             mask.y &= mask.y - 1;
         }
-        SceneLight light = frame.sceneLights[i];
+        SceneLight light = sceneLight(i);
         if (light.sizeParams.z <= 0.0) continue;
         float3 L;
         float attenuation = 1.0;
@@ -132,7 +132,7 @@ void traceMain(uint3 id: SV_DispatchThreadID)
 
     float3 hitPos = origin + dir * hit.t;
     float3 N = traceHitNormal(hit, dir);
-    TraceMaterial material = traceMaterials[inst.material];
+    TraceMaterial material = traceMaterial(inst.material);
     // A metal has no diffuse: it bounces nothing the probes can carry (its specular would need a
     // reflection direction a probe does not have), so a chrome wall reads as dark to the probes.
     float3 albedo = material.baseColor.rgb * (1.0 - saturate(material.baseColor.a));
