@@ -337,10 +337,25 @@ bounds. This uses WebGPU compute, without baking or hardware ray tracing:
   finishes, so a mesh is traced a frame or two after it joins. Outside the joining, and after a
   release lays the meshes out again, the hierarchies build on the frame thread as before. A mesh
   still building is left out of tracing, but its bounds already count toward `SceneBounds`, so
-  the probe volume does not refit as meshes join. Probes relocated against the partial scene keep
-  their offsets once it is whole, which cost `Gi.Trace` 70–90% for good, so the first frame that
-  traces everything that joined, with nothing GI traces left building, invalidates the probes
-  over it (`TraceScene.JoinedGiBounds`), once. Releasing a mesh
+  the probe volume does not refit as meshes join. Probes relocated and classified against the
+  partial scene keep that state once it is whole: offsets that cost `Gi.Trace` 70–90% for good,
+  and inactive probes that stay inactive until reset. Which meshes had joined in each frame
+  depends on the machine's timing, and each frame's rays are rotated anew, so that state made the
+  converged image differ from run to run (#548). So the first frame that traces the whole of the
+  GI geometry, after meshes joined over frames, starts the probes over as a new volume does
+  (`TraceScene.GiStartOver`, `ProbeGiFeature.StartOver`): every probe back on its grid point and
+  awaiting its first trace, the update schedule and the ray rotations from their start. From then
+  on the probes see what the load-time path's probes saw from its first frame, update for update.
+  They are behind by an update for each frame the joining took, and a converged frame keeps
+  changing with each frame's ray rotation, so they catch up: each frame runs one update more,
+  `Gi.CatchUp.*` before `Gi.Trace`, into an atlas pair and states of its own (a pass may not
+  write an atlas an earlier pass read that frame), until they have had one update for every frame
+  (`ProbeGiFeature`'s `_behind`). From then on the frame is the load-time path's at the same
+  frame, byte for byte: `GiJoinConvergenceTests` forces four join orders, one with a probe budget,
+  and compares them with it. The extra update runs only in the frames after the joining, as many
+  as it took; the steady frame runs one update as before. Meshes that join once the probes have seen the scene whole are streamed geometry: the probes whose rays
+  could reach them are reset (`TraceScene.JoinedGiBounds`, grown by the rays' reach and the
+  relocation limit), the rest keep their history. Releasing a mesh
   cancels its build, and a result for a released mesh is dropped at the join. A build that
   throws is rethrown at the join, and its mesh is left out. `Dispose` closes the queue without
   waiting: a running build finishes into arrays nobody reads. `PbrRenderer.BuildTraceGeometry()`

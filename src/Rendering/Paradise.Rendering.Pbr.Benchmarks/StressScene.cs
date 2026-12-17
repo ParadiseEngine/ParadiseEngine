@@ -69,6 +69,7 @@ internal static class StressScene
         AddTransparent(pbr, scene, options, random);
         var characters = AddCharacters(pbr, scene, options, materials[5]);
         ApplyFeatures(pbr, scene, options);
+        if (options.TraceGeometryAtLoad) pbr.BuildTraceGeometry();
         return new StressSceneContent(scene, characters, GeometryBytes(scene));
     }
 

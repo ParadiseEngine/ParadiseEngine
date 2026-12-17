@@ -47,6 +47,7 @@ Options:
 | `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
 | `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
 | `--pipeline-cache` | Where both backends keep compiled pipelines between runs (`dawn` and `vulkan` under it), or `off` | the renderers' own, a per-user directory |
+| `--trace-geometry` | `load` builds the scene's trace hierarchies with the scene (`PbrRenderer.BuildTraceGeometry()`), so the first frame that traces sees all of it; `frames` builds them on workers from that frame and joins them over the frames after it (#540). Probe GI starts over in the first frame that traces the whole scene and makes up the k updates it missed over the k frames after (#548), so from 2k frames on a `frames` run saves the frame a `load` run does | `frames` |
 | `--diff A B` | Compares the frames two `--out` runs saved, pixel by pixel, and writes the difference beside B. Given alone | |
 | `--scenario` | Comma-separated [scenarios](#scenarios-the-optimization-items-of-517), or `all`. Options given with it override the scenario's own; `--with` adds to them | none |
 
@@ -1072,6 +1073,52 @@ counts follow the scene, not the device):
 - **Images:** final frames with TAA from `main` and from d60f861 (`--out`, then `--diff`), on both backends, for
   `skinning --skinned-off-view 50` and the 12,500-instance scene (each `--with taa --moving 1000`) and `mixed`'s
   multi-draw row, differ by at most 1/255, as two runs of `main` do against each other in such scenes.
+
+### Probe GI over meshes joined over frames (#548)
+
+Since #540 the trace hierarchies join over the first frames that trace, and the probes settled against the partial
+scene: the GI frame differed from run to run. Since #548 the first frame that traces the whole scene starts the
+probes over, and they make up the updates they missed, one more a frame (`Gi.CatchUp.*`), for as many frames as the
+joining took. Measured on the RX 6900 XT machine above (Windows 11), 1280x720, at f405efc, against `main` before
+#543 (5a1c15f, which gives the same frame every run). Figures are for the Vulkan backend's "CPU path" row, with Dawn
+(D3D12) in brackets.
+
+```sh
+# images: --out, then --diff against 5a1c15f; also with --warmup 600, and with --with all --point-lights 48 --warmup 300
+dotnet run -c Release -f net11.0 --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --with gi --frames 5 --warmup 100 --backend dawn-d3d12,vulkan --out <dir>
+# the same with --trace-geometry load
+# steady state, before/after/after/before
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --with gi --warmup 300 --frames 60 --passes true --backend dawn-d3d12,vulkan
+# the first frames: the same with --warmup 0 --frames 30
+```
+
+| Scene | Default path, runs 1 to 3 | `--trace-geometry load` |
+|---|---|---|
+| `--with gi --warmup 100` | no pixel differs | no pixel differs |
+| `--with gi --warmup 600` | no pixel differs | no pixel differs |
+| `--with all --point-lights 48 --warmup 300` | no pixel differs | no pixel differs |
+
+On `main` at 1fc538a the first two differed from run to run by 39–43% and 10–11% of the pixels.
+
+| Steady state, GPU ms | `main` at 1fc538a | f405efc | 5a1c15f |
+|---|---:|---:|---:|
+| `Gi.Trace` | 1.97–2.03 [5.11–5.18] | 1.99–2.00 [5.11] | 2.00 [5.11] |
+| `Main` | 0.905–0.907 [1.180] | 0.898–0.899 [1.114] | 0.900 [1.114] |
+| Pass sum | 4.67–4.73 [8.13–8.26] | 4.67–4.69 [8.19] | 4.68 [8.19] |
+
+- **The default path gives the old frame exactly**, in every run, on both backends, with GI alone and with
+  everything on. The steady state is unchanged.
+- **The catch-up's price.** The meshes had all joined after 12 to 21 frames, depending on the row and the run. For as
+  many frames again `Gi.CatchUp.Trace` runs beside `Gi.Trace`: 1.8–2.7 ms a frame [4.4–7.1 ms], a second
+  `Gi.Trace` in effect; with its blend, carry and update, probe GI costs about twice its steady GPU time for those
+  frames. Median pass sum over the first 30 frames: 4.92 → 6.83 ms [9.70 → 11.21 ms]; 5a1c15f, which pays its
+  420–630 ms of trace build in the first frame instead, 4.86 [8.59] ms.
+- **`cpu.TraceBuild` is unchanged**: first frame 1.0–25.2 ms, later frames at most 13.0 ms; `main` at 1fc538a,
+  0.8–26.9 and 9.5 ms.
+- **Starting over without catching up**, the alternative, costs nothing after the joining, and leaves the frame 3.9–5.8%
+  of the pixels (more than 2/255) away from the load-time path's, as much as the load-time path's own frames ten
+  apart differ by (4.6%): a shift in time, not a different result. Measured at 12,500 instances, `--warmup 600`,
+  on a WSL2 host's software Vulkan (lavapipe), images only.
 
 ## Results
 

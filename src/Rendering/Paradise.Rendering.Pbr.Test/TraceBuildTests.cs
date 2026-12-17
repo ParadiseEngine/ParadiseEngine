@@ -119,6 +119,8 @@ public class TraceBuildTests
         using var gate = new Gate();
         var trace = pbr.TraceForTest;
         trace.BeforeBuildForTest = gate.Hold;
+        // Both join in one frame, however long the first one's copy took on a busy machine.
+        trace.JoinTimeBudget = double.PositiveInfinity;
         var near = Upload(pbr, Vector3.One);
         var far = Upload(pbr, Vector3.One);
         var scene = GiScene(pbr, near, far);
@@ -149,11 +151,11 @@ public class TraceBuildTests
     }
 
     /// <summary>Probes relocated and classified against a partial scene keep that state once the rest joins (#540), so
-    /// what joined is invalidated once, in the first frame that traces all of it: not while any of it is still building
+    /// they start over once, in the first frame that traces all of it (#548): not while any of it is still building
     /// or waiting for its instance hierarchy, when the probes would only settle against a partial scene again, and never
     /// after the load-time call.</summary>
     [Test]
-    public async Task probes_are_invalidated_over_what_joined_once_the_frame_traces_all_of_it()
+    public async Task probes_start_over_once_the_frame_traces_all_that_joined()
     {
         var backend = new ResourceTrackingRenderer();
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
@@ -173,8 +175,8 @@ public class TraceBuildTests
         pbr.RenderFrame(scene);
         // The early box is traced; the late one still builds.
         await Assert.That(trace.GiInstanceCount).IsEqualTo(1);
-        await Assert.That(trace.JoinedGiBounds.IsEmpty).IsTrue();
-        await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(0);
+        await Assert.That(trace.GiStartOver).IsFalse();
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(0);
 
         gate.Open();
         trace.WaitForBuildsForTest();
@@ -182,23 +184,112 @@ public class TraceBuildTests
         // Joined, but the instance hierarchy over it is still building.
         await Assert.That(trace.BuiltMeshCount).IsEqualTo(2);
         await Assert.That(trace.GiInstanceCount).IsEqualTo(1);
-        await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(0);
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(0);
 
         trace.WaitForHierarchiesForTest();
         pbr.RenderFrame(scene);
         await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
-        // Within a probe spacing of either box: the whole 3×3×3 volume. The volume took the bounds.
-        await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(27);
-        await Assert.That(trace.JoinedGiBounds.IsEmpty).IsTrue();
+        // The probes started over in this frame, as a new volume does: the volume took the start over. They owe an
+        // update for each of the four frames before it, and make up one a frame from this one.
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(1);
+        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(2);
+        await Assert.That(gi.BehindForTest).IsEqualTo(3);
+        await Assert.That(trace.GiStartOver).IsFalse();
+        await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(0);
 
         pbr.RenderFrame(scene);
-        await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(0);
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(1);
+        for (var frame = 0; frame < 2; frame++) pbr.RenderFrame(scene);
+        // Caught up after as many frames as it owed: an update for each of the eight frames, as at load.
+        await Assert.That(gi.BehindForTest).IsEqualTo(0);
+        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(8);
+        pbr.RenderFrame(scene);
+        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(9);
     }
 
-    /// <summary>A frame with GI off when the joining ends does not lose the invalidation: the bounds wait for the next
-    /// frame with a probe volume (#543 review).</summary>
+    /// <summary>An authored volume updates over an empty scene too, as while a host shows a menu; a start over owes only
+    /// the frames that had GI geometry, traced or building, as the load-time path's frame count starts with its
+    /// geometry (#549 review).</summary>
     [Test]
-    public async Task the_invalidation_waits_for_a_frame_with_a_probe_volume()
+    public async Task a_start_over_owes_only_the_frames_that_had_gi_geometry()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var trace = pbr.TraceForTest;
+        var late = Upload(pbr, Vector3.One);
+        var scene = GiScene(pbr, Upload(pbr, Vector3.One), late);
+        scene.Instances[1].Model = Matrix4x4.CreateTranslation(1.5f, 0, 0);
+        var instances = scene.Instances.ToList();
+        scene.Instances.Clear();
+        var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
+        // The uploaded meshes build from the first frame that traces, the late one held back from joining.
+        var joinLate = false;
+        trace.CanJoinForTest = mesh => mesh != late.TraceMesh || joinLate;
+
+        for (var frame = 0; frame < 20; frame++) pbr.RenderFrame(scene);
+        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(20);
+
+        scene.Instances.AddRange(instances);
+        var withGeometry = 0;
+        for (; withGeometry < 3; withGeometry++)
+        {
+            pbr.RenderFrame(scene);
+            trace.WaitForBuildsForTest();
+            trace.WaitForHierarchiesForTest();
+        }
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(0);
+        joinLate = true;
+        for (var frame = 0; frame < 10 && gi.StartsOverForTest == 0; frame++)
+        {
+            trace.WaitForBuildsForTest();
+            pbr.RenderFrame(scene);
+            withGeometry++;
+            trace.WaitForHierarchiesForTest();
+        }
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(1);
+
+        // Owed: the frames with geometry before the start over, less the one the start over's frame made up.
+        await Assert.That(gi.BehindForTest).IsEqualTo(withGeometry - 2);
+        for (var frame = 0; frame < withGeometry && gi.BehindForTest > 0; frame++) pbr.RenderFrame(scene);
+        await Assert.That(gi.BehindForTest).IsEqualTo(0);
+        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(2 * withGeometry - 2);
+    }
+
+    /// <summary>A mesh that joins once the probes have settled against the whole scene streams into it: the probes its
+    /// rays could reach are reset, the rest keep their history, and nothing starts over.</summary>
+    [Test]
+    public async Task a_mesh_streamed_in_after_the_scene_was_whole_resets_the_probes_its_rays_reach()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var trace = pbr.TraceForTest;
+        var scene = GiScene(pbr, Upload(pbr, new Vector3(0.2f)));
+        scene.Instances[0].Model = Matrix4x4.CreateTranslation(-2f, -2f, -2f);
+        var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
+        gi.Settings = gi.Settings with { Volume = new PbrProbeVolume(new Vector3(-2), new Vector3(1), 9, 9, 9), MaxProbes = 729 };
+
+        pbr.BuildTraceGeometry();
+        for (var i = 0; i < 3; i++) pbr.RenderFrame(scene);
+        var streamed = Upload(pbr, new Vector3(0.2f));
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([streamed]), Model = Matrix4x4.CreateTranslation(6f, 6f, 6f) });
+        trace.WaitForBuildsForTest();
+        pbr.RenderFrame(scene);
+        trace.WaitForHierarchiesForTest();
+        pbr.RenderFrame(scene);
+
+        await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(0);
+        // A 0.2 m box on the volume's far corner probe, with probes 1 m apart from -2 to 6: rays reach 1.5 × √3 m and
+        // relocation moves a probe up to 0.45 m, so with the cell interpolation adds, every probe within 4.05 m of the
+        // box on each axis, those from 2 to 6, is reset; the 9³ - 5³ others are not.
+        await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(5 * 5 * 5);
+        await Assert.That(gi.FramesSinceResetForTest).IsGreaterThan(3);
+    }
+
+    /// <summary>A frame with GI off when the joining ends does not lose the start over: it waits for the next frame with
+    /// a probe volume (#543 review).</summary>
+    [Test]
+    public async Task the_start_over_waits_for_a_frame_with_a_probe_volume()
     {
         var backend = new ResourceTrackingRenderer();
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
@@ -222,13 +313,13 @@ public class TraceBuildTests
         gi.Settings = settings with { Enabled = false };
         pbr.RenderFrame(scene);
         await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
-        await Assert.That(trace.JoinedGiBounds.Min).IsEqualTo(new Vector3(-0.5f));
-        await Assert.That(trace.JoinedGiBounds.Max).IsEqualTo(new Vector3(2f, 0.5f, 0.5f));
+        await Assert.That(trace.GiStartOver).IsTrue();
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(0);
 
         gi.Settings = settings;
         pbr.RenderFrame(scene);
-        await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(27);
-        await Assert.That(trace.JoinedGiBounds.IsEmpty).IsTrue();
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(1);
+        await Assert.That(trace.GiStartOver).IsFalse();
     }
 
     /// <summary>The hierarchy traced while meshes join can still hold an instance the host removed, and the host may
@@ -244,6 +335,8 @@ public class TraceBuildTests
         using var gate = new Gate { Holds = build => build.MeshId == late.TraceMesh };
         var trace = pbr.TraceForTest;
         trace.BeforeBuildForTest = gate.Hold;
+        // The removed and the kept box join in one frame, however long the first one's copy took on a busy machine.
+        trace.JoinTimeBudget = double.PositiveInfinity;
         var scene = GiScene(pbr, removed, kept, late);
 
         pbr.RenderFrame(scene);
@@ -284,7 +377,9 @@ public class TraceBuildTests
         {
             pbr.RenderFrame(scene);
             await Assert.That(pbr.TraceForTest.JoinedGiBounds.IsEmpty).IsTrue();
+            await Assert.That(pbr.TraceForTest.GiStartOver).IsFalse();
             await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(0);
+            await Assert.That(gi.StartsOverForTest).IsEqualTo(0);
         }
     }
 
@@ -326,6 +421,8 @@ public class TraceBuildTests
         using var gate = new Gate();
         var trace = pbr.TraceForTest;
         trace.BeforeBuildForTest = gate.Hold;
+        // Both join in one frame, however long the first one's copy took on a busy machine.
+        trace.JoinTimeBudget = double.PositiveInfinity;
         var scene = GiScene(pbr, Upload(pbr, Vector3.One));
 
         pbr.RenderFrame(scene);
@@ -477,6 +574,8 @@ public class TraceBuildTests
             // The floor, the first mesh uploaded, is held until the others have joined, so it is laid out last.
             using var gate = new Gate { Holds = build => build.MeshId == floor.TraceMesh };
             trace.BeforeBuildForTest = gate.Hold;
+            // The wall and the post join in one frame, however long the first one's copy took on a busy machine.
+            trace.JoinTimeBudget = double.PositiveInfinity;
             pbr.RenderFrame(scene);
             await Assert.That(SpinWait.SpinUntil(() => trace.PendingMeshCount == 1, TimeSpan.FromSeconds(30))).IsTrue();
             pbr.RenderFrame(scene);
