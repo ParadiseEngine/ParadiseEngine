@@ -74,6 +74,36 @@ The two buckets batch differently because of what the depth test keeps:
 The pass's depth is its own; it is not shared with the prepass or the depth prime, whose depth
 is biased on purpose (`depthPrime.slang`).
 
+## Culling
+
+The pass draws only the CPU-path draws the camera's frustum keeps (#544): it reads the frame's
+`VisibilityFrameData`, as the prepass does, and leaves out the opaque and blended draws
+`FrustumCullingFeature` rejected, per draw and in batches alike. A culled draw is left out
+before batching, so a run of one geometry goes on past it. The GPU-driven groups already draw
+the frustum's visible list.
+
+Nothing a consumer reads changes:
+
+- A draw the frustum rejects has every corner of its box (`DrawVisibility.TryCameraBounds`, posed
+  for skinned draws) outside one clip plane, under the same model-view-projection the pass draws
+  it with, so it would rasterize no fragment: it wrote no texel and no depth when it was drawn.
+  Draws with no known box are never culled.
+- History does not depend on drawing. `MotionHistory.Capture` keeps the model and joint offset of
+  every opaque draw of the frame, culled or not, so a draw that enters the view, by its own motion
+  or the camera's, reprojects as it would had it been drawn the frame before.
+
+Occlusion culling is left out, as in the prepass. Its verdict exists only on the GPU, as the
+main pass's indirect records; using it here would make every draw and batch of this pass
+indirect, with a compaction of its own. In a frame that runs the GPU-driven path, CPU-path
+draws are not occlusion-culled at all.
+
+`MotionVectorsCullingTests` draws the same frames with frustum culling on and off and compares
+every texel of the two targets bit for bit, per draw and batched, with and without GPU-driven
+instances: through a camera move, a draw entering the view and one leaving it, a skinned
+character entering it, a pan onto a culled draw, a cut, spawns and removals in and out of view,
+mirroring, and the camera returning to draws the cut left out; at each entry it checks that the
+entering draw has history. It also checks that a culled draw inside a run does not end it.
+
 ## Resetting history
 
 History starts invalid and resets automatically after a resolution change, a different

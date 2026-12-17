@@ -11,7 +11,8 @@ namespace Paradise.Rendering.Pbr;
 /// included. A temporal consumer samples at current UV minus XY, compares its saved depth with
 /// Z (previous device depth), and rejects W = 0. Background and transparent geometry have no
 /// history. Blended geometry conservatively rejects history over its full visible triangles.
-/// CPU-deformed vertices and custom vertex displacement need their own motion pass.</remarks>
+/// CPU-deformed vertices and custom vertex displacement need their own motion pass. CPU-path draws the
+/// camera's frustum culled are not drawn: they cover no texel. History is still kept for every opaque draw.</remarks>
 public sealed class MotionVectorsFeature : IRenderFeature
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -37,6 +38,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
     private readonly PipelineHandle[] _gpuPipelines = new PipelineHandle[PipelineVariants.Facings];
     private BufferHandle _gpuView;
     private GpuDrivenFrameData _gpu;
+    private VisibilityFrameData _visibility;
     private ShaderProgramDesc? _program;
     // Indexed by PipelineVariants.Index(skinned, facing): motion is written for the faces the scene shows.
     private readonly PipelineHandle[] _pipelines = new PipelineHandle[PipelineVariants.Count];
@@ -126,6 +128,9 @@ public sealed class MotionVectorsFeature : IRenderFeature
             .Color(0, output, LoadOp.Clear, clear: new ColorRgba(0f, 0f, 0f, 0f))
             .Depth(frame.Graph.Texture(PbrTargets.MotionDepth), LoadOp.Clear, clear: PbrTargets.FarDepth);
         _gpu = frame.Blackboard.GetOrDefault(GpuDrivenFrameData.Key, default);
+        // Frustum culling only, as in the prepass: a draw it rejects lies wholly outside one clip plane, so it
+        // rasterizes nothing. Occlusion's verdict exists only on the GPU, in the main pass's indirect records.
+        _visibility = frame.Blackboard.GetOrDefault(VisibilityFrameData.Key, default);
         if (_gpu.Active) DeclareGpuGroup(pass);
         pass.Record(this, Record);
         frame.Blackboard.Publish(PbrResults.MotionVectors, output);
@@ -247,23 +252,28 @@ public sealed class MotionVectorsFeature : IRenderFeature
             // Opaque draws keep their order, so the first of two at equal depth still wins. Blended
             // ones regroup: each writes zero wherever it passes the depth test, so which of them
             // passes last cannot change a texel, and the depth left is the nearest whatever the order.
-            self.RecordBatches(ref pass, self._ctx.Opaque, includeHistory: true, reorder: false);
+            self.RecordBatches(ref pass, self._ctx.Opaque, self._visibility.Opaque.Span, includeHistory: true, reorder: false);
             RecordGpuGroups(self, ref pass);
-            self.RecordBatches(ref pass, self._ctx.Blend, includeHistory: false, reorder: true);
+            self.RecordBatches(ref pass, self._ctx.Blend, self._visibility.Blend.Span, includeHistory: false, reorder: true);
             return;
         }
-        self.RecordBucket(ref pass, self._ctx.Opaque, includeHistory: true);
+        self.RecordBucket(ref pass, self._ctx.Opaque, self._visibility.Opaque.Span, includeHistory: true);
         RecordGpuGroups(self, ref pass);
-        self.RecordBucket(ref pass, self._ctx.Blend, includeHistory: false);
+        self.RecordBucket(ref pass, self._ctx.Blend, self._visibility.Blend.Span, includeHistory: false);
     }
 
-    private void RecordBucket(ref PassRecording pass, List<FrameDraw> bucket, bool includeHistory)
+    /// <summary>Whether the camera keeps a bucket's draw; an empty list, where frustum culling did not run, keeps all.</summary>
+    private static bool Visible(ReadOnlySpan<bool> visible, int index) => visible.IsEmpty || visible[index];
+
+    private void RecordBucket(ref PassRecording pass, List<FrameDraw> bucket, ReadOnlySpan<bool> visible, bool includeHistory)
     {
         ref var encoder = ref pass.Encoder;
         var activePipeline = default(PipelineHandle);
         var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
-        foreach (var item in bucket)
+        for (var i = 0; i < bucket.Count; i++)
         {
+            if (!Visible(visible, i)) continue;
+            var item = bucket[i];
             var primitive = item.Primitive;
             var pipeline = Pipeline(primitive.Skinned, _ctx.Materials.FacingOf(item));
             if (activePipeline != pipeline)
@@ -284,7 +294,9 @@ public sealed class MotionVectorsFeature : IRenderFeature
     /// <summary>Draws a bucket in batches of one geometry, vertex stream and facing, each instance's record at
     /// its place in the instance buffer.</summary>
     /// <param name="reorder">Whether a draw may join an earlier batch than the last, past draws of other geometry.</param>
-    private void RecordBatches(ref PassRecording pass, List<FrameDraw> bucket, bool includeHistory, bool reorder)
+    /// <remarks>A culled draw is left out before batching, so a run goes on past it: it writes nothing for the order to keep.</remarks>
+    private void RecordBatches(ref PassRecording pass, List<FrameDraw> bucket, ReadOnlySpan<bool> visible, bool includeHistory,
+        bool reorder)
     {
         if (bucket.Count == 0) return;
         EnsureInstancedProgram();
@@ -293,6 +305,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
         _batches.Clear(bucket.Count);
         for (var i = 0; i < bucket.Count; i++)
         {
+            if (!Visible(visible, i)) continue;
             var draw = bucket[i];
             // The pass reads no SV_IsFrontFace, so the facing only splits batches where it culls.
             _batches.Add(i, DepthGeometry.From(draw.Primitive, draw.Primitive.Skinned,
@@ -428,6 +441,9 @@ internal sealed class MotionHistory
 
     public bool TryPrevious(PbrInstance instance, out InstanceState state) => _instances.TryGetValue(instance, out state);
 
+    /// <summary>Keeps the frame's camera and every opaque draw's model and joint offset as the next frame's history.</summary>
+    /// <remarks>Draws the camera culled are kept too, though the pass did not draw them, so a draw that enters the view
+    /// reprojects as it would had it been drawn the frame before.</remarks>
     public void Capture(PbrScene scene, Matrix4x4 viewProjection,
         List<FrameDraw> opaque, List<DrawUniformsGpu> objects)
     {

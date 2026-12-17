@@ -1006,7 +1006,7 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
   pass drop by about half, and the scene still draws in 2 calls. The pass sum goes from 4.1 to 2.1 ms and
   the frame from 5.3 to 3.3 ms.
 - **The motion pass does not change.** On the CPU path it draws every draw, camera-culled ones included, for
-  rigid and skinned draws alike, as on `main`.
+  rigid and skinned draws alike, as on `main` (#544 changes that, [below](#the-motion-pass-skips-what-the-camera-culled-544)).
 - **Runs that span culled draws matter most for rigid scenes.** In `culling`, scene calls fall from 44,624 to
   33,246. Submit goes from 16.1–16.5 to 9.8–9.9 ms on the Vulkan backend and from 80.2–80.4 to 56.6–62.1 ms
   on Dawn (D3D12). `Main` goes from 7.5 to 3.1 ms. Listing the runs' slots costs 0.7–1.1 ms of `cpu.Setup`
@@ -1028,6 +1028,51 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 - **History:** at 5cb148b a culled draw still ended a run, so with half the characters out of view the
   camera passes made 495 calls, and Submit went from 0.18 to 0.41–0.46 ms (0.30–0.33 to 1.14–1.15 on Dawn).
   ed12345 lets runs span culled draws.
+
+### The motion pass skips what the camera culled (#544)
+
+The CPU-path `MotionVectors.Geometry` pass draws only the draws the camera's frustum keeps, per draw and in
+#525's batches, whose runs go on past a culled draw ([motion vectors](../Paradise.Rendering.Pbr/MOTION_VECTORS.md#culling));
+before, it drew every CPU-path draw. Measured on the RX 6900 XT machine above (Windows 11), 1280x720. Before is
+`main` at 1fc538a, after is d60f861. Each side ran twice, in the order before, after, after, before. Figures are
+for the Vulkan backend's "CPU path" row, with Dawn (D3D12) in brackets; Dawn's timestamps step by 0.066 ms.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario skinning --skinned-off-view 50 --frames 60 --warmup 20 --passes true --backend dawn-d3d12,vulkan --only "CPU path"
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --with motion-vectors --frames 60 --warmup 20 --passes true --backend dawn-d3d12,vulkan
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario mixed --with motion-vectors --frames 60 --warmup 20 --passes true --backend dawn-d3d12,vulkan
+```
+
+| | Before | After |
+|---|---:|---:|
+| `skinning --skinned-off-view 50`: `MotionVectors.Geometry`, ms | 0.518 [0.524] | 0.274 [0.262] |
+| `skinning --skinned-off-view 50`: `Prepass.DepthNormal`, ms | 0.260 | 0.260 |
+| `skinning --skinned-off-view 50`: pass sum, ms | 2.04 [2.23] | 1.80 [1.97] |
+| 12,500 instances: `MotionVectors.Geometry`, ms | 0.931 [0.918] | 0.639 [0.655] |
+| 12,500 instances: pass sum, ms | 3.02–3.03 [3.01–3.08] | 2.73–2.74 [2.75] |
+| 12,500 instances: pass sum with occlusion, ms | 3.65 [3.74] | 3.36 [3.41] |
+| `mixed`: `MotionVectors.Geometry`, ms | 2.79–2.80 [2.818] | 2.79–2.80 [2.818] |
+
+The motion pass's CPU-path draws, as `--report true` counts them (counted on a host without a discrete GPU; the
+counts follow the scene, not the device):
+
+| Scene | Before | After |
+|---|---|---|
+| `skinning --skinned-off-view 50` | 2 calls, 1,001 instances, 9.22 M triangles | 2 calls, 495 instances, 4.55 M triangles |
+| 12,500 instances | 12,481 calls, 12,501 instances, 16.57 M triangles | 8,248 calls, 8,274 instances, 4.47 M triangles |
+| `mixed` | 5 calls, 700 instances | 5 calls, 694 instances |
+
+- **The motion pass now draws what the prepass and the main pass draw.** With half the characters out of
+  view it halves, 0.518 to 0.274 ms, as the other camera passes did in #541. In the 12,500-instance scene
+  it drops from 0.93 to 0.64 ms and its calls from 12,481 to 8,248, the main pass's count.
+- **No Submit or Frame gain is claimed.** In the 12,500-instance scene Submit went from 3.94–4.20 to
+  3.62–4.06 ms on the Vulkan row and from 18.9–19.6 to 18.4–20.9 ms on Dawn's; the two sides overlap.
+  Dawn's occlusion row went from 27.6–28.0 to 25.2–25.3 ms, the one row where they do not.
+- **`mixed` does not change**: 694 of its 700 CPU-path instances are in view. Its Engine, Submit and Frame
+  swung more between the two before runs than between before and after.
+- **Images:** final frames with TAA from `main` and from d60f861 (`--out`, then `--diff`), on both backends, for
+  `skinning --skinned-off-view 50` and the 12,500-instance scene (each `--with taa --moving 1000`) and `mixed`'s
+  multi-draw row, differ by at most 1/255, as two runs of `main` do against each other in such scenes.
 
 ## Results
 
