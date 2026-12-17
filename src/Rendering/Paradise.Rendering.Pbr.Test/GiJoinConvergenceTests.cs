@@ -3,27 +3,28 @@ using Paradise.Rendering.WebGPU;
 
 namespace Paradise.Rendering.Pbr.Test;
 
-/// <summary>Probe GI over meshes that join over the first frames converges to what the load-time path gives (#548):
-/// nothing the probes settle into while the scene is partial outlives the joining, whatever order the meshes join
-/// in.</summary>
+/// <summary>Probe GI over meshes that join over the first frames converges to what the load-time path gives at the
+/// same frame (#548): nothing the probes settle into while the scene is partial outlives the joining, and the updates
+/// they missed are made up, whatever order the meshes join in.</summary>
 public class GiJoinConvergenceTests
 {
     private const int Size = 96;
     private const int Boxes = 160;
 
-    // Frames after the probes start over against the whole scene: past the hysteresis warm-up, long enough for
-    // relocation and classification to settle.
-    private const int SettledFrames = 90;
+    // Frames both paths render: the slowest order joins over 163 and catches up over as many, and the rest is past the
+    // hysteresis warm-up, long enough for relocation and classification to settle.
+    private const int Frames = 420;
 
     /// <summary>The order meshes join in: each frame lets the next batch of mesh ids join, after a few frames that
-    /// join none.</summary>
-    public sealed record JoinOrder(string Name, int LeadFrames, int Batch, bool Descending, bool GroundLast);
+    /// join none. A budget updates that many probes a frame, all of them when 0.</summary>
+    public sealed record JoinOrder(string Name, int LeadFrames, int Batch, bool Descending, bool GroundLast, int Budget = 0);
 
     public static IEnumerable<Func<JoinOrder>> Orders()
     {
         yield return () => new JoinOrder("ascending, a batch a frame", LeadFrames: 1, Batch: 16, Descending: false, GroundLast: false);
         yield return () => new JoinOrder("descending, the ground last", LeadFrames: 3, Batch: 24, Descending: true, GroundLast: true);
         yield return () => new JoinOrder("one mesh a frame, the ground last", LeadFrames: 2, Batch: 1, Descending: false, GroundLast: true);
+        yield return () => new JoinOrder("ascending, a probe budget a frame", LeadFrames: 1, Batch: 12, Descending: false, GroundLast: false, Budget: 96);
     }
 
     [Test]
@@ -48,20 +49,20 @@ public class GiJoinConvergenceTests
         byte[] loaded;
         using (var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size))
         {
-            var (scene, _) = Field(pbr);
+            var (scene, _) = Field(pbr, order.Budget);
             var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
             pbr.BuildTraceGeometry();
-            for (var frame = 0; frame < SettledFrames; frame++) pbr.RenderFrame(scene);
-            await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(SettledFrames);
+            for (var frame = 0; frame < Frames; frame++) pbr.RenderFrame(scene);
+            await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(Frames);
             loaded = (byte[])backend.ReadbackColor(out _, out _).Clone();
         }
 
         // The default path, its joins forced into this order and spread over frames.
         byte[] joined;
-        int age;
+        int updates, behind, rendered;
         using (var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size))
         {
-            var (scene, ground) = Field(pbr);
+            var (scene, ground) = Field(pbr, order.Budget);
             var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
             var trace = pbr.TraceForTest;
             var allowed = new HashSet<int>();
@@ -78,39 +79,44 @@ public class GiJoinConvergenceTests
             // The first frame that traces starts the builds; every one has finished before the next, so only the
             // order forced here decides what each frame joins.
             pbr.RenderFrame(scene);
+            rendered = 1;
             trace.WaitForBuildsForTest();
-            for (var frame = 1; frame < order.LeadFrames; frame++) pbr.RenderFrame(scene);
+            for (; rendered < order.LeadFrames; rendered++) pbr.RenderFrame(scene);
             var next = 0;
-            var frames = 0;
+            var joining = 0;
             while (next < meshes.Count)
             {
                 for (var i = 0; i < order.Batch && next < meshes.Count; i++) allowed.Add(meshes[next++]);
                 trace.WaitForHierarchiesForTest();
                 pbr.RenderFrame(scene);
-                frames++;
+                rendered++;
+                joining++;
             }
-            await Assert.That(frames).IsGreaterThan(1);
+            await Assert.That(joining).IsGreaterThan(1);
             await Assert.That(trace.BuiltMeshCount).IsEqualTo(trace.MeshCount);
 
-            // Up to the first frame that traces the whole scene, then as many frames counting it as the load-time
-            // path ran from its first.
+            // Up to the first frame that traces the whole scene, then on to the load-time path's frame count.
             while (trace.GiInstanceCount < scene.Instances.Count)
             {
                 trace.WaitForHierarchiesForTest();
                 pbr.RenderFrame(scene);
+                rendered++;
             }
-            for (var frame = 1; frame < SettledFrames; frame++) pbr.RenderFrame(scene);
+            await Assert.That(gi.StartsOverForTest).IsEqualTo(1);
+            await Assert.That(gi.BehindForTest).IsGreaterThan(0);
+            for (; rendered < Frames; rendered++) pbr.RenderFrame(scene);
             await Assert.That(trace.PendingHierarchyCount).IsEqualTo(0);
-            age = gi.FramesSinceResetForTest;
+            updates = gi.FramesSinceResetForTest;
+            behind = gi.BehindForTest;
             joined = (byte[])backend.ReadbackColor(out _, out _).Clone();
         }
 
+        // Caught up: the probes have had an update for every frame, as the load-time path's have.
+        await Assert.That(behind).IsEqualTo(0);
+        await Assert.That(updates).IsEqualTo(Frames);
         var (differing, largest) = Compare(loaded, joined);
         await Assert.That(largest).IsEqualTo(0)
             .Because($"{order.Name}: {differing} of {Size * Size} pixels differ from the load-time frame by more than 2/255, the largest by {largest}/255");
-        // The probes started over in the frame that first traced the whole scene, as the load-time path's did in its
-        // first frame.
-        await Assert.That(age).IsEqualTo(SettledFrames);
     }
 
     /// <summary>Pixels whose largest channel difference exceeds 2/255, and the largest difference.</summary>
@@ -131,7 +137,7 @@ public class GiJoinConvergenceTests
 
     /// <summary>The benchmark's kind of scene at a small scale: a ground and boxes of a mesh each, coloured so that
     /// indirect light carries their colour, under a shadowed sun, with probe GI fitted to the scene.</summary>
-    private static (PbrScene Scene, PbrPrimitive Ground) Field(PbrRenderer pbr)
+    private static (PbrScene Scene, PbrPrimitive Ground) Field(PbrRenderer pbr, int budget)
     {
         var random = new Random(548);
         var materials = Enumerable.Range(0, 6).Select(i => pbr.Materials.AddMaterial(new PbrMaterialDesc
@@ -169,7 +175,7 @@ public class GiJoinConvergenceTests
                     * Matrix4x4.CreateTranslation(random.NextSingle() * 26f - 13f, size.Y * 0.5f, random.NextSingle() * 26f - 13f),
             });
         }
-        pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi { Enabled = true, RaysPerProbe = 32, MaxProbes = 512 };
+        pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi { Enabled = true, RaysPerProbe = 32, MaxProbes = 512, ProbesPerFrame = budget };
         return (scene, ground);
     }
 

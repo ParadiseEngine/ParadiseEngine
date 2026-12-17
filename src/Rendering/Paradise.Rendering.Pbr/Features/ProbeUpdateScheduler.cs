@@ -47,12 +47,17 @@ internal sealed class ProbeUpdateScheduler
 
     public void Invalidate(int probe) => _pending[probe] = true;
 
-    public int Select(ProbeGrid grid, int budget, Vector3? focus)
+    /// <param name="continuesFrame">This selection follows another in the same frame: <see cref="Rollback"/> then
+    /// undoes both.</param>
+    public int Select(ProbeGrid grid, int budget, Vector3? focus, bool continuesFrame = false)
     {
         var count = _updates.Length;
-        _cursorBefore = _cursor;
-        _alternateBefore = _alternate;
-        _clearedCount = 0;
+        if (!continuesFrame)
+        {
+            _cursorBefore = _cursor;
+            _alternateBefore = _alternate;
+            _clearedCount = 0;
+        }
         budget = budget <= 0 ? count : Math.Min(budget, count);
         for (var i = 0; i < count; i++) _updates[i].Slot = -1;
         SelectedCount = 0;
@@ -94,7 +99,7 @@ internal sealed class ProbeUpdateScheduler
         return SelectedCount;
     }
 
-    /// <summary>Undoes the last <see cref="Select"/>, whose probes were never traced: its frame was not submitted.</summary>
+    /// <summary>Undoes the last frame's selections, whose probes were never traced: its frame was not submitted.</summary>
     /// <remarks>The sweep resumes where it was, and the probes it took off the pending list go back on.</remarks>
     public void Rollback()
     {

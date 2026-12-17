@@ -189,15 +189,22 @@ public class TraceBuildTests
         trace.WaitForHierarchiesForTest();
         pbr.RenderFrame(scene);
         await Assert.That(trace.GiInstanceCount).IsEqualTo(2);
-        // The probes started over in this frame, as a new volume does: the volume took the start over.
+        // The probes started over in this frame, as a new volume does: the volume took the start over. They owe an
+        // update for each of the four frames before it, and make up one a frame from this one.
         await Assert.That(gi.StartsOverForTest).IsEqualTo(1);
-        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(1);
+        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(2);
+        await Assert.That(gi.BehindForTest).IsEqualTo(3);
         await Assert.That(trace.GiStartOver).IsFalse();
         await Assert.That(gi.InvalidatedProbesForTest).IsEqualTo(0);
 
         pbr.RenderFrame(scene);
         await Assert.That(gi.StartsOverForTest).IsEqualTo(1);
-        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(2);
+        for (var frame = 0; frame < 2; frame++) pbr.RenderFrame(scene);
+        // Caught up after as many frames as it owed: an update for each of the eight frames, as at load.
+        await Assert.That(gi.BehindForTest).IsEqualTo(0);
+        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(8);
+        pbr.RenderFrame(scene);
+        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(9);
     }
 
     /// <summary>A mesh that joins once the probes have settled against the whole scene streams into it: the probes its
