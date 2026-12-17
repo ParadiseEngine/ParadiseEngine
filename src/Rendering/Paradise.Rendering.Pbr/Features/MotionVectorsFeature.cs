@@ -444,7 +444,6 @@ internal sealed class MotionHistory
     /// <summary>Keeps the frame's camera and every opaque draw's model and joint offset as the next frame's history.</summary>
     /// <remarks>Draws the camera culled are kept too, though the pass did not draw them, so a draw that enters the view
     /// reprojects as it would had it been drawn the frame before.</remarks>
-
     public void Capture(PbrScene scene, Matrix4x4 viewProjection,
         List<FrameDraw> opaque, List<DrawUniformsGpu> objects)
     {
