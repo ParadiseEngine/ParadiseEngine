@@ -87,6 +87,17 @@ is not masked use `fragmentMainUnmasked`, which resolves the surface through
 `resolvePbrSurfaceUnmasked` and holds no `discard`: a `discard` anywhere in a fragment shader can
 cost early depth testing even where it never runs (#506 item 8). The color is the same.
 
+A masked material's fragment below the cutoff is discarded before it is lit. WGSL keeps a discarded
+fragment running, so that the derivatives its neighbours take stay defined, and Dawn's backends
+follow it: a `discard` ahead of the lighting draws the right image and still pays for every light,
+shadow lookup, probe and SSAO tap of the fragments it cut out, which on a leaf card is most of the
+quad. So `shadePbr` resolves the surface without its cutout and hands the test to
+`shadeSurfaceMasked`, which takes the decals and the specular anti-aliasing (the two places the
+lighting path takes screen-space derivatives), returns for a fragment the mask cuts out, and only
+then lights the rest (`lightPbrSurface`, which takes no implicit derivative). An extension that
+makes its own cutout calls `shadePbrCoreMasked(..., covered)` for the same saving;
+`resolvePbrSurface` with `shadeSurface` still works, at the old cost.
+
 ## Cooked geometry
 
 `UploadPrimitive` accepts `ReadOnlySpan<float>` and `ReadOnlySpan<uint>`. The rigid stream is
