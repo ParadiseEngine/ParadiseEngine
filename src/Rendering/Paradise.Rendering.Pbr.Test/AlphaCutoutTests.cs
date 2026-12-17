@@ -131,8 +131,59 @@ public class AlphaCutoutTests
         await Assert.That(ChangedPixels(reference, cut)).IsLessThan(60);
     }
 
+    /// <summary>The fixture program's card, masked by <see cref="HalfOpaque"/>, under a white tint: the image of a stock
+    /// masked card wherever the passes agree on its coverage.</summary>
+    private static byte[] CaptureCustom(IReadbackRenderer backend, bool stockCutout, bool instancing, out bool cutout)
+    {
+        var tint = backend.CreateBufferWithData<Vector4>(new BufferDesc("CutoutTint", 0, BufferUsage.Uniform), [Vector4.One]);
+        try
+        {
+            using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+            var program = pbr.RegisterMaterialProgram(
+                ShaderProgramLoader.Load(typeof(AlphaCutoutTests).Assembly, "Shaders.cutoutFixture"),
+                new MaterialProgramOptions { StockAlphaCutout = stockCutout, InstancedVertexEntryPoint = "vertexMainInstanced" });
+            var masked = pbr.Materials.AddMaterial(
+                new PbrMaterialDesc { AlphaMode = PbrAlphaMode.Mask, BaseColorFactor = CardColor, RoughnessFactor = 1 },
+                new PbrMaterialTextures { BaseColor = HalfOpaque() }, program, [BindGroupEntryDesc.ForBuffer(7, tint, 0, 16)]);
+            cutout = pbr.Materials.IsCutout(masked);
+            uint[] indices = [0, 1, 2, 0, 2, 3];
+            return Capture(pbr, backend, Scene(pbr, pbr.UploadPrimitive(Card(-1, 1), indices, masked), instancing),
+                $"custom-{stockCutout}-{instancing}");
+        }
+        finally
+        {
+            backend.DestroyBuffer(tint);
+        }
+    }
+
+    /// <summary>A custom program's material group holds its own bindings, so the depth passes cannot bind it to the
+    /// stock cutout pipelines; a program that promises the stock cutout is cut out there through its standard entries.</summary>
     [Test]
-    public async Task only_stock_masked_materials_cut_out_in_depth_passes()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task a_custom_program_with_the_stock_cutout_shadows_and_occludes_like_a_stock_masked_card(bool instancing)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        uint[] indices = [0, 1, 2, 0, 2, 3];
+
+        using var halfGeometry = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var plain = halfGeometry.Materials.AddDefaultMaterial(CardColor, roughness: 1);
+        var reference = Capture(halfGeometry, backend,
+            Scene(halfGeometry, halfGeometry.UploadPrimitive(Card(-1, 0), indices, plain), instancing), $"custom-half-{instancing}");
+
+        var promised = CaptureCustom(backend, stockCutout: true, instancing, out var promisedCutout);
+        var unpromised = CaptureCustom(backend, stockCutout: false, instancing, out var unpromisedCutout);
+
+        await Assert.That(promisedCutout).IsTrue();
+        await Assert.That(unpromisedCutout).IsFalse();
+        await Assert.That(ChangedPixels(reference, promised)).IsLessThan(60);
+        // Without the promise the colour pass alone cuts the card out: its whole shadow and prepass footprint remain.
+        await Assert.That(ChangedPixels(reference, unpromised)).IsGreaterThan(400);
+    }
+
+    [Test]
+    public async Task only_stock_cutouts_cut_out_in_depth_passes()
     {
         var backend = new ResourceTrackingRenderer();
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
@@ -145,6 +196,31 @@ public class AlphaCutoutTests
         await Assert.That(pbr.Materials.IsCutout(opaque)).IsFalse();
         await Assert.That(pbr.Materials.IsCutout(blended)).IsFalse();
         await Assert.That(new PbrMaterialDesc().AlphaCutoff).IsEqualTo(0.5f);
+
+        var tint = backend.CreateBufferWithData<Vector4>(new BufferDesc("CutoutTint", 0, BufferUsage.Uniform), [Vector4.One]);
+        var fixture = ShaderProgramLoader.Load(typeof(AlphaCutoutTests).Assembly, "Shaders.cutoutFixture");
+        int Custom(bool stockCutout, PbrAlphaMode mode) => pbr.Materials.AddMaterial(new PbrMaterialDesc { AlphaMode = mode }, default,
+            pbr.RegisterMaterialProgram(fixture,
+                new MaterialProgramOptions { StockAlphaCutout = stockCutout, InstancedVertexEntryPoint = "vertexMainInstanced" }),
+            [BindGroupEntryDesc.ForBuffer(7, tint, 0, 16)]);
+
+        await Assert.That(pbr.Materials.IsCutout(Custom(stockCutout: false, PbrAlphaMode.Mask))).IsFalse();
+        await Assert.That(pbr.Materials.IsCutout(Custom(stockCutout: true, PbrAlphaMode.Opaque))).IsFalse();
+        await Assert.That(pbr.Materials.IsCutout(Custom(stockCutout: true, PbrAlphaMode.Blend))).IsFalse();
+
+        // The depth passes bind the standard entries in the stock layout: a group of its own, released with the material.
+        var groups = backend.BindGroups.Count;
+        var promised = Custom(stockCutout: true, PbrAlphaMode.Mask);
+        await Assert.That(pbr.Materials.IsCutout(promised)).IsTrue();
+        await Assert.That(backend.BindGroups.Count).IsEqualTo(groups + 2);
+        var depthGroup = backend.BindGroups[pbr.Materials.GetDepthBindGroup(promised)];
+        await Assert.That(depthGroup.Entries.Length).IsEqualTo(MaterialResourceCache.StandardMaterialEntryCount);
+        await Assert.That(depthGroup.Layout).IsEqualTo(backend.BindGroups[pbr.Materials.GetBindGroup(masked)].Layout);
+        await Assert.That(backend.BindGroups[pbr.Materials.GetBindGroup(promised)].Entries.Length)
+            .IsEqualTo(MaterialResourceCache.StandardMaterialEntryCount + 1);
+        await Assert.That(pbr.Materials.GetDepthBindGroup(masked)).IsEqualTo(pbr.Materials.GetBindGroup(masked));
+        await Assert.That(pbr.Materials.ReleaseMaterial(promised)).IsTrue();
+        await Assert.That(backend.BindGroups.Count).IsEqualTo(groups);
     }
 
     /// <summary>A discard anywhere in a fragment shader may cost early depth testing, so the stock opaque
