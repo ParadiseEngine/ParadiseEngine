@@ -476,7 +476,7 @@ public sealed class ShadowFeature : IRenderFeature
             }
             if (cutout && boundMaterial != primitive.MaterialId)
             {
-                encoder.SetBindGroup(2, _ctx.Materials.GetBindGroup(primitive.MaterialId));
+                encoder.SetBindGroup(2, _ctx.Materials.GetDepthBindGroup(primitive.MaterialId));
                 boundMaterial = primitive.MaterialId;
             }
             // RecordAtlas reserves every view's worst-case ring space before encoding.
@@ -631,7 +631,7 @@ public sealed class ShadowFeature : IRenderFeature
                     : InstancedPipeline(geometry.SkinnedStream));
                 activePipeline = pipelineKey;
             }
-            if (geometry.IsCutout) encoder.SetBindGroup(2, _ctx.Materials.GetBindGroup(geometry.Cutout));
+            if (geometry.IsCutout) encoder.SetBindGroup(2, _ctx.Materials.GetDepthBindGroup(geometry.Cutout));
             var first = _instances.Count;
             for (var index = batch.First; index >= 0; index = _batches.Next(index))
             {

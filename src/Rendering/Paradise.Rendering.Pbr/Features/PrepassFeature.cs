@@ -180,7 +180,7 @@ public sealed class PrepassFeature : IRenderFeature
             }
             if (cutout && boundMaterial != primitive.MaterialId)
             {
-                encoder.SetBindGroup(2, ctx.Materials.GetBindGroup(primitive.MaterialId));
+                encoder.SetBindGroup(2, ctx.Materials.GetDepthBindGroup(primitive.MaterialId));
                 boundMaterial = primitive.MaterialId;
             }
             encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(i * ctx.DrawStride));
@@ -222,7 +222,7 @@ public sealed class PrepassFeature : IRenderFeature
                 encoder.SetPipeline(geometry.IsCutout ? CutoutInstancedPipeline(variant) : InstancedPipeline(variant));
                 activePipeline = pipelineKey;
             }
-            if (geometry.IsCutout) encoder.SetBindGroup(2, _ctx.Materials.GetBindGroup(geometry.Cutout));
+            if (geometry.IsCutout) encoder.SetBindGroup(2, _ctx.Materials.GetDepthBindGroup(geometry.Cutout));
             var first = _instances.Count;
             for (var index = batch.First; index >= 0; index = _batches.Next(index))
                 _instances.Staging[_instances.Count++] = _ctx.Frame.GetUniforms(_ctx.Opaque[index]);

@@ -144,6 +144,11 @@ Custom program registration accepts `MaterialProgramOptions`. `PreservesMeshBoun
 camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits regrouping when
 the scene opts in. `OpaqueCoverage` separately guarantees stock geometry without displacement
 or fragment discard for occlusion; a roof dissolve can preserve bounds without solid coverage.
+`StockAlphaCutout` promises that an alpha-masked material's fragments are discarded exactly where
+the stock material's are (`resolvePbrSurface`, or `materialCovers(materialCoverageAlpha(texcoord))`
+in a fragment entry of its own), so the depth prepass and the shadow casters cut it out with the stock
+shaders instead of drawing whole triangles. They bind the material's standard entries in the stock
+layout, and place the stock vertices: a vertex displacement is not followed there.
 Unspecified capabilities retain the conservative behavior.
 
 Provide `InstancedVertexEntryPoint` to instance a custom material. Include

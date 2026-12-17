@@ -52,6 +52,7 @@ Register a custom rigid program with `MaterialProgramOptions`. Each capability i
 | `PreservesMeshBounds` | The vertex shader remains inside the uploaded local bounds, permitting camera culling for rigid, static primitives. |
 | `AllowsOpaqueReordering` | Opaque materials using the program may regroup when the scene opts in. |
 | `OpaqueCoverage` | The shader covers stock rigid geometry without displacement or fragment discard, permitting use as an occluder. |
+| `StockAlphaCutout` | An alpha-masked material's fragments are discarded exactly where the stock material's are, permitting the depth prepass and the shadow casters to cut it out with the stock shaders. |
 | `InstancedVertexEntryPoint` | The named rigid vertex entry reads the packed per-instance draw data. |
 | `InstancedFragmentEntryPoint` | An optional fragment entry reads per-instance data instead of the ordinary single-draw uniform. |
 
@@ -85,7 +86,10 @@ noninstanced path continues to use the main uniform-ring slots.
 The shadow atlas groups compatible geometry across materials independently for each light view.
 Shadow rendering uses the common caster shader, so custom fragment discard remains absent from
 the shadow pass. Stock alpha-masked materials use its cutout twin, which binds the material and
-discards below the cutoff; their batches, here and in the prepass, never span two materials. Both auxiliary paths retain full rigid/skinned vertex strides, per-instance
+discards below the cutoff; their batches, here and in the prepass, never span two materials. So do
+the alpha-masked materials of a custom program registered with `StockAlphaCutout`, through their
+standard entries: foliage cards shaded by a game's own program then cast the shadow of their leaves
+and not of their quads. Both auxiliary paths retain full rigid/skinned vertex strides, per-instance
 transforms and individual joint-palette offsets. A skinned stream without an assigned palette
 renders in bind pose using its full stream stride.
 
