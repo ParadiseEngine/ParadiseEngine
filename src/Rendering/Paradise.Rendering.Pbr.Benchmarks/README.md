@@ -47,6 +47,7 @@ Options:
 | `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
 | `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
 | `--pipeline-cache` | Where both backends keep compiled pipelines between runs (`dawn` and `vulkan` under it), or `off` | the renderers' own, a per-user directory |
+| `--trace-geometry` | `load` builds every trace hierarchy with `PbrRenderer.BuildTraceGeometry` before the first frame; `frame` lets frames join them as they finish. Probe GI frames compare cleanly between runs only with `load` | `frame` |
 | `--diff A B` | Compares the frames two `--out` runs saved, pixel by pixel, and writes the difference beside B. Given alone | |
 | `--scenario` | Comma-separated [scenarios](#scenarios-the-optimization-items-of-517), or `all`. Options given with it override the scenario's own; `--with` adds to them | none |
 

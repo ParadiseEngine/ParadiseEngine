@@ -83,7 +83,23 @@ internal sealed class RecordingRenderer : IRenderer
 
     public void Resize(uint width, uint height) => _inner.Resize(width, height);
 
-    public BufferHandle CreateBuffer(in BufferDesc desc) => _inner.CreateBuffer(in desc);
+    /// <summary>Fills each new buffer with <see cref="PoisonPattern"/>, and each new half-float 2D texture with
+    /// <see cref="PoisonHalf"/>, before handing it out, as memory a backend reuses from a destroyed resource may hold,
+    /// so that a read of anything nothing wrote shows. Resources only the GPU writes are given CopyDst for it.</summary>
+    internal bool PoisonNewBuffers { get; init; }
+
+    /// <summary>The word <see cref="PoisonNewBuffers"/> fills with: 1.0 as a float, a huge index as a uint.</summary>
+    internal const uint PoisonPattern = 0x3F800000;
+
+    public BufferHandle CreateBuffer(in BufferDesc desc)
+    {
+        if (!PoisonNewBuffers || desc.Size < 4) return _inner.CreateBuffer(in desc);
+        var handle = _inner.CreateBuffer(desc with { Usage = desc.Usage | BufferUsage.CopyDst });
+        var words = new uint[desc.Size / 4];
+        Array.Fill(words, PoisonPattern);
+        _inner.UpdateBuffer<uint>(handle, 0, words);
+        return handle;
+    }
 
     public BufferHandle CreateBufferWithData<T>(in BufferDesc desc, ReadOnlySpan<T> data) where T : unmanaged =>
         _inner.CreateBufferWithData(in desc, data);
@@ -97,7 +113,26 @@ internal sealed class RecordingRenderer : IRenderer
 
     public void DestroyBuffer(BufferHandle handle) => _inner.DestroyBuffer(handle);
 
-    public TextureHandle CreateTexture(in TextureDesc desc) => _inner.CreateTexture(in desc);
+    /// <summary>The half-float texel word <see cref="PoisonNewBuffers"/> fills new half-float textures with: a NaN, which
+    /// survives a blend that weighs it by zero.</summary>
+    internal const ushort PoisonHalf = 0x7E00;
+
+    public TextureHandle CreateTexture(in TextureDesc desc)
+    {
+        if (!PoisonNewBuffers || desc.Format != TextureFormat.Rgba16Float || desc.Dimension != TextureDimension.D2 || desc.SampleCount > 1)
+            return _inner.CreateTexture(in desc);
+        var handle = _inner.CreateTexture(desc with { Usage = desc.Usage | TextureUsage.CopyDst });
+        for (var mip = 0u; mip < Math.Max(desc.MipLevelCount, 1u); mip++)
+        {
+            var width = Math.Max(desc.Width >> (int)mip, 1u);
+            var height = Math.Max(desc.Height >> (int)mip, 1u);
+            var halves = new ushort[width * height * 4 * Math.Max(desc.DepthOrArrayLayers, 1u)];
+            Array.Fill(halves, PoisonHalf);
+            _inner.WriteTexture(handle, mip, System.Runtime.InteropServices.MemoryMarshal.AsBytes(halves.AsSpan()),
+                width * 8, height, width, height, Math.Max(desc.DepthOrArrayLayers, 1u));
+        }
+        return handle;
+    }
 
     public void WriteTexture(TextureHandle handle, uint mipLevel, ReadOnlySpan<byte> data, uint bytesPerRow, uint rowsPerImage, uint width, uint height, uint depthOrArrayLayers = 1) =>
         _inner.WriteTexture(handle, mipLevel, data, bytesPerRow, rowsPerImage, width, height, depthOrArrayLayers);

@@ -25,15 +25,15 @@ float phase(float cosine)
 // the raster depth offset either: there is no coplanar receiver to cause surface acne.
 float volumeShadowView(int index, float3 position)
 {
-    float4 projected = mul(frameLights[index].shadowViewProj, float4(position, 1));
+    float4 projected = shadowViewClip(index, position);
     if (projected.w <= 0) return 1;
     float3 ndc = projected.xyz / projected.w;
     float2 localUv = ndc.xy * float2(0.5, -0.5) + 0.5;
     if (any(localUv < 0) || any(localUv > 1) || ndc.z < 0 || ndc.z > 1) return 1;
-    float4 rect = frameLights[index].shadowViewRect;
+    float4 rect = shadowViewRect(index);
     float halfTexel = frame.shadowSettings.x * 0.5;
     float2 uv = clamp(rect.xy + localUv * rect.zw, rect.xy + halfTexel, rect.xy + rect.zw - halfTexel);
-    return shadowTexture.SampleCmpLevelZero(shadowSampler, float3(uv, frameLights[index].shadowViewData.w), ndc.z);
+    return shadowTexture.SampleCmpLevelZero(shadowSampler, float3(uv, shadowViewData(index).w), ndc.z);
 }
 float volumeShadow(SceneLight light, float3 position)
 {
@@ -42,9 +42,9 @@ float volumeShadow(SceneLight light, float3 position)
     float cameraDepth = dot(position - frame.cameraPos.xyz, frame.cameraForward.xyz);
     if (light.positionAndType.w < 0.5)
     {
-        if (cameraDepth > frameLights[first + count - 1].shadowViewData.z) return 1;
+        if (cameraDepth > shadowViewData(first + count - 1).z) return 1;
         for (int c = 0; c < count - 1; c++)
-            if (cameraDepth > frameLights[first + c].shadowViewData.z) face = c + 1;
+            if (cameraDepth > shadowViewData(first + c).z) face = c + 1;
     }
     else if (light.positionAndType.w < 1.5)
         face = getPointShadowFace(position - light.positionAndType.xyz);
@@ -52,7 +52,7 @@ float volumeShadow(SceneLight light, float3 position)
     float visibility = volumeShadowView(first + face, position);
     if (light.positionAndType.w < 0.5)
     {
-        float4 split = frameLights[first + face].shadowViewData;
+        float4 split = shadowViewData(first + face);
         float width = (split.z - split.y) * frame.shadowFilter.y;
         float blend = saturate((cameraDepth - (split.z - width)) / max(width, 1e-5));
         if (blend > 0)

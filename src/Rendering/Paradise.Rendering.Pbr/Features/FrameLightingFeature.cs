@@ -51,8 +51,13 @@ public sealed class FrameLightingFeature : IRenderFeature
     /// <summary>Elements the light buffer holds; it grows, never shrinks.</summary>
     internal int LightCapacity => _lights.Length;
 
-    /// <summary>Elements the last frame uploaded: as many as it had lights or shadow views, whichever is more.</summary>
+    /// <summary>Elements the last frame uploaded: its lights, then its shadow views.</summary>
     internal int LightCount => _lightCount;
+
+    /// <summary>The element the last frame's first shadow view went to: just past its lights.</summary>
+    internal int FirstViewElement => _firstView;
+
+    private int _firstView;
 
     private ulong LightBufferBytes => (ulong)_lights.Length * LightStride;
 
@@ -104,7 +109,7 @@ public sealed class FrameLightingFeature : IRenderFeature
             (float)scene.Tonemap.Mode,
             scene.Tonemap.Exposure,
             scene.Tonemap.White);
-        frame.ShadowFilter = new Vector4(_shadows.BlurTexels, Math.Clamp(_shadows.CascadeBlend, 0, 0.3f), 0f, 0f);
+        frame.ShadowFilter = new Vector4(_shadows.BlurTexels, Math.Clamp(_shadows.CascadeBlend, 0, 0.3f), _firstView, 0f);
         // Identity on a singular view-projection (degenerate camera) rather than NaN — the same
         // precedent as the sky's unprojection.
         frame.InvViewProj = Matrix4x4.Invert(_ctx.ViewProjection, out var invViewProj) ? invViewProj : Matrix4x4.Identity;
@@ -126,16 +131,17 @@ public sealed class FrameLightingFeature : IRenderFeature
         _ctx.Renderer.UpdateBuffer<FrameUniformsGpu>(_ctx.FrameUniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref frame, 1));
     }
 
-    /// <summary>Fills and uploads the frame's lights and shadow views, as many elements as it has of
-    /// either, growing the buffer first if they do not fit.</summary>
+    /// <summary>Fills and uploads the frame's lights, then its shadow views, growing the buffer first if they do
+    /// not fit.</summary>
     private void UploadLights(PbrScene scene)
     {
         var lights = Math.Min(scene.Lights.Count, FrameUniformsGpu.MaxSceneLights);
         var views = _shadows.Views.Count;
-        _lightCount = Math.Max(Math.Max(lights, views), 1);
+        _firstView = lights;
+        _lightCount = Math.Max(lights + views, 1);
         EnsureLightCapacity(_lightCount);
         var records = _lights.AsSpan(0, _lightCount);
-        // Halves past the frame's lights or views are never read; cleared so the upload is the frame's alone.
+        // A light leaves its element's last word unused; cleared so the upload is the frame's alone.
         records.Clear();
         // The shader visits the set bits of these masks, not every slot: a directional light is in
         // every fragment's set, a point or spot light only where its froxel bit is set.
@@ -176,11 +182,11 @@ public sealed class FrameLightingFeature : IRenderFeature
         {
             var view = _shadows.Views[index];
             var tile = view.Tile;
-            ref var record = ref records[index];
-            record.ShadowViewProj = view.Vp;
-            record.ShadowViewRect = new Vector4(tile.X + 1, tile.Y + 1, tile.Size - 2, tile.Size - 2) / atlasSize;
-            record.ShadowViewData = new Vector4(view.TexelWorld, view.SplitNear, view.SplitFar, 0);
-            record.ShadowViewDepth = new Vector4(view.DepthRange, view.Perspective ? 1 : 0, tile.Size - 2);
+            ref var record = ref records[lights + index].View;
+            record.ViewProj = view.Vp;
+            record.Rect = new Vector4(tile.X + 1, tile.Y + 1, tile.Size - 2, tile.Size - 2) / atlasSize;
+            record.Data = new Vector4(view.TexelWorld, view.SplitNear, view.SplitFar, 0);
+            record.Depth = new Vector4(view.DepthRange, view.Perspective ? 1 : 0, tile.Size - 2);
         }
         _ctx.Renderer.UpdateBuffer<FrameLightGpu>(_lightBuffer, 0, records);
     }

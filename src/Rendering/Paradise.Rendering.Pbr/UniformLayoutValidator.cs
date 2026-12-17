@@ -51,12 +51,9 @@ public static class UniformLayoutValidator
             .End();
 
         var light = default(FrameLightGpu);
+        // The shader reads an element as seven words, a light's or a view's: the view spans all of them.
         ShaderMirror.Storage(program, "frameLights", ref light)
-            .Field("light", ref light.Light)
-            .Field("shadowViewProj", ref light.ShadowViewProj)
-            .Field("shadowViewRect", ref light.ShadowViewRect)
-            .Field("shadowViewData", ref light.ShadowViewData)
-            .Field("shadowViewDepth", ref light.ShadowViewDepth)
+            .Field("words", ref light.View)
             .End();
     }
 

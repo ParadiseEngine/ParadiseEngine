@@ -25,18 +25,27 @@ public struct SceneLightGpu
     [FieldOffset(80)] public Vector4 SizeParams;
 }
 
-/// <summary>Mirror of lighting.slang <c>FrameLight</c> (208 B), an element of the <c>frameLights</c>
-/// storage buffer: scene light slot i and shadow view i.</summary>
-/// <remarks>The two share an element so that every program reading lights binds one storage buffer
-/// for both. A frame uploads as many elements as it has lights or shadow views, whichever is more.</remarks>
-[StructLayout(LayoutKind.Explicit, Size = 208)]
+/// <summary>A shadow view as an element of the <c>frameLights</c> storage buffer holds it (112 B).</summary>
+[StructLayout(LayoutKind.Explicit, Size = 112)]
+public struct ShadowViewGpu
+{
+    // Row by row, as Matrix4x4 lays it out: lighting.slang's shadowViewClip rebuilds it from its rows.
+    [FieldOffset(0)] public Matrix4x4 ViewProj; // the view's world-to-clip matrix (row vectors)
+    [FieldOffset(64)] public Vector4 Rect;      // xy offset, zw extent of the inset viewport
+    [FieldOffset(80)] public Vector4 Data;      // x world texel, yz camera split near/far, w array layer
+    [FieldOffset(96)] public Vector4 Depth;     // xy light near/far, z perspective flag, w viewport resolution
+}
+
+/// <summary>Mirror of lighting.slang <c>FrameLight</c> (112 B), an element of the <c>frameLights</c> storage buffer:
+/// a scene light or a shadow view.</summary>
+/// <remarks>The frame's lights come first, slot i at element i, and its shadow views after them, from the element
+/// <c>frame.shadowFilter.z</c> names, so every program reading lights binds one storage buffer for both. An element
+/// is as large as a view; a light leaves its last 16 bytes unused.</remarks>
+[StructLayout(LayoutKind.Explicit, Size = 112)]
 public struct FrameLightGpu
 {
     [FieldOffset(0)] public SceneLightGpu Light;
-    [FieldOffset(96)] public Matrix4x4 ShadowViewProj;   // the view's world-to-clip matrix
-    [FieldOffset(160)] public Vector4 ShadowViewRect;    // xy offset, zw extent of the inset viewport
-    [FieldOffset(176)] public Vector4 ShadowViewData;    // x world texel, yz camera split near/far, w array layer
-    [FieldOffset(192)] public Vector4 ShadowViewDepth;   // xy light near/far, z perspective flag, w viewport resolution
+    [FieldOffset(0)] public ShadowViewGpu View;
 }
 
 /// <summary>Inline storage for the 9 L2 spherical-harmonic ambient coefficients
@@ -67,7 +76,7 @@ public struct LightSlotMasksGpu
 
 /// <summary>Mirror of lighting.slang <c>FrameUniforms</c> (464 B): the camera and frame constants.</summary>
 /// <remarks>The lights and shadow views travel in the <c>frameLights</c> storage buffer
-/// (<see cref="FrameLightGpu"/>).</remarks>
+/// (<see cref="FrameLightGpu"/>); <see cref="ShadowFilter"/>.z says where the views start.</remarks>
 [StructLayout(LayoutKind.Explicit, Size = 464)]
 public struct FrameUniformsGpu
 {
@@ -90,7 +99,7 @@ public struct FrameUniformsGpu
     [FieldOffset(240)] public Vector4 ClusterParams; // x tilesX, y tilesY, z zSlices, w cluster far
     [FieldOffset(256)] public Vector4 ShadowSettings;  // x 1/atlasSize (texel), yzw tonemap
     [FieldOffset(272)] public Vector4 Time;            // x elapsed seconds (procedural animation)
-    [FieldOffset(288)] public Vector4 ShadowFilter;    // x soft-shadow PCF disk radius (texels)
+    [FieldOffset(288)] public Vector4 ShadowFilter;    // x soft-shadow PCF disk radius (texels), y cascade blend, z frameLights element of shadow view 0
     [FieldOffset(304)] public Matrix4x4 InvViewProj;   // depth → world for screen-space effects
     [FieldOffset(368)] public Matrix4x4 ViewProj;
     [FieldOffset(432)] public Vector4 ContactShadowSettings;
