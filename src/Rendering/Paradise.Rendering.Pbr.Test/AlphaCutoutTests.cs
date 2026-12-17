@@ -131,6 +131,36 @@ public class AlphaCutoutTests
         await Assert.That(ChangedPixels(reference, cut)).IsLessThan(60);
     }
 
+    /// <summary>A fragment its mask cuts out is discarded before it is lit (shadePbrCoreMasked), where a discard
+    /// ahead of the lighting seam keeps paying for the lighting: the two draw the same image.</summary>
+    [Test]
+    public async Task a_cutout_made_in_the_lighting_seam_draws_what_a_discard_ahead_of_it_draws()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        uint[] indices = [0, 1, 2, 0, 2, 3];
+
+        byte[] Masked(string fixture)
+        {
+            using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+            var program = pbr.RegisterMaterialProgram(ShaderProgramLoader.Load(typeof(AlphaCutoutTests).Assembly, fixture));
+            var masked = pbr.Materials.AddMaterial(
+                new PbrMaterialDesc { AlphaMode = PbrAlphaMode.Mask, BaseColorFactor = CardColor, RoughnessFactor = 1 },
+                new PbrMaterialTextures { BaseColor = HalfOpaque() }, program);
+            return Capture(pbr, backend, Scene(pbr, pbr.UploadPrimitive(Card(-1, 1), indices, masked), instancing: false), fixture);
+        }
+
+        var ahead = Masked("Shaders.surfaceFixture");
+        var seam = Masked("Shaders.maskedCoreFixture");
+
+        using var solid = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var opaque = solid.Materials.AddDefaultMaterial(CardColor, roughness: 1);
+        var whole = Capture(solid, backend, Scene(solid, solid.UploadPrimitive(Card(-1, 1), indices, opaque), instancing: false), "seam-whole");
+
+        await Assert.That(seam.AsSpan().SequenceEqual(ahead)).IsTrue();
+        await Assert.That(ChangedPixels(whole, seam)).IsGreaterThan(1000);
+    }
+
     [Test]
     public async Task only_stock_masked_materials_cut_out_in_depth_passes()
     {
