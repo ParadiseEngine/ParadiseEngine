@@ -37,7 +37,7 @@ struct FrameUniforms
     float4   ambientSh[9];
     // Forward+ clustering (Godot's froxel model, binned in compute by lightCull.slang): the screen
     // is tiled 32x32 px and view depth is split into logarithmic slices; clusterMasks holds TWO
-    // uint bitmask words per froxel (word i>>5, bit i&31 = sceneLights[i] overlaps it).
+    // uint bitmask words per froxel (word i>>5, bit i&31 = sceneLight(i) overlaps it).
     // Directional lights are never clustered.
     float4   cameraForward;  // xyz: world-space camera forward (unit), w: cluster near
     float4   clusterParams;  // x: tilesX, y: tilesY, z: zSlices, w: cluster far (x<1 disables)

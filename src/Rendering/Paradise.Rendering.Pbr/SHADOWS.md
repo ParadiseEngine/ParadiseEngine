@@ -183,5 +183,10 @@ The full PBR suite also exercises skinned casters, probe GI shading, custom shad
 the 24-case pass/pixel matrix. The atlas pass, cascade draw count, and filtered shadow pictures
 intentionally replace the earlier per-layer baseline.
 
-The frame uniform block grows to 49,600 bytes. Custom game shaders that include the engine lighting
-headers must be recompiled with this version; the reflection validator rejects stale layouts.
+The lights and shadow views live in one storage buffer, `frameLights` (group 1, binding 9), not in
+the frame uniform block, which is 464 bytes: element i is scene light slot i (`sceneLight(i)`) and
+shadow view i (`frameLights[i].shadowViewProj`, `shadowViewRect`, `shadowViewData`,
+`shadowViewDepth`). The buffer holds as many elements as the frame has lights or views and grows
+between frames. Custom game shaders that include the engine lighting headers must be recompiled
+with this version, and must read `sceneLight(i)` where they read `frame.sceneLights[i]`; the
+reflection validator rejects stale layouts.

@@ -58,7 +58,7 @@ public class GiGeometryTests
         await Assert.That(UploadedGi().RootNode).IsGreaterThan(0u);
         await Assert.That(UploadedGi().Material).IsEqualTo((uint)proxyMaterial);
         await Assert.That(recording.BufferUpdates.All(u => u.Buffer != visibleBuffer)).IsTrue();
-        foreach (var slot in new[] { 0, 1, 2, 4 })
+        foreach (var slot in new[] { 0, 1, 2 })
             await Assert.That(trace.Bindings()[slot]).IsEqualTo(trace.Bindings(globalIllumination: true)[slot]);
         await Assert.That(trace.MeshCount).IsEqualTo(2);
 
@@ -147,8 +147,9 @@ public class GiGeometryTests
             await Assert.That(pbr.Pipeline.Find<InstancingFeature>()!.DrawCalls).IsEqualTo(reorder ? 2 : 6);
             await Assert.That(bindings.SequenceEqual(SubmittedBindings("PbrRtaoTraceGroup"))).IsTrue();
             await Assert.That(bindings.SequenceEqual(SubmittedBindings("PbrGiSceneGroup"))).IsTrue();
-            // Materials refresh each frame; unchanged geometry, instances and roots must not.
-            await Assert.That(recording.BufferUpdates.Any(update => geometryBuffers.Contains(update.Buffer))).IsFalse();
+            // Materials refresh each frame, after the vertices; unchanged geometry, instances and roots must not.
+            await Assert.That(recording.BufferUpdates.Any(update => geometryBuffers.Contains(update.Buffer)
+                && update.ElementType != typeof(TraceMaterialGpu))).IsFalse();
         }
     }
 

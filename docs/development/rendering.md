@@ -390,6 +390,14 @@ Preserve these contracts:
   (as `probeTrace.slang` does): the froxel mask, ANDed with the live slots and ORed with the
   directional ones (`frame.lightMasks`, filled by `FrameLightingFeature`). Ascending order keeps
   the floating-point sum of the loop over every slot it replaced, so the image does not change.
+- Lights and shadow views are one storage buffer, `frameLights` (group 1, binding 9, `FrameLightGpu`):
+  element i is light slot i and shadow view i, so they cost one storage buffer a stage. The
+  uniform block keeps only per-frame values. `FrameLightingFeature` sizes the buffer to the larger
+  of the two counts and doubles it between frames; consumers bind `FrameLightingData.Lights` with
+  `LightBytes`, which changes only when it grows. WebGPU's default is eight storage buffers a
+  stage and `probeTrace` uses all eight, so the trace materials ride in the trace vertex buffer
+  after the vertices (`TraceUniforms.materialBase`). `StorageBufferBudgetTests` counts every
+  embedded program's storage buffers from its layout; a new one must fit or free a slot.
 - Orthographic froxels keep constant tile XY bounds across depth; perspective tiles expand.
   Both use `ViewDepthMapping`: `viewXY = origin(ndc) + depth * slope(ndc)`, with coefficients
   derived once from the validated projection and uploaded as two `float4`s. CPU and GPU binning
