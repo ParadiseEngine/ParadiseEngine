@@ -1074,6 +1074,55 @@ counts follow the scene, not the device):
   `skinning --skinned-off-view 50` and the 12,500-instance scene (each `--with taa --moving 1000`) and `mixed`'s
   multi-draw row, differ by at most 1/255, as two runs of `main` do against each other in such scenes.
 
+### Lights and shadow views in a storage buffer (#545)
+
+The scene lights and shadow views moved out of the 49,616-byte frame uniform block into one storage buffer,
+`frameLights`: the lights first, then the shadow views. The limits stay at 64 lights and 384 views.
+
+Measured on the RX 6900 XT machine above (Windows 11), 1280x720, at cbc3377 (with #550 and `main` at 9b0d2ea merged
+in). Before is `main` at 9b0d2ea unless the table says otherwise. Each side ran twice, in the order before, after,
+after, before. Figures are GPU ms for the Vulkan backend's row, with Dawn (D3D12) in brackets; Dawn's timestamps step
+by 0.066 ms.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario lights --passes true --backend dawn-d3d12,vulkan --only "CPU path"
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario shadows --passes true --backend dawn-d3d12,vulkan --only "CPU path"
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --with gi --warmup 300 --trace-geometry load --passes true --backend dawn-d3d12,vulkan
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 50000 --only "GPU-driven, multi-draw" --point-lights 40 --spot-lights 8 --passes true --backend dawn-d3d12,vulkan
+```
+
+| Scene | Pass | Before | After |
+|---|---|---:|---:|
+| `--scenario lights` | `Main` | 0.782–0.789 [0.918] | 0.778–0.784 [0.852] |
+| | Pass sum | 2.15 [2.29] | 2.14–2.15 [2.23] |
+| | `cpu.Upload` | 0.81–0.82 [0.61–0.65] | 0.82–0.84 [0.61–0.63] |
+| `--scenario shadows` | `Main` | 0.763–0.768 [0.852] | 0.756–0.757 [0.786] |
+| | `Shadow.Atlas` | 0.776 [0.786] | 0.776 [0.786] |
+| `--with gi --warmup 300 --trace-geometry load`, before = 5a1c15f | `Gi.Trace` | 1.99 [5.11–5.18] | 1.98–1.99 [5.05–5.11] |
+| | `Gi.Blend` | 0.369 [0.524] | 0.370 [0.524] |
+| | `Main` | 0.901 [1.114] | 0.922 [1.114] |
+| 50,000 instances, `GPU-driven, multi-draw`, 40 point and 8 spot lights | `Main` | 3.144–3.149 [3.211] | 3.146–3.148 [3.211] |
+
+- **Nothing moves by more than a timestamp step on Dawn, or by more than 0.05 ms on the Vulkan backend.**
+- **With probe GI, `Main` is 0.02 ms higher on the Vulkan backend** (0.901 → 0.922 ms). It was higher in every run
+  at all three heads measured, and no cause is known. Dawn's `Main` does not move. The GI row compares like with
+  like: both sides hold the load-time GI state, with the before side on `main` at 5a1c15f.
+- **No gain is claimed for the everything-on scene** (`--with all --point-lights 48`). There is no clean before at
+  this head: 5a1c15f lacks #546, which shortens the motion pass. `Main` was 1.96 ms on 5a1c15f and 1.91 here
+  [2.753 and 2.687]; `Gi.Trace` was 2.04–2.06 and 2.05–2.06.
+- **Images:** `--out`, then `--diff`, on both backends, for both "CPU path" rows. No pixel differs in any of these:
+  - Against `main` before #543 (5a1c15f, which renders the same GI frame every run), with `--trace-geometry load`:
+    - `--with gi --warmup 600`;
+    - `--with gi --point-lights 20 --warmup 300`;
+    - `--with all --point-lights 48 --shadowed-lights 6 --spot-lights 8 --shadowed-spot-lights 4 --warmup 300`;
+    - `--with rtao --warmup 60`.
+  - Against `main` at 9b0d2ea: `--scenario lights`, `--scenario shadows`, and 50,000 GPU-driven multi-draw
+    instances with 40 point lights, 8 spot lights, 4 shadowed point and 4 shadowed spot lights.
+  - Since #543, GI frames that join their trace geometry over several frames vary between runs, even on `main`.
+    So GI images are compared only with the geometry built at load.
+- **Tests:** `Paradise.Rendering.Pbr.Test` on Dawn (D3D12) had 503 passed, 3 skipped, 0 failed. On the Vulkan
+  backend, 502 of 506 passed; the 4 failures are the ones this host has on `main`.
+
 ## Results
 
 ### AMD RX 6900 XT, native Windows: Dawn and the Vulkan backend
