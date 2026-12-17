@@ -37,6 +37,17 @@ void stageRays(int windowProbe, int rays, int thread, int threads)
     }
 }
 
+/// This trace blended into the probe's history. A probe awaiting its first trace has no history: its tile
+/// holds whatever the atlas memory held (native Vulkan does not clear new textures), and even a zero weight
+/// carries a NaN or an infinity through lerp, so the history is not read at all then, nor while the hysteresis
+/// is still ramping up from zero after a reset.
+vector<float, N> blendHistory<let N : int>(vector<float, N> traced, vector<float, N> previous, int probe)
+{
+    float hysteresis = probeVolume.params.z;
+    if (probeStates[probe].w < 0.0 || hysteresis <= 0.0) return traced;
+    return lerp(traced, previous, hysteresis);
+}
+
 /// The interior texel a border texel mirrors, for a tile of `n` interior texels: octahedral maps
 /// mirror along each edge, while corners use the diagonally opposite interior corner.
 int2 borderSource(int2 t, int n)
@@ -80,8 +91,7 @@ void blendIrradiance(uint3 groupId: SV_GroupID, uint3 threadId: SV_GroupThreadID
             weightSum += weight;
         }
         float3 irradiance = weightSum > 1e-4 ? sum / weightSum : float3(0.0, 0.0, 0.0);
-        float hysteresis = probeStates[probe].w < 0.0 ? 0.0 : probeVolume.params.z;
-        float4 result = float4(lerp(irradiance, previous.rgb, hysteresis), 1.0);
+        float4 result = float4(blendHistory(irradiance, previous.rgb, probe), 1.0);
         s_irradiance[t.y][t.x] = result;
     }
     GroupMemoryBarrierWithGroupSync();
@@ -125,8 +135,7 @@ void blendVisibility(uint3 groupId: SV_GroupID, uint3 threadId: SV_GroupThreadID
             weightSum += weight;
         }
         float2 moments = weightSum > 1e-6 ? sum / weightSum : float2(maxDistance, maxDistance * maxDistance);
-        float hysteresis = probeStates[probe].w < 0.0 ? 0.0 : probeVolume.params.z;
-        float4 result = float4(lerp(moments, previous.rg, hysteresis), 0.0, 1.0);
+        float4 result = float4(blendHistory(moments, previous.rg, probe), 0.0, 1.0);
         s_visibility[t.y][t.x] = result;
     }
     GroupMemoryBarrierWithGroupSync();
