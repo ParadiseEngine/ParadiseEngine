@@ -196,6 +196,11 @@ draws regroup across their bucket: each writes zero wherever it passes, which no
 Its depth stays its own: the depth prime biases its depth on purpose, so the passes do not
 share one. `MotionVectorsBatchingTests` compares the two paths texel for texel; see
 [motion vectors](../../src/Rendering/Paradise.Rendering.Pbr/MOTION_VECTORS.md#batching).
+Like the prepass, both paths skip the draws the camera's frustum culled (#544), before batching, so
+runs span them. A culled draw rasterizes nothing, and `MotionHistory.Capture` still keeps every opaque
+draw, culled or not, so a draw entering the view keeps its history: keep the capture over the whole
+bucket. `MotionVectorsCullingTests` compares frames with culling on and off texel for texel; see
+[culling](../../src/Rendering/Paradise.Rendering.Pbr/MOTION_VECTORS.md#culling).
 
 Levels of detail are chosen in frame extraction (`LodSelection`), before any of this: a
 `PbrMesh.Lods` level replaces the instance's primitives in every list it reaches, so batching,
