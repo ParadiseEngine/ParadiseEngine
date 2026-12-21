@@ -170,7 +170,7 @@ internal sealed class MaterialPrograms : IDisposable
         if (replacedProgramId != 0)
         {
             materials.RequireProgramLayout(replacedProgramId, ShaderPrograms.FindGroup(merged, 2));
-            RequireSameParameterFields(replacedProgramId, GetCustom(replacedProgramId).Program, merged);
+            MaterialProgramReplacement.RequireSameParameterFields(replacedProgramId, GetCustom(replacedProgramId).Program, merged);
             _customPrograms[replacedProgramId - 1] = custom;
             DestroyPipelines(replacedProgramId);
             return replacedProgramId;
@@ -212,36 +212,6 @@ internal sealed class MaterialPrograms : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         var current = GetCustom(programId);
         Register(materials, program, current.VertexEntry, current.FragmentEntry, materials.ProgramOptions(programId), programId);
-    }
-
-    /// <summary>Throws unless the program's own group-2 buffers keep the fields their materials' data was written
-    /// for: a binding can keep its size and change its fields.</summary>
-    private static void RequireSameParameterFields(int programId, ShaderProgramDesc current, ShaderProgramDesc replacement)
-    {
-        var was = ParameterFields(current);
-        var now = ParameterFields(replacement);
-        foreach (var binding in was.Keys.Union(now.Keys).Order())
-        {
-            var before = was.GetValueOrDefault(binding, "none");
-            var after = now.GetValueOrDefault(binding, "none");
-            if (before == after) continue;
-            throw new InvalidOperationException(
-                $"Material program {programId} cannot be replaced: group 2 binding {binding} lays out its fields as [{after}] " +
-                $"but its materials' data was written for [{before}]. Register a new program to change them.");
-        }
-    }
-
-    private static Dictionary<uint, string> ParameterFields(ShaderProgramDesc program)
-    {
-        static string Fields(UniformFieldDesc[] fields) => string.Join(", ", fields.Select(static field => $"{field.Name}@{field.Offset}+{field.Size}"));
-        var layouts = new Dictionary<uint, string>();
-        foreach (var block in program.UniformBlocks)
-            if (block.Group == 2 && block.Binding >= MaterialResourceCache.StandardMaterialEntryCount)
-                layouts[block.Binding] = $"{block.SizeBytes} bytes: {Fields(block.Fields)}";
-        foreach (var block in program.StorageBlocks)
-            if (block.Group == 2 && block.Binding >= MaterialResourceCache.StandardMaterialEntryCount)
-                layouts[block.Binding] = $"{block.ElementStride}-byte elements: {Fields(block.Fields)}";
-        return layouts;
     }
 
     private void DestroyPipelines(int programId)
