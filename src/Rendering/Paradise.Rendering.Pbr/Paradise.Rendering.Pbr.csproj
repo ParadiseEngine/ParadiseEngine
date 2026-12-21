@@ -35,6 +35,8 @@
          dependency. -->
     <ProjectReference Include="..\Paradise.Rendering\Paradise.Rendering.csproj" />
     <ProjectReference Include="..\..\Foundation\Paradise.Geometry\Paradise.Geometry.csproj" />
+    <!-- Build ordering only: the material parameters generator rides in analyzers/ below for game projects. -->
+    <ProjectReference Include="..\Paradise.Rendering.Pbr.Generators\Paradise.Rendering.Pbr.Generators.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>
@@ -51,9 +53,14 @@
     <None Include="Shaders/SHADER_API.md" Pack="true" PackagePath="shaders/" />
     <None Include="Shaders/ShaderApi/*.txt" Pack="true" PackagePath="shaders/ShaderApi/" />
     <None Include="build/Paradise.Rendering.Pbr.targets" Pack="true" PackagePath="build/" />
+    <!-- Generates a typed parameters class for each game shader that opts in (SlangMaterialParameters.targets). -->
+    <None Include="$(MSBuildProjectDirectory)\..\Paradise.Rendering.Pbr.Generators\bin\$(Configuration)\netstandard2.0\Paradise.Rendering.Pbr.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
     <None Include="$(MSBuildThisFileDirectory)../../Slang.targets" Pack="true" PackagePath="build/Slang.targets" />
     <None Include="$(MSBuildThisFileDirectory)../../SlangSurfaceShaders.targets" Pack="true" PackagePath="build/SlangSurfaceShaders.targets" />
+    <None Include="$(MSBuildThisFileDirectory)../../SlangShaderManifest.targets" Pack="true" PackagePath="build/SlangShaderManifest.targets" />
+    <None Include="$(MSBuildThisFileDirectory)../../SlangWgslPatch.cs" Pack="true" PackagePath="build/SlangWgslPatch.cs" />
     <None Include="$(MSBuildThisFileDirectory)../../Slang.Diagnostics.targets" Pack="true" PackagePath="build/Slang.Diagnostics.targets" />
+    <None Include="$(MSBuildThisFileDirectory)../../SlangMaterialParameters.targets" Pack="true" PackagePath="build/SlangMaterialParameters.targets" />
     <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/slang.manifest.json" Pack="true" PackagePath="tools/slang/" />
     <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/SlangBootstrap.cs" Pack="true" PackagePath="tools/slang/" />
     <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/SlangBootstrap.csproj" Pack="true" PackagePath="tools/slang/" />

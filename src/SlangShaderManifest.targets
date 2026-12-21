@@ -1,0 +1,64 @@
+<Project>
+
+  <!--
+    The shader manifest: what a run-time compile needs to compile this project's shaders exactly as
+    CompileSlangShaders does, for Paradise.Rendering.ShaderReload (shader hot reload in development
+    builds). It names the compiler, whether SPIR-V is emitted, the -I directories in the build's
+    order and each SlangShader's source, program name (its file name, the Shaders.<name>
+    resource prefix) and SpirvOnly flag. Slang.targets imports this file; both packages that ship
+    Slang.targets ship it beside it.
+
+    Written to $(SlangShaderManifestFile) on every build with shaders, and copied to the output
+    directory, where projects that reference this one also find it, as
+    $(TargetName).slang-shaders.json unless SlangShaderManifestToOutput is false (the default in
+    Release: the manifest holds this machine's absolute paths).
+  -->
+
+  <PropertyGroup>
+    <SlangShaderManifestToOutput Condition="'$(SlangShaderManifestToOutput)' == '' And '$(Configuration)' != 'Release'">true</SlangShaderManifestToOutput>
+  </PropertyGroup>
+
+  <Target Name="WriteSlangShaderManifest"
+          DependsOnTargets="RestoreSlang"
+          AfterTargets="CompileSlangShaders"
+          Condition="@(SlangShader-&gt;Count()) &gt; 0">
+    <PropertyGroup>
+      <SlangShaderManifestFile>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)shaders/slang-shaders.json'))</SlangShaderManifestFile>
+      <_SlangManifestEmitSpirv>false</_SlangManifestEmitSpirv>
+      <_SlangManifestEmitSpirv Condition="'$(SlangEmitSpirv)' == 'true'">true</_SlangManifestEmitSpirv>
+      <_SlangManifestCompiler>$([System.String]::Copy('$(SlangcPath)').Replace('\', '\\').Replace('"', '\"'))</_SlangManifestCompiler>
+      <_SlangManifestOutput>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)shaders').Replace('\', '\\').Replace('"', '\"'))</_SlangManifestOutput>
+    </PropertyGroup>
+    <!-- The same search paths, in the same order, as CompileSlangShaders' -I arguments. -->
+    <ItemGroup>
+      <_SlangManifestInclude Include="@(SlangIncludeDir)">
+        <Json>"$([System.IO.Path]::TrimEndingDirectorySeparator('%(FullPath)').Replace('\', '\\').Replace('"', '\"'))"</Json>
+      </_SlangManifestInclude>
+      <_SlangManifestShader Include="@(SlangShader)">
+        <SpirvOnlyJson>false</SpirvOnlyJson>
+        <SpirvOnlyJson Condition="'%(SlangShader.SpirvOnly)' == 'true'">true</SpirvOnlyJson>
+      </_SlangManifestShader>
+      <_SlangManifestShader>
+        <Json>{"name": "%(Filename)", "source": "$([System.String]::Copy('%(FullPath)').Replace('\', '\\').Replace('"', '\"'))", "spirvOnly": %(SpirvOnlyJson)}</Json>
+      </_SlangManifestShader>
+    </ItemGroup>
+    <PropertyGroup>
+      <_SlangManifestJson>{"compiler": "$(_SlangManifestCompiler)", "emitSpirv": $(_SlangManifestEmitSpirv), "outputDirectory": "$(_SlangManifestOutput)", "includeDirectories": [@(_SlangManifestInclude->'%(Json)', ', ')], "shaders": [@(_SlangManifestShader->'%(Json)', ', ')]}</_SlangManifestJson>
+    </PropertyGroup>
+    <MakeDir Directories="$(IntermediateOutputPath)shaders" />
+    <WriteLinesToFile File="$(SlangShaderManifestFile)" Lines="$(_SlangManifestJson)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <FileWrites Include="$(SlangShaderManifestFile)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_AddSlangShaderManifestToOutput"
+          DependsOnTargets="WriteSlangShaderManifest"
+          BeforeTargets="AssignTargetPaths"
+          Condition="@(SlangShader-&gt;Count()) &gt; 0 And '$(SlangShaderManifestToOutput)' == 'true'">
+    <ItemGroup>
+      <None Include="$(SlangShaderManifestFile)" Link="$(TargetName).slang-shaders.json" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
+</Project>

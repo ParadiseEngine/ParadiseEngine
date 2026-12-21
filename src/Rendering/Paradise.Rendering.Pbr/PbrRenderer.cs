@@ -183,6 +183,24 @@ public sealed partial class PbrRenderer : IDisposable
         return _programs.Release(Materials, programId);
     }
 
+    /// <summary>Replaces a registered custom program's shaders under its ID, keeping its materials and their bind
+    /// groups; the next frame draws with it.</summary>
+    /// <remarks>Call between frames. <paramref name="program"/> is validated as registration validates one, with the
+    /// entry points and <see cref="MaterialProgramOptions"/> the program was registered with, and its group-2 layout
+    /// must be the one the program's materials were built with. A program that fails either is refused before
+    /// anything changes, so the registered one keeps drawing. Otherwise the program's cached pipelines are destroyed
+    /// and rebuild on their next use. Shader hot reload (<c>Paradise.Rendering.ShaderReload</c>) calls this.</remarks>
+    /// <exception cref="ArgumentException">No custom program is registered as <paramref name="programId"/>.</exception>
+    /// <exception cref="InvalidOperationException">The program is invalid, not layout-compatible with the frame, or
+    /// changes the program's group-2 layout; the message names the binding.</exception>
+    public void ReloadMaterialProgram(int programId, ShaderProgramDesc program)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(program);
+        if (_rendering) throw new InvalidOperationException("Reload material programs between frames.");
+        _programs.Reload(Materials, programId, program);
+    }
+
     /// <summary>Stage one instance's joint matrices at <paramref name="offset"/> in the palette
     /// buffer. Call for every skinned instance each frame before <see cref="RenderFrame"/>, which
     /// uploads the whole staged range in one write.
@@ -533,6 +551,7 @@ public sealed partial class PbrRenderer : IDisposable
         _ctx.EnsureDrawCapacity(_ctx.Frame.DrawCount);
 
         Materials.ResolveTargets();
+        Materials.UploadParameters();
         timings.Partition = Lap();
         // The instance hierarchy is a per-frame CPU build; only frames that trace pay for it —
         // which means asking the switches too, or a build with the tracers configured off still

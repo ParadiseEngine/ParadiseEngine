@@ -49,6 +49,7 @@ Options:
 | `--pipeline-cache` | Where both backends keep compiled pipelines between runs (`dawn` and `vulkan` under it), or `off` | the renderers' own, a per-user directory |
 | `--trace-geometry` | `load` builds the scene's trace hierarchies with the scene (`PbrRenderer.BuildTraceGeometry()`), so the first frame that traces sees all of it; `frames` builds them on workers from that frame and joins them over the frames after it (#540). Probe GI starts over in the first frame that traces the whole scene (#548), so in a `frames` run the probes are k frames younger than in a `load` run, k being the frames the joining took, and otherwise the same | `frames` |
 | `--diff A B` | Compares the frames two `--out` runs saved, pixel by pixel, and writes the difference beside B. Given alone | |
+| `--light-grid [counts]` | Prints what the light grid's froxels would hold with that many point and spot lights (`63,256,1024,4096` when left out), without drawing anything ([below](#lights-beyond-64-what-the-froxels-would-hold-553)). Given alone | |
 | `--scenario` | Comma-separated [scenarios](#scenarios-the-optimization-items-of-517), or `all`. Options given with it override the scenario's own; `--with` adds to them | none |
 
 Every frame starts with the GPU idle. Each column is a median over the measured frames:
@@ -1190,6 +1191,59 @@ is the ray rotation under a hysteresis of 0.97.
   apart, one under the ground and one above every object. `relocated_probes_come_to_rest` covers the renderer's
   fix, in a scene whose probes do relocate: 44 to 51 of 52 relocated probes moved in every frame before, one of 53
   after.
+
+### Lights beyond 64: what the froxels would hold (#553)
+
+A frame shades 64 lights, and each froxel of the light grid (a 32 px tile in one of 32 depth slices) keeps its lights as
+two mask words. Before the masks become lists, `--light-grid` counts what the lists would hold: every point and spot
+light of a scene, binned on the CPU by the reference the shader is tested against (`LightGridOccupancy`). It draws
+nothing and needs no GPU, and its figures follow the scene and the frame size alone, so every machine prints these.
+
+```sh
+dotnet run -c Release -f net11.0 --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --light-grid
+```
+
+The lights are the `lights` scenario's, in its proportions (40 point lights in view, 8 spot lights and 15 point
+lights off screen of every 63), laid out two ways: **dense**, on the scenario's field, where more lights stand closer
+together, and **spread**, on a field grown to keep the scenario's spacing, where more lights reach further out. At
+1920x1080 (65,280 froxels; at 1280x720 and 3840x2160 the tests and the memory follow the froxels, and the rest
+differs little):
+
+| Layout | Lights | Tests, M | Occupied | Mean | p95 | Largest | Over 14 | Over 30 | Over 62 | Exact lists, MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| either | 63 | 4.1 | 15.2% | 3.0 | 6 | 10 | 0.0% (0.0%) | 0.0% (0.0%) | 0.0% (0.0%) | 0.30 |
+| dense | 256 | 16.7 | 17.0% | 9.8 | 27 | 42 | 27.7% (21.5%) | 1.9% (0.8%) | 0.0% (0.0%) | 0.46 |
+| dense | 1,024 | 66.8 | 17.3% | 36.3 | 108 | 166 | 59.9% (70.0%) | 43.1% (48.0%) | 23.8% (18.5%) | 1.03 |
+| dense | 4,096 | 267.4 | 17.4% | 142.7 | 445 | 697 | 82.0% (91.0%) | 69.0% (82.6%) | 56.6% (68.6%) | 3.33 |
+| spread | 256 | 16.7 | 25.5% | 3.6 | 10 | 15 | 0.1% (0.0%) | 0.0% (0.0%) | 0.0% (0.0%) | 0.36 |
+| spread | 1,024 | 66.8 | 72.8% | 3.3 | 11 | 34 | 2.4% (3.2%) | 0.1% (0.0%) | 0.0% (0.0%) | 0.55 |
+| spread | 4,096 | 267.4 | 74.6% | 3.6 | 16 | 86 | 5.4% (19.9%) | 1.7% (6.0%) | 0.1% (0.3%) | 0.59 |
+
+- **Tests**: sphere-box tests a frame when every froxel tests every light, as `lightCull.slang` does. At 3840x2160,
+  4,096 lights are 1,069.5 M.
+- **Occupied**: froxels a light reaches. **Mean**, **p95** and **Largest**: lights in an occupied froxel.
+- **Over K**: occupied froxels more than K lights reach and, in brackets, the share of all froxel-light pairs a list
+  of K lights a froxel would drop.
+- **Exact lists**: one word a froxel and 16 bits a froxel-light pair, the least a list of any length takes. Lists of
+  a fixed 14, 30 or 62 lights a froxel (8, 16 or 32 words: a count, then two 16-bit slots a word) take 1.99, 3.98 and
+  7.97 MB at 1920x1080 and four times that at 3840x2160, whatever the scene; the masks take 0.50 MB today.
+
+What they say:
+
+- **At the spacing the `lights` scenario has, more lights hardly fill a froxel more**: 4,096 lights leave the mean
+  at 3.6 and the 95th percentile at 16. The froxels far from the camera are the ones that fill (86 in the largest).
+- **Lights crowded on one field fill every froxel in proportion**: 1,024 put 36 in the mean froxel and 166 in the
+  largest, and a list of 62 would drop 18.5% of the pairs.
+- **A fixed list is both too large and too small**: exact lists take 0.59 MB where 4,096 lights are spread and 3.33 MB
+  where they are crowded, against 3.98 MB for lists of 30 that drop 6.0% and 82.6% of the pairs there.
+- **Binning's tests grow with the froxels and the lights**: against the 4.1 M tests of 63 lights at 1920x1080,
+  1,024 lights there are 16 times as many, and 4,096 at 3840x2160 are 260 times. What a test costs on the GPU is not
+  measured here: `LightCull.Bin` with 63 lights at 1280x720 reads 0.000-0.066 ms on the Apple GPU this was written
+  on (Dawn on Metal), which is its timer's step. The one measurement of more lights is an old one in
+  `docs/development/rendering.md` (2026-09-07, an Apple M-series, 1280x960, so 38,400 froxels): 0.039, 0.093, 0.312
+  and 1.229 ms at 64, 256, 1,024 and 4,096 lights, linear in the lights, with a two-level cull no faster. If a
+  test still costs what it did there, 1,024 lights at 1920x1080 would bin in about 0.5 ms and 4,096 at 3840x2160
+  in about 8 ms; that is arithmetic, not a measurement.
 
 ## Results
 

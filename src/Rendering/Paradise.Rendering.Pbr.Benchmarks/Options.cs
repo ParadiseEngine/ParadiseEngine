@@ -78,6 +78,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>How many of <see cref="SpotLights"/> cast shadows.</summary>
     public int ShadowedSpotLights { get; init; }
 
+    /// <summary>How far the light grids are grown about their centres, 1 for the fields the scenarios light.
+    /// <see cref="LightGrid"/> grows them to hold more lights at the same spacing; no command-line option sets it.</summary>
+    public float LightField { get; init; } = 1f;
+
     /// <summary>Skinned characters in the near field, each posed every frame through a palette of its own.</summary>
     public int Skinned { get; init; }
 

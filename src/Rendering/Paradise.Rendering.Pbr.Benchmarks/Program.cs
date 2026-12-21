@@ -23,6 +23,12 @@ if (args.Length == 3 && args[0] == "--diff")
     return ImageDiff.Run(args[1], args[2]);
 }
 
+// --light-grid prints what the light grid's froxels would hold with more lights than a frame shades (#553).
+if (args.Length is 1 or 2 && args[0] == "--light-grid")
+{
+    return LightGrid.Run(args[1..]);
+}
+
 var (scenarios, others) = Scenarios.Extract(args);
 if (scenarios.Length == 0)
 {

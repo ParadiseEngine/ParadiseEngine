@@ -275,6 +275,40 @@ Preserve these contracts:
   placed at the seconds of the frame that became the previous one (`params.w` of its draw record), so
   a time-animated hook has motion vectors.
 
+### Shader hot reload
+
+`Paradise.Rendering.ShaderReload` is a development tool that no other package references
+(`no_package_reaches_shader_hot_reload`); it is off until a host creates a
+`MaterialProgramReloader` (see its [README](../../src/Rendering/Paradise.Rendering.ShaderReload/README.md)).
+Stage one (#557) reloads custom material programs; the engine's own programs still load once.
+
+- One compile, two callers. `Slang.targets` writes `obj/…/shaders/slang-shaders.json` (compiler,
+  `SlangEmitSpirv`, the `-I` directories in order, each shader's source and `SpirvOnly`) from
+  `SlangShaderManifest.targets`, and outside Release copies it beside the assembly as
+  `<assembly>.slang-shaders.json`. `SlangCompiler` runs slangc with `CompileSlangShaders`' arguments
+  from it (plus `-depfile`) and applies the WGSL patch from `src/SlangWgslPatch.cs`, the one source
+  the build's `PatchShadowDepthTextureWgsl` task is compiled from. A change to the build's arguments
+  or post-processing lands in `SlangCompiler.Arguments` too; `SlangCompilerTests` compiles every
+  shader of `Paradise.Rendering.Pbr` and of its own project and compares the files with the
+  embedded resources byte for byte.
+- `ShaderWatcher` learns each watched program's dependencies from slangc's dependency file (one
+  compile at `Watch`, which hands nothing over), watches their directories, debounces, and compiles
+  on its own workers through `ShaderReloadQueue`, whose hand-over the
+  `Paradise.Rendering.ShaderReload.CoyoteTest` runner explores. The frame thread takes results with
+  `TakeCompiled`/`ApplyPending`, which never wait.
+- `PbrRenderer.ReloadMaterialProgram(programId, program)` runs between frames. It validates as
+  registration does, with the entry points and `MaterialProgramOptions` the program was registered
+  with, then requires the group-2 layout its materials were built with
+  (`MaterialResourceCache.RequireProgramLayout`) and the same fields in the program's own group-2
+  buffers (a binding can keep its size and move its fields), before it changes anything; then it replaces the
+  program under its ID and destroys only that program's cached pipelines, which rebuild on their
+  next use. Materials, their IDs and bind groups are untouched. A refusal names the group and
+  binding, and the old program keeps drawing. A surface shader's program is refused: its passes'
+  programs have to be replaced together, which this does not do yet.
+- The backends' refcounted shader-module and pipeline caches release a replaced program's natives
+  with its pipelines: `repeated_reloads_leave_the_backend_holding_what_the_first_did` holds the
+  counts on Dawn and on the Vulkan backend.
+
 ### PBR shader API
 
 Game shaders include `Shaders/Common` (`pbrCore.slang`), so its names are an API with a version,
@@ -547,8 +581,10 @@ Preserve these contracts:
   adds the include path and imports the packaged `Slang.targets` once (which imports
   `Slang.Diagnostics.targets`, packed beside it). Whichever imports it sets
   `ParadisePackagedSlang`, so the other still adds its include path; a source override that
-  imported `Slang.targets` itself supplies its own. `verify_staged_packages.py` compiles a shader
-  that includes both packages' headers. `SdfField` packs the bytes the shader reads, so a change to a
+  imported `Slang.targets` itself supplies its own. `Slang.targets` imports
+  `SlangMaterialParameters.targets` from beside it, so both packages pack that file too.
+  `verify_staged_packages.py` compiles a shader that includes both packages' headers, and a custom
+  program with `MaterialParameters="true"` whose generated type the consumer's C# sets. `SdfField` packs the bytes the shader reads, so a change to a
   formula, the fold or `SdfShapeGpu` lands in both languages; the GPU parity tests compare them
   per pixel. `sdfApplyFog` and `SdfMath.FogOpacity`, and `sdfGiRayDirection` and
   `SdfGiMath.RayDirection`, are twins in the same way.
