@@ -38,7 +38,7 @@ without notice.
 | `surface.slang` | `PbrSurface`, `resolvePbrSurface`, `resolvePbrSurfaceUnmasked`, `shadeSurface`, `shadeSurfaceMasked`, `sampleNormal` |
 | `shading.slang` | `shadePbrCore`, `shadePbrCoreMasked` |
 | `uniforms.slang` | `VertexInput`, `VertexOutput`, `FragmentInput`, `DrawUniforms` and its binding `draw` |
-| `froxelLights.slang` | The Forward+ light lists (included by `uniforms.slang`) and their binding `froxelLights`: `froxelAt(pixel, viewDepth)`, the froxel a fragment's pixel and view depth fall in; `froxelLightCount(froxel)` and `froxelLight(froxel, n)`, the point and spot lights that reach it in ascending slot order; `directionalLightCount()` and `directionalLight(n)`, the frame's directional lights, which no froxel lists. All of them only while clustering is on (`frame.clusterParams.x >= 1`): without it every slot below `sceneLightCount()` shades |
+| `froxelLights.slang` | The Forward+ light lists (included by `uniforms.slang`) and their binding `froxelLights`: `froxelAt(pixel, viewDepth)`, the froxel a fragment's pixel and view depth fall in; `froxelLightCount(froxel)` and `froxelLight(froxel, n)`, the lights that reach it, directional ones included, in ascending slot order: the lights a fragment there shades. Only while clustering is on (`frame.clusterParams.x >= 1`): without it every slot below `sceneLightCount()` shades |
 | `material.slang` | `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `transformBaseColorUv`, `materialCovers`, `materialCoverageAlpha` |
 | `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `MaxShadowViews`, `sceneLightCount` |
 | `pbrInstancing.slang` | `instanceDraws`, `visibleInstances`, `InstancedFragmentInput`, `pbrInstanceSlot`, `pbrTransformVertexInstanced`, `pbrInstanceDraw` |
@@ -57,7 +57,7 @@ version removes it. A shader that uses one compiles, draws what its replacement 
 warning at the use's file, line and column that names the replacement:
 
 ```
-Shaders/water.slang(25,30,25,40): Slang warning SLANG31200: use of deprecated declaration: lightMasks has been deprecated: shader API 3: frame.lightMasks is directionalLight(n) for n below directionalLightCount(), and the slots below sceneLightCount()
+Shaders/water.slang(25,30,25,40): Slang warning SLANG31200: use of deprecated declaration: lightMasks has been deprecated: shader API 3: frame.lightMasks is the slots below sceneLightCount(), directional where sceneLight(i).positionAndType.w < 0.5
 ```
 
 The package's Slang build reports every Slang diagnostic this way, as `SLANG<number>` (it used to print
@@ -89,18 +89,20 @@ compiled against version 2 are refused at registration: binding 3 of group 1 hol
 
 - Group 1, binding 3 is `froxelLights` (`froxelLights.slang`), where it was `clusterMasks`, two mask words a
   froxel. It holds a record for each froxel (where its list starts, and how many lights it holds), then the
-  lists, 16-bit light slots in ascending order; read it through the accessors, whose layout may change again
+  lists, 16-bit light slots in ascending order; read it through the accessors, as its layout may change again
   when the limit rises. It is still one storage buffer, so no program's count changes.
+- A froxel's list holds every light a fragment in it shades: its point and spot lights and every directional
+  light, which the masks left out and `frame.lightMasks` added.
 - `FrameUniforms.lightMasks` (the directional and the live slots, 64 bits each) is gone. `sunLight.x` in its
   place is the lowest directional slot, whose direction the sky's reflection takes for the sun.
-- New: `froxelAt`, `froxelLightCount`, `froxelLight`, `directionalLightCount`, `directionalLight` and
-  `sceneLightCount`. A shader that calls `shadePbrCore` or `shadeSurface` needs no change.
-- Each old name is a deprecated shim in this version, which builds the old masks from the lists (below 64):
+- New: `froxelAt`, `froxelLightCount`, `froxelLight` and `sceneLightCount`. A shader that calls `shadePbrCore`
+  or `shadeSurface` needs no change.
+- Each old name is a deprecated shim in this version, which builds the old masks (below 64):
 
   | Version 2 | Version 3 |
   | --- | --- |
-  | `clusterMasks[2 * f + w]` | `froxelLight(f, n)` for n below `froxelLightCount(f)`, f from `froxelAt(pixel, viewDepth)` |
-  | `frame.lightMasks.xy` | `directionalLight(n)` for n below `directionalLightCount()` |
+  | `clusterMasks[2 * f + w]` | `froxelLight(f, n)` for n below `froxelLightCount(f)`, f from `froxelAt(pixel, viewDepth)`: the point and spot lights among them |
+  | `frame.lightMasks.xy` | the slots i below `sceneLightCount()` where `sceneLight(i).positionAndType.w < 0.5` |
   | `frame.lightMasks.zw` | the slots below `sceneLightCount()` |
 
 - The version 2 shims (`frame.sceneLights` and the shadow-view arrays) are removed.

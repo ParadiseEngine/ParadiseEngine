@@ -66,11 +66,11 @@ float3 incidentLight(float3 position, float3 rayDirection, float2 pixel)
     float viewZ = dot(position - frame.cameraPos.xyz, frame.cameraForward.xyz);
     // Every sample has its own depth slice; using the surface's slice loses lights in front
     // of it. Fog may extend past the camera's far plane or start before its near plane, where
-    // every light shades. Inside the grid, the froxel's point and spot lights and the lights
-    // no range bounds, lowest slot first, as a loop over every slot would sum them.
-    LightWalk lights = lightWalk(everySceneLightList(), emptyLightList());
+    // every light shades. Inside the grid, the froxel's lights and the point and spot lights no
+    // range bounds, lowest slot first, as a loop over every slot would sum them.
+    LightWalk lights = lightWalk(everySceneLightPositions(), uint2(0u, 0u));
     if (frame.clusterParams.x >= 1 && viewZ >= frame.cameraForward.w && viewZ <= frame.clusterParams.w)
-        lights = lightWalk(froxelLightList(froxelAt(pixel, viewZ)), unboundedLightList());
+        lights = lightWalk(sceneLightPositions(pixel, viewZ), unboundedLightPositions());
     uint slot;
     while (lights.next(slot))
     {

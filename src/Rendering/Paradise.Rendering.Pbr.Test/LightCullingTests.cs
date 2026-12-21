@@ -192,6 +192,7 @@ public class LightCullingTests
         Add(new Vector3(0f, 0f, -80f), 10f);
         Add(new Vector3(60f, 0f, -10f), 5f);
         Add(new Vector3(-1f, 0.5f, -25f), 0.01f);
+        Add(Vector3.Zero, ClusterBinning.UnboundedRange);
         while (lights.Count < FrameUniformsGpu.MaxSceneLights)
         {
             var depth = 0.2f + (float)random.NextDouble() * 45f;
@@ -411,7 +412,7 @@ public class LightCullingTests
         var culling = pbr.Pipeline.Find<LightCullingFeature>()!;
 
         var scene = BuildScene(pbr, lights: 40, projectionKind);
-        // A directional light (no froxel lists it) and a point light of no range (the fog shades it everywhere).
+        // A directional light (every froxel lists it) and a point light of no range (the fog shades it everywhere).
         scene.Lights[3] = new PbrLight { Type = PbrLightType.Directional, Direction = Vector3.UnitY, Intensity = 0.2f };
         scene.Lights[7] = scene.Lights[7] with { Range = 0f };
         pbr.RenderFrame(scene);
@@ -420,19 +421,19 @@ public class LightCullingTests
         await Assert.That(culling.Active).IsTrue();
         await Assert.That(culling.Near).IsEqualTo(0.1f).Within(1e-5f);
         await Assert.That(culling.Far).IsEqualTo(100f).Within(0.01f);
-        await Assert.That(frame.Lights.Length).IsEqualTo(39);
-        await Assert.That(frame.Directional).IsEquivalentTo(new ushort[] { 3 });
-        await Assert.That(frame.Unbounded).IsEquivalentTo(new ushort[] { 3, 7 });
+        await Assert.That(frame.Lights.Length).IsEqualTo(40);
+        await Assert.That(frame.Unbounded).IsEquivalentTo(new ushort[] { 7 });
         AssertListsMatchTheTwin(frame);
-        // Not vacuous: the shader listed something, and not everything.
-        var listed = frame.Lists.Sum(list => (long)list.Length);
+        await Assert.That(frame.Lists.All(list => list.Contains((ushort)3))).IsTrue();
+        // Not vacuous: the shader listed more than the directional light, and not everything.
+        var listed = frame.Lists.Sum(list => (long)list.Length) - frame.Lists.Length;
         await Assert.That(listed).IsGreaterThan(0);
         await Assert.That(listed).IsLessThan((long)frame.Lists.Length * frame.Lights.Length / 4);
     }
 
     /// <summary>What one frame's binning left in the list buffer, read back, with the lights and grid it binned.</summary>
     private sealed record ReadBack(
-        ushort[][] Lists, ushort[] Directional, ushort[] Unbounded, (int First, int Words)[] Runs, int Cursor, int Capacity,
+        ushort[][] Lists, ushort[] Unbounded, (int First, int Words)[] Runs, int Cursor, int Capacity,
         int FirstFroxelSlotWord, ClusterGrid Grid, float[] Depths, CullLightGpu[] Lights);
 
     private static ReadBack ReadLists(IReadbackRenderer backend, LightCullingFeature culling)
@@ -450,8 +451,7 @@ public class LightCullingTests
             lists[froxel] = FroxelLightLayout.ReadList(words, record);
             runs[froxel] = ((int)words[record * FroxelLightLayout.RecordWords], FroxelLightLayout.SlotWords(lists[froxel].Length));
         }
-        return new ReadBack(lists, FroxelLightLayout.ReadList(words, FroxelLightLayout.DirectionalRecord),
-            FroxelLightLayout.ReadList(words, FroxelLightLayout.UnboundedRecord), runs, cursor, culling.ListWords,
+        return new ReadBack(lists, FroxelLightLayout.ReadList(words, FroxelLightLayout.UnboundedRecord), runs, cursor, culling.ListWords,
             culling.FirstFroxelSlotWord, grid, depths, culling.LightsForTest.ToArray());
     }
 
@@ -488,9 +488,10 @@ public class LightCullingTests
             throw new InvalidOperationException($"Binning reserved up to word {frame.Cursor} of a buffer of {frame.Capacity}.");
     }
 
-    /// <summary>The lists hold exactly the bits the two mask words a froxel held before #553, lowest first: the
-    /// lights a frame of up to 64 shades, in the order it sums them. The masks come from the binning they replaced,
-    /// kept here as the oracle, over 64 lights whose slots span both words with directional lights among them.</summary>
+    /// <summary>The lists hold exactly the set the scene pass made of the two mask words a froxel held before #553,
+    /// the froxel's bits ORed with the directional slots, lowest first: the lights a frame of up to 64 shades, in the
+    /// order it sums them. The masks come from the binning they replaced, kept here as the oracle, over 64 lights whose
+    /// slots span both words with directional lights among them.</summary>
     [Test]
     [Arguments(ProjectionCase.Perspective)]
     [Arguments(ProjectionCase.OffCenterOrthographic)]
@@ -501,30 +502,33 @@ public class LightCullingTests
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
         var culling = pbr.Pipeline.Find<LightCullingFeature>()!;
         var scene = BuildScene(pbr, lights: FrameUniformsGpu.MaxSceneLights, projectionKind);
-        foreach (var slot in new[] { 0, 31, 32, 45 })
+        foreach (var slot in (int[])[0, 31, 32, 45])
             scene.Lights[slot] = new PbrLight { Type = PbrLightType.Directional, Direction = Vector3.UnitY, Intensity = 0.05f };
         pbr.RenderFrame(scene);
         var frame = ReadLists(backend, culling);
 
-        var masks = MaskOracle(frame.Grid, frame.Depths, frame.Lights);
+        int[] directional = [0, 31, 32, 45];
+        var masks = MaskOracle(frame.Grid, frame.Depths, frame.Lights.Where(light => !directional.Contains((int)light.Slot)).ToArray());
+        var directionalMask = 0ul;
+        foreach (var slot in directional) directionalMask |= 1ul << slot;
         var bits = 0L;
         for (var froxel = 0; froxel < frame.Grid.FroxelCount; froxel++)
         {
             var expected = new List<ushort>();
+            var shaded = (masks[froxel * 2] | ((ulong)masks[froxel * 2 + 1] << 32)) | directionalMask;
             for (var slot = 0; slot < 64; slot++)
-                if ((masks[froxel * 2 + (slot >> 5)] & (1u << (slot & 31))) != 0) expected.Add((ushort)slot);
+                if ((shaded & (1ul << slot)) != 0) expected.Add((ushort)slot);
             bits += expected.Count;
             if (!frame.Lists[froxel].SequenceEqual(expected))
                 throw new InvalidOperationException(
                     $"Froxel {froxel}: list [{string.Join(", ", frame.Lists[froxel])}], mask bits [{string.Join(", ", expected)}].");
         }
-        await Assert.That(frame.Lights.Length).IsEqualTo(60);
-        await Assert.That(frame.Directional).IsEquivalentTo(new ushort[] { 0, 31, 32, 45 });
-        await Assert.That(bits).IsGreaterThan(0);
+        await Assert.That(frame.Lights.Length).IsEqualTo(FrameUniformsGpu.MaxSceneLights);
+        await Assert.That(bits).IsGreaterThan((long)frame.Grid.FroxelCount * directional.Length);
         await Assert.That(frame.Lists.Any(list => list.Any(slot => slot >= 32))).IsTrue();
     }
 
-    /// <summary>The binning before #553: two mask words a froxel, bit s for the light of slot s.</summary>
+    /// <summary>The binning before #553, of point and spot lights: two mask words a froxel, bit s for the light of slot s.</summary>
     private static uint[] MaskOracle(in ClusterGrid grid, ReadOnlySpan<float> depths, ReadOnlySpan<CullLightGpu> lights)
     {
         var masks = new uint[grid.FroxelCount * 2];
@@ -690,14 +694,14 @@ public class LightCullingTests
         await Assert.That(moved).IsGreaterThan(1.0);
     }
 
-    /// <summary>The scene pass walks a froxel's list together with the frame's directional lights, and the fog its
-    /// list together with every light no range bounds, so the frame lists those (slots past the limit left out), and
-    /// names its sun, the lowest directional slot, in the frame uniforms.</summary>
+    /// <summary>Every froxel's list holds every directional light, so binning takes them all, in slot order; the fog
+    /// walks its froxel's list with the point and spot lights of no range, so the frame lists those (slots past the
+    /// limit left out); and the frame uniforms name the sun, the lowest directional slot.</summary>
     [Test]
     [Arguments(41)]
     [Arguments(64)]
     [Arguments(70)]
-    public async Task the_frame_lists_its_directional_and_unbounded_lights_and_names_its_sun(int count)
+    public async Task the_frame_bins_every_light_lists_the_unbounded_ones_and_names_its_sun(int count)
     {
         var backend = new ResourceTrackingRenderer();
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
@@ -716,17 +720,18 @@ public class LightCullingTests
         var words = MemoryMarshal.Cast<byte, uint>(backend.BufferData[culling.ListBuffer]).ToArray();
         var frame = MemoryMarshal.Read<FrameUniformsGpu>(backend.BufferData[uniforms]);
         var live = Math.Min(count, FrameUniformsGpu.MaxSceneLights);
-        var expectedDirectional = directional.Where(slot => slot < live).Select(slot => (ushort)slot).ToArray();
-        var expectedUnbounded = directional.Concat(rangeless).Where(slot => slot < live).Order().Select(slot => (ushort)slot).ToArray();
-        await Assert.That(FroxelLightLayout.ReadList(words, FroxelLightLayout.DirectionalRecord)).IsEquivalentTo(expectedDirectional);
+        var binned = culling.LightsForTest.ToArray();
+        var expectedUnbounded = rangeless.Where(slot => slot < live).Select(slot => (ushort)slot).ToArray();
+        await Assert.That(binned.Select(light => (int)light.Slot)).IsEquivalentTo(Enumerable.Range(0, live));
+        await Assert.That(binned.Where(light => light.ViewPositionRange.W == ClusterBinning.UnboundedRange).Select(light => (int)light.Slot))
+            .IsEquivalentTo(directional.Where(slot => slot < live));
         await Assert.That(FroxelLightLayout.ReadList(words, FroxelLightLayout.UnboundedRecord)).IsEquivalentTo(expectedUnbounded);
         await Assert.That(frame.SunLight).IsEqualTo(1u);
         await Assert.That(frame.AmbientEquator.W).IsEqualTo((float)live);
-        // Both lists lie past every froxel's record, and binning reserves the froxels' words past them.
-        await Assert.That((int)words[FroxelLightLayout.DirectionalRecord * FroxelLightLayout.RecordWords])
-            .IsEqualTo(FroxelLightLayout.RecordsWords(culling.TilesX * culling.TilesY * ClusterBinning.ZSlices));
-        await Assert.That(culling.FirstFroxelSlotWord).IsEqualTo(FroxelLightLayout.RecordsWords(culling.TilesX * culling.TilesY * ClusterBinning.ZSlices)
-            + FroxelLightLayout.SlotWords(expectedDirectional.Length) + FroxelLightLayout.SlotWords(expectedUnbounded.Length));
+        // The list lies past every froxel's record, and binning reserves the froxels' words past it.
+        var records = FroxelLightLayout.RecordsWords(culling.TilesX * culling.TilesY * ClusterBinning.ZSlices);
+        await Assert.That((int)words[FroxelLightLayout.UnboundedRecord * FroxelLightLayout.RecordWords]).IsEqualTo(records);
+        await Assert.That(culling.FirstFroxelSlotWord).IsEqualTo(records + FroxelLightLayout.SlotWords(expectedUnbounded.Length));
         await Assert.That(MemoryMarshal.Read<uint>(backend.BufferData[culling.CursorBuffer])).IsEqualTo((uint)culling.FirstFroxelSlotWord);
     }
 

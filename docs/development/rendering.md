@@ -482,27 +482,35 @@ Preserve these contracts:
   `pow` and `MathF.Pow` may differ by an ULP and change a boundary froxel's list.
 - The lists (#553) share group 1, binding 3 (`froxelLights`, `Common/froxelLights.slang`), the one storage
   buffer the two mask words a froxel took: records first (two words each, a list's first slot word and its
-  count: record 0 the frame's directional lights, record 1 the lights the fog shades wherever it is,
-  record 2 + f froxel f's point and spot lights), then the lists, 16-bit slots two a word, each list on
-  words of its own. Shaders read them through `froxelAt`, `froxelLightCount`/`froxelLight` and
-  `directionalLightCount`/`directionalLight`, never the words.
+  count: record 0 the point and spot lights of no range, which the fog shades wherever it is, record 1 + f
+  every light that reaches froxel f), then the lists, 16-bit slots two a word, each list on words of its
+  own. Shaders read them through `froxelAt` and `froxelLightCount`/`froxelLight`, never the words.
+- A froxel's list holds the directional lights too, binned with `ClusterBinning.UnboundedRange` (a
+  range past every froxel that stays finite squared, for compilers that assume finite arithmetic), so
+  it is the whole set a fragment there shades, what the masks ORed with `frame.lightMasks` gave. The
+  scene pass then walks one run of positions (`sceneLightPositions`, `sceneLightAt`), two words through
+  the loop as the masks were: merging a separate directional list cost `Main` about 5% at 3840x2160 on
+  an Apple M3 Max, and the one list costs nothing measurable there. It takes a slot a directional light
+  in every froxel.
 - Binning is one dispatch: a thread counts its froxel's lights, its workgroup adds up its words in
   shared memory and reserves them with one atomic add on a cursor (`listCursor`), and the thread fills
   its own words, in slot order, so no two threads write a word and each list is sorted. The CPU writes
-  the two frame lists and starts the cursor past them each frame. The count tests a squared range
+  the frame's own list and starts the cursor past it each frame. The count tests a squared range
   1.0001 times wider than the fill, so arithmetic the compiler contracts differently in the two loops
   can only reserve a slot too many, never find one more to fill. Chosen over count, prefix sum, fill
-  by measurement (see the benchmark README's #553 section).
+  (three dispatches and a scratch buffer), which binned about 30% slower on the same machine (the
+  benchmark README's #553 section); the price is that where a froxel's list lies changes from frame to
+  frame, which no reader depends on.
 - No list is cut short: `LightCullingFeature` sizes the buffer between frames from
   `ClusterBinning.SlotBound`, a count of the froxels each light's sphere can reach (the slices its
   depths meet, and in each the tiles its view-space box meets, a tile and a slice more on each side),
   which is never below what binning lists. A test holds it light by light; the shader still stops at
   its reservation and the buffer's end, so a wrong bound cannot write past either.
-- The scene pass walks the froxel's list and the directional list as one sequence, lowest slot first
-  (`LightWalk`); the fog walks its list with record 1's. Without clustering both walk every slot below
-  `sceneLightCount()`. Ascending order keeps the floating-point sum of the loop over every slot the
-  walk replaced, so the image does not change. `frame.sunLight.x` names the lowest directional slot
-  for the sky's reflection.
+- The scene pass walks its froxel's list lowest slot first; the fog walks its froxel's list and record
+  0's as one sequence (`LightWalk`), a slot both hold once. Without clustering both walk every slot below
+  `sceneLightCount()`, as does the fog outside the grid. Ascending order keeps the floating-point sum of
+  the loop over every slot the walk replaced, so the image does not change. `frame.sunLight.x` names the
+  lowest directional slot for the sky's reflection.
 - Lights and shadow views are one storage buffer, `frameLights` (group 1, binding 9, `FrameLightGpu`),
   so they cost one storage buffer a stage: the frame's lights first, slot i at element i, then its
   shadow views from element `frame.shadowFilter.z` (the light count) on. An element is seven

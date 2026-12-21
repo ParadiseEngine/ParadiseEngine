@@ -118,7 +118,7 @@ float4 shadowViewDepth(int view) { return frameLights[shadowViewElement(view)].w
 extension FrameUniforms
 {
     // xy: the directional slots, zw: every live slot; word i >> 5, bit i & 31 for slot i, below 64.
-    [deprecated("shader API 3: frame.lightMasks is directionalLight(n) for n below directionalLightCount(), and the slots below sceneLightCount()")]
+    [deprecated("shader API 3: frame.lightMasks is the slots below sceneLightCount(), directional where sceneLight(i).positionAndType.w < 0.5")]
     property uint4 lightMasks
     {
         get

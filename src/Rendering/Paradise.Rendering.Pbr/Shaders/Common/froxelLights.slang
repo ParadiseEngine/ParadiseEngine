@@ -1,4 +1,4 @@
-// Forward+ light lists: the scene light slots that reach each froxel of the camera's light grid (a 32x32-pixel tile
+// Forward+ light lists: the scene light slots that shade each froxel of the camera's light grid (a 32x32-pixel tile
 // in one of frame.clusterParams.z logarithmic depth slices), in ascending slot order, rebuilt every frame by
 // lightCull.slang. Shared by the scene programs (through uniforms.slang) and the fog's; the probe tracer, which has
 // no room for another storage buffer, never includes it. Read the lists through the functions below, never the words:
@@ -9,66 +9,20 @@
 #include "lighting.slang"
 
 // Records, then slots. Record r is words 2r (the first word of its slots) and 2r + 1 (how many): record 0 lists the
-// frame's directional lights, record 1 every light the fog shades wherever it is (directional, or of no range), and
-// record 2 + f the point and spot lights of froxel f. A slot is 16 bits, two a word, the lower first, and each list
-// starts on a word of its own. Binned conservatively (a light's sphere against the froxel's bounding box), so a list
-// may hold a light that adds nothing there (its attenuation is zero), never miss one that adds something: the lists
-// cull and must not change a pixel. Valid while clustering is on (frame.clusterParams.x >= 1).
+// point and spot lights of no range, which the fog shades wherever it is, and record 1 + f every light that reaches
+// froxel f, directional ones included. A slot is 16 bits, two a word, the lower first, and each list starts on a word
+// of its own. Binned conservatively (a light's sphere against the froxel's bounding box), so a list may hold a light
+// that adds nothing there (its attenuation is zero), never miss one that adds something: the lists cull and must not
+// change a pixel. Valid while clustering is on (frame.clusterParams.x >= 1).
 [[vk::binding(3, 1)]]
 StructuredBuffer<uint> froxelLights;
 
-static const uint DirectionalLightRecord = 0;
-static const uint UnboundedLightRecord = 1;
-static const uint FirstFroxelRecord = 2;
-
-/// Slots in ascending order: `count` of them from word `first` of froxelLights, or, where `first` is
-/// EverySceneLightList, the slots 0 to count - 1.
-struct LightList
-{
-    uint first;
-    uint count;
-};
-
-static const uint EverySceneLightList = 0xffffffffu;
-/// Past every slot: what a walked-out list reads as.
+static const uint UnboundedLightRecord = 0;
+static const uint FirstFroxelRecord = 1;
+// Positions from this one on name slots themselves (slot = position - EverySlotPosition), not 16-bit halves of
+// froxelLights, which a buffer binding's 32-bit size keeps below it.
+static const uint EverySlotPosition = 0x80000000u;
 static const uint NoLightSlot = 0xffffffffu;
-
-LightList lightListRecord(uint record)
-{
-    LightList list;
-    list.first = froxelLights[record * 2];
-    list.count = froxelLights[record * 2 + 1];
-    return list;
-}
-
-/// Every live slot, as a list: what shades without clustering.
-LightList everySceneLightList()
-{
-    LightList list;
-    list.first = EverySceneLightList;
-    list.count = (uint)sceneLightCount();
-    return list;
-}
-
-LightList emptyLightList()
-{
-    LightList list;
-    list.first = 0;
-    list.count = 0;
-    return list;
-}
-
-/// Slot n of a list, for n below its count.
-uint lightListSlot(LightList list, uint n)
-{
-    if (list.first == EverySceneLightList) return n;
-    return (froxelLights[list.first + (n >> 1)] >> ((n & 1u) << 4)) & 0xffffu;
-}
-
-uint lightListSlotOrNone(LightList list, uint n)
-{
-    return n < list.count ? lightListSlot(list, n) : NoLightSlot;
-}
 
 /// The froxel holding a pixel (its x and y in the frame, as SV_Position gives them) at a view depth (along the camera's
 /// forward axis): the tile under the pixel and the slice of the depth, both clamped to the grid.
@@ -85,33 +39,50 @@ uint froxelAt(float2 pixel, float viewDepth)
     return (uint)((slice * tilesY + tileY) * tilesX + tileX);
 }
 
-LightList froxelLightList(uint froxel) { return lightListRecord(FirstFroxelRecord + froxel); }
+/// A list's slots as a run of positions: x the first, y one past the last.
+uint2 lightListPositions(uint record)
+{
+    uint first = froxelLights[record * 2] * 2;
+    return uint2(first, first + froxelLights[record * 2 + 1]);
+}
 
-/// How many point and spot lights reach froxel f.
+/// Every live slot as a run of positions: what shades without clustering.
+uint2 everySceneLightPositions()
+{
+    return uint2(EverySlotPosition, EverySlotPosition + (uint)sceneLightCount());
+}
+
+/// The scene light slot at a position of a run.
+uint sceneLightAt(uint position)
+{
+    if (position >= EverySlotPosition) return position - EverySlotPosition;
+    return (froxelLights[position >> 1] >> ((position & 1u) << 4)) & 0xffffu;
+}
+
+/// How many lights reach froxel f: its point and spot lights, and every directional light.
 uint froxelLightCount(uint froxel) { return froxelLights[(FirstFroxelRecord + froxel) * 2 + 1]; }
 
-/// The scene light slot of the n-th point or spot light (in ascending slot order) that reaches froxel f.
-uint froxelLight(uint froxel, uint n) { return lightListSlot(froxelLightList(froxel), n); }
+/// The scene light slot of the n-th light (in ascending slot order) that reaches froxel f.
+uint froxelLight(uint froxel, uint n) { return sceneLightAt(lightListPositions(FirstFroxelRecord + froxel).x + n); }
 
-LightList directionalLightList() { return lightListRecord(DirectionalLightRecord); }
+/// The lights a point shades, as a run of positions for sceneLightAt, in ascending slot order: its froxel's list
+/// while clustering is on, every live slot while it is off. Two words a fragment carries through its light loop, as
+/// the masks this replaced did.
+uint2 sceneLightPositions(float2 pixel, float viewDepth)
+{
+    if (frame.clusterParams.x < 1.0) return everySceneLightPositions();
+    return lightListPositions(FirstFroxelRecord + froxelAt(pixel, viewDepth));
+}
 
-/// How many directional lights the frame has: they reach every froxel, and no froxel's list holds them.
-uint directionalLightCount() { return froxelLights[DirectionalLightRecord * 2 + 1]; }
+/// The point and spot lights of no range, while clustering is on.
+uint2 unboundedLightPositions() { return lightListPositions(UnboundedLightRecord); }
 
-/// The scene light slot of the frame's n-th directional light, in ascending slot order.
-uint directionalLight(uint n) { return lightListSlot(directionalLightList(), n); }
-
-/// Lights a participating medium shades wherever it is: the directional ones, and point and spot lights of no range.
-LightList unboundedLightList() { return lightListRecord(UnboundedLightRecord); }
-
-/// Two lists walked as one, in ascending slot order, a slot both hold once: the lights one point shades, summed in the
-/// order a loop over every slot would have summed them.
+/// Two runs of positions walked as one, in ascending slot order, a slot both hold once: the lights one point of the
+/// fog shades, summed in the order a loop over every slot would sum them.
 struct LightWalk
 {
-    LightList a;
-    LightList b;
-    uint nextA;
-    uint nextB;
+    uint2 a;
+    uint2 b;
     uint headA;
     uint headB;
 
@@ -120,21 +91,19 @@ struct LightWalk
     {
         slot = min(headA, headB);
         if (slot == NoLightSlot) return false;
-        if (headA == slot) headA = lightListSlotOrNone(a, ++nextA);
-        if (headB == slot) headB = lightListSlotOrNone(b, ++nextB);
+        if (headA == slot) headA = ++a.x < a.y ? sceneLightAt(a.x) : NoLightSlot;
+        if (headB == slot) headB = ++b.x < b.y ? sceneLightAt(b.x) : NoLightSlot;
         return true;
     }
 };
 
-LightWalk lightWalk(LightList a, LightList b)
+LightWalk lightWalk(uint2 a, uint2 b)
 {
     LightWalk walk;
     walk.a = a;
     walk.b = b;
-    walk.nextA = 0;
-    walk.nextB = 0;
-    walk.headA = lightListSlotOrNone(a, 0);
-    walk.headB = lightListSlotOrNone(b, 0);
+    walk.headA = a.x < a.y ? sceneLightAt(a.x) : NoLightSlot;
+    walk.headB = b.x < b.y ? sceneLightAt(b.x) : NoLightSlot;
     return walk;
 }
 

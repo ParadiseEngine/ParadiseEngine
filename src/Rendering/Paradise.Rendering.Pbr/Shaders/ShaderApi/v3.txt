@@ -31,8 +31,6 @@ froxelLights.slang: binding(3, 1) StructuredBuffer<uint> froxelLights
 froxelLights.slang: uint froxelAt(float2, float)
 froxelLights.slang: uint froxelLightCount(uint)
 froxelLights.slang: uint froxelLight(uint, uint)
-froxelLights.slang: uint directionalLightCount()
-froxelLights.slang: uint directionalLight(uint)
 material.slang: struct MaterialUniforms { float4 baseColorFactor; float metallicFactor; float roughnessFactor; float normalScale; float occlusionStrength; float4 emissiveFactor; float4 uvOffsetScale; float4 uvRotation; float4 procColorA; float4 procColorB; float4 procParams; }
 material.slang: binding(0, 2) ConstantBuffer<MaterialUniforms> material
 material.slang: binding(1, 2) Texture2D<float4> baseColorTexture

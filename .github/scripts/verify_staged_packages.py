@@ -174,7 +174,7 @@ public static class LavaUse
 def check_consumer_shader(work: Path, framework: str, output: str) -> bool:
     """The packaged PBR headers' deprecated shim warned at its use, and the program recorded their version."""
     warnings = [line for line in output.splitlines()
-                if "consumerPbr.slang(16," in line and "warning SLANG31200:" in line and "directionalLight(n)" in line]
+                if "consumerPbr.slang(16," in line and "warning SLANG31200:" in line and "sceneLightCount()" in line]
     if not warnings:
         print("::error::Building a shader that names a deprecated PBR shader API name gave no SLANG31200 warning at "
               "its line naming the replacement.")

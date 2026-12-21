@@ -219,21 +219,16 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     float2 envAb = envBrdfAb(roughness, clamp(dot(N, V), 0.0001, 1.0));
     float3 energyComp = energyCompensation(F0, envAb.x + envAb.y);
 
-    // Direct lighting. Forward+: the point and spot lights of this fragment's froxel, and the
-    // directional lights, which shade everywhere. Without clustering (clusterParams.x < 1) every
-    // live slot shades. Lowest slot first either way: the sum keeps scene order, so the image is
-    // the one a loop over every slot draws, without that loop's cost per absent light.
-    LightWalk lights = lightWalk(everySceneLightList(), emptyLightList());
-    if (frame.clusterParams.x >= 1.0)
-    {
-        float viewZ = max(dot(input.worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), frame.cameraForward.w);
-        lights = lightWalk(froxelLightList(froxelAt(input.position.xy, viewZ)), directionalLightList());
-    }
+    // Direct lighting. Forward+: the lights of this fragment's froxel, the directional ones among
+    // them. Without clustering (clusterParams.x < 1) every live slot shades. Lowest slot first
+    // either way: the sum keeps scene order, so the image is the one a loop over every slot draws,
+    // without that loop's cost per absent light.
+    float viewZ = max(dot(input.worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), frame.cameraForward.w);
+    uint2 lights = sceneLightPositions(input.position.xy, viewZ);
     float3 Lo = float3(0.0, 0.0, 0.0);
-    uint slot;
-    while (lights.next(slot))
+    for (uint position = lights.x; position < lights.y; position++)
     {
-        int i = (int)slot;
+        int i = (int)sceneLightAt(position);
         Lo += evaluateDirectLight(
             sceneLight(i),
             i,

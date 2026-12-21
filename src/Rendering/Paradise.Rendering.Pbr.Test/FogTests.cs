@@ -159,6 +159,11 @@ public class FogTests
         {
             Type = PbrLightType.Point, Position = new Vector3(0, 0, 1.6f), Range = 0.3f, Intensity = 2f,
         });
+        // No range: the scene pass bins it as a speck, the fog shades it everywhere, between the binned ones.
+        scene.Lights.Add(new PbrLight
+        {
+            Type = PbrLightType.Point, Position = new Vector3(0.3f, 0.2f, -1f), Range = 0f, Intensity = 1f,
+        });
         scene.Lights.Add(new PbrLight
         {
             Type = PbrLightType.Point, Position = new Vector3(0.75f, 0, -0.5f), Range = 1f, Intensity = 4f,

@@ -15,7 +15,7 @@ fixture = root / "src" / "Rendering" / "Paradise.Rendering.Pbr.Test" / "Shaders"
 # Each deprecated name, how the fixture writes it, and what its warning names as the replacement.
 replacements = {
     "clusterMasks": ("clusterMasks[froxel]", "froxelLight(f, n)"),
-    "lightMasks": ("frame.lightMasks", "directionalLight(n)"),
+    "lightMasks": ("frame.lightMasks", "sceneLightCount()"),
 }
 
 

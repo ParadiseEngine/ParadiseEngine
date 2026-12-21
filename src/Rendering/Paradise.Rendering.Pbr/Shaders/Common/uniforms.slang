@@ -24,7 +24,8 @@ ConstantBuffer<DrawUniforms> draw;
 // replacement. It holds no data. Shader API 4 removes it.
 struct DeprecatedClusterMasks
 {
-    // Word w of froxel f's mask at 2f + w: bit s - 32w for each slot s of its list from 32w to 32w + 31.
+    // Word w of froxel f's mask at 2f + w: bit s - 32w for each point or spot light s of its list
+    // from 32w to 32w + 31. The masks held no directional light; the lists hold them all.
     __subscript(int index) -> uint
     {
         get
@@ -36,14 +37,15 @@ struct DeprecatedClusterMasks
             for (uint n = 0; n < count; n++)
             {
                 uint slot = froxelLight(froxel, n);
-                if (slot >= low && slot < low + 32u) word |= 1u << (slot - low);
+                if (slot >= low && slot < low + 32u && sceneLight((int)slot).positionAndType.w > 0.5)
+                    word |= 1u << (slot - low);
             }
             return word;
         }
     }
 }
 
-[deprecated("shader API 3: clusterMasks[2 * f + w] is froxelLight(f, n) for n below froxelLightCount(f)")]
+[deprecated("shader API 3: clusterMasks[2 * f + w] is froxelLight(f, n) for n below froxelLightCount(f), directional lights included")]
 static const DeprecatedClusterMasks clusterMasks = {};
 
 // One joint-matrix buffer contains consecutive palettes; draw.highlight.y is the instance's first

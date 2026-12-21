@@ -16,8 +16,9 @@ struct CullUniforms
     uint4 lists;    // x: words froxelLightsOut holds, yzw unused
 };
 
-// One point or spot light as binning sees it. Directional lights are absent rather than skipped:
-// they are never clustered, so leaving them out of the array costs the shader no branch.
+// One light as binning sees it. A directional light comes with a range that reaches every froxel
+// (ClusterBinning.UnboundedRange), so every list holds it in its place among the others: the
+// scene pass then walks one list, and binning needs no branch for it.
 struct CullLight
 {
     float4 viewPositionRange; // xyz: view-space centre, w: range
@@ -43,7 +44,7 @@ StructuredBuffer<float> sliceDepths;
 RWStructuredBuffer<Atomic<uint>> listCursor;
 
 // Record r is words 2r (the list's first slot word) and 2r + 1 (its count); froxel f's is record FirstFroxelRecord + f.
-static const uint FirstFroxelRecord = 2;
+static const uint FirstFroxelRecord = 1;
 static const uint Workgroup = 64;
 
 groupshared uint s_words[Workgroup];

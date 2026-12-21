@@ -35,10 +35,9 @@ public sealed class LightCullingFeature : IRenderFeature
     private readonly BufferHandle _sliceDepthBuffer;
     private readonly BufferHandle _cursorBuffer;
     private readonly CullLightGpu[] _lights = new CullLightGpu[FrameUniformsGpu.MaxSceneLights];
-    private readonly ushort[] _directional = new ushort[FrameUniformsGpu.MaxSceneLights];
     private readonly ushort[] _unbounded = new ushort[FrameUniformsGpu.MaxSceneLights];
-    private readonly uint[] _frameRecords = new uint[FroxelLightLayout.FirstFroxelRecord * FroxelLightLayout.RecordWords];
-    private readonly uint[] _frameSlots = new uint[2 * FroxelLightLayout.SlotWords(FrameUniformsGpu.MaxSceneLights)];
+    private readonly uint[] _frameRecord = new uint[FroxelLightLayout.RecordWords];
+    private readonly uint[] _frameSlots = new uint[FroxelLightLayout.SlotWords(FrameUniformsGpu.MaxSceneLights)];
     private readonly float[] _sliceDepths = new float[SliceDepthCount];
 
     private BufferHandle _listBuffer;
@@ -46,7 +45,6 @@ public sealed class LightCullingFeature : IRenderFeature
     private int _tilesX;
     private int _tilesY;
     private int _lightCount;
-    private int _directionalCount;
     private int _unboundedCount;
     private int _firstFroxelSlotWord;
     private bool _enabled = true;
@@ -170,16 +168,10 @@ public sealed class LightCullingFeature : IRenderFeature
         _ctx.Renderer.UpdateBuffer<float>(_sliceDepthBuffer, 0, _sliceDepths);
 
         var froxels = FroxelCount;
-        UploadFrameLists(froxels);
+        _firstFroxelSlotWord = FroxelLightLayout.RecordsWords(froxels) + FroxelLightLayout.SlotWords(_unboundedCount);
         var slotBound = ClusterBinning.SlotBound(GridForTest, _sliceDepths, _lights.AsSpan(0, _lightCount));
         EnsureListCapacity(_firstFroxelSlotWord + FroxelLightLayout.SlotWordsBound(slotBound, froxels));
-        _ctx.Renderer.UpdateBuffer<uint>(_listBuffer, 0, _frameRecords);
-        var frameSlotsAt = FroxelLightLayout.RecordsWords(froxels);
-        if (_firstFroxelSlotWord > frameSlotsAt)
-            _ctx.Renderer.UpdateBuffer<uint>(_listBuffer, (ulong)frameSlotsAt * sizeof(uint),
-                _frameSlots.AsSpan(0, _firstFroxelSlotWord - frameSlotsAt));
-        var cursor = (uint)_firstFroxelSlotWord;
-        _ctx.Renderer.UpdateBuffer<uint>(_cursorBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref cursor, 1));
+        UploadFrameList(froxels);
 
         var uniforms = new CullUniformsGpu
         {
@@ -211,42 +203,40 @@ public sealed class LightCullingFeature : IRenderFeature
             .Record(this, Record, froxels);
     }
 
-    /// <summary>Packs the frame's point and spot lights into view space, and lists its directional lights and the
-    /// lights no range bounds. Directional lights are left out of binning rather than skipped in the shader: they
-    /// reach every froxel, so binning them would only cost every thread a test and every list a slot.</summary>
+    /// <summary>Packs the frame's lights into view space, in slot order, and lists the point and spot lights of no
+    /// range. A directional light is binned too, with a range that reaches every froxel: every list holds it in its
+    /// place, so a fragment walks one list.</summary>
     private void UploadLights(PbrScene scene)
     {
         var view = _ctx.View;
         _lightCount = 0;
-        _directionalCount = 0;
         _unboundedCount = 0;
         for (var i = 0; i < scene.Lights.Count && i < FrameUniformsGpu.MaxSceneLights; i++)
         {
             var light = scene.Lights[i];
-            // The shaders' own tests: lighting.slang's for a directional light, fogMedium.slang's for one that a
-            // range bounds.
-            var isDirectional = light.Type == PbrLightType.Directional;
-            if (isDirectional) _directional[_directionalCount++] = (ushort)i;
-            if (isDirectional || !(light.Range > 0f)) _unbounded[_unboundedCount++] = (ushort)i;
-            if (!isDirectional) _lights[_lightCount++] = ClusterBinning.CullLight(light, view, i);
+            _lights[_lightCount++] = ClusterBinning.CullLight(light, view, i);
+            // fogMedium.slang's own test for a light that a range bounds.
+            if (light.Type != PbrLightType.Directional && !(light.Range > 0f)) _unbounded[_unboundedCount++] = (ushort)i;
         }
         if (_lightCount > 0) _ctx.Renderer.UpdateBuffer<CullLightGpu>(_lightBuffer, 0, _lights.AsSpan(0, _lightCount));
     }
 
-    /// <summary>Lays out the frame's own lists, the directional and the unbounded lights, just past every froxel's
-    /// record, where the froxels' lists follow them.</summary>
-    private void UploadFrameLists(int froxels)
+    /// <summary>Uploads the frame's own list, the point and spot lights of no range, just past every froxel's record,
+    /// and starts the cursor binning reserves the froxels' words from just past it.</summary>
+    private void UploadFrameList(int froxels)
     {
         var first = FroxelLightLayout.RecordsWords(froxels);
-        var directionalWords = FroxelLightLayout.SlotWords(_directionalCount);
-        var unboundedWords = FroxelLightLayout.SlotWords(_unboundedCount);
-        _frameRecords[FroxelLightLayout.DirectionalRecord * FroxelLightLayout.RecordWords] = (uint)first;
-        _frameRecords[FroxelLightLayout.DirectionalRecord * FroxelLightLayout.RecordWords + 1] = (uint)_directionalCount;
-        _frameRecords[FroxelLightLayout.UnboundedRecord * FroxelLightLayout.RecordWords] = (uint)(first + directionalWords);
-        _frameRecords[FroxelLightLayout.UnboundedRecord * FroxelLightLayout.RecordWords + 1] = (uint)_unboundedCount;
-        FroxelLightLayout.PackSlots(_frameSlots, _directional.AsSpan(0, _directionalCount));
-        FroxelLightLayout.PackSlots(_frameSlots.AsSpan(directionalWords), _unbounded.AsSpan(0, _unboundedCount));
-        _firstFroxelSlotWord = first + directionalWords + unboundedWords;
+        _frameRecord[0] = (uint)first;
+        _frameRecord[1] = (uint)_unboundedCount;
+        _ctx.Renderer.UpdateBuffer<uint>(_listBuffer, FroxelLightLayout.UnboundedRecord * FroxelLightLayout.RecordWords * sizeof(uint), _frameRecord);
+        var words = FroxelLightLayout.SlotWords(_unboundedCount);
+        if (words > 0)
+        {
+            FroxelLightLayout.PackSlots(_frameSlots, _unbounded.AsSpan(0, _unboundedCount));
+            _ctx.Renderer.UpdateBuffer<uint>(_listBuffer, (ulong)first * sizeof(uint), _frameSlots.AsSpan(0, words));
+        }
+        var cursor = (uint)_firstFroxelSlotWord;
+        _ctx.Renderer.UpdateBuffer<uint>(_cursorBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref cursor, 1));
     }
 
     /// <summary>The lights this frame binned, in the layout the shader read them — what a test

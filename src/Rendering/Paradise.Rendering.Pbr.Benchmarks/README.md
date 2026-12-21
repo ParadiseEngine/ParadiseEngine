@@ -1245,6 +1245,73 @@ What they say:
   test still costs what it did there, 1,024 lights at 1920x1080 would bin in about 0.5 ms and 4,096 at 3840x2160
   in about 8 ms; that is arithmetic, not a measurement.
 
+#### Step 2: exact lists at 64 lights
+
+The masks are lists now, at the same limit of 64 lights: each froxel has a record (where its list starts, and how
+many it holds) and its lights as 16-bit slots in ascending order, every directional light among them, in the binding
+the masks had (`froxelLights`, [rendering contracts](../../../docs/development/rendering.md#compute-ray-tracing-and-probe-gi)).
+`--light-grid` prints what it did before: its scenes have no sun, and the lists hold what it counts.
+
+Measured on an Apple M3 Max (Dawn on Metal) that other sessions were using at the same time, so the figures are
+rough. Before is `main` at 4416523. Dawn's timestamps step by 0.066 ms on this machine, so `LightCull.Bin` and `Main`
+below are the mean of each frame's figure (`--series`, the slowest fifth and fastest twentieth of the frames left
+out), which steps finer than a median of them; `cpu.Setup` is the median.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario lights --passes true --series Main --frames 120
+# the same with --size 3840x2160, and with --series LightCull.Bin --frames 60 --size 1920x1080 and 3840x2160
+```
+
+**How binning fills the lists.** Either each thread counts its froxel's lights, its workgroup sums the counts in
+shared memory and takes the group's words with one atomic add, and the thread fills them (one dispatch), or a count
+pass, a prefix sum over the froxels and a fill pass (three dispatches and a scratch buffer). Both test every light
+twice. `LightCull.Bin`, ms, two runs each, `CPU path` / `CPU path, occlusion`:
+
+| Frame | Masks (`main`) | One dispatch, atomic per workgroup | Count, prefix sum, fill |
+|---|---:|---:|---:|
+| 1920x1080 | 0.037/0.048, 0.117/0.071 | 0.064/0.054, 0.053/0.057 | 0.080/0.072, 0.079/0.074 |
+| 3840x2160 | 0.130/0.121, 0.120/0.121 | 0.133/0.166, 0.137/0.137 | 0.193/0.190, 0.179/0.174 |
+
+The one dispatch is the one kept, about 30% faster than the three; at 3840x2160 it is within noise of the masks.
+The price is that where a froxel's list lies changes from frame to frame, which no reader depends on.
+
+**How the scene pass walks them.** Directional lights shade every fragment and are not culled, so the first cut kept
+them in a list of the frame's and merged it with the froxel's, slot by slot. `Main` at 3840x2160, ms, `CPU path` /
+`CPU path, occlusion`:
+
+| Walk | Runs |
+|---|---|
+| Masks (`main`) | 4.50/4.36, 4.41/4.35, 4.47/4.36, 4.65/4.42, 4.48/4.42 |
+| The froxel's list merged with the directional one | 4.78/4.62, 4.70/4.59, 4.71/4.63, 4.70/4.64, 4.69/4.67 |
+| One list with the directional lights in it | 4.38/4.31, 4.38/4.34, 4.36/4.29 |
+
+The merge cost about 5% of `Main`; one list, walked with two words of state as the masks were, costs nothing
+measurable. So every froxel's list holds the directional lights, a slot each, and the merge is left to the fog,
+whose list also takes the point and spot lights of no range.
+
+**Before and after**, alternating (after, before, before, after, after, before, before, after), `--scenario lights
+--passes true`, `CPU path` / `CPU path, occlusion`:
+
+| Frame | Figure | Before | After |
+|---|---|---|---|
+| 1280x720 | `Main` | 2.95/2.51, 2.83/2.76, 3.37/2.91, 2.73/2.50 | 2.93/2.80, 2.84/2.82, 2.97/2.68, 3.33/2.47 |
+| | `LightCull.Bin` (median) | 0.000-0.066 | 0.066 |
+| | `cpu.Setup` | 0.85-0.99 / 1.24-1.35, one run 1.76/3.08 | 0.86-0.89 / 1.25-1.34 |
+| 3840x2160 | `Main` | 4.34/4.29, 4.35/4.29, 4.36/4.29, 4.43/4.29 | 4.34/4.33, 4.39/4.37, 4.36/4.31, 4.37/4.36 |
+| | `LightCull.Bin` (median) | 0.131 | 0.131 |
+| | `cpu.Setup` | 0.89-0.95 / 1.28-1.34 | 0.86-1.06 / 1.25-1.69 |
+
+- **Nothing moves beyond the spread between runs** on this machine. At 1280x720 `Main` spans 0.9 ms between runs
+  of the same build. The authoritative figures are the RX 6900 XT's, on Dawn (D3D12) and the Vulkan backend.
+- **`cpu.Setup` gains a bound** on what the lists hold together, from each light's extent in froxels
+  (`ClusterBinning.SlotBound`), which sizes the buffer between frames so no list is cut short; at 64 lights it does
+  not show against the spread.
+- **Images:** `--out`, then `--diff`, against `main` at 4416523, both rows: no pixel differs (the largest difference
+  is 0) in `--scenario lights`, `--scenario shadows`, `--instances 12500 --only "CPU path" --with fog --point-lights
+  48 --spot-lights 8 --shadowed-lights 4 --shadowed-spot-lights 2 --off-screen-lights 7`, and `--instances 12500
+  --only "CPU path" --with all --point-lights 48 --shadowed-lights 6 --spot-lights 8 --shadowed-spot-lights 4
+  --warmup 300 --trace-geometry load`.
+
 ## Results
 
 ### AMD RX 6900 XT, native Windows: Dawn and the Vulkan backend

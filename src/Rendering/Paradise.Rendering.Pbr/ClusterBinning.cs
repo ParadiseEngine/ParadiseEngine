@@ -3,17 +3,16 @@ using System.Runtime.InteropServices;
 
 namespace Paradise.Rendering.Pbr;
 
-/// <summary>One point or spot light as Forward+ binning sees it. Mirrors <c>CullLight</c> in
+/// <summary>One light as Forward+ binning sees it. Mirrors <c>CullLight</c> in
 /// lightCull.slang byte for byte.</summary>
 [StructLayout(LayoutKind.Sequential, Size = 32)]
 internal struct CullLightGpu
 {
-    /// <summary>xyz: the light's centre in VIEW space, w: its range.</summary>
+    /// <summary>xyz: the light's centre in VIEW space, w: its range; a directional light's is
+    /// <see cref="ClusterBinning.UnboundedRange"/> around the camera.</summary>
     public Vector4 ViewPositionRange;
 
-    /// <summary>Scene light slot (element of <c>frameLights</c>): what a froxel's list names this light by.
-    /// Carried rather than implied by position, because directional lights are left out of the
-    /// array entirely and the remaining indices are therefore not contiguous.</summary>
+    /// <summary>Scene light slot (element of <c>frameLights</c>): what a froxel's list names this light by.</summary>
     public uint Slot;
 
     private uint _pad0;
@@ -49,6 +48,11 @@ internal static class ClusterBinning
 
     /// <summary>Logarithmic depth slices per froxel column.</summary>
     public const int ZSlices = 32;
+
+    /// <summary>The range binning gives a directional light, around the camera: beyond every froxel, so every list
+    /// holds it, and small enough that its square, and the compute pass's 1.0001 times that, stay finite in 32 bits,
+    /// which a shader compiler that assumes finite arithmetic needs.</summary>
+    public const float UnboundedRange = 1e18f;
 
     public static int TilesFor(uint pixels) => (int)Math.Max(1u, (pixels + TileSize - 1) / TileSize);
 
@@ -108,12 +112,14 @@ internal static class ClusterBinning
         max = Vector3.Max(Vector3.Max(near00, near11), Vector3.Max(far00, far11));
     }
 
-    /// <summary>A point or spot light as binning sees it: its centre in view space and its range, with the scene
-    /// slot it owns. The frame's upload and <see cref="LightGridOccupancy"/> both make it here, so they bin the same
-    /// sphere.</summary>
+    /// <summary>A light as binning sees it: its centre in view space and its range, with the scene slot it owns; a
+    /// directional light reaches every froxel. The frame's upload and <see cref="LightGridOccupancy"/> both make it
+    /// here, so they bin the same sphere.</summary>
     public static CullLightGpu CullLight(PbrLight light, in Matrix4x4 view, int slot) => new()
     {
-        ViewPositionRange = new Vector4(Vector3.Transform(light.Position, view), MathF.Max(light.Range, 0.01f)),
+        ViewPositionRange = light.Type == PbrLightType.Directional
+            ? new Vector4(Vector3.Zero, UnboundedRange)
+            : new Vector4(Vector3.Transform(light.Position, view), MathF.Max(light.Range, 0.01f)),
         Slot = (uint)slot,
     };
 
@@ -183,6 +189,7 @@ internal static class ClusterBinning
 
     private static long FroxelExtent(in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, in CullLightGpu light)
     {
+        if (light.ViewPositionRange.W >= UnboundedRange) return grid.FroxelCount;
         var radius = (double)light.ViewPositionRange.W * 1.001 + 1e-4;
         var centre = new Vector3(light.ViewPositionRange.X, light.ViewPositionRange.Y, light.ViewPositionRange.Z);
         if (!double.IsFinite(radius) || !float.IsFinite(centre.X) || !float.IsFinite(centre.Y) || !float.IsFinite(centre.Z))
@@ -243,14 +250,11 @@ internal static class ClusterBinning
 /// the scene and fog programs read: records, then 16-bit slots, two a word, each list on words of its own.</summary>
 internal static class FroxelLightLayout
 {
-    /// <summary>The frame's directional lights.</summary>
-    public const int DirectionalRecord = 0;
-
-    /// <summary>The lights the fog shades wherever it is: directional ones, and point and spot lights of no range.</summary>
-    public const int UnboundedRecord = 1;
+    /// <summary>The point and spot lights of no range, which the fog shades wherever it is.</summary>
+    public const int UnboundedRecord = 0;
 
     /// <summary>Froxel f's record is this + f.</summary>
-    public const int FirstFroxelRecord = 2;
+    public const int FirstFroxelRecord = 1;
 
     /// <summary>Words of one record: the list's first slot word, then its count.</summary>
     public const int RecordWords = 2;

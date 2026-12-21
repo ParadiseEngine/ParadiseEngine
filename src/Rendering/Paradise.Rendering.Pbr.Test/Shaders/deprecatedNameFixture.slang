@@ -57,13 +57,18 @@ float4 fragmentReplacement(FragmentInput input) : SV_Target
     uint2 directional = uint2(0u, 0u);
     uint2 live = uint2(0u, 0u);
     uint2 froxelSet = uint2(0u, 0u);
-    for (int i = 0; i < sceneLightCount(); i++) live = withSlot(live, (uint)i);
+    for (int i = 0; i < sceneLightCount(); i++)
+    {
+        live = withSlot(live, (uint)i);
+        if (sceneLight(i).positionAndType.w < 0.5) directional = withSlot(directional, (uint)i);
+    }
     if (frame.clusterParams.x >= 1.0)
     {
-        for (uint n = 0; n < directionalLightCount(); n++) directional = withSlot(directional, directionalLight(n));
+        // A froxel's list holds the directional lights too; its mask held only the point and spot ones.
         float viewZ = max(dot(input.worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), frame.cameraForward.w);
         uint froxel = froxelAt(input.position.xy, viewZ);
-        for (uint n = 0; n < froxelLightCount(froxel); n++) froxelSet = withSlot(froxelSet, froxelLight(froxel, n));
+        for (uint n = 0; n < froxelLightCount(froxel); n++)
+            if (sceneLight((int)froxelLight(froxel, n)).positionAndType.w > 0.5) froxelSet = withSlot(froxelSet, froxelLight(froxel, n));
     }
     PbrSurface surface = resolvePbrSurface(input);
     surface.emissive += lightSetTint(uint4(directional, live), froxelSet);
