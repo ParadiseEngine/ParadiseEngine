@@ -54,6 +54,44 @@ public class StorageBufferBudgetTests
         await Assert.That(ShaderPrograms.FindGroup(trace, 1).Entries.Any(entry => entry.Binding == 9)).IsTrue();
     }
 
+    /// <summary>Every pass's program a surface shader generates, as reflected and under the layout its pipelines are
+    /// built with, for each of this project's SlangSurfaceShader fixtures.</summary>
+    [Test]
+    public async Task every_program_a_surface_shader_generates_stays_within_the_default_storage_buffers_a_stage()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var programs = new MaterialPrograms(backend);
+        using var materials = new MaterialResourceCache(backend, programs.BuiltIn);
+        var assembly = typeof(StorageBufferBudgetTests).Assembly;
+        var surfaces = assembly.GetManifestResourceNames()
+            .Where(resource => resource.EndsWith(".surface.json", StringComparison.Ordinal))
+            .Select(resource => resource[..^".surface.json".Length])
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        var over = new List<string>();
+        var layouts = 0;
+        foreach (var name in surfaces)
+        {
+            var surface = PbrSurfaceShader.Load(assembly, name);
+            foreach (var program in new[] { surface.Main, surface.Depth, surface.Motion })
+                foreach (var stage in new[] { ShaderStage.Vertex, ShaderStage.Fragment })
+                    if (StorageBuffers(program, stage) > DefaultLimit) over.Add($"{program.Name} as reflected, {stage}");
+            var programId = programs.RegisterSurface(materials, surface);
+            foreach (var (pass, program) in programs.SurfaceLayouts(programId))
+            {
+                layouts++;
+                foreach (var stage in new[] { ShaderStage.Vertex, ShaderStage.Fragment })
+                {
+                    var count = StorageBuffers(program, stage);
+                    if (count > DefaultLimit) over.Add($"{name} {pass} {stage}: {count}");
+                }
+            }
+        }
+        await Assert.That(surfaces.Length).IsGreaterThanOrEqualTo(4);
+        await Assert.That(layouts).IsEqualTo(surfaces.Length * 8);
+        await Assert.That(over).IsEmpty();
+    }
+
     /// <summary>A custom instanced material program shares the built-in groups 0, 1 and 3 of the instanced program,
     /// and may add storage buffers of its own in group 2 only as far as these leave room.</summary>
     [Test]

@@ -288,14 +288,16 @@ internal sealed class ShadowViewCache
 
     /// <summary>Adds a caster that draws into shadow views this frame, and compares it with the baseline's caster at
     /// the same position while the two lists line up. Its world box is worked out only if it changed.</summary>
-    public void AddCaster(PbrInstance instance, PbrPrimitive primitive, in Matrix4x4 model)
+    /// <param name="displaced">Whether its material's surface shader places its vertices, which then move under the
+    /// same model, as a skinned caster's do.</param>
+    public void AddCaster(PbrInstance instance, PbrPrimitive primitive, in Matrix4x4 model, bool displaced = false)
     {
         var position = _currentCount++;
         ref var state = ref _current[position];
         state.Instance = instance;
         state.Primitive = primitive;
         state.Model = model;
-        if (!HasBox(primitive, in model)) _currentUnbounded = true;
+        if (displaced || !HasBox(primitive, in model)) _currentUnbounded = true;
         Compare(position);
     }
 

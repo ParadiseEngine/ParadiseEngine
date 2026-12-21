@@ -59,6 +59,8 @@ pbrInstancing.slang: struct InstancedFragmentInput { FragmentInput surface; noin
 pbrInstancing.slang: uint pbrInstanceSlot(uint)
 pbrInstancing.slang: VertexOutput pbrTransformVertexInstanced(VertexInput, uint)
 pbrInstancing.slang: DrawUniforms pbrInstanceDraw(uint)
+surfaceShader.slang: typealias SurfaceInput
+surfaceShader.slang: struct SurfaceVertex { float3 position; float3 normal; float4 tangent; float2 texcoord; float time; }
 materialParameters.slang: struct RangeAttribute { float minimum; float maximum; }
 materialParameters.slang: struct DefaultAttribute { float x; }
 materialParameters.slang: struct Default2Attribute { float x; float y; }

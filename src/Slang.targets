@@ -242,4 +242,8 @@
   <Import Project="$(MSBuildThisFileDirectory)SlangShaderManifest.targets" />
   <Import Project="$(MSBuildThisFileDirectory)Slang.Diagnostics.targets" />
 
+  <!-- PBR surface shaders (SlangSurfaceShader items), where this copy ships beside them. -->
+  <Import Project="$(MSBuildThisFileDirectory)SlangSurfaceShaders.targets"
+          Condition="'$(SlangSurfaceShadersImported)' != 'true' And Exists('$(MSBuildThisFileDirectory)SlangSurfaceShaders.targets')" />
+
 </Project>

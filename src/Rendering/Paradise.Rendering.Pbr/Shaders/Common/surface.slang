@@ -34,6 +34,9 @@ float3 sampleNormal(float2 texcoord, float3 worldNormal, float4 worldTangent)
 
 /// A resolved surface, ready to light: what the stock texture-sampling path produces and what
 /// <c>shadePbrCore</c> consumes. The fields are exactly its parameters, in its order.
+/// Surface shaders (surfaceShader.slang) receive it filled in and change its fields, so it only
+/// grows: a new field comes with a default the stock path resolves, and a surface written before it
+/// still compiles and draws as it did.
 struct PbrSurface
 {
     float3 N;         // world-space shading normal (unit), normal-mapped and front-face corrected
