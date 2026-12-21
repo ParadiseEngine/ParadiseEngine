@@ -84,6 +84,9 @@ public class DroppedFrameTests
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
         var scene = Scene(pbr);
         var gi = EnableGi(pbr);
+        // Every mesh traced from the first frame: one joining later starts the probes over (#548), which this test
+        // is not about.
+        pbr.BuildTraceGeometry();
 
         pbr.RenderFrame(scene);
         var atlas = gi.CurrentAtlasForTest;
@@ -134,6 +137,9 @@ public class DroppedFrameTests
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
         var scene = Scene(pbr);
         var gi = EnableGi(pbr);
+        // Every mesh traced from the first frame: one joining later starts the probes over (#548), which this test
+        // is not about.
+        pbr.BuildTraceGeometry();
         pbr.RenderFrame(scene);
         var atlas = gi.CurrentAtlasForTest;
         var failing = new FailingSetupFeature();
@@ -159,8 +165,8 @@ public class DroppedFrameTests
         using var clean = new PbrRenderer(cleanBackend, new FeatureSwitches(), 16, 16);
         var cleanScene = Scene(clean);
         EnableGi(clean);
-        // Every mesh traced from the first frame: one joining later invalidates the probes around it, which the
-        // next frame then selects again (#540).
+        // Every mesh traced from the first frame: one joining later starts the probes over (#548), and the next
+        // frame's selection starts over with them.
         clean.BuildTraceGeometry();
         clean.RenderFrame(cleanScene);
         var firstSelection = ProbeUpdates(cleanBackend);

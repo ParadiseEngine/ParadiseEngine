@@ -47,6 +47,7 @@ Options:
 | `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
 | `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
 | `--pipeline-cache` | Where both backends keep compiled pipelines between runs (`dawn` and `vulkan` under it), or `off` | the renderers' own, a per-user directory |
+| `--trace-geometry` | `load` builds the scene's trace hierarchies with the scene (`PbrRenderer.BuildTraceGeometry()`), so the first frame that traces sees all of it; `frames` builds them on workers from that frame and joins them over the frames after it (#540). Probe GI starts over in the first frame that traces the whole scene (#548), so in a `frames` run the probes are k frames younger than in a `load` run, k being the frames the joining took, and otherwise the same | `frames` |
 | `--diff A B` | Compares the frames two `--out` runs saved, pixel by pixel, and writes the difference beside B. Given alone | |
 | `--scenario` | Comma-separated [scenarios](#scenarios-the-optimization-items-of-517), or `all`. Options given with it override the scenario's own; `--with` adds to them | none |
 
@@ -1072,6 +1073,25 @@ counts follow the scene, not the device):
 - **Images:** final frames with TAA from `main` and from d60f861 (`--out`, then `--diff`), on both backends, for
   `skinning --skinned-off-view 50` and the 12,500-instance scene (each `--with taa --moving 1000`) and `mixed`'s
   multi-draw row, differ by at most 1/255, as two runs of `main` do against each other in such scenes.
+
+### Probe GI over meshes joined over frames (#548)
+
+Since #540 the trace hierarchies join over the first frames that trace, and the probes settled against the partial
+scene: the GI frame differed from run to run. On the RX 6900 XT machine above, at 1fc538a, two runs of
+`--instances 12500 --only "CPU path" --with gi` differed by 39–43% of the pixels at `--warmup 100` and by 10–11% at
+`--warmup 600`. Since #548 the first frame that traces the whole scene starts the probes over, as at load.
+
+- **A `frames` run is a `load` run k frames younger**, k being the frames the joining took: 12 to 21 on the RX 6900
+  XT, depending on the row and the run. At the same probe age the two render the same frame, byte for byte
+  (`GiJoinConvergenceTests`). At the same frame number they differ by 3.9–5.8% of the pixels (more than 2/255), as
+  much as the load-time path's own frames ten apart differ by (4.6%): a shift in time, not a different result.
+  Measured at 12,500 instances, `--warmup 600`, on a WSL2 host's software Vulkan (lavapipe), images only.
+- **To compare GI images between runs, pass `--trace-geometry load`**: it gives the same frame every run.
+- **Not taken: catching up.** A second GI update a frame, until the probes had had one for every frame, made the
+  default path's frame the load-time path's exactly (f405efc, not merged; on the RX 6900 XT no pixel differed on
+  either backend). It ran for as many frames as the joining took, at 1.8–2.7 ms a frame on the Vulkan backend and
+  4.4–7.1 ms on Dawn (D3D12), with a third atlas pair meanwhile. No player sees which of two frames k apart a frame
+  is, so the default path does not pay for it; the exact frame is `--trace-geometry load`'s.
 
 ## Results
 
