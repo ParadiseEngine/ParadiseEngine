@@ -280,7 +280,7 @@ Preserve these contracts:
 `Paradise.Rendering.ShaderReload` is a development tool that no other package references
 (`no_package_reaches_shader_hot_reload`); it is off until a host creates a
 `MaterialProgramReloader` (see its [README](../../src/Rendering/Paradise.Rendering.ShaderReload/README.md)).
-It reloads custom material programs and surface shaders; the engine's own programs still load once.
+It reloads custom material programs, surface shaders and the engine's own programs.
 
 - One compile, two callers. `Slang.targets` writes `obj/…/shaders/slang-shaders.json` (compiler,
   `SlangEmitSpirv`, the `-I` directories in order, each shader's source and `SpirvOnly`) from
@@ -321,6 +321,23 @@ It reloads custom material programs and surface shaders; the engine's own progra
   material's `Displaces`, `SurfaceDepth` and occluder flag when it was made, and the program's
   options (`PreservesMeshBounds`, `OpaqueCoverage`) follow the hook, as do the culling, shadow-cache
   and GPU-driven decisions read from them, so that edit needs a restart.
+- The engine's own programs (stage two). Every part of the renderer loads them from
+  `PbrContext.Shaders` (`EnginePrograms`), never with `ShaderProgramLoader` or `ShaderPrograms.Load`
+  directly, and only when it builds pipelines, never in a frame: a host that never reloads pays a
+  dictionary lookup per load and nothing per frame. `PbrRenderer.ReloadEngineProgram(name, program)`
+  requires the replacement to keep the program's interface (`EnginePrograms.RequireSameInterface`:
+  entry points, every binding of every group, push constants, vertex inputs, and the fields of its
+  uniform and storage blocks), since bind groups, layouts and CPU mirrors were built from the
+  embedded program; a refusal names what changed. It then calls `MaterialPrograms.ProgramReplaced`
+  (`pbr`, `pbrInstanced`) and `IEngineProgramUser.ProgramReplaced` on every feature of the pipeline,
+  which destroys what it built from that program and builds it again, now for a pipeline it builds
+  ahead of use, or on next use for a lazy one. A feature that adds a program loads it from
+  `_ctx.Shaders`, implements `IEngineProgramUser` and rebuilds there;
+  `every_engine_program_a_frame_uses_is_rebuilt_from_its_replacement` replaces each program with its
+  own code marked and fails for a feature that keeps the old pipelines. The shadow cache redraws
+  every view after any replacement. `MaterialProgramReloader.WatchEngineProgram(name)` and
+  `WatchEnginePrograms()` compile them from `Paradise.Rendering.Pbr`'s manifest, which an engine
+  built from source copies beside the application; the packages carry none.
 - The backends' refcounted shader-module and pipeline caches release a replaced program's natives
   with its pipelines: `repeated_reloads_leave_the_backend_holding_what_the_first_did` holds the
   counts on Dawn and on the Vulkan backend.

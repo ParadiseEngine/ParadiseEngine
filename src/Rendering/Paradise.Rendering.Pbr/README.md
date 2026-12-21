@@ -247,7 +247,11 @@ upload, texture inputs and downstream migration guidance.
   pass's pipelines under its ID, on the same terms, and redraws the shadow views kept from earlier
   frames. An edit that adds or removes `displace` is refused, naming the surface: whether a surface
   displaces decided how every pass draws, culls and caches its materials when they were made, so
-  that edit needs a restart. Shader hot reload (`Paradise.Rendering.ShaderReload`) calls both.
+  that edit needs a restart.
+- `renderer.ReloadEngineProgram("Shaders.shadow", program)` replaces one of the engine's own
+  programs; every feature that built pipelines from it builds them again. The replacement keeps the
+  program's interface (entry points, bindings, vertex inputs, buffer fields), or it is refused,
+  naming what changed. Shader hot reload (`Paradise.Rendering.ShaderReload`) calls all three.
 
 Material and custom-program IDs are not reused. Hosts own sharing and retention of primitives,
 material IDs and program IDs; copying a descriptor does not extend its lifetime. Renderer disposal
