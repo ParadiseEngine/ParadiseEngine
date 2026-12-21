@@ -735,6 +735,38 @@ public class LightCullingTests
         await Assert.That(MemoryMarshal.Read<uint>(backend.BufferData[culling.CursorBuffer])).IsEqualTo((uint)culling.FirstFroxelSlotWord);
     }
 
+    /// <summary>A frame whose lists could take more than a storage binding holds is not binned: it shades every live
+    /// slot, which draws the binned picture, and the next frame whose lists fit is binned again.</summary>
+    [Test]
+    public async Task lists_past_the_binding_limit_leave_the_frame_unbinned_and_the_picture_alone()
+    {
+        using var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var culling = pbr.Pipeline.Find<LightCullingFeature>()!;
+        var scene = BuildScene(pbr, lights: 12);
+        pbr.RenderFrame(scene);
+        var binned = backend.ReadbackColor(out _, out _).ToArray();
+        var words = culling.ListWords;
+
+        // The records alone take more than this.
+        culling.ListBytesLimit = 1024;
+        pbr.RenderFrame(scene);
+        var unbinned = backend.ReadbackColor(out _, out _).ToArray();
+        var activeOverLimit = culling.Active;
+        var passesOverLimit = Passes(pbr, "LightCull");
+
+        culling.ListBytesLimit = LightCullingFeature.MaxListBytes;
+        pbr.RenderFrame(scene);
+
+        await Assert.That(activeOverLimit).IsFalse();
+        await Assert.That(passesOverLimit).IsEqualTo(0);
+        await Assert.That(unbinned.AsSpan().SequenceEqual(binned)).IsTrue();
+        await Assert.That(culling.ListWords).IsEqualTo(words);
+        await Assert.That(culling.Active).IsTrue();
+        await Assert.That(Passes(pbr, "LightCull")).IsEqualTo(1);
+    }
+
     [Test]
     public async Task a_frame_without_a_directional_light_names_no_sun()
     {

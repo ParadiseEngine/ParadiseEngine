@@ -552,7 +552,10 @@ Preserve these contracts:
   `ClusterBinning.SlotBound`, a count of the froxels each light's sphere can reach (the slices its
   depths meet, and in each the tiles its view-space box meets, a tile and a slice more on each side),
   which is never below what binning lists. A test holds it light by light; the shader still stops at
-  its reservation and the buffer's end, so a wrong bound cannot write past either.
+  its reservation and the buffer's end, so a wrong bound cannot write past either. A frame whose bound
+  passes what a storage binding holds (`LightCullingFeature.MaxListBytes`, WebGPU's default of 128 MiB;
+  64 lights that each reach most froxels of an 8K frame) is not binned: it shades every live slot, as
+  an unsupported projection does, and the first such frame logs a warning.
 - The scene pass walks its froxel's list lowest slot first; the fog walks its froxel's list and record
   0's as one sequence (`LightWalk`), a slot both hold once. Without clustering both walk every slot below
   `sceneLightCount()`, as does the fog outside the grid. Ascending order keeps the floating-point sum of

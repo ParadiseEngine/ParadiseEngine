@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Paradise.Features;
+using Microsoft.Extensions.Logging;
 using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
@@ -10,8 +11,13 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>One compute thread handles each 32x32-pixel tile and logarithmic depth slice and writes that froxel's
 /// light list. Conservative inclusion prevents missing lights; disabling culling shades all lights with the
 /// same output.</remarks>
-public sealed class LightCullingFeature : IRenderFeature
+public sealed partial class LightCullingFeature : IRenderFeature
 {
+    /// <summary>The most the list buffer may take: WebGPU's default <c>maxStorageBufferBindingSize</c>, the limit the
+    /// renderer's devices run at. A frame whose lists could take more (64 lights that each reach most froxels of an
+    /// 8K frame) is not binned: every live slot shades it, as one whose projection binning does not support.</summary>
+    internal const long MaxListBytes = 128L << 20;
+
     /// <summary>Mirror of <c>CullUniforms</c> in lightCull.slang.</summary>
     [StructLayout(LayoutKind.Sequential, Size = 96)]
     private struct CullUniformsGpu
@@ -49,6 +55,7 @@ public sealed class LightCullingFeature : IRenderFeature
     private int _firstFroxelSlotWord;
     private bool _enabled = true;
     private bool _validProjection = true;
+    private bool _listsFit = true;
     private ViewDepthMapping _mapping;
     // Defaults matter: they are what the frame uniforms carry until the first Setup extracts the
     // real pair from a projection, and a zero near would divide by zero in the slice depths.
@@ -96,7 +103,10 @@ public sealed class LightCullingFeature : IRenderFeature
     public FrameRequirements Requires => FrameRequirements.None;
 
     /// <summary>Whether the lists in <see cref="ListBuffer"/> describe this frame.</summary>
-    internal bool Active => _enabled && _validProjection;
+    internal bool Active => _enabled && _validProjection && _listsFit;
+
+    /// <summary><see cref="MaxListBytes"/>, unless a test lowers it.</summary>
+    internal long ListBytesLimit { get; set; } = MaxListBytes;
 
     /// <summary>The froxel light lists, retained for GPU readback diagnostics.</summary>
     internal BufferHandle ListBuffer => _listBuffer;
@@ -136,17 +146,14 @@ public sealed class LightCullingFeature : IRenderFeature
         _tilesY = ClusterBinning.TilesFor(_ctx.Height);
     }
 
-    /// <summary>Grows the list buffer to at least <paramref name="words"/>, doubling, before any pass of the frame
-    /// binds it; work already submitted keeps the old one alive.</summary>
+    /// <summary>Grows the list buffer to at least <paramref name="words"/>, doubling up to the binding limit, before any
+    /// pass of the frame binds it; work already submitted keeps the old one alive.</summary>
     private void EnsureListCapacity(long words)
     {
         if (words <= _listWords && _listBuffer.IsValid) return;
         var capacity = Math.Max((long)_listWords, 1024);
         while (capacity < words) capacity *= 2;
-        // A binding's size is 32 bits on every backend. The device's storage binding limit (128 MiB by WebGPU's default)
-        // is far above what 64 lights can take: every froxel holding all of them at 3840x2160 is about 36 MB.
-        if (capacity * sizeof(uint) > uint.MaxValue)
-            throw new InvalidOperationException($"The froxel light lists would take {capacity * sizeof(uint)} bytes.");
+        capacity = Math.Max(Math.Min(capacity, ListBytesLimit / sizeof(uint)), words);
         if (_listBuffer.IsValid) _ctx.Renderer.DestroyBuffer(_listBuffer);
         _listWords = (int)capacity;
         // CopySrc so a test can read the lists back and compare them with ClusterBinning: the
@@ -171,7 +178,13 @@ public sealed class LightCullingFeature : IRenderFeature
         var froxels = FroxelCount;
         _firstFroxelSlotWord = FroxelLightLayout.RecordsWords(froxels) + FroxelLightLayout.SlotWords(_unboundedCount);
         var slotBound = ClusterBinning.SlotBound(Grid, _sliceDepths, _lights.AsSpan(0, _lightCount));
-        EnsureListCapacity(_firstFroxelSlotWord + FroxelLightLayout.SlotWordsBound(slotBound, froxels));
+        var words = _firstFroxelSlotWord + FroxelLightLayout.SlotWordsBound(slotBound, froxels);
+        var fit = words * sizeof(uint) <= ListBytesLimit;
+        if (!fit && _listsFit)
+            LogListsTooLarge(_ctx.Log, _ctx.Width, _ctx.Height, _lightCount, words * sizeof(uint), ListBytesLimit);
+        _listsFit = fit;
+        if (!fit) return;
+        EnsureListCapacity(words);
         UploadFrameList(froxels);
 
         var uniforms = new CullUniformsGpu
@@ -254,6 +267,10 @@ public sealed class LightCullingFeature : IRenderFeature
         pass.SetBindGroup(0);
         pass.Encoder.Dispatch(new DispatchCommand(((uint)froxels + CullWorkgroup - 1) / CullWorkgroup, 1, 1));
     }
+
+    [LoggerMessage(EventId = 96, Level = LogLevel.Warning,
+        Message = "The froxel light lists of a {Width}x{Height} frame of {Lights} lights could take {Bytes} bytes, past the {Limit} a storage binding holds; frames like it shade every light everywhere until they fit.")]
+    private static partial void LogListsTooLarge(ILogger logger, uint width, uint height, int lights, long bytes, long limit);
 
     public void Dispose()
     {
