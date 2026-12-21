@@ -182,4 +182,32 @@ public class ShaderWatcherTests
         var results = await Collect(watcher, expected: 1).ConfigureAwait(false);
         await Assert.That(results[^1].Compilations.Single().Shader.Path).IsEqualTo(copy.Path);
     }
+
+    /// <summary>A change flushed as a compile of its key starts, before that compile reads what it was asked for,
+    /// supersedes it: the queue drops its result, and the compile after it still hands the change over.</summary>
+    [Test]
+    public async Task a_change_flushed_as_a_compile_starts_is_handed_over_by_the_compile_after_it()
+    {
+        using var sources = new Sources();
+        using var watcher = new ShaderWatcher(Compiler(), NullLogger.Instance, s_options);
+        var first = sources.Write("first", Program(includesHeader: true, 0.1f));
+        watcher.Watch(1, [first]);
+        await Idle(watcher).ConfigureAwait(false);
+
+        var raced = 0;
+        watcher.CompileStartingForTest = _ =>
+        {
+            if (Interlocked.Exchange(ref raced, 1) != 0) return;
+            File.WriteAllText(first.Path, Program(includesHeader: true, 0.7f));
+            watcher.NotifyChanged(first.Path);
+            watcher.Flush();
+        };
+        File.WriteAllText(first.Path, Program(includesHeader: true, 0.5f));
+        var results = await Collect(watcher, expected: 1).ConfigureAwait(false);
+
+        await Assert.That(raced).IsEqualTo(1);
+        using var expected = new TemporaryDirectory();
+        var last = Compiler().Compile(first, expected.Path);
+        await Assert.That(results[^1].Compilations.Single().Program!.Modules.Single().Wgsl).IsEqualTo(last.Program!.Modules.Single().Wgsl);
+    }
 }
