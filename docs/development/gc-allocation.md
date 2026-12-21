@@ -80,7 +80,10 @@ an allocation on one frame in a thousand fails too. A failure prints the report,
 allocated. `PbrCompositionTests.steady_spawn_churn_allocates_nothing` pins the builder on its own.
 
 Game code keeps its frames at zero by mutating lights, instances and settings in place, and by keying
-renderables by entity identity through `PbrSceneBuilder`. `--record-updates` measures the alternative:
+renderables by entity identity through `PbrSceneBuilder`. A custom material's generated parameters
+(`MaterialParameters`) are set in place too: a property set and the upload before the next frame allocate
+nothing (`MaterialParametersTests.setting_properties_and_uploading_every_frame_allocates_nothing`); a
+texture or sampler change rebuilds the material's bind group, which does. `--record-updates` measures the alternative:
 replacing two lights and two settings with `with` costs 312 B per frame.
 
 ## Not yet measured

@@ -100,6 +100,80 @@ then lights the rest (`lightPbrSurface`, which takes no implicit derivative). An
 makes its own cutout calls `shadePbrCoreMasked(..., covered)` for the same saving;
 `resolvePbrSurface` with `shadeSurface` still works, at the old cost.
 
+## Typed material parameters
+
+A custom program declares its own parameters as group-2 bindings from 7 up
+(`MaterialResourceCache.StandardMaterialEntryCount`). Rather than mirror a block in a hand-written
+struct, fill a buffer and pass `BindGroupEntryDesc.ForBuffer(7, buffer, 0, 16)`, a game marks the
+shader and the build generates a type for it from the reflection JSON it already writes:
+
+```xml
+<SlangShader Include="Shaders/lava.slang" MaterialParameters="true" />
+```
+
+```slang
+#include "Common/pbrCore.slang"
+#include "Common/materialParameters.slang"
+
+struct Lava
+{
+    [Default3(1.0, 0.3, 0.1)] float3 tint;
+    [Range(0.0, 1.0)] [Default(0.4)] float flow;
+};
+[[vk::binding(7, 2)]] ConstantBuffer<Lava> lava;
+[[vk::binding(8, 2)]] Texture2D noise; // sampled with the material's baseColorSampler, or a SamplerState of its own
+```
+
+```csharp
+var program = pbr.RegisterMaterialProgram(LavaParameters.LoadProgram());
+var parameters = new LavaParameters { Flow = 0.8f, Noise = MaterialTexture.Of(noiseTexture, in noiseDesc) };
+var id = pbr.Materials.AddMaterial(desc, textures, program, parameters);
+parameters.Flow = 0.5f; // uploaded before the next frame
+```
+
+`src/SlangMaterialParameters.targets`, which `Slang.targets` imports and the Pbr and Sdf packages ship
+beside it under `build/`, passes each marked shader's reflection to the generator that ships in the Pbr
+package under `analyzers/`. The shader is compiled before the generator runs, in an IDE's design-time
+build too. The type is the shader file's name plus `Parameters` (`lava.slang` gives `LavaParameters`)
+in the project's root namespace. It holds:
+
+- a blittable struct per uniform block (`LavaGpu`), its fields at the reflected offsets, and a
+  property per field. Mirrored types are `float`, `int`, `uint`, `float2`/`3`/`4`
+  (`Vector2`/`3`/`4`), `float4x4` (`Matrix4x4`, laid out as `DrawUniformsGpu`'s matrices), structs
+  of these, and one-dimensional arrays of any of them, as `GetX(i)`/`SetX(i, v)` and `XLength`
+  (elements padded to the uniform stride, so a `float[4]` is 64 bytes). Anything else fails the
+  build with `PMP001`, naming the field: `bool` (Slang emits a WGSL `bool`, which a uniform buffer
+  cannot hold, so the program would not compile on WebGPU; declare a `uint`), `int3`, `float3x3`,
+  `half`, arrays of arrays, arrays of resources, a texture that is not a float `Texture2D`,
+  `Texture2DArray` or `Texture3D`. Storage buffers and storage textures are left to `extraEntries`.
+- a `MaterialTexture` property per texture and a `SamplerHandle` property per sampler, of the kind
+  the loader binds (the well-known depth names, such as `prepassDepthTexture`, are unfilterable;
+  `shadowSampler` compares). A texture of the wrong dimension, a multisampled one or one of a format
+  the binding cannot sample is refused when it is set, by name. An unset `Texture2D` binds white and
+  an unset sampler the material sampler; another unset one is refused when the material is made,
+  unless a target or an extra entry binds it: an unset texture can follow a frame target
+  (`new MaterialTarget(8, PbrTargets.SceneColor)`), and its property then refuses a texture while
+  the material lives.
+- `[Range(min, max)]` on a scalar becomes a setter that refuses a value outside it (NaN included);
+  `[Default(x)]` to `[Default4(x, y, z, w)]` the value a new instance starts with. Slang 2026.7
+  reflects user attributes but not field initializers, so `float flow = 0.4;` is not carried over;
+  `MaterialParameterLayout` exposes both annotations for an editor.
+- `ParameterLayout`, the layout it was made from. `AddMaterial` checks it against the program's
+  reflection first, as `ShaderMirror` does for the engine's own blocks, so a file generated from an
+  older shader cannot draw: the error names the field, texture or sampler that differs.
+
+A renamed or removed shader field is a compile error at the line that sets it. The parameters belong
+to one material at a time: it owns a uniform buffer per block (named after the type), written when it
+is made and, for each block a property changed, once before the next frame
+(`MaterialResourceCache.UploadParameters`, which `PbrRenderer` calls before recording). Setting a
+property and uploading allocate nothing; a texture or sampler change rebuilds the material's bind
+group at that upload. `ReleaseMaterial` releases the buffers and frees the parameters for another
+material; textures stay caller-owned. The generated code uses no run-time reflection, so it is
+trimming and NativeAOT safe. The values live in the type, not in the buffer, so a different storage
+(a record in a bindless table) can back the same type. Hand-written `extraEntries`, `targets` and
+`UpdateExtraEntry` keep working, for bindings the type does not hold or textures it leaves unset;
+they cannot name a block, a sampler or a texture it sets.
+
 ## Cooked geometry
 
 `UploadPrimitive` accepts `ReadOnlySpan<float>` and `ReadOnlySpan<uint>`. The rigid stream is

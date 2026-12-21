@@ -59,6 +59,11 @@ pbrInstancing.slang: struct InstancedFragmentInput { FragmentInput surface; noin
 pbrInstancing.slang: uint pbrInstanceSlot(uint)
 pbrInstancing.slang: VertexOutput pbrTransformVertexInstanced(VertexInput, uint)
 pbrInstancing.slang: DrawUniforms pbrInstanceDraw(uint)
+materialParameters.slang: struct RangeAttribute { float minimum; float maximum; }
+materialParameters.slang: struct DefaultAttribute { float x; }
+materialParameters.slang: struct Default2Attribute { float x; float y; }
+materialParameters.slang: struct Default3Attribute { float x; float y; float z; }
+materialParameters.slang: struct Default4Attribute { float x; float y; float z; float w; }
 
 // The layout a game program shares with the built-in one in groups 0, 1 and 3: not names to call, but
 // a compiled program carries them, so changing one changes what an older program reads.

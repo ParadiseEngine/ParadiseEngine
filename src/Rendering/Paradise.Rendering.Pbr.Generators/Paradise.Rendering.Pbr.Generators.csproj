@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Emits a typed parameters class for each Slang program that opts in (SlangShader
+    MaterialParameters="true", src/SlangMaterialParameters.targets), from the reflection JSON the
+    build already writes. It reads the JSON itself: an analyzer cannot carry System.Text.Json.
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <!-- Not published standalone: shipped inside Paradise.Rendering.Pbr under analyzers/dotnet/cs. -->
+    <IsPackable>false</IsPackable>
+    <!-- Suppress analyzer release tracking requirement for internal generator -->
+    <NoWarn>$(NoWarn);RS2008</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Paradise.Rendering.Pbr.Test" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

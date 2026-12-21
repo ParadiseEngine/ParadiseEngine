@@ -17,6 +17,7 @@
   <ItemGroup>
     <!-- Compile fixtures through the include path used by game extension shaders. -->
     <SlangShader Include="Shaders/*.slang" />
+    <SlangShader Update="Shaders/lavaFixture.slang;Shaders/parameterLayoutFixture.slang;Shaders/instancedMaterialFixture.slang;Shaders/refractionFixture.slang" MaterialParameters="true" />
     <SlangIncludeDir Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/" />
     <!-- Track shared includes so changes rebuild fixtures against the current layout. -->
     <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/Common/**/*.slang" />
@@ -24,6 +25,8 @@
 
   <ItemGroup>
     <PackageReference Include="TUnit" />
+    <!-- Drives the material parameters generator over reflection the fixtures do not have. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
   </ItemGroup>
 
   <ItemGroup>
@@ -48,6 +51,9 @@
     <!-- GPU tests run on Dawn, or on the Vulkan backend with PARADISE_RENDER_BACKEND=vulkan (TestBackend). -->
     <ProjectReference Include="..\Paradise.Rendering.WebGPU\Paradise.Rendering.WebGPU.csproj" />
     <ProjectReference Include="..\Paradise.Rendering.Vulkan\Paradise.Rendering.Vulkan.csproj" />
+    <!-- Analyzers do not flow across a ProjectReference, so the generator is asked for by name; its assembly is referenced
+         too, so tests can drive it directly. -->
+    <ProjectReference Include="..\Paradise.Rendering.Pbr.Generators\Paradise.Rendering.Pbr.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
   </ItemGroup>
   <ItemGroup>
     <!-- Fails GPU tests instead of skipping them when PARADISE_REQUIRE_GPU=1 (the CI GPU lane). -->

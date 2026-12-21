@@ -47,6 +47,7 @@
     <None Include="build/Paradise.Rendering.Sdf.targets" Pack="true" PackagePath="build/" />
     <None Include="$(MSBuildThisFileDirectory)../../Slang.targets" Pack="true" PackagePath="build/Slang.targets" />
     <None Include="$(MSBuildThisFileDirectory)../../Slang.Diagnostics.targets" Pack="true" PackagePath="build/Slang.Diagnostics.targets" />
+    <None Include="$(MSBuildThisFileDirectory)../../SlangMaterialParameters.targets" Pack="true" PackagePath="build/SlangMaterialParameters.targets" />
     <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/slang.manifest.json" Pack="true" PackagePath="tools/slang/" />
     <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/SlangBootstrap.cs" Pack="true" PackagePath="tools/slang/" />
     <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/SlangBootstrap.csproj" Pack="true" PackagePath="tools/slang/" />
