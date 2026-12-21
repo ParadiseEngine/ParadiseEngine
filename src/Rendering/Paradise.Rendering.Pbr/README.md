@@ -344,8 +344,7 @@ hierarchy over them rebuilds on a worker too while they join, and a mesh is trac
 after it joins. A mesh uploaded while tracing is on builds the same way. Until then a mesh neither
 occludes nor bounces light, but its bounds already fit the probe volume. Probes settle against the
 partial scene meanwhile, so in the first frame that traces the whole scene they start over, as at load,
-and then make up the updates they missed, one more a frame, for as many frames as the joining took.
-From then on the frame is the one the load-time path renders at the same frame.
+and converge to what the load-time path converges to, only as many frames later as the joining took.
 A mesh that joins after that is streamed in: the probes whose rays reach it are reset, the rest keep
 their history. A host that wants the whole scene traced from the first frame builds at load:
 

@@ -47,7 +47,7 @@ Options:
 | `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
 | `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
 | `--pipeline-cache` | Where both backends keep compiled pipelines between runs (`dawn` and `vulkan` under it), or `off` | the renderers' own, a per-user directory |
-| `--trace-geometry` | `load` builds the scene's trace hierarchies with the scene (`PbrRenderer.BuildTraceGeometry()`), so the first frame that traces sees all of it; `frames` builds them on workers from that frame and joins them over the frames after it (#540). Probe GI starts over in the first frame that traces the whole scene and makes up the k updates it missed over the k frames after (#548), so from 2k frames on a `frames` run saves the frame a `load` run does | `frames` |
+| `--trace-geometry` | `load` builds the scene's trace hierarchies with the scene (`PbrRenderer.BuildTraceGeometry()`), so the first frame that traces sees all of it; `frames` builds them on workers from that frame and joins them over the frames after it (#540). Probe GI starts over in the first frame that traces the whole scene (#548), so in a `frames` run the probes are k frames younger than in a `load` run, k being the frames the joining took, and otherwise the same | `frames` |
 | `--diff A B` | Compares the frames two `--out` runs saved, pixel by pixel, and writes the difference beside B. Given alone | |
 | `--scenario` | Comma-separated [scenarios](#scenarios-the-optimization-items-of-517), or `all`. Options given with it override the scenario's own; `--with` adds to them | none |
 

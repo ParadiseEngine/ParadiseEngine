@@ -102,59 +102,6 @@ public class DroppedFrameTests
         await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(frames + 1);
     }
 
-    /// <summary>A dropped frame while the probes catch up with the frames they missed (#548) made up none of them:
-    /// the next frame owes as many, and runs both updates again.</summary>
-    [Test]
-    public async Task a_dropped_catch_up_frame_still_owes_its_update()
-    {
-        var backend = new ResourceTrackingRenderer();
-        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
-        var scene = Scene(pbr);
-        var (vertices, indices) = Procedural.UnitCube();
-        var late = pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddDefaultMaterial(Vector4.One));
-        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([late]), Model = Matrix4x4.CreateTranslation(1.5f, 0, 0) });
-        var gi = EnableGi(pbr);
-        var trace = pbr.TraceForTest;
-        var joinLate = false;
-        trace.CanJoinForTest = mesh => mesh != late.TraceMesh || joinLate;
-
-        for (var frame = 0; frame < 3; frame++)
-        {
-            pbr.RenderFrame(scene);
-            trace.WaitForBuildsForTest();
-            trace.WaitForHierarchiesForTest();
-        }
-        await Assert.That(gi.StartsOverForTest).IsEqualTo(0);
-        joinLate = true;
-        while (gi.StartsOverForTest == 0)
-        {
-            pbr.RenderFrame(scene);
-            trace.WaitForHierarchiesForTest();
-        }
-        var behind = gi.BehindForTest;
-        var updates = gi.FramesSinceResetForTest;
-        var atlas = gi.CurrentAtlasForTest;
-        await Assert.That(behind).IsGreaterThan(1);
-
-        backend.SubmissionsToDrop = 1;
-        pbr.RenderFrame(scene);
-        await Assert.That(pbr.LastPassNames).Contains("Gi.CatchUp.Trace");
-        await Assert.That(gi.BehindForTest).IsEqualTo(behind);
-        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(updates);
-        await Assert.That(gi.CurrentAtlasForTest).IsEqualTo(atlas);
-
-        pbr.RenderFrame(scene);
-        await Assert.That(gi.BehindForTest).IsEqualTo(behind - 1);
-        await Assert.That(gi.FramesSinceResetForTest).IsEqualTo(updates + 2);
-        await Assert.That(gi.CurrentAtlasForTest).IsEqualTo(1 - atlas);
-
-        // Caught up, a frame runs its own update alone again.
-        while (gi.BehindForTest > 0) pbr.RenderFrame(scene);
-        pbr.RenderFrame(scene);
-        await Assert.That(pbr.LastPassNames).DoesNotContain("Gi.CatchUp.Trace");
-        await Assert.That(pbr.LastPassNames).Contains("Gi.Trace");
-    }
-
     /// <summary>A frame without froxels frees the grids during setup, so even when it is dropped the
     /// next froxel frame starts without history rather than blending in the fresh, empty grids.</summary>
     [Test]
@@ -280,26 +227,6 @@ public class DroppedFrameTests
 
         await Assert.That(again).IsEquivalentTo(first, TUnit.Assertions.Enums.CollectionOrdering.Matching);
         await Assert.That(next.Intersect(first)).IsEmpty();
-    }
-
-    /// <summary>A frame that catches up selects twice (#548); rolling it back offers both selections again.</summary>
-    [Test]
-    public async Task a_rolled_back_frame_of_two_selections_offers_both_again()
-    {
-        var scheduler = new ProbeUpdateScheduler();
-        scheduler.Reset(8);
-        var grid = new ProbeGrid();
-        int[] Selected(int count) => [.. Enumerable.Range(0, count).Select(slot => scheduler.Updates[slot].Probe)];
-
-        var first = Selected(scheduler.Select(grid, 3, focus: null));
-        var second = Selected(scheduler.Select(grid, 3, focus: null, continuesFrame: true));
-        scheduler.Rollback();
-        var firstAgain = Selected(scheduler.Select(grid, 3, focus: null));
-        var secondAgain = Selected(scheduler.Select(grid, 3, focus: null, continuesFrame: true));
-
-        await Assert.That(second.Intersect(first)).IsEmpty();
-        await Assert.That(firstAgain).IsEquivalentTo(first, TUnit.Assertions.Enums.CollectionOrdering.Matching);
-        await Assert.That(secondAgain).IsEquivalentTo(second, TUnit.Assertions.Enums.CollectionOrdering.Matching);
     }
 
     private sealed class FailingSetupFeature : Graph.IRenderFeature

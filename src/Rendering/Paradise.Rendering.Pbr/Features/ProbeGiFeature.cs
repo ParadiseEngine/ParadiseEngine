@@ -107,23 +107,6 @@ public sealed class ProbeGiFeature : IRenderFeature
     private ProbeVolumeGpu _volume;
     private const int RotationSeed = 1234;
     private Random _random = new(RotationSeed);
-    // Updates the probes owe the frames they missed before starting over (#548), how many updates this frame set up,
-    // and whether the atlas the next frame writes lacks more than the last window, as after a catch-up.
-    private int _behind;
-    private int _steps = 1;
-    private bool _carryAll;
-    // The catch-up update's own resources, held only while the probes catch up.
-    private const string CatchUpIrradiance = "PbrGiIrradianceCatchUp";
-    private const string CatchUpVisibility = "PbrGiVisibilityCatchUp";
-    private BufferHandle _catchUpStates;
-    private BufferHandle _catchUpVolume;
-    private BufferHandle _catchUpUpdates;
-    private BufferHandle _catchUpRays;
-    private BufferHandle _catchUpCarry;
-    private int _catchUpStateCapacity;
-    private int _catchUpUpdateCapacity;
-    private int _catchUpRayCapacity;
-    private int _catchUpCarryCapacity;
     // Bind group entries the passes refill every frame; BindGroup copies them.
     private GraphBinding[] _carryProbeBindings = [];
     private GraphBinding[] _traceProbeBindings = [];
@@ -166,7 +149,7 @@ public sealed class ProbeGiFeature : IRenderFeature
         EnsureStateBuffers(1);
         ResetStates();
         EnsureUpdateBuffer(1);
-        EnsureRayBuffer(ref _rayBuffer, ref _rayCapacity, 1, "PbrProbeRays");
+        EnsureRayBuffer(1);
         EnsureAtlases(1, 1, 1);
         UploadVolume();
         ShadingStateBuffer = _stateBuffers[_current];
@@ -249,115 +232,54 @@ public sealed class ProbeGiFeature : IRenderFeature
         _lightHierarchy.Build(_ctx.Scene.Lights, gi.LightCullingEnabled);
         ref readonly var lightTree = ref _lightHierarchy.Data;
         _ctx.Renderer.UpdateBuffer<GiLightTreeGpu>(_lightTreeBuffer, 0, MemoryMarshal.CreateReadOnlySpan(in lightTree, 1));
+        // After EnsureVolume: a refit recreates the state buffers, and the scene must bind the
+        // one this frame's atlases are blended against, not the handle that was just destroyed.
+        ShadingStateBuffer = _stateBuffers[_current];
         var graph = frame.Graph;
         var shadows = frame.Blackboard.TryGet(ShadowFrameData.Key, out var shadowData)
             ? shadowData : _ctx.Fallbacks.Shadows(graph);
         var rays = Math.Clamp(gi.RaysPerProbe, 8, MaxRaysPerProbe);
-        EnsureCarryBuffer(_probeCount);
+        var windowCount = _scheduler.Select(_grid, gi.ProbesPerFrame, gi.UpdateFocus);
+        // From here on the frame owes the scheduler an end: if the rest of setup throws, the frame's
+        // EndFrame(false) puts the selected probes back rather than skipping them.
+        _advancePending = true;
+        _ctx.Renderer.UpdateBuffer<ProbeUpdateScheduler.Update>(_updateBuffer, 0, _scheduler.Updates);
+        EnsureRayBuffer(windowCount * rays);
+
+        var next = 1 - _current;
+        FillVolume(fit, gi, rays, windowCount);
+        UploadVolume();
+        var probes = new ProbeFrameData(VolumeBuffer, VolumeBufferBytes,
+            ShadingStateBuffer, StateBufferBytes, Sampler, ProbeCount, _updateBuffer, (ulong)_updateCapacity * 8);
+
+        var rayBuffer = graph.ImportBuffer(_rayBuffer, GraphResourceScope.GraphOnly);
         var readIrradiance = graph.Texture(PbrTargets.GiIrradiance[_current]);
         var readVisibility = graph.Texture(PbrTargets.GiVisibility[_current]);
-        var readStates = _stateBuffers[_current];
-
-        // Probes that started over owe an update for each frame they missed: until they have had as many as the
-        // load-time path's, each frame runs one more before its own (#548). It writes an atlas pair and states of
-        // its own, which the frame's update reads, since a pass may not write what an earlier one read this frame.
-        _steps = _behind > 0 ? 2 : 1;
-        if (_steps > 1)
-        {
-            EnsureCatchUp();
-            var catchUpIrradiance = graph.Texture(CatchUpIrradiance);
-            var catchUpVisibility = graph.Texture(CatchUpVisibility);
-            var catchUpWindow = _scheduler.Select(_grid, gi.ProbesPerFrame, gi.UpdateFocus);
-            // From here on the frame owes the scheduler an end: if the rest of setup throws, the frame's
-            // EndFrame(false) puts the selected probes back rather than skipping them.
-            _advancePending = true;
-            EnsureRayBuffer(ref _catchUpRays, ref _catchUpRayCapacity, catchUpWindow * rays, "PbrProbeCatchUpRays");
-            // Its atlases hold none of the probes it does not update: every one of them is carried.
-            AddUpdate(graph, fit, gi, rays, catchUpWindow, lighting, shadows, CatchUpPasses, _framesSinceReset, carryAll: true,
-                readIrradiance, readVisibility, readStates, catchUpIrradiance, catchUpVisibility, _catchUpStates,
-                _catchUpVolume, _catchUpUpdates, _catchUpRays, _catchUpRayCapacity, _catchUpCarry);
-            (readIrradiance, readVisibility, readStates) = (catchUpIrradiance, catchUpVisibility, _catchUpStates);
-        }
-        else ReleaseCatchUp();
-
-        var windowCount = _scheduler.Select(_grid, gi.ProbesPerFrame, gi.UpdateFocus, continuesFrame: _steps > 1);
-        _advancePending = true;
-        EnsureRayBuffer(ref _rayBuffer, ref _rayCapacity, windowCount * rays, "PbrProbeRays");
-        var next = 1 - _current;
-        // After EnsureVolume: a refit recreates the state buffers, and the scene must bind the
-        // one this frame's atlases are blended against, not the handle that was just destroyed.
-        ShadingStateBuffer = readStates;
         var writeIrradiance = graph.Texture(PbrTargets.GiIrradiance[next]);
         var writeVisibility = graph.Texture(PbrTargets.GiVisibility[next]);
-        // The atlas this frame writes was last written two updates ago, or more after a catch-up: then it lacks
-        // more than the last window, and every probe this update leaves is carried.
-        var probes = AddUpdate(graph, fit, gi, rays, windowCount, lighting, shadows, FramePasses,
-            _framesSinceReset + _steps - 1, carryAll: _steps > 1 || _carryAll,
-            readIrradiance, readVisibility, readStates, writeIrradiance, writeVisibility, _stateBuffers[next],
-            VolumeBuffer, _updateBuffer, _rayBuffer, _rayCapacity, _carryBuffer);
-
-        frame.Blackboard.Publish(PbrResults.GiIrradiance, writeIrradiance);
-        frame.Blackboard.Publish(PbrResults.GiVisibility, writeVisibility);
-        frame.Blackboard.Publish(ProbeFrameData.Key, probes);
-        for (var slot = 0; slot < windowCount; slot++)
-            _nextCarryProbeIndices[slot] = _scheduler.Updates[slot].Probe;
-        _nextCarryCount = windowCount;
-    }
-
-    /// <summary>The passes of one update and where they run: the frame's own, and the catch-up one before it.</summary>
-    private sealed record UpdatePasses(string Carry, string Trace, string Blend, string Update, int Offset);
-
-    private static readonly UpdatePasses FramePasses = new("Gi.Carry", "Gi.Trace", "Gi.Blend", "Gi.Update", 0);
-    private static readonly UpdatePasses CatchUpPasses =
-        new("Gi.CatchUp.Carry", "Gi.CatchUp.Trace", "Gi.CatchUp.Blend", "Gi.CatchUp.Update", -5);
-
-    /// <summary>One update of the probes the scheduler just selected: trace their rays, blend them into the write
-    /// atlases, relocate and classify them into the write states, and carry to the write atlases and states the
-    /// probes it leaves.</summary>
-    /// <returns>The probe resources the update reads, which shade the frame when it is the frame's own.</returns>
-    private ProbeFrameData AddUpdate(FrameGraph graph, PbrProbeVolume fit, PbrGi gi, int rays, int windowCount,
-        in FrameLightingData lighting, in ShadowFrameData shadows, UpdatePasses passes, int age, bool carryAll,
-        GraphTexture readIrradiance, GraphTexture readVisibility, BufferHandle readStates,
-        GraphTexture writeIrradiance, GraphTexture writeVisibility, BufferHandle writeStates,
-        BufferHandle volume, BufferHandle updates, BufferHandle rayHandle, int rayCapacity, BufferHandle carry)
-    {
-        _ctx.Renderer.UpdateBuffer<ProbeUpdateScheduler.Update>(updates, 0, _scheduler.Updates);
-        FillVolume(fit, gi, rays, windowCount, age);
-        _ctx.Renderer.UpdateBuffer<ProbeVolumeGpu>(volume, 0, MemoryMarshal.CreateReadOnlySpan(ref _volume, 1));
-        var probes = new ProbeFrameData(volume, VolumeBufferBytes,
-            readStates, StateBufferBytes, Sampler, ProbeCount, updates, (ulong)_updateCapacity * 8);
-
-        var rayBuffer = graph.ImportBuffer(rayHandle, GraphResourceScope.GraphOnly);
-        var rayBytes = (ulong)rayCapacity * 16;
-        var nextStates = graph.ImportBuffer(writeStates, GraphResourceScope.GraphOnly);
+        var rayBytes = (ulong)_rayCapacity * 16;
+        var nextStates = graph.ImportBuffer(_stateBuffers[next], GraphResourceScope.GraphOnly);
 
         // Current updates overwrite complete tiles and states, so only the difference between
         // the previous and current selections needs carrying to the other atlas.
+        EnsureCarryBuffer(_probeCount);
         var carryCount = 0;
-        if (carryAll)
+        for (var slot = 0; slot < _carryCount; slot++)
         {
-            for (var probe = 0; probe < _probeCount; probe++)
-                if (_scheduler.Updates[probe].Slot < 0) _carryUpload[carryCount++] = probe;
-        }
-        else
-        {
-            for (var slot = 0; slot < _carryCount; slot++)
-            {
-                var probe = _carryProbeIndices[slot];
-                if (_scheduler.Updates[probe].Slot < 0) _carryUpload[carryCount++] = probe;
-            }
+            var probe = _carryProbeIndices[slot];
+            if (_scheduler.Updates[probe].Slot < 0) _carryUpload[carryCount++] = probe;
         }
         // The atlas and state passes below write the next frame's history, which nothing this frame
         // reads: each is rooted, or a frame whose GI result has no consumer would cull them while the
         // update and the flip to the other atlas still ran, leaving the next frame an unwritten atlas.
         if (carryCount > 0)
         {
-            _ctx.Renderer.UpdateBuffer<int>(carry, 0, _carryUpload.AsSpan(0, carryCount));
-            graph.AddComputePass(passes.Carry, RenderPassEvent.GlobalIllumination, offset: passes.Offset - 1)
+            _ctx.Renderer.UpdateBuffer<int>(_carryBuffer, 0, _carryUpload.AsSpan(0, carryCount));
+            graph.AddComputePass("Gi.Carry", RenderPassEvent.GlobalIllumination, offset: -1)
                 .NeverCull()
                 .BindGroup(0, "PbrGiCarryGroup", ShaderPrograms.FindGroup(_carryProgram, 0),
                 [
-                    GraphBinding.Buffer(0, carry, 0, (ulong)_carryProbeIndices.Length * sizeof(int)),
+                    GraphBinding.Buffer(0, _carryBuffer, 0, (ulong)_carryProbeIndices.Length * sizeof(int)),
                     GraphBinding.StorageTexture(1, writeIrradiance),
                     GraphBinding.StorageTexture(2, writeVisibility),
                     GraphBinding.TrackedBuffer(3, nextStates, 0, StateBufferBytes, write: true),
@@ -367,7 +289,7 @@ public sealed class ProbeGiFeature : IRenderFeature
                 .Record(this, RecordCarry, carryCount);
         }
 
-        graph.AddComputePass(passes.Trace, RenderPassEvent.GlobalIllumination, offset: passes.Offset)
+        graph.AddComputePass("Gi.Trace", RenderPassEvent.GlobalIllumination)
             .BindGroup(0, "PbrGiTraceGroup", ShaderPrograms.FindGroup(_traceProgram, 0),
             [
                 GraphBinding.TrackedBuffer(0, rayBuffer, 0, rayBytes, write: true),
@@ -380,8 +302,8 @@ public sealed class ProbeGiFeature : IRenderFeature
             .Record(this, RecordTrace, (windowCount * rays + TraceWorkgroup - 1) / TraceWorkgroup);
 
         // Both blends in one pass: same groups, two pipelines. The read atlases were written last
-        // frame, or by this frame's catch-up update, which runs before it.
-        graph.AddComputePass(passes.Blend, RenderPassEvent.GlobalIllumination, offset: passes.Offset + 1)
+        // frame, so nothing this frame produces them and the graph does not order them.
+        graph.AddComputePass("Gi.Blend", RenderPassEvent.GlobalIllumination, offset: 1)
             .NeverCull()
             .BindGroup(0, "PbrGiBlendGroup", ShaderPrograms.FindGroup(_blendProgram, 0),
             [
@@ -395,7 +317,7 @@ public sealed class ProbeGiFeature : IRenderFeature
 
         // Nothing in this frame reads the next frame's states, so the graph would cull the update;
         // its consumer is the next frame's trace.
-        graph.AddComputePass(passes.Update, RenderPassEvent.GlobalIllumination, offset: passes.Offset + 2)
+        graph.AddComputePass("Gi.Update", RenderPassEvent.GlobalIllumination, offset: 2)
             .BindGroup(0, "PbrGiUpdateGroup", ShaderPrograms.FindGroup(_updateProgram, 0),
             [
                 GraphBinding.TrackedBuffer(0, rayBuffer, 0, rayBytes),
@@ -405,7 +327,13 @@ public sealed class ProbeGiFeature : IRenderFeature
                 ProbeBindings.Write(ref _updateProbeBindings, _updateProgram, readIrradiance, readVisibility, probes))
             .NeverCull()
             .Record(this, RecordUpdate, (windowCount + TraceWorkgroup - 1) / TraceWorkgroup);
-        return probes;
+
+        frame.Blackboard.Publish(PbrResults.GiIrradiance, writeIrradiance);
+        frame.Blackboard.Publish(PbrResults.GiVisibility, writeVisibility);
+        frame.Blackboard.Publish(ProbeFrameData.Key, probes);
+        for (var slot = 0; slot < windowCount; slot++)
+            _nextCarryProbeIndices[slot] = _scheduler.Updates[slot].Probe;
+        _nextCarryCount = windowCount;
     }
 
     /// <summary>Flips to the atlases and states this frame wrote only if the GPU ran it.</summary>
@@ -423,20 +351,14 @@ public sealed class ProbeGiFeature : IRenderFeature
         (_carryProbeIndices, _nextCarryProbeIndices) = (_nextCarryProbeIndices, _carryProbeIndices);
         _carryCount = _nextCarryCount;
         _current = 1 - _current;
-        _framesSinceReset += _steps;
-        if (_steps > 1) _behind--;
-        _carryAll = _steps > 1;
+        _framesSinceReset++;
     }
 
     /// <summary>The atlas pair the next frame reads, for tests.</summary>
     internal int CurrentAtlasForTest => _current;
 
-    /// <summary>How many updates have advanced the probes since the volume was last reset, for tests: one a frame,
-    /// two while catching up.</summary>
+    /// <summary>How many frames have advanced the probes since the volume was last reset, for tests.</summary>
     internal int FramesSinceResetForTest => _framesSinceReset;
-
-    /// <summary>Updates the probes still owe the frames they missed before starting over, for tests.</summary>
-    internal int BehindForTest => _behind;
 
     private static void RecordTrace(ProbeGiFeature self, ref PassRecording pass, int workgroups)
     {
@@ -590,9 +512,6 @@ public sealed class ProbeGiFeature : IRenderFeature
             ResetStates();
             _carryCount = 0;
             _framesSinceReset = 0;
-            // A new volume starts as the load-time path's does: there is nothing to catch up with.
-            _behind = 0;
-            _carryAll = false;
         }
         else
         {
@@ -622,12 +541,9 @@ public sealed class ProbeGiFeature : IRenderFeature
     /// rotations from the first of their sequence. From here the probes see what they would have seen had the scene
     /// been whole from the first frame, frame for frame.</summary>
     /// <remarks>The atlases are not cleared: a probe awaiting its first trace is never sampled, and its first blend
-    /// overwrites its tiles. The load-time path's probes have had an update for every frame so far, which these
-    /// now owe, and make up one a frame: once caught up, the frame is the load-time path's at the same frame.</remarks>
+    /// overwrites its tiles.</remarks>
     private void StartOver()
     {
-        _behind += _framesSinceReset;
-        _carryAll = false;
         _scheduler.Reset(_probeCount);
         ResetStates();
         _invalidations.Clear();
@@ -678,7 +594,7 @@ public sealed class ProbeGiFeature : IRenderFeature
 
     private static bool Finite(Vector3 value) => float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
-    private void FillVolume(PbrProbeVolume fit, PbrGi gi, int rays, int windowCount, int age)
+    private void FillVolume(PbrProbeVolume fit, PbrGi gi, int rays, int windowCount)
     {
         var irradianceWidth = fit.CountX * fit.CountY * (IrradianceTexels + 2);
         var irradianceHeight = fit.CountZ * (IrradianceTexels + 2);
@@ -694,7 +610,7 @@ public sealed class ProbeGiFeature : IRenderFeature
             Counts = new Int4 { X = fit.CountX, Y = fit.CountY, Z = fit.CountZ, W = _probeCount },
             Atlas = new Vector4(IrradianceTexels, VisibilityTexels, 1f / irradianceWidth, 1f / irradianceHeight),
             Atlas2 = new Vector4(1f / visibilityWidth, 1f / visibilityHeight, MathF.Max(gi.NormalBias, 0f), MathF.Max(gi.ViewBias, 0f)),
-            Params = new Vector4(MathF.Max(gi.Intensity, 0f), rays, WarmUpHysteresis(gi.Hysteresis, age), 0f),
+            Params = new Vector4(MathF.Max(gi.Intensity, 0f), rays, WarmUpHysteresis(gi.Hysteresis), 0f),
             Rotation = RandomRotation(),
             Window = new Int4 { Y = windowCount },
             Scroll = new Int4 { X = _grid.Scroll.X, Y = _grid.Scroll.Y, Z = _grid.Scroll.Z },
@@ -704,11 +620,11 @@ public sealed class ProbeGiFeature : IRenderFeature
     /// <summary>Ramps history retention toward the configured hysteresis after a volume reset.</summary>
     /// <remarks>Lower initial retention helps new lighting converge before relying on long-lived history;
     /// convergence time also depends on the update budget, ray count and scene.</remarks>
-    private static float WarmUpHysteresis(float configured, int age)
+    private float WarmUpHysteresis(float configured)
     {
         var target = Math.Clamp(configured, 0f, 0.999f);
-        // Half a frame's weight per update since the reset: 0.9 after eighteen, 0.97 after sixty.
-        var ramp = 1f - 1f / (age * 0.5f + 1f);
+        // Half a frame's weight per frame of age: 0.9 after eighteen frames, 0.97 after sixty.
+        var ramp = 1f - 1f / (_framesSinceReset * 0.5f + 1f);
         return MathF.Min(target, ramp);
     }
 
@@ -772,66 +688,14 @@ public sealed class ProbeGiFeature : IRenderFeature
             "PbrProbeUpdates", (ulong)count * 8, BufferUsage.Storage | BufferUsage.CopyDst));
     }
 
-    private void EnsureRayBuffer(ref BufferHandle buffer, ref int capacity, int rays, string name)
+    private void EnsureRayBuffer(int rays)
     {
         var needed = Math.Max(rays, 1);
-        if (buffer.IsValid && needed <= capacity) return;
-        if (buffer.IsValid) _ctx.Renderer.DestroyBuffer(buffer);
-        capacity = Math.Max(needed, capacity + capacity / 2);
-        buffer = _ctx.Renderer.CreateBuffer(new BufferDesc(name, (ulong)capacity * 16, BufferUsage.Storage | BufferUsage.CopyDst));
-    }
-
-    /// <summary>The catch-up update's atlases, shaped like the frame's, and its buffers, sized like the frame's;
-    /// its ray buffer grows with its window.</summary>
-    private void EnsureCatchUp()
-    {
-        _ctx.Targets.Ensure(CatchUpIrradiance, _ctx.Targets.DescriptorOf(PbrTargets.GiIrradiance[0]));
-        _ctx.Targets.Ensure(CatchUpVisibility, _ctx.Targets.DescriptorOf(PbrTargets.GiVisibility[0]));
-        var renderer = _ctx.Renderer;
-        if (_catchUpStateCapacity != _stateCapacity)
-        {
-            if (_catchUpStates.IsValid) renderer.DestroyBuffer(_catchUpStates);
-            _catchUpStates = renderer.CreateBuffer(new BufferDesc(
-                "PbrProbeCatchUpStates", (ulong)_stateCapacity * 16, BufferUsage.Storage | BufferUsage.CopyDst));
-            _catchUpStateCapacity = _stateCapacity;
-        }
-        if (_catchUpUpdateCapacity != _updateCapacity)
-        {
-            if (_catchUpUpdates.IsValid) renderer.DestroyBuffer(_catchUpUpdates);
-            _catchUpUpdates = renderer.CreateBuffer(new BufferDesc(
-                "PbrProbeCatchUpUpdates", (ulong)_updateCapacity * 8, BufferUsage.Storage | BufferUsage.CopyDst));
-            _catchUpUpdateCapacity = _updateCapacity;
-        }
-        if (_catchUpCarryCapacity != _carryProbeIndices.Length)
-        {
-            if (_catchUpCarry.IsValid) renderer.DestroyBuffer(_catchUpCarry);
-            _catchUpCarry = renderer.CreateBuffer(new BufferDesc(
-                "PbrProbeCatchUpCarryIndices", (ulong)_carryProbeIndices.Length * sizeof(int), BufferUsage.Storage | BufferUsage.CopyDst));
-            _catchUpCarryCapacity = _carryProbeIndices.Length;
-        }
-        if (!_catchUpVolume.IsValid)
-        {
-            _catchUpVolume = renderer.CreateBuffer(new BufferDesc(
-                "PbrProbeCatchUpVolume", (ulong)Unsafe.SizeOf<ProbeVolumeGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
-        }
-    }
-
-    /// <summary>Gives back the catch-up update's resources once the probes have caught up.</summary>
-    private void ReleaseCatchUp()
-    {
-        if (!_catchUpVolume.IsValid) return;
-        DestroyCatchUpBuffers();
-        _ctx.Targets.Release(CatchUpIrradiance);
-        _ctx.Targets.Release(CatchUpVisibility);
-    }
-
-    private void DestroyCatchUpBuffers()
-    {
-        var renderer = _ctx.Renderer;
-        foreach (var buffer in (ReadOnlySpan<BufferHandle>)[_catchUpStates, _catchUpVolume, _catchUpUpdates, _catchUpRays, _catchUpCarry])
-            if (buffer.IsValid) renderer.DestroyBuffer(buffer);
-        (_catchUpStates, _catchUpVolume, _catchUpUpdates, _catchUpRays, _catchUpCarry) = (default, default, default, default, default);
-        (_catchUpStateCapacity, _catchUpUpdateCapacity, _catchUpRayCapacity, _catchUpCarryCapacity) = (0, 0, 0, 0);
+        if (_rayBuffer.IsValid && needed <= _rayCapacity) return;
+        if (_rayBuffer.IsValid) _ctx.Renderer.DestroyBuffer(_rayBuffer);
+        _rayCapacity = Math.Max(needed, _rayCapacity + _rayCapacity / 2);
+        _rayBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc(
+            "PbrProbeRays", (ulong)_rayCapacity * 16, BufferUsage.Storage | BufferUsage.CopyDst));
     }
 
     private void EnsureCarryBuffer(int probes)
@@ -855,7 +719,6 @@ public sealed class ProbeGiFeature : IRenderFeature
         renderer.DestroyComputePipeline(_carryIrradiancePipeline);
         renderer.DestroyComputePipeline(_carryVisibilityPipeline);
         if (_carryBuffer.IsValid) renderer.DestroyBuffer(_carryBuffer);
-        DestroyCatchUpBuffers();
         renderer.DestroyBuffer(VolumeBuffer);
         renderer.DestroyBuffer(_lightTreeBuffer);
         renderer.DestroyBuffer(_updateBuffer);
