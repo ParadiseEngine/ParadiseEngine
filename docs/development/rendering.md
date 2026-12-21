@@ -369,6 +369,18 @@ bounds. This uses WebGPU compute, without baking or hardware ray tracing:
   wrap border. Hits use current lights/shadows and previous probes for multiple bounces; misses
   use sky ambient. `pbrCore.slang` samples probes inside the volume with Chebyshev visibility.
   `RayTracedAoFeature` provides a simpler visible tracer check.
+- A relocated probe must come to rest. The lookup weighs a probe by where it stands in that frame:
+  its direction from the surface, and the Chebyshev test against distances stored from where it
+  stood before. A probe that moves changes everything shaded from it at once. `probeUpdate.slang`
+  steps a probe out of geometry when more than a quarter of its rays hit back faces, nudges it
+  `MinFrontDistanceFraction` (5% of the spacing) off a surface nearer than that, and otherwise
+  relaxes it toward its grid point, stopping `RelaxFrontDistanceFraction` (10%) short of the nearest
+  surface. The two distances must differ: each frame's rotated rays measure the nearest surface
+  differently, and with one distance for both, nearly every relocated probe hopped between the
+  nudge and the relax in every frame (#563; `relocated_probes_come_to_rest`).
+- The trace decides a back face by winding alone, whatever the material's `DoubleSided`. A closed
+  mesh wound clockwise seen from outside is drawn by the raster (double-sided is the default) but
+  reads as the inside of something to every probe that sees it, which then relocates into it.
 - Where the backend has ray queries (`SupportsRayQuery`, the Vulkan backend), `TraceScene` also keeps a
   bottom-level acceleration structure per traced mesh and a top-level one over the visible instances
   (`TraceScene.Hardware.cs`), and RTAO traces the same rays against them (`rtaoRayQuery.slang`, which
