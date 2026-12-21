@@ -72,22 +72,38 @@ public sealed partial class ShaderWatcher : IDisposable
         public IReadOnlyList<SlangShaderSource> Shaders { get; } = shaders;
         public HashSet<string> Dependencies { get; set; } = new(shaders.Select(static shader => Path.GetFullPath(shader.Path)), s_paths);
 
-        /// <summary>Each dependency as the last compile read it, or as it was before; an event for a file that still
-        /// looks so changes nothing.</summary>
+        /// <summary>The content of each dependency as the last compile read it; an event for a file that still holds
+        /// it changes nothing.</summary>
         /// <remarks>File events arrive late and repeat (macOS delivers some for writes made before the watch), and
-        /// a compile already read whatever they announce.</remarks>
+        /// a compile already read whatever they announce. Content, not write time and length: an edit within one
+        /// tick of a coarse clock that keeps the length is still an edit.</remarks>
         public Dictionary<string, FileStamp> Stamps { get; set; } = new(s_paths);
 
         public bool Scanned { get; set; }
         public long ChangeTimestamp { get; set; }
     }
 
-    private readonly record struct FileStamp(DateTime WriteTime, long Length)
+    /// <summary>A hash of a file's content; <see cref="Unknown"/> when it could not be read, which equals no other.</summary>
+    private readonly record struct FileStamp(string? Hash)
     {
+        public static FileStamp Unknown => new(null);
+
+        public bool Equals(FileStamp other) => Hash is not null && string.Equals(Hash, other.Hash, StringComparison.Ordinal);
+
+        public override int GetHashCode() => Hash is null ? 0 : StringComparer.Ordinal.GetHashCode(Hash);
+
         public static FileStamp Of(string path)
         {
-            var file = new FileInfo(path);
-            return file.Exists ? new FileStamp(file.LastWriteTimeUtc, file.Length) : default;
+            try
+            {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                return new FileStamp(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file)));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Missing, or held by the editor saving it: an event for it is taken as an edit.
+                return Unknown;
+            }
         }
     }
 
@@ -137,6 +153,8 @@ public sealed partial class ShaderWatcher : IDisposable
         lock (_gate)
         {
             if (_disposed || !_watched.Remove(key)) return false;
+            _changed.Remove(key);
+            _queue.Forget(key);
             retired = RefreshDirectories();
         }
 
@@ -156,21 +174,29 @@ public sealed partial class ShaderWatcher : IDisposable
     internal void NotifyChanged(string path)
     {
         var full = Path.GetFullPath(path);
+        lock (_gate)
+        {
+            if (_disposed || !_watched.Values.Any(watched => watched.Dependencies.Contains(full))) return;
+        }
+
         var stamp = FileStamp.Of(full);
         lock (_gate)
         {
             if (_disposed) return;
-            var changed = false;
             foreach (var (key, watched) in _watched)
             {
                 if (!watched.Dependencies.Contains(full)
                     || (watched.Stamps.TryGetValue(full, out var known) && known == stamp)) continue;
-                if (_changed.Count == 0) _firstChange = Stopwatch.GetTimestamp();
-                changed |= _changed.Add(key);
+                MarkChanged(key);
             }
-
-            if (changed) _timer.Change(_debounce, Timeout.InfiniteTimeSpan);
         }
+    }
+
+    /// <summary>Queues <paramref name="key"/> for the next flush and restarts the debounce; under the lock.</summary>
+    private void MarkChanged(int key)
+    {
+        if (_changed.Count == 0) _firstChange = Stopwatch.GetTimestamp();
+        if (_changed.Add(key)) _timer.Change(_debounce, Timeout.InfiniteTimeSpan);
     }
 
     private void Flush()
@@ -216,11 +242,12 @@ public sealed partial class ShaderWatcher : IDisposable
         // Files the compile found it includes, stamped unless they changed while it ran, so a late event for a write
         // before it is not taken for an edit.
         var discovered = new Dictionary<string, FileStamp>(s_paths);
+        var changedWhileCompiling = false;
         foreach (var file in compilations.SelectMany(static compilation => compilation.Dependencies))
         {
             if (stamps.ContainsKey(file)) continue;
-            var stamp = FileStamp.Of(file);
-            if (stamp.WriteTime < started) discovered[file] = stamp;
+            if (File.GetLastWriteTimeUtc(file) < started) discovered[file] = FileStamp.Of(file);
+            else changedWhileCompiling = true;
         }
 
         bool scan;
@@ -243,6 +270,8 @@ public sealed partial class ShaderWatcher : IDisposable
             foreach (var (file, stamp) in discovered) watched.Stamps.TryAdd(file, stamp);
             watched.Scanned = true;
             retired = RefreshDirectories();
+            // A file it found it includes was written while it ran, before anything watched it: compile again.
+            if (changedWhileCompiling) MarkChanged(key);
         }
 
         Retire(retired);

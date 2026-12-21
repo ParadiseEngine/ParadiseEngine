@@ -124,7 +124,7 @@ public class SlangCompilerTests
         var source = Path.Combine(directory.Path, "a b", "s.slang");
         var header = Path.Combine(directory.Path, "a b", "x [y] #1 $2.slang");
         File.WriteAllText(dependencies,
-            $"{Escape(Path.Combine(directory.Path, "o.wgsl"))}: {Escape(source)} {Escape(header)}\n" +
+            $"{Escape(Path.Combine(directory.Path, "o.wgsl"))}: {Escape(source)} \\\n  {Escape(header)}\n" +
             $"{Escape(Path.Combine(directory.Path, "o.spv"))}: {Escape(source)}\n");
 
         await Assert.That(SlangCompiler.ReadDependencies(dependencies, source)).IsEquivalentTo([source, header]);

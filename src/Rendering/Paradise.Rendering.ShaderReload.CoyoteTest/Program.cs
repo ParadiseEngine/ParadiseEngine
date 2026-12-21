@@ -22,6 +22,7 @@ public static class Program
         {
             ("EnqueueRacingRun_HandsOverAResultOfTheLastEdit", ShaderReloadQueueTests.EnqueueRacingRun_HandsOverAResultOfTheLastEdit),
             ("TakeRacingWorkers_SeesEachResultOnce", ShaderReloadQueueTests.TakeRacingWorkers_SeesEachResultOnce),
+            ("ForgetRacingRun_HandsOverOnlyWhatFollowsIt", ShaderReloadQueueTests.ForgetRacingRun_HandsOverOnlyWhatFollowsIt),
             ("CloseRacingWorkersAndEnqueue_HandsOverNothingAfterAndLeavesNoWorker", ShaderReloadQueueTests.CloseRacingWorkersAndEnqueue_HandsOverNothingAfterAndLeavesNoWorker),
         };
 

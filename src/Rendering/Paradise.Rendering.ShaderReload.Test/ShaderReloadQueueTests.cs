@@ -65,6 +65,28 @@ public class ShaderReloadQueueTests
     }
 
     [Test]
+    public async Task a_forgotten_key_hands_over_neither_its_untaken_result_nor_its_running_one()
+    {
+        var work = new Gated();
+        using var queue = new ShaderReloadQueue<Result>(work.Run, maxWorkers: 2);
+        queue.Enqueue(1);
+        await work.Started().ConfigureAwait(false);
+        work.Release();
+        queue.WaitForWorkers();
+        queue.Enqueue(2);
+        await work.Started().ConfigureAwait(false);
+        queue.Forget(1);
+        queue.Forget(2);
+        work.Release();
+        queue.WaitForWorkers();
+
+        var taken = new List<Result>();
+        queue.TakeFinished(taken);
+        await Assert.That(taken).IsEmpty();
+        await Assert.That(queue.Outstanding).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task a_close_cancels_what_runs_and_hands_nothing_more_over()
     {
         var work = new Gated();

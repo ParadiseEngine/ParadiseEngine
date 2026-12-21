@@ -4,8 +4,8 @@ namespace Paradise.Rendering.ShaderReload;
 /// thread.</summary>
 /// <remarks>Each key runs on at most one worker at a time. A key enqueued while it runs is run again once that run
 /// ends, and the run it superseded hands nothing over, so the last result handed over for a key always started after
-/// its last enqueue. Untaken results keep only each key's newest. After <see cref="Close"/> nothing runs or is handed
-/// over. The work runs outside the lock; <c>Paradise.Rendering.ShaderReload.CoyoteTest</c> explores the interleavings.</remarks>
+/// its last enqueue. Untaken results keep only each key's newest; <see cref="Forget"/> drops a key's. After
+/// <see cref="Close"/> nothing runs or is handed over. The work runs outside the lock; <c>Paradise.Rendering.ShaderReload.CoyoteTest</c> explores the interleavings.</remarks>
 internal sealed class ShaderReloadQueue<TResult> : IDisposable where TResult : class
 {
     private readonly object _gate = new();
@@ -14,6 +14,7 @@ internal sealed class ShaderReloadQueue<TResult> : IDisposable where TResult : c
     private readonly List<int> _pending = [];
     private readonly HashSet<int> _running = [];
     private readonly HashSet<int> _rerun = [];
+    private readonly HashSet<int> _forgotten = [];
     private readonly Dictionary<int, TResult> _finished = [];
     private readonly List<int> _finishedOrder = [];
     private readonly List<Task> _workers = [];
@@ -60,6 +61,19 @@ internal sealed class ShaderReloadQueue<TResult> : IDisposable where TResult : c
         }
     }
 
+    /// <summary>Drops <paramref name="key"/>'s queued run and untaken result; a run of it in progress hands nothing
+    /// over. An enqueue after this runs it again as usual.</summary>
+    public void Forget(int key)
+    {
+        lock (_gate)
+        {
+            _pending.Remove(key);
+            _rerun.Remove(key);
+            if (_finished.Remove(key)) _finishedOrder.Remove(key);
+            if (_running.Contains(key)) _forgotten.Add(key);
+        }
+    }
+
     /// <summary>Moves every result handed over since the last take into <paramref name="results"/>, in the order their
     /// keys first finished; never waits for a worker.</summary>
     public void TakeFinished(List<TResult> results)
@@ -81,6 +95,7 @@ internal sealed class ShaderReloadQueue<TResult> : IDisposable where TResult : c
             _closed = true;
             _pending.Clear();
             _rerun.Clear();
+            _forgotten.Clear();
             _finished.Clear();
             _finishedOrder.Clear();
         }
@@ -140,6 +155,7 @@ internal sealed class ShaderReloadQueue<TResult> : IDisposable where TResult : c
     private void Finish(int key, TResult? result)
     {
         _running.Remove(key);
+        var forgotten = _forgotten.Remove(key);
         if (_closed) return;
         if (_rerun.Remove(key))
         {
@@ -147,7 +163,7 @@ internal sealed class ShaderReloadQueue<TResult> : IDisposable where TResult : c
             return;
         }
 
-        if (result is null) return;
+        if (forgotten || result is null) return;
         if (!_finished.ContainsKey(key)) _finishedOrder.Add(key);
         _finished[key] = result;
     }

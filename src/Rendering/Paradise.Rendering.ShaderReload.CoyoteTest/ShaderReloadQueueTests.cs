@@ -86,6 +86,33 @@ public static class ShaderReloadQueueTests
     }
 
     /// <summary>
+    /// A program unwatched while it compiles, as a host releasing it does: whether the compile is queued, running or
+    /// done, nothing of it is handed over. Watched and edited again after, it is.
+    /// </summary>
+    [Test]
+    public static async Task ForgetRacingRun_HandsOverOnlyWhatFollowsIt()
+    {
+        var sources = new Sources();
+        using var queue = new ShaderReloadQueue<Compiled>(sources.Compile, maxWorkers: 2);
+        sources.Edit(1);
+        queue.Enqueue(1);
+        var host = Task.Run(() => queue.Forget(1));
+        await host.ConfigureAwait(false);
+
+        queue.WaitForWorkers();
+        var taken = new List<Compiled>();
+        queue.TakeFinished(taken);
+        Specification.Assert(taken.Count == 0, "A forgotten key's compile was handed over.");
+        Specification.Assert(queue.Outstanding == 0, "Work is outstanding with no worker left to run it.");
+
+        sources.Edit(1);
+        queue.Enqueue(1);
+        queue.WaitForWorkers();
+        queue.TakeFinished(taken);
+        Specification.Assert(taken.Count == 1 && taken[0].Edit == 2, "The edit after the forget was not handed over.");
+    }
+
+    /// <summary>
     /// The reloader disposed while compiles run and an edit arrives: nothing is handed over after the close, the
     /// workers all exit, and nothing is left outstanding.
     /// </summary>
