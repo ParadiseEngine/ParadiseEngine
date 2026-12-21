@@ -15,7 +15,8 @@ The packages that also ship lib/net10.0 (all of them, built for NativeAOT-LLVM b
 second, net10.0 consumer: one of them depending on a package without a net10.0 build fails there.
 
 The consumer also compiles a game shader that includes the PBR and SDF packages' shader headers,
-so both packages must bring their include paths and the Slang toolchain whichever imports first.
+so both packages must bring their include paths and the Slang toolchain whichever imports first,
+and a PBR surface shader, which the PBR package's build targets generate every pass's program from.
 """
 
 from __future__ import annotations
@@ -108,9 +109,23 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     results[id.x] = float4(sdfFieldNormal(p, 1, 1e-3), fbm(p) + sdfFieldDistance(p, 1));
 }
 """, encoding="utf-8")
+    (work / "consumerSurface.slang").write_text("""#include "Common/surfaceShader.slang"
+
+void surface(SurfaceInput input, inout PbrSurface s)
+{
+    s.emissive += fbm(input.objectPos) * 0.1;
+    s.baseColor.a *= step(0.2, fbm(input.objectPos * 4.0));
+}
+
+void displace(inout SurfaceVertex v)
+{
+    v.position.y += sin(v.time + v.position.x) * 0.05;
+}
+""", encoding="utf-8")
     project = work / "StagedConsumer.csproj"
     project.write_text(project.read_text(encoding="utf-8").replace(
-        "</Project>", "  <ItemGroup>\n    <SlangShader Include=\"consumer.slang\" />\n  </ItemGroup>\n</Project>"), encoding="utf-8")
+        "</Project>", "  <ItemGroup>\n    <SlangShader Include=\"consumer.slang\" />\n"
+        "    <SlangSurfaceShader Include=\"consumerSurface.slang\" />\n  </ItemGroup>\n</Project>"), encoding="utf-8")
 
 
 def run(arguments: list[str], work: Path, environment: dict[str, str]) -> int:

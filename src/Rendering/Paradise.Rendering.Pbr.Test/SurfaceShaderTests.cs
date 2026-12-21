@@ -37,8 +37,8 @@ public class SurfaceShaderTests
         PbrSurfaceShader.Load(typeof(SurfaceShaderTests).Assembly, "Shaders." + name);
 
     /// <summary>What every pass of a frame left: the color target, the prepass's normal and depth, the shadow
-    /// atlas and the motion vectors, each as its bytes.</summary>
-    private sealed record Passes(byte[] Color, byte[] Prepass, byte[] Atlas, byte[] Motion);
+    /// atlas and the motion vectors, each as its bytes; and the validation errors of the renderer's whole life.</summary>
+    private sealed record Passes(byte[] Color, byte[] Prepass, byte[] Atlas, byte[] Motion, string Errors);
 
     /// <summary>A renderer with a capture of every pass, over a scene whose materials one of two ways makes: the stock
     /// program, or a surface shader.</summary>
@@ -50,6 +50,7 @@ public class SurfaceShaderTests
         public Rig(IReadbackRenderer backend, PbrSurfaceShader? surface)
         {
             _backend = backend;
+            TestBackend.PushValidationScope(backend);
             Pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
             var shadows = Pbr.Pipeline.Find<ShadowFeature>()!;
             shadows.AtlasSize = AtlasSize;
@@ -73,7 +74,8 @@ public class SurfaceShaderTests
                 beforeFrame?.Invoke(frame);
                 Pbr.RenderFrame(scene);
             }
-            return new Passes(_backend.ReadbackColor(out _, out _).ToArray(), _capture.Prepass(), _capture.Atlas(), _capture.Motion());
+            var color = _backend.ReadbackColor(out _, out _).ToArray();
+            return new Passes(color, _capture.Prepass(), _capture.Atlas(), _capture.Motion(), TestBackend.PopValidationScope(_backend));
         }
 
         public void Dispose()
@@ -302,6 +304,8 @@ public class SurfaceShaderTests
             var masked = surfaceRig.Pbr.SurfacePipelineCountForTest(SurfacePass.Prepass);
             surfaceRig.Dispose();
 
+            await Assert.That(stock.Errors).IsEmpty();
+            await Assert.That(surface.Errors).IsEmpty();
             await Assert.That(stock.Color.Any(static b => b != 0)).IsTrue();
             await Assert.That(stock.Motion.Any(static b => b != 0)).IsTrue();
             await Assert.That(surface.Color.AsSpan().SequenceEqual(stock.Color)).IsTrue();
@@ -326,7 +330,7 @@ public class SurfaceShaderTests
         {
             using var rig = new Rig(backend, Surface("plainSurface"));
             var stage = Stage.Build(rig, PbrLightType.Directional, withCard: false);
-            rig.Render(stage.Scene, 3, stage.Animate);
+            await Assert.That(rig.Render(stage.Scene, 3, stage.Animate).Errors).IsEmpty();
 
             foreach (var pass in new[] { SurfacePass.Prepass, SurfacePass.Shadow, SurfacePass.Motion, SurfacePass.DepthPrime })
                 await Assert.That(rig.Pbr.SurfacePipelineCountForTest(pass)).IsEqualTo(0);
@@ -398,8 +402,10 @@ public class SurfaceShaderTests
     }
 
     /// <summary>One cube on a slab, drawn either by the wave surface, lifted by its heightfield and rising at
-    /// <paramref name="speed"/> metres a second, or by the stock material, its model lifted by as much.</summary>
-    private static Passes RenderLifted(IReadbackRenderer backend, bool surface, float lift, float speed, out int depthPipelines)
+    /// <paramref name="speed"/> metres a second, or by the stock material, its model lifted by as much; skinned, it
+    /// turns on its one joint.</summary>
+    private static Passes RenderLifted(IReadbackRenderer backend, bool surface, float lift, float speed, out int depthPipelines,
+        bool skinned = false)
     {
         using var rig = new Rig(backend, surface ? Surface("waveSurface") : null);
         var (vertices, indices) = Procedural.UnitCube();
@@ -425,12 +431,18 @@ public class SurfaceShaderTests
             Mesh = new PbrMesh([rig.Pbr.UploadPrimitive(vertices, indices, slab)]),
             Model = Matrix4x4.CreateScale(6, 0.1f, 6) * Matrix4x4.CreateTranslation(0, -0.6f, 0),
         });
-        var cube = new PbrInstance { Mesh = new PbrMesh([rig.Pbr.UploadPrimitive(vertices, indices, material)]) };
+        var joints = new float[vertices.Length / 12 * 8];
+        for (var i = 0; i < joints.Length; i += 8) joints[i + 4] = 1;
+        var primitive = skinned
+            ? rig.Pbr.UploadSkinnedPrimitive(vertices, joints, indices, material)
+            : rig.Pbr.UploadPrimitive(vertices, indices, material);
+        var cube = new PbrInstance { Mesh = new PbrMesh([primitive]), JointOffset = skinned ? 0 : -1 };
         scene.Instances.Add(cube);
         var passes = rig.Render(scene, 3, frame =>
         {
             scene.ElapsedSeconds = frame * 0.1f;
             if (!surface) cube.Model = Matrix4x4.CreateTranslation(0, lift + speed * scene.ElapsedSeconds, 0);
+            if (skinned) rig.Pbr.SetJointPalette(0, [Matrix4x4.CreateRotationY(frame * 0.3f)]);
         });
         depthPipelines = rig.Pbr.SurfacePipelineCountForTest(SurfacePass.Prepass) + rig.Pbr.SurfacePipelineCountForTest(SurfacePass.Shadow);
         backend.DestroyTextureView(view);
@@ -461,6 +473,7 @@ public class SurfaceShaderTests
             var actual = RenderLifted(backend, surface: true, lift: 0.5f, speed: 1, out var depthPipelines);
 
             await Assert.That(depthPipelines).IsGreaterThan(0);
+            await Assert.That(actual.Errors).IsEmpty();
             // The lift moves every pass: far from the unlifted cube, within rounding of the cube whose model is lifted.
             // A transform folded into the model rounds otherwise than an offset in object space, by a few ulps in depth
             // and a texel along a silhouette.
@@ -479,16 +492,21 @@ public class SurfaceShaderTests
         }
     }
 
+    /// <summary>With nothing to move, the surface's own depth, shadow and motion programs, rigid or skinned, write what
+    /// the stock ones do.</summary>
     [Test]
-    public async Task a_displacing_surface_that_does_not_move_draws_what_the_stock_material_draws()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task a_displacing_surface_that_does_not_move_draws_what_the_stock_material_draws(bool skinned)
     {
         var backend = TryCreateHeadlessOrSkip();
         if (backend is null) return;
         try
         {
-            var stock = RenderLifted(backend, surface: false, lift: 0, speed: 0, out _);
-            var surface = RenderLifted(backend, surface: true, lift: 0, speed: 0, out var depthPipelines);
+            var stock = RenderLifted(backend, surface: false, lift: 0, speed: 0, out _, skinned);
+            var surface = RenderLifted(backend, surface: true, lift: 0, speed: 0, out var depthPipelines, skinned);
             await Assert.That(depthPipelines).IsGreaterThan(0);
+            await Assert.That(surface.Errors).IsEmpty();
             await Assert.That(surface.Color.AsSpan().SequenceEqual(stock.Color)).IsTrue();
             await Assert.That(surface.Prepass.AsSpan().SequenceEqual(stock.Prepass)).IsTrue();
             await Assert.That(surface.Atlas.AsSpan().SequenceEqual(stock.Atlas)).IsTrue();
@@ -548,8 +566,12 @@ public class SurfaceShaderTests
         if (backend is null) return;
         try
         {
-            var whole = Coverage(RenderDissolve(backend, PbrAlphaMode.Opaque, instanced));
-            var cut = Coverage(RenderDissolve(backend, PbrAlphaMode.Mask, instanced));
+            var opaque = RenderDissolve(backend, PbrAlphaMode.Opaque, instanced);
+            var masked = RenderDissolve(backend, PbrAlphaMode.Mask, instanced);
+            await Assert.That(opaque.Errors).IsEmpty();
+            await Assert.That(masked.Errors).IsEmpty();
+            var whole = Coverage(opaque);
+            var cut = Coverage(masked);
             // Half of each cube is gone: what is left covers less, though the hollow half still covers some.
             await Assert.That(cut.Prepass).IsGreaterThan(0);
             await Assert.That(cut.Prepass).IsLessThan(whole.Prepass * 9 / 10);
@@ -628,7 +650,7 @@ public class SurfaceShaderTests
             using var rig = new Rig(backend, Surface("plainSurface"));
             var stage = Stage.Build(rig, PbrLightType.Directional, withCard: false);
             stage.Scene.Visibility.GpuDriven = true;
-            rig.Render(stage.Scene, 2, stage.Animate);
+            await Assert.That(rig.Render(stage.Scene, 2, stage.Animate).Errors).IsEmpty();
             var report = rig.Pbr.LastPathReport;
             await Assert.That(report.Content(PbrPathReason.NoInstancedProgram).Instances).IsEqualTo(0);
             // The slab and the cubes; the skinned box and the blended pane keep the CPU path for reasons of their own.

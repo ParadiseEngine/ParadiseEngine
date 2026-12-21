@@ -162,10 +162,53 @@ GPU every opaque layer a pixel's draws cover is otherwise shaded until the neare
 primed, a fragment behind the nearest opaque surface fails the depth test before its fragment
 shader runs. Stock materials, and custom programs that declare `OpaqueCoverage`, prime through
 the stock transform (`Shaders/Common/depthPrime.slang`); displaced or discarding programs are
-left to their own draws. The primed depth sits slightly behind the surface, so the shading
+left to their own draws. A surface shader without a vertex hook primes as a stock material does,
+and an opaque one with a hook through its own transform. The primed depth sits slightly behind the surface, so the shading
 draws' own `Greater` test still decides each pixel, equal-depth ties included, and the image is
 the one an unprimed frame draws. The cost is a second vertex pass and its draw encoding over the
 opaque occluders; a scene with almost no overdraw can turn it off.
+
+## Surface shaders
+
+A game writes a material as one Slang file and the build generates every pass's program from it:
+
+```slang
+#include "Common/surfaceShader.slang"
+
+[[vk::binding(7, 2)]] Texture2D<float4> burnMask;   // the surface's own bindings: group 2, from 7 up
+
+void surface(SurfaceInput input, inout PbrSurface s)  // s arrives as the stock surface
+{
+    float burn = burnMask.Sample(baseColorSampler, input.texcoord).r;
+    s.emissive += float3(4, 1, 0) * burn;
+    s.baseColor.a *= 1 - burn;                       // opacity: a Mask material is cut out by it
+}
+
+void displace(inout SurfaceVertex v)                 // optional; object space, every pass
+{
+    v.position.y += sin(v.time + v.position.x) * 0.05;
+}
+```
+
+```xml
+<ItemGroup>
+  <SlangSurfaceShader Include="Shaders/Surfaces/*.slang" />
+</ItemGroup>
+```
+
+```csharp
+var programId = renderer.RegisterSurfaceShader(PbrSurfaceShader.Load(typeof(Game).Assembly, "Shaders.burn"));
+var material = renderer.Materials.AddMaterial(desc, textures, programId, [BindGroupEntryDesc.ForTextureView(7, maskView)]);
+```
+
+Its materials draw single, instanced, skinned and on the GPU-driven path, with no entry point or
+instancing code. A surface without `displace` leaves the depth, shadow and motion passes to the stock
+programs (an alpha-masked material is cut out there by the surface's opacity); one with it is placed by
+it in every pass and is not culled by its mesh's bounds. `PbrMaterialDesc.AlphaMode` still decides
+whether a material is opaque, cut out or blended. File names share the shader resources' namespace
+with the project's other `SlangShader` items. See
+[surface shaders](../../../docs/development/rendering.md#surface-shaders) for the contract.
+`RegisterMaterialProgram` still takes a whole program, with today's rules.
 
 ## Resource lifetime
 
@@ -190,8 +233,8 @@ upload, texture inputs and downstream migration guidance.
   and releases each uploaded texture after its final material user retires. Extra binding resources
   remain caller-owned; release their materials before destroying those buffers, textures or views.
   Default textures and the shared sampler remain cache-owned. Unknown or released IDs return false.
-- `renderer.ReleaseMaterialProgram(id)` releases a custom program's ordinary and instanced
-  pipelines. Release its materials first; a live material prevents program release. Program zero
+- `renderer.ReleaseMaterialProgram(id)` releases a custom program's or a surface shader's
+  pipelines, every pass's. Release its materials first; a live material prevents program release. Program zero
   is built in and cannot be released. Unknown or released custom IDs return false.
 
 Material and custom-program IDs are not reused. Hosts own sharing and retention of primitives,

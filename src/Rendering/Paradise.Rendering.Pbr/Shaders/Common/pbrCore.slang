@@ -5,7 +5,8 @@
 // cuts out goes through shadeSurfaceMasked or shadePbrCoreMasked, which do not light what they cut.
 // Games include Common/pbrCore.slang through the packaged Slang include path, add group-2 bindings
 // from slot 7 and define entry points. See waterFixture.slang and surfaceFixture.slang for
-// examples.
+// examples. A game that changes only the surface and the vertices writes a surface shader instead
+// (surfaceShader.slang), from which the build generates every pass's entry points.
 #ifndef PARADISE_PBR_CORE_SLANG
 #define PARADISE_PBR_CORE_SLANG
 
