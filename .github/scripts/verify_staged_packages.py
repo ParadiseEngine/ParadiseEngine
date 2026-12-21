@@ -18,6 +18,8 @@ The consumer also compiles a game shader that includes the PBR and SDF packages'
 so both packages must bring their include paths and the Slang toolchain whichever imports first,
 and a PBR material shader that tests the packaged headers' shader API version and names a deprecated
 shim: its build must warn at that name with the replacement, and its reflection record the version.
+It also builds a PBR surface shader, which the PBR package's build targets generate every pass's
+program from.
 A custom material program marked MaterialParameters="true" must get its generated parameters type
 (from the PBR package's analyzer), which the consumer's C# sets.
 """
@@ -132,6 +134,19 @@ float4 fragmentMain(FragmentInput input) : SV_Target
     return shadeSurface(input, surface);
 }
 """, encoding="utf-8")
+    (work / "consumerSurface.slang").write_text("""#include "Common/surfaceShader.slang"
+
+void surface(SurfaceInput input, inout PbrSurface s)
+{
+    s.emissive += fbm(input.objectPos) * 0.1;
+    s.baseColor.a *= step(0.2, fbm(input.objectPos * 4.0));
+}
+
+void displace(inout SurfaceVertex v)
+{
+    v.position.y += sin(v.time + v.position.x) * 0.05;
+}
+""", encoding="utf-8")
     (work / "lava.slang").write_text("""#include "Common/pbrCore.slang"
 #include "Common/materialParameters.slang"
 
@@ -168,6 +183,7 @@ public static class LavaUse
     project = work / "StagedConsumer.csproj"
     project.write_text(project.read_text(encoding="utf-8").replace(
         "</Project>", "  <ItemGroup>\n    <SlangShader Include=\"consumer.slang\" />\n    <SlangShader Include=\"consumerPbr.slang\" />\n"
+        "    <SlangSurfaceShader Include=\"consumerSurface.slang\" />\n"
         "    <SlangShader Include=\"lava.slang\" MaterialParameters=\"true\" />\n  </ItemGroup>\n</Project>"), encoding="utf-8")
 
 

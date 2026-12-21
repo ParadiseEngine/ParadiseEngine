@@ -163,22 +163,33 @@ public sealed class PrepassFeature : IRenderFeature
     {
         ref var encoder = ref pass.Encoder;
         var ctx = _ctx;
-        encoder.SetBindGroup(1, _jointGroup.Group);
-        var activePipeline = -1;
+        var frameGroup = _jointGroup.Group;
+        encoder.SetBindGroup(1, frameGroup);
+        var activePipeline = default(PipelineHandle);
         var boundMaterial = -1;
         for (var i = 0; i < ctx.Opaque.Count; i++)
         {
             if (!_visibility.OpaqueVisible(i)) continue;
             var primitive = ctx.Opaque[i].Primitive;
-            var variant = PipelineVariants.Index(primitive.Skinned, ctx.Materials.FacingOf(ctx.Opaque[i]));
+            var facing = ctx.Materials.FacingOf(ctx.Opaque[i]);
+            var variant = PipelineVariants.Index(primitive.Skinned, facing);
             var cutout = ctx.Materials.IsCutout(primitive.MaterialId);
-            var pipelineKey = cutout ? variant + PipelineVariants.Count : variant;
-            if (activePipeline != pipelineKey)
+            // A surface shader that places its vertices or cuts its material out draws with its own program.
+            var surface = ctx.Materials.SurfaceDepthProgram(primitive.MaterialId);
+            var pipeline = surface != 0 ? ctx.Programs.GetSurfacePrepass(surface, instanced: false, primitive.Skinned, facing, cutout)
+                : cutout ? CutoutPipeline(variant) : Pipeline(variant);
+            if (activePipeline != pipeline)
             {
-                encoder.SetPipeline(cutout ? CutoutPipeline(variant) : Pipeline(variant));
-                activePipeline = pipelineKey;
+                encoder.SetPipeline(pipeline);
+                activePipeline = pipeline;
             }
-            if (cutout && boundMaterial != primitive.MaterialId)
+            var group = surface != 0 ? ctx.SurfaceFrameGroup : _jointGroup.Group;
+            if (frameGroup != group)
+            {
+                encoder.SetBindGroup(1, group);
+                frameGroup = group;
+            }
+            if ((cutout || surface != 0) && boundMaterial != primitive.MaterialId)
             {
                 encoder.SetBindGroup(2, ctx.Materials.GetDepthBindGroup(primitive.MaterialId));
                 boundMaterial = primitive.MaterialId;
@@ -205,28 +216,38 @@ public sealed class PrepassFeature : IRenderFeature
             var draw = _ctx.Opaque[i];
             // The main pass already established legal opaque order. Keep that exact order so
             // equal-depth normal winners agree across passes, including custom/masked barriers.
-            var materialId = draw.Primitive.MaterialId;
-            _batches.Add(i, DepthGeometry.From(draw.Primitive, _ctx.Frame.IsSkinned(draw),
-                _ctx.Materials.FacingOf(draw), _ctx.Materials.IsCutout(materialId) ? materialId : -1), reorder: false);
+            _batches.Add(i, DepthGeometry.Of(draw.Primitive, _ctx.Frame.IsSkinned(draw), _ctx.Materials.FacingOf(draw), _ctx.Materials),
+                reorder: false);
         }
         ref var encoder = ref pass.Encoder;
-        encoder.SetBindGroup(1, _jointGroup.Group);
-        var activePipeline = -1;
+        var frameGroup = _jointGroup.Group;
+        encoder.SetBindGroup(1, frameGroup);
+        var activePipeline = default(PipelineHandle);
         foreach (var batch in _batches.Batches)
         {
             var geometry = batch.Geometry;
             var variant = PipelineVariants.Index(geometry.SkinnedStream, geometry.Facing);
-            var pipelineKey = geometry.IsCutout ? variant + PipelineVariants.Count : variant;
-            if (activePipeline != pipelineKey)
+            var surface = geometry.Surface != 0;
+            var pipeline = surface
+                ? _ctx.Programs.GetSurfacePrepass(geometry.Surface, instanced: true, geometry.SkinnedStream, geometry.Facing,
+                    _ctx.Materials.IsCutout(geometry.Cutout))
+                : geometry.IsCutout ? CutoutInstancedPipeline(variant) : InstancedPipeline(variant);
+            if (activePipeline != pipeline)
             {
-                encoder.SetPipeline(geometry.IsCutout ? CutoutInstancedPipeline(variant) : InstancedPipeline(variant));
-                activePipeline = pipelineKey;
+                encoder.SetPipeline(pipeline);
+                activePipeline = pipeline;
+            }
+            var group = surface ? _ctx.SurfaceFrameGroup : _jointGroup.Group;
+            if (frameGroup != group)
+            {
+                encoder.SetBindGroup(1, group);
+                frameGroup = group;
             }
             if (geometry.IsCutout) encoder.SetBindGroup(2, _ctx.Materials.GetDepthBindGroup(geometry.Cutout));
             var first = _instances.Count;
             for (var index = batch.First; index >= 0; index = _batches.Next(index))
                 _instances.Staging[_instances.Count++] = _ctx.Frame.GetUniforms(_ctx.Opaque[index]);
-            encoder.SetBindGroup(0, _instances.Group);
+            encoder.SetBindGroup(0, surface ? _instances.GroupFor(MaterialPrograms.SurfaceDepthInstancesGroup) : _instances.Group);
             encoder.SetGeometry(geometry);
             encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)batch.Count, 0, 0, (uint)first));
             DrawCalls++;

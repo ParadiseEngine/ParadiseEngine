@@ -26,8 +26,8 @@ public readonly record struct PrepassFrameData(BufferHandle SsaoUniformBuffer)
 
 internal static class DrawVisibility
 {
-    /// <summary>The object-space box of every vertex the draw's stock vertex shaders place this frame, which shadow
-    /// casters are drawn with whatever their material; false where none is known.</summary>
+    /// <summary>The object-space box of every vertex the draw's stock vertex shaders place this frame; false where none
+    /// is known.</summary>
     /// <remarks>A skinned draw's is the box extraction posed under the frame's palette (<see cref="PbrFrameData.TryPosedBounds"/>).</remarks>
     public static bool TryStockBounds(PbrFrameData frame, in FrameDraw draw, out Vector3 min, out Vector3 max)
     {
@@ -41,6 +41,16 @@ internal static class DrawVisibility
         min = primitive.LocalMin;
         max = primitive.LocalMax;
         return !(min == default && max == default);
+    }
+
+    /// <summary>The object-space box of every vertex a shadow caster places this frame: the stock one, which casts the
+    /// shadow of every material but a surface shader's that moves its vertices, which has none.</summary>
+    public static bool TryCasterBounds(PbrFrameData frame, MaterialResourceCache materials, in FrameDraw draw,
+        out Vector3 min, out Vector3 max)
+    {
+        if (!materials.Displaces(draw.Primitive.MaterialId)) return TryStockBounds(frame, in draw, out min, out max);
+        min = max = new Vector3(float.NaN);
+        return false;
     }
 
     /// <summary>The object-space box of every vertex the draw's material places this frame, for the camera's culling;

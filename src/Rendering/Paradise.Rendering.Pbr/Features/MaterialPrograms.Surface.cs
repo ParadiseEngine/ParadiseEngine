@@ -1,0 +1,318 @@
+namespace Paradise.Rendering.Pbr;
+
+/// <summary>The passes a surface shader's generated programs draw besides the main one.</summary>
+internal enum SurfacePass
+{
+    /// <summary>The main pass's skinned single draws.</summary>
+    MainSkinned,
+    Prepass,
+    Shadow,
+    Motion,
+    DepthPrime,
+}
+
+/// <summary>A registered surface shader's programs for the passes it generates, laid out for the groups those
+/// passes bind: group 0 their draws, group 1 <see cref="MaterialPrograms.SurfaceFrameGroup"/> (or
+/// <see cref="MaterialPrograms.SurfaceMotionFrameGroup"/>), group 2 the material's own.</summary>
+/// <param name="Displaces">Whether the surface has a vertex hook; one that does not draws its motion, and its depth
+/// where it is not cut out, with the stock programs.</param>
+internal sealed record SurfacePrograms(ShaderProgramDesc Depth, ShaderProgramDesc DepthInstanced,
+    ShaderProgramDesc Motion, ShaderProgramDesc MotionInstanced, bool Displaces)
+{
+    public const string UnmaskedEntry = "fragmentMainUnmasked";
+
+    /// <summary>The main pass's fragment entry: without the cutout's <c>discard</c> where nothing can be cut out,
+    /// as <see cref="MaterialPrograms.UnmaskedEntry"/> for the built-in program.</summary>
+    public static string FragmentEntry(BlendMode blend, bool masked) =>
+        blend == BlendMode.Opaque && !masked ? UnmaskedEntry : "fragmentMain";
+
+    public static string InstancedVertexEntry(bool skinned) => skinned ? "vertexMainSkinnedInstanced" : "vertexMainInstanced";
+
+    public static string VertexEntry(bool instanced, bool skinned) => instanced
+        ? InstancedVertexEntry(skinned)
+        : skinned ? "vertexMainSkinned" : "vertexMain";
+}
+
+internal sealed partial class MaterialPrograms
+{
+    private readonly Dictionary<(int ProgramId, SurfacePass Pass, bool Instanced, bool Skinned, Facing Facing, BlendMode Blend, bool Masked),
+        PipelineHandle> _surfacePipelines = [];
+
+    private const ShaderStage RasterStages = ShaderStage.Vertex | ShaderStage.Fragment;
+
+    /// <summary>Group 0 of a surface's instanced depth draws: the batch's draw uniforms, at binding 3.</summary>
+    internal static BindGroupLayoutDesc SurfaceDepthInstancesGroup { get; } =
+        new(0, [new BindGroupLayoutEntryDesc(3, RasterStages, BindingResourceType.ReadonlyStorageBuffer)]);
+
+    /// <summary>Group 0 of a surface's single motion draws: its record in a ring at a dynamic offset, at binding 3.</summary>
+    internal static BindGroupLayoutDesc SurfaceMotionDrawGroup { get; } =
+        new(0, [new BindGroupLayoutEntryDesc(3, RasterStages, BindingResourceType.UniformBuffer,
+            MinBufferSize: (ulong)System.Runtime.CompilerServices.Unsafe.SizeOf<MotionVectorsFeature.MotionDrawGpu>(), HasDynamicOffset: true)]);
+
+    /// <summary>Group 0 of a surface's instanced motion draws, at binding 4.</summary>
+    internal static BindGroupLayoutDesc SurfaceMotionInstancesGroup { get; } =
+        new(0, [new BindGroupLayoutEntryDesc(4, RasterStages, BindingResourceType.ReadonlyStorageBuffer)]);
+
+    /// <summary>Group 1 of a surface's depth programs: the frame uniforms (0) and the joint palette (4), as the
+    /// main program binds them.</summary>
+    internal BindGroupLayoutDesc SurfaceFrameGroup => field ??= new(1, [FrameEntry(0), FrameEntry(4)]);
+
+    /// <summary>Group 1 of a surface's motion program: <see cref="SurfaceFrameGroup"/>'s and the previous
+    /// frame's palette (10).</summary>
+    internal BindGroupLayoutDesc SurfaceMotionFrameGroup => field ??= new(1,
+        [FrameEntry(0), FrameEntry(4), new BindGroupLayoutEntryDesc(10, RasterStages, BindingResourceType.ReadonlyStorageBuffer)]);
+
+    private BindGroupLayoutEntryDesc FrameEntry(uint binding) => Group(1).Entries.Single(entry => entry.Binding == binding);
+
+    /// <summary>Registers a surface shader's programs. See <see cref="PbrRenderer.RegisterSurfaceShader"/>.</summary>
+    public int RegisterSurface(MaterialResourceCache materials, PbrSurfaceShader surface)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(surface);
+        foreach (var (entry, stage) in SurfaceMainEntries)
+            ValidateEntry(surface.Main, entry, stage);
+        // A surface's own capabilities follow from what the build found in it, not from promises: without a vertex
+        // hook it places the stock vertices, which keep the mesh's bounds and, opaque, its coverage.
+        var programId = Register(materials, surface.Main, "vertexMain", "fragmentMain", new MaterialProgramOptions
+        {
+            PreservesMeshBounds = !surface.Displaces,
+            OpaqueCoverage = !surface.Displaces,
+            AllowsOpaqueReordering = true,
+            InstancedVertexEntryPoint = "vertexMainInstanced",
+        });
+        try
+        {
+            var custom = _customPrograms[programId - 1]!;
+            var material = ShaderPrograms.FindGroup(custom.Program, 2);
+            _customPrograms[programId - 1] = custom with { Surface = SurfaceProgramsOf(surface, material) };
+            materials.RegisterSurfaceProgram(programId, surface.Displaces);
+        }
+        catch
+        {
+            Release(materials, programId);
+            throw;
+        }
+        return programId;
+    }
+
+    private static readonly (string Entry, ShaderStage Stage)[] SurfaceMainEntries =
+    [
+        ("vertexMainSkinned", ShaderStage.Vertex), ("vertexMainSkinnedInstanced", ShaderStage.Vertex),
+        ("vertexDepthPrime", ShaderStage.Vertex), ("vertexDepthPrimeSkinned", ShaderStage.Vertex),
+        ("vertexDepthPrimeInstanced", ShaderStage.Vertex), ("vertexDepthPrimeSkinnedInstanced", ShaderStage.Vertex),
+        (SurfacePrograms.UnmaskedEntry, ShaderStage.Fragment),
+    ];
+
+    private static readonly (string Entry, ShaderStage Stage)[] SurfaceDepthEntries =
+    [
+        ("vertexMain", ShaderStage.Vertex), ("vertexMainSkinned", ShaderStage.Vertex),
+        ("vertexMainInstanced", ShaderStage.Vertex), ("vertexMainSkinnedInstanced", ShaderStage.Vertex),
+        ("fragmentMain", ShaderStage.Fragment), ("fragmentCutout", ShaderStage.Fragment), ("fragmentShadowCutout", ShaderStage.Fragment),
+    ];
+
+    private static readonly (string Entry, ShaderStage Stage)[] SurfaceMotionEntries =
+    [
+        ("vertexMain", ShaderStage.Vertex), ("vertexMainSkinned", ShaderStage.Vertex),
+        ("vertexMainInstanced", ShaderStage.Vertex), ("vertexMainSkinnedInstanced", ShaderStage.Vertex),
+        ("fragmentMain", ShaderStage.Fragment),
+    ];
+
+    /// <summary>The depth and motion programs laid out for the groups their passes bind, after checking that what
+    /// they reflect there is what those groups hold.</summary>
+    private SurfacePrograms SurfaceProgramsOf(PbrSurfaceShader surface, BindGroupLayoutDesc material)
+    {
+        foreach (var (entry, stage) in SurfaceDepthEntries) ValidateEntry(surface.Depth, entry, stage);
+        foreach (var (entry, stage) in SurfaceMotionEntries) ValidateEntry(surface.Motion, entry, stage);
+        UniformLayoutValidator.ValidateDraw(surface.Depth);
+        UniformLayoutValidator.ValidateInstanceDraws(surface.Depth, "surfaceDepthDraws");
+        MotionVectorsFeature.ValidateSurfaceMotion(surface.Motion);
+        if (!ShaderPrograms.FindGroup(surface.Depth, 2).Entries.SequenceEqual(material.Entries)
+            || !ShaderPrograms.FindGroup(surface.Motion, 2).Entries.SequenceEqual(material.Entries))
+            throw new InvalidOperationException(
+                "A surface shader's depth and motion programs must declare the material group its main program does; rebuild them together.");
+
+        var draw = Group(0);
+        var depthFrame = SurfaceFrameGroup;
+        var motionFrame = SurfaceMotionFrameGroup;
+        Expect(surface.Depth, SurfaceDepthInstancesGroup);
+        Expect(surface.Depth, depthFrame);
+        Expect(surface.Motion, SurfaceMotionDrawGroup);
+        Expect(surface.Motion, SurfaceMotionInstancesGroup);
+        Expect(surface.Motion, motionFrame);
+        return new SurfacePrograms(
+            WithGroups(surface.Depth, draw, depthFrame, material),
+            WithGroups(surface.Depth, SurfaceDepthInstancesGroup, depthFrame, material),
+            WithGroups(surface.Motion, SurfaceMotionDrawGroup, motionFrame, material),
+            WithGroups(surface.Motion, SurfaceMotionInstancesGroup, motionFrame, material),
+            surface.Displaces);
+    }
+
+    private static ShaderProgramDesc WithGroups(ShaderProgramDesc program, params BindGroupLayoutDesc[] groups) =>
+        program with { Layout = new PipelineLayoutDesc(groups, program.Layout.PushConstants) };
+
+    private static BindGroupLayoutEntryDesc Reflected(ShaderProgramDesc program, uint group, uint binding) =>
+        ShaderPrograms.FindGroup(program, group).Entries.FirstOrDefault(entry => entry.Binding == binding)
+        ?? throw new InvalidOperationException(
+            $"Surface shader program '{program.Name}' reflects no group {group} binding {binding}; it was not built from Surface/ templates.");
+
+    /// <summary>Throws unless <paramref name="program"/> reflects every entry of <paramref name="expected"/> as it is
+    /// there, the dynamic offset aside, which is a property of the layout alone.</summary>
+    private static void Expect(ShaderProgramDesc program, BindGroupLayoutDesc expected)
+    {
+        foreach (var entry in expected.Entries)
+        {
+            var reflected = Reflected(program, expected.GroupIndex, entry.Binding);
+            if (reflected with { HasDynamicOffset = entry.HasDynamicOffset } != entry)
+                throw new InvalidOperationException(
+                    $"Surface shader program '{program.Name}' reflects [{reflected}] at group {expected.GroupIndex} binding " +
+                    $"{entry.Binding}, where the pass binds [{entry}]. A surface's own bindings belong in group 2 from " +
+                    $"{MaterialResourceCache.StandardMaterialEntryCount} up.");
+        }
+    }
+
+    private SurfacePrograms? SurfaceOf(int programId) => programId == 0 ? null : GetCustom(programId).Surface;
+
+    /// <summary>Whether the program has the opaque fragment entry without the cutout's <c>discard</c>.</summary>
+    private bool HasUnmaskedTwin(int programId) => programId == 0 || SurfaceOf(programId) is not null;
+
+    /// <summary>Whether the program draws skinned primitives: the built-in one and surface shaders.</summary>
+    public bool SupportsSkinning(int programId) => HasUnmaskedTwin(programId);
+
+    /// <summary>The skinned twin of <see cref="Get"/> for the built-in program or a surface shader.</summary>
+    public PipelineHandle GetSkinned(int programId, BlendMode blend, Facing facing, bool masked = true)
+    {
+        if (programId == 0) return GetSkinned(blend, facing, masked);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var custom = GetCustom(programId);
+        if (custom.Surface is null)
+            throw new InvalidOperationException(
+                $"Material program {programId} is rigid-only, but it is assigned to a skinned primitive. " +
+                "Whole material programs do not support the skinned vertex path; a surface shader does.");
+        masked |= blend != BlendMode.Opaque;
+        var key = (programId, SurfacePass.MainSkinned, false, true, facing, blend, masked);
+        if (_surfacePipelines.TryGetValue(key, out var pipeline)) return pipeline;
+        pipeline = _renderer.CreatePipeline(custom.Program, PbrTargets.HdrFormat,
+            depthStencilFormat: TextureFormat.Depth32Float, blend: blend,
+            depthWriteEnabled: blend == BlendMode.Opaque, depthCompare: PbrTargets.NearerDepth,
+            fragmentEntryPoint: SurfacePrograms.FragmentEntry(blend, masked), vertexEntryPoint: "vertexMainSkinned",
+            cullMode: facing.Cull, frontFace: facing.FrontFace);
+        _surfacePipelines.Add(key, pipeline);
+        return pipeline;
+    }
+
+    /// <summary>The surface's depth + normal prepass pipeline: its vertex hook, and its opacity where
+    /// <paramref name="cutout"/>.</summary>
+    public PipelineHandle GetSurfacePrepass(int programId, bool instanced, bool skinned, Facing facing, bool cutout)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var key = (programId, SurfacePass.Prepass, instanced, skinned, facing, BlendMode.Opaque, cutout);
+        if (_surfacePipelines.TryGetValue(key, out var pipeline)) return pipeline;
+        var surface = RequireSurface(programId);
+        pipeline = _renderer.CreatePipeline(instanced ? surface.DepthInstanced : surface.Depth, PrepassFeature.NormalFormat,
+            depthStencilFormat: TextureFormat.Depth32Float, depthWriteEnabled: true, depthCompare: PbrTargets.NearerDepth,
+            fragmentEntryPoint: cutout ? "fragmentCutout" : "fragmentMain",
+            vertexEntryPoint: SurfacePrograms.VertexEntry(instanced, skinned), cullMode: facing.Cull, frontFace: facing.FrontFace);
+        _surfacePipelines.Add(key, pipeline);
+        return pipeline;
+    }
+
+    /// <summary>The surface's shadow caster pipeline: both sides, its vertex hook, and its opacity where
+    /// <paramref name="cutout"/>.</summary>
+    public PipelineHandle GetSurfaceShadow(int programId, bool instanced, bool skinned, bool cutout)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var key = (programId, SurfacePass.Shadow, instanced, skinned, default(Facing), BlendMode.Opaque, cutout);
+        if (_surfacePipelines.TryGetValue(key, out var pipeline)) return pipeline;
+        var surface = RequireSurface(programId);
+        var program = instanced ? surface.DepthInstanced : surface.Depth;
+        var entry = SurfacePrograms.VertexEntry(instanced, skinned);
+        pipeline = _renderer.CreateDepthOnlyPipeline(program, TextureFormat.Depth32Float, program.VertexBuffersByEntryPoint[entry],
+            vertexEntryPoint: entry, fragmentEntryPoint: cutout ? "fragmentShadowCutout" : null);
+        _surfacePipelines.Add(key, pipeline);
+        return pipeline;
+    }
+
+    /// <summary>The motion-vector pipeline of a displacing surface.</summary>
+    public PipelineHandle GetSurfaceMotion(int programId, bool instanced, bool skinned, Facing facing)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        facing = facing.DepthOnly;
+        var key = (programId, SurfacePass.Motion, instanced, skinned, facing, BlendMode.Opaque, false);
+        if (_surfacePipelines.TryGetValue(key, out var pipeline)) return pipeline;
+        var surface = RequireSurface(programId);
+        pipeline = _renderer.CreatePipeline(instanced ? surface.MotionInstanced : surface.Motion, TextureFormat.Rgba16Float,
+            depthStencilFormat: TextureFormat.Depth32Float, depthWriteEnabled: true, depthCompare: PbrTargets.NearerDepth,
+            vertexEntryPoint: SurfacePrograms.VertexEntry(instanced, skinned), cullMode: facing.Cull, frontFace: facing.FrontFace);
+        _surfacePipelines.Add(key, pipeline);
+        return pipeline;
+    }
+
+    /// <summary>The depth priming pipeline of a displacing surface: its own transform, which the stock one would not
+    /// match. Laid out as <see cref="GetDepthPrime"/>'s, with the draw (0) and frame (1) groups, and the material (2)
+    /// the vertex hook may read.</summary>
+    public PipelineHandle GetSurfaceDepthPrime(int programId, bool instanced, bool skinned, Facing facing)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        facing = facing.DepthOnly;
+        var key = (programId, SurfacePass.DepthPrime, instanced, skinned, facing, BlendMode.Opaque, false);
+        if (_surfacePipelines.TryGetValue(key, out var pipeline)) return pipeline;
+        var custom = GetCustom(programId);
+        _ = RequireSurface(programId);
+        var program = instanced ? custom.InstancedProgram! : custom.Program;
+        var entry = (instanced, skinned) switch
+        {
+            (false, false) => "vertexDepthPrime",
+            (false, true) => "vertexDepthPrimeSkinned",
+            (true, false) => "vertexDepthPrimeInstanced",
+            (true, true) => "vertexDepthPrimeSkinnedInstanced",
+        };
+        var transformOnly = program with
+        {
+            Layout = program.Layout with { Groups = [.. program.Layout.Groups.Where(group => group.GroupIndex <= 2)] },
+        };
+        pipeline = _renderer.CreateDepthOnlyPipeline(transformOnly, TextureFormat.Depth32Float, program.VertexBuffersByEntryPoint[entry],
+            PbrTargets.NearerDepth, entry, facing.Cull, frontFace: facing.FrontFace);
+        _surfacePipelines.Add(key, pipeline);
+        return pipeline;
+    }
+
+    private SurfacePrograms RequireSurface(int programId) => SurfaceOf(programId)
+        ?? throw new ArgumentException($"Material program {programId} is not a surface shader.", nameof(programId));
+
+    /// <summary>Every layout a surface shader's pipelines are built under, by pass, for tests that hold them to a budget.</summary>
+    internal IEnumerable<(string Pass, ShaderProgramDesc Program)> SurfaceLayouts(int programId)
+    {
+        var custom = GetCustom(programId);
+        var surface = RequireSurface(programId);
+        static ShaderProgramDesc Priming(ShaderProgramDesc program) => program with
+        {
+            Layout = program.Layout with { Groups = [.. program.Layout.Groups.Where(group => group.GroupIndex <= 2)] },
+        };
+        yield return ("main", custom.Program);
+        yield return ("main, instanced", custom.InstancedProgram!);
+        yield return ("depth priming", Priming(custom.Program));
+        yield return ("depth priming, instanced", Priming(custom.InstancedProgram!));
+        yield return ("prepass and shadow", surface.Depth);
+        yield return ("prepass and shadow, instanced", surface.DepthInstanced);
+        yield return ("motion", surface.Motion);
+        yield return ("motion, instanced", surface.MotionInstanced);
+    }
+
+    /// <summary>Pipelines of surface shaders built so far, for tests that count what a surface adds.</summary>
+    internal int SurfacePipelineCount(SurfacePass pass) => _surfacePipelines.Keys.Count(key => key.Pass == pass);
+
+    private void ReleaseSurfacePipelines(int programId)
+    {
+        foreach (var key in _surfacePipelines.Keys.Where(key => key.ProgramId == programId).ToArray())
+        {
+            _surfacePipelines.Remove(key, out var pipeline);
+            _renderer.DestroyPipeline(pipeline);
+        }
+    }
+
+    private void DisposeSurfacePipelines()
+    {
+        foreach (var pipeline in _surfacePipelines.Values) _renderer.DestroyPipeline(pipeline);
+        _surfacePipelines.Clear();
+    }
+}

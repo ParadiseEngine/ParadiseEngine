@@ -40,7 +40,8 @@ public enum PbrPathReason : byte
     MissingBounds,
 
     /// <summary>A primitive's program does not promise to keep its vertices inside the mesh's bounds
-    /// (<see cref="MaterialProgramOptions.PreservesMeshBounds"/>), as a wind or wave shader would not.</summary>
+    /// (<see cref="MaterialProgramOptions.PreservesMeshBounds"/>), as a wind or wave shader would not, or is a
+    /// surface shader with a vertex hook.</summary>
     Deforming,
 
     /// <summary>A primitive's material is alpha-blended.</summary>

@@ -16,7 +16,7 @@ namespace Paradise.Rendering.Pbr;
 public sealed class MotionVectorsFeature : IRenderFeature
 {
     [StructLayout(LayoutKind.Sequential)]
-    private struct MotionDrawGpu
+    internal struct MotionDrawGpu
     {
         public Matrix4x4 CurrentMvp;
         public Matrix4x4 PreviousMvp;
@@ -56,6 +56,13 @@ public sealed class MotionVectorsFeature : IRenderFeature
     private int _jointGeneration = -1;
     private int _drawCount;
     private bool _recorded;
+    // Displacing surface shaders' draws (MaterialPrograms.GetSurfaceMotion): their records one draw at a time, the
+    // group over the frame and both palettes, and the seconds of the frame that became the previous one.
+    private DrawRing? _surfaceDraws;
+    private int _surfaceDrawCount;
+    private FrameBinding? _surfaceFrame;
+    private BindGroupHandle _boundFrame;
+    private float _historyTime;
 
     internal MotionVectorsFeature(PbrContext ctx)
     {
@@ -105,6 +112,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
     {
         _recorded = false;
         _drawCount = 0;
+        _surfaceDrawCount = 0;
         _instances.Count = 0;
         DrawCalls = SavedDrawCalls = 0;
         if (!_ctx.Scene.MotionVectors.Enabled && (frame.Requirements & FrameRequirements.MotionVectors) == 0)
@@ -117,6 +125,12 @@ public sealed class MotionVectorsFeature : IRenderFeature
         EnsureResources();
         if (_jointGeneration != _ctx.JointGeneration) RebuildJoints();
         _drawRing!.EnsureCapacity(_ctx.DrawCapacity);
+        if (_ctx.Materials.HasSurfaceShaders)
+        {
+            _surfaceDraws ??= new DrawRing(_ctx.Renderer, "PbrMotionSurfaceDrawRing", MaterialPrograms.SurfaceMotionDrawGroup,
+                (uint)Unsafe.SizeOf<MotionDrawGpu>());
+            _surfaceDraws.EnsureCapacity(_ctx.DrawCapacity);
+        }
         _ctx.Targets.Ensure(PbrTargets.MotionVectors, _ctx.FrameTarget(TextureFormat.Rgba16Float));
         _ctx.Targets.Ensure(PbrTargets.MotionDepth, _ctx.FrameTarget(TextureFormat.Depth32Float));
         // View is public, so its producer and store must survive even without an in-graph consumer.
@@ -199,11 +213,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
         var renderer = _ctx.Renderer;
         _program = ShaderPrograms.WithDynamicDrawRing(ShaderPrograms.Load("Shaders.motionVectors"));
         var draw = default(MotionDrawGpu);
-        ShaderMirror.Uniform(_program, "motion", ref draw)
-            .Field("currentMvp", ref draw.CurrentMvp)
-            .Field("previousMvp", ref draw.PreviousMvp)
-            .Field("params", ref draw.Params)
-            .End();
+        MotionFields(ShaderMirror.Uniform(_program, "motion", ref draw), ref draw);
         _pipelines[PipelineVariants.Index(skinned: false, default)] = CreatePipeline(skinned: false, default);
         _drawRing = new DrawRing(renderer, "PbrMotionDrawRing", ShaderPrograms.FindGroup(_program, 0),
             (uint)Unsafe.SizeOf<MotionDrawGpu>());
@@ -246,6 +256,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
     private static void Record(MotionVectorsFeature self, ref PassRecording pass, int _)
     {
         self._recorded = true;
+        self._boundFrame = self._jointGroup;
         pass.Encoder.SetBindGroup(1, self._jointGroup);
         if (self._ctx.Frame.InstancingEnabled && self.BatchingEnabled)
         {
@@ -275,11 +286,20 @@ public sealed class MotionVectorsFeature : IRenderFeature
             if (!Visible(visible, i)) continue;
             var item = bucket[i];
             var primitive = item.Primitive;
-            var pipeline = Pipeline(primitive.Skinned, _ctx.Materials.FacingOf(item));
+            var surface = SurfaceOf(primitive);
+            var pipeline = surface != 0
+                ? _ctx.Programs.GetSurfaceMotion(surface, instanced: false, primitive.Skinned, _ctx.Materials.FacingOf(item))
+                : Pipeline(primitive.Skinned, _ctx.Materials.FacingOf(item));
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
+                BindFrame(ref encoder, surface);
                 activePipeline = pipeline;
+            }
+            if (surface != 0)
+            {
+                RecordSurfaceDraw(ref encoder, item, objects, includeHistory);
+                continue;
             }
             var draw = Motion(item, objects, includeHistory);
             var offset = _drawCount++ * (int)_ctx.DrawStride;
@@ -307,9 +327,11 @@ public sealed class MotionVectorsFeature : IRenderFeature
         {
             if (!Visible(visible, i)) continue;
             var draw = bucket[i];
-            // The pass reads no SV_IsFrontFace, so the facing only splits batches where it culls.
+            // The pass reads no SV_IsFrontFace, so the facing only splits batches where it culls. A displacing surface's
+            // draws batch only with its material's, which they bind.
+            var surface = SurfaceOf(draw.Primitive);
             _batches.Add(i, DepthGeometry.From(draw.Primitive, draw.Primitive.Skinned,
-                _ctx.Materials.FacingOf(draw).DepthOnly), reorder);
+                _ctx.Materials.FacingOf(draw).DepthOnly, surface != 0 ? draw.Primitive.MaterialId : -1) with { Surface = surface }, reorder);
         }
         ref var encoder = ref pass.Encoder;
         var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
@@ -317,16 +339,21 @@ public sealed class MotionVectorsFeature : IRenderFeature
         foreach (var batch in _batches.Batches)
         {
             var geometry = batch.Geometry;
-            var pipeline = InstancedPipeline(geometry.SkinnedStream, geometry.Facing);
+            var surface = geometry.Surface;
+            var pipeline = surface != 0
+                ? _ctx.Programs.GetSurfaceMotion(surface, instanced: true, geometry.SkinnedStream, geometry.Facing)
+                : InstancedPipeline(geometry.SkinnedStream, geometry.Facing);
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
-                encoder.SetBindGroup(0, _instances.Group);
+                encoder.SetBindGroup(0, surface != 0 ? _instances.GroupFor(MaterialPrograms.SurfaceMotionInstancesGroup) : _instances.Group);
+                BindFrame(ref encoder, surface);
                 activePipeline = pipeline;
             }
+            if (surface != 0) encoder.SetBindGroup(2, _ctx.Materials.GetBindGroup(geometry.Cutout));
             var first = _instances.Count;
             for (var index = batch.First; index >= 0; index = _batches.Next(index))
-                _instances.Staging[_instances.Count++] = Motion(bucket[index], objects, includeHistory);
+                _instances.Staging[_instances.Count++] = Motion(bucket[index], objects, includeHistory, surface != 0);
             encoder.SetGeometry(geometry);
             encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)batch.Count, 0, 0, (uint)first));
             DrawCalls++;
@@ -334,9 +361,45 @@ public sealed class MotionVectorsFeature : IRenderFeature
         }
     }
 
+    /// <summary>The surface shader whose own motion program draws the primitive, one that places its vertices; 0 where
+    /// the stock program draws it.</summary>
+    private int SurfaceOf(PbrPrimitive primitive) =>
+        _ctx.Materials.Displaces(primitive.MaterialId) ? _ctx.Materials.GetProgramId(primitive.MaterialId) : 0;
+
+    /// <summary>Group 1 for the pipeline just set: the palettes alone for the stock programs, the frame and the palettes
+    /// for a surface shader's.</summary>
+    private void BindFrame(ref RenderCommandEncoder encoder, int surface)
+    {
+        var group = _jointGroup;
+        if (surface != 0)
+        {
+            _surfaceFrame ??= new FrameBinding(_ctx, "PbrMotionSurfaceFrame", _ctx.Programs.SurfaceMotionFrameGroup);
+            group = _surfaceFrame.GroupWith(_previousJoints);
+        }
+        if (group == _boundFrame) return;
+        encoder.SetBindGroup(1, group);
+        _boundFrame = group;
+    }
+
+    private void RecordSurfaceDraw(ref RenderCommandEncoder encoder, in FrameDraw item, ReadOnlySpan<DrawUniformsGpu> objects,
+        bool includeHistory)
+    {
+        var primitive = item.Primitive;
+        var draw = Motion(item, objects, includeHistory, surface: true);
+        var offset = _surfaceDrawCount++ * (int)_ctx.DrawStride;
+        MemoryMarshal.Write(_surfaceDraws!.Staging.AsSpan(offset), in draw);
+        encoder.SetBindGroup(0, _surfaceDraws.Group, dynamicOffset: (uint)offset);
+        encoder.SetBindGroup(2, _ctx.Materials.GetBindGroup(primitive.MaterialId));
+        encoder.SetGeometry(primitive);
+        encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
+        DrawCalls++;
+    }
+
     /// <summary>A draw's matrices, joint offsets and validity; an instance without history, or whose skinning
     /// changed since, moves with the camera alone and writes validity 0.</summary>
-    private MotionDrawGpu Motion(in FrameDraw item, ReadOnlySpan<DrawUniformsGpu> objects, bool includeHistory)
+    /// <param name="surface">Whether a surface shader's vertex hook places it, which reads in the last word the seconds
+    /// it placed the vertex at last frame.</param>
+    private MotionDrawGpu Motion(in FrameDraw item, ReadOnlySpan<DrawUniformsGpu> objects, bool includeHistory, bool surface = false)
     {
         ref readonly var data = ref objects[item.ObjectIndex];
         var jointOffset = (int)data.Highlight.Y;
@@ -348,7 +411,8 @@ public sealed class MotionVectorsFeature : IRenderFeature
         {
             CurrentMvp = data.Mvp,
             PreviousMvp = valid ? previous.Model * _history.ViewProjection : data.Mvp,
-            Params = new Vector4(jointOffset, previous.JointOffset, valid ? 1f : 0f, 0f),
+            Params = new Vector4(jointOffset, previous.JointOffset, valid ? 1f : 0f,
+                surface ? valid ? _historyTime : _ctx.Scene.ElapsedSeconds : 0f),
         };
     }
 
@@ -357,12 +421,22 @@ public sealed class MotionVectorsFeature : IRenderFeature
         if (_instancedProgram is not null) return;
         _instancedProgram = ShaderPrograms.Load("Shaders.motionVectorsInstanced");
         var draw = default(MotionDrawGpu);
-        ShaderMirror.Storage(_instancedProgram, "instances", ref draw)
-            .Field("currentMvp", ref draw.CurrentMvp)
-            .Field("previousMvp", ref draw.PreviousMvp)
-            .Field("params", ref draw.Params)
-            .End();
+        MotionFields(ShaderMirror.Storage(_instancedProgram, "instances", ref draw), ref draw);
     }
+
+    /// <summary>Checks a surface shader's motion program's draw records, single and instanced, against their mirror.</summary>
+    internal static void ValidateSurfaceMotion(ShaderProgramDesc program)
+    {
+        var draw = default(MotionDrawGpu);
+        MotionFields(ShaderMirror.Uniform(program, "surfaceMotion", ref draw), ref draw);
+        MotionFields(ShaderMirror.Storage(program, "surfaceMotionDraws", ref draw), ref draw);
+    }
+
+    private static void MotionFields(ShaderMirror<MotionDrawGpu> mirror, ref MotionDrawGpu draw) => mirror
+        .Field("currentMvp", ref draw.CurrentMvp)
+        .Field("previousMvp", ref draw.PreviousMvp)
+        .Field("params", ref draw.Params)
+        .End();
 
     private PipelineHandle InstancedPipeline(bool skinned, Facing facing)
     {
@@ -379,6 +453,8 @@ public sealed class MotionVectorsFeature : IRenderFeature
         if (!_recorded) return;
         if (_drawCount > 0)
             _ctx.Renderer.UpdateBuffer<byte>(_drawRing!.Buffer, 0, _drawRing!.Staging.AsSpan(0, _drawCount * (int)_ctx.DrawStride));
+        if (_surfaceDrawCount > 0)
+            _ctx.Renderer.UpdateBuffer<byte>(_surfaceDraws!.Buffer, 0, _surfaceDraws.Staging.AsSpan(0, _surfaceDrawCount * (int)_ctx.DrawStride));
         _instances.Upload();
         // Upload the old CPU snapshot before overwriting it. Copying JointBuffer at frame start
         // would copy the newly staged pose and erase all deformation velocity.
@@ -400,6 +476,7 @@ public sealed class MotionVectorsFeature : IRenderFeature
         _pendingJointCount = 0;
         _ctx.JointPalettes.AsSpan(0, _jointCount).CopyTo(_jointSnapshot);
         _history.Capture(_ctx.Scene, _ctx.ViewProjection, _ctx.Opaque, _ctx.Frame.Objects);
+        _historyTime = _ctx.Scene.ElapsedSeconds;
     }
 
     public void Dispose()
@@ -414,6 +491,8 @@ public sealed class MotionVectorsFeature : IRenderFeature
         foreach (var pipeline in _pipelines)
             if (pipeline.IsValid) _ctx.Renderer.DestroyPipeline(pipeline);
         _drawRing?.Dispose();
+        _surfaceDraws?.Dispose();
+        _surfaceFrame?.Dispose();
         if (_jointGroup.IsValid) _ctx.Renderer.DestroyBindGroup(_jointGroup);
         if (_previousJoints.IsValid) _ctx.Renderer.DestroyBuffer(_previousJoints);
     }

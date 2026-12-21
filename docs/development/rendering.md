@@ -95,8 +95,9 @@ and the least and greatest weight sum; extraction transforms the joint boxes by 
 slice (`PbrFrameData.TryPosedBounds`), at a cost in instances times joints named, not vertices. The box
 holds what the shaders compute, not what a renderer should: the blend `Σ wᵢ·(p·Mᵢ).xyz` with the
 weights as uploaded, scaled about the origin by their sum, and the bind pose below a sum of 0.0001.
-`skinMatrix` in `pbr.slang` and its twins in `pbrInstanced`, `depthNormalPrepass`, `shadow` and
-`motionVectors` are its contract: a change to their blend, threshold or joint indexing changes
+`skinMatrix` in `pbr.slang` and its twins in `pbrInstanced`, `depthNormalPrepass`, `shadow`,
+`motionVectors` and the surface-shader templates (`Surface/surfaceCommon.slang`, `surfaceMotion.slang`)
+are its contract: a change to their blend, threshold or joint indexing changes
 `SkinBounds` with it, and `SkinBoundsTests` evaluates the shaders' formula against the box. Negative or
 non-finite weights, joint indices that are not whole numbers in range, a non-finite matrix or a slice
 past the palette's end leave the draw unbounded, visible everywhere, as are skinned primitives a host
@@ -229,6 +230,51 @@ record, while an opaque instance batch draws through one record at its first slo
 that slot on. This needs `IRenderer.SupportsIndirectFirstInstance`; without it batches fall back
 to individual records.
 
+### Surface shaders
+
+A surface shader (#555) is one Slang file over `Common/surfaceShader.slang` that defines
+`void surface(SurfaceInput input, inout PbrSurface s)`, which receives the stock surface
+(`resolvePbrSurfaceUnmasked`) and hands it to the stock lighting, and optionally
+`void displace(inout SurfaceVertex v)`, which moves a vertex in object space, after skinning, in
+every pass. `s.baseColor.a` is the opacity: a `PbrAlphaMode.Mask` material is cut out by it in
+every pass, a `Blend` one blends by it; the alpha mode stays on `PbrMaterialDesc`. A
+`SlangSurfaceShader` item (`src/SlangSurfaceShaders.targets`, imported by `Slang.targets` and by
+the package's `build/` targets) writes, for each file, wrappers that include it before a template
+under `Shaders/Surface/`, and compiles them as `SlangShader` items: `Shaders.<Name>` (the main
+pass: one draw, instanced, skinned, depth priming, masked and unmasked fragments, under the names
+of `pbr.slang` and `pbrInstanced.slang`), `Shaders.<Name>.depth` (the prepass and the shadow
+casters) and `Shaders.<Name>.motion`, with `Shaders.<Name>.surface.json`. Whether the file has the
+vertex hook is found by compiling it before `Surface/surfaceProbe.slang`, never declared; with it,
+every program is compiled with `PARADISE_SURFACE_DISPLACES`, and without it the templates call the
+stock transforms verbatim. `PbrRenderer.RegisterSurfaceShader(PbrSurfaceShader.Load(assembly,
+"Shaders.<Name>"))` returns a program ID that `AddMaterial` takes as a whole program's; its own
+bindings are group-2 bindings from `StandardMaterialEntryCount` (7) up.
+
+Preserve these contracts:
+
+- A surface that changes nothing draws the stock image, texel for texel, in the main pass, the prepass,
+  the shadow atlas and the motion vectors, rigid, instanced, skinned and GPU-driven
+  (`SurfaceShaderTests`). The templates keep the stock programs' arithmetic, skinning included
+  (`surfaceSkin` is `pbr.slang`'s blend, `surfaceSkinInstanced` `pbrInstanced`'s); change them
+  together.
+- What a surface may change decides which programs draw it. Without the hook, its depth, shadow and
+  motion passes are the stock ones (no pipeline of its own), except that an alpha-masked material is
+  cut out by its own depth program, which evaluates the surface for its opacity: whether a surface
+  writes the opacity is not found from the shader, so every masked material of a surface takes that
+  program. With the hook, every pass places its vertices with the surface's programs, which bind the
+  material's own group; such a material keeps no mesh bounds (`PbrPathReason.Deforming`, never
+  culled, a shadow caster that redraws every local view) and primes depth through its own transform.
+- The depth and motion programs bind what the main program does at the same numbers, so a surface
+  reads the same names: group 1 holds the frame uniforms (0) and the joint palette (4), and the motion
+  pass adds the previous palette (10, `MaterialPrograms.SurfaceMotionFrameGroup`); their own draws
+  sit at group 0 bindings 3 and 4, beside pbrCore's `draw` at 0. In these passes a surface and its
+  hook may read the material, `frame` and their inputs, not the lighting bindings, which they do not
+  bind. The shadow pass binds the draw uniforms with the light's transform as `mvp`, so the prepass
+  and the shadow casters share one vertex path.
+- `SurfaceVertex.time` is `frame.time.x`, except in the motion pass's previous position, which is
+  placed at the seconds of the frame that became the previous one (`params.w` of its draw record), so
+  a time-animated hook has motion vectors.
+
 ### Shader hot reload
 
 `Paradise.Rendering.ShaderReload` is a development tool that no other package references
@@ -257,7 +303,8 @@ Stage one (#557) reloads custom material programs; the engine's own programs sti
   buffers (a binding can keep its size and move its fields), before it changes anything; then it replaces the
   program under its ID and destroys only that program's cached pipelines, which rebuild on their
   next use. Materials, their IDs and bind groups are untouched. A refusal names the group and
-  binding, and the old program keeps drawing.
+  binding, and the old program keeps drawing. A surface shader's program is refused: its passes'
+  programs have to be replaced together, which this does not do yet.
 - The backends' refcounted shader-module and pipeline caches release a replaced program's natives
   with its pipelines: `repeated_reloads_leave_the_backend_holding_what_the_first_did` holds the
   counts on Dawn and on the Vulkan backend.
@@ -500,7 +547,10 @@ Preserve these contracts:
   groups 0, 1 and 3, so it now has room for **one** storage buffer of its own in group 2 within
   the default of eight, where it had two; a game shader that declares two fails pipeline creation
   on a device at the default limit. `the_instanced_scene_program_leaves_a_custom_material_one_storage_buffer`
-  holds that line.
+  holds that line. A surface shader's main program is laid out as `pbrInstanced` is, so it has the same
+  room; its depth and motion programs bind at most three storage buffers besides its own, and
+  `every_program_a_surface_shader_generates_stays_within_the_default_storage_buffers_a_stage` counts
+  each pass's layout.
 - Orthographic froxels keep constant tile XY bounds across depth; perspective tiles expand.
   Both use `ViewDepthMapping`: `viewXY = origin(ndc) + depth * slope(ndc)`, with coefficients
   derived once from the validated projection and uploaded as two `float4`s. CPU and GPU binning
