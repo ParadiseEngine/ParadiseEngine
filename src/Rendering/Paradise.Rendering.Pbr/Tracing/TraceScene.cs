@@ -151,6 +151,9 @@ internal sealed partial class TraceScene : IDisposable
     private Aabb _giPendingBounds = Aabb.Empty;
     // The GI instances that joined since the scene last had nothing GI traces left building.
     private Aabb _giJoinedWindow = Aabb.Empty;
+    // A frame has traced GI geometry with nothing of it left building: what joins after that streams into a scene
+    // the probes have settled against, and before it, into one they never saw whole.
+    private bool _giTracedWhole;
 
     /// <summary>One uploaded mesh: its source until its hierarchy is built and joins, then its hierarchy.</summary>
     /// <remarks>Building waits for the first frame that traces (or <see cref="StartBuilds"/>) because most hosts
@@ -268,6 +271,10 @@ internal sealed partial class TraceScene : IDisposable
     /// <summary>Runs where each build runs, before it starts: a test holds builds in flight with it.</summary>
     internal Action<TraceMeshBuild>? BeforeBuildForTest { get; set; }
 
+    /// <summary>Which finished builds a frame may join, by mesh id: a test forces the order meshes join in, and the
+    /// frames they join over, with it, without holding a worker. A build it refuses waits for a later frame.</summary>
+    internal Func<int, bool>? CanJoinForTest { get; set; }
+
     /// <summary>Returns once no build is queued or running, joining none, so a test knows the next frame joins them.</summary>
     internal void WaitForBuildsForTest() => _builds.RunToCompletion();
 
@@ -278,13 +285,14 @@ internal sealed partial class TraceScene : IDisposable
     /// participating instances.</summary>
     public Aabb SceneBounds => Aabb.Union(Aabb.Union(GiHierarchy.Bounds, _giPendingBounds), GiHierarchy.Unapplied);
 
-    /// <summary>World bounds of the GI instances whose meshes joined while the scene's were building, set in the first
-    /// frame that traces all of them with nothing GI traces left building and held until
-    /// <see cref="TakeJoinedGiBounds"/>; empty otherwise.</summary>
+    /// <summary>World bounds of the GI instances whose meshes joined after a frame had traced the GI geometry whole,
+    /// set in the first frame that traces all of them with nothing GI traces left building and held until
+    /// <see cref="TakeJoinedGiBounds"/>; empty otherwise. Meshes that join before any such frame set
+    /// <see cref="GiStartOver"/> instead.</summary>
     /// <remarks>Probes are traced, relocated and classified against the part of the scene that has joined, and a probe
-    /// relocated against a partial scene keeps its offset once the rest joins (#540); the probe volume invalidates
-    /// these bounds so that state lasts no longer than the joining does. Each mesh as it joins would not do: the
-    /// probes would only be relocated against a scene still partial again.</remarks>
+    /// relocated against a partial scene keeps its offset once the rest joins (#540); the probe volume resets the
+    /// probes whose rays reach these bounds so that state lasts no longer than the joining does. Each mesh as it joins
+    /// would not do: the probes would only be relocated against a scene still partial again.</remarks>
     public Aabb JoinedGiBounds { get; private set; } = Aabb.Empty;
 
     /// <summary>Returns <see cref="JoinedGiBounds"/> and clears it: the probe volume calls it once it has a volume to
@@ -294,6 +302,25 @@ internal sealed partial class TraceScene : IDisposable
         var bounds = JoinedGiBounds;
         JoinedGiBounds = Aabb.Empty;
         return bounds;
+    }
+
+    /// <summary>Set in the first frame that traces the whole of the GI geometry, when its meshes joined over earlier
+    /// frames, and held until <see cref="TakeGiStartOver"/>: the probes never saw this scene whole, so they start over
+    /// against it as they do at load (#548).</summary>
+    /// <remarks>Which meshes had joined in each earlier frame depends on the machine's timing. Probes relocate and
+    /// classify by the rays of their frame, and an inactive probe stays inactive until reset, so any state carried
+    /// from those frames, inside the joined bounds or out, would make the converged image depend on that timing. The
+    /// load-time call joins everything before the first frame and never sets it.</remarks>
+    public bool GiStartOver { get; private set; }
+
+    /// <summary>Returns <see cref="GiStartOver"/> and clears it, with <see cref="JoinedGiBounds"/>, which a start
+    /// over covers.</summary>
+    public bool TakeGiStartOver()
+    {
+        var startOver = GiStartOver;
+        GiStartOver = false;
+        if (startOver) JoinedGiBounds = Aabb.Empty;
+        return startOver;
     }
 
     /// <summary>Registers an interleaved vertex stream (position in floats 0..2, normal in 3..5 of each
@@ -387,19 +414,26 @@ internal sealed partial class TraceScene : IDisposable
         _builds.TakeFinished(_joinable);
         if (_joinable.Count == 0) return false;
         _joinable.Sort(s_byMesh);
-        var taken = 0;
+        var kept = 0;
         var triangles = 0;
+        var spent = false;
         ExceptionDispatchInfo? error = null;
-        for (; taken < _joinable.Count; taken++)
+        for (var i = 0; i < _joinable.Count; i++)
         {
-            var build = _joinable[taken];
+            var build = _joinable[i];
+            // A build whose mesh was released meanwhile is dropped.
             if (!_meshes.TryGetValue(build.MeshId, out var mesh) || mesh.Build != build) continue;
-            if (triangles > 0 && (triangles + build.TriangleCount > triangleBudget
-                || System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= milliseconds)) break;
+            if (!spent && triangles > 0 && (triangles + build.TriangleCount > triangleBudget
+                || System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= milliseconds)) spent = true;
+            if (spent || CanJoinForTest is { } canJoin && !canJoin(build.MeshId))
+            {
+                _joinable[kept++] = build;
+                continue;
+            }
             triangles += Math.Max(build.TriangleCount, 1);
             error ??= Join(mesh, build, frame);
         }
-        _joinable.RemoveRange(0, taken);
+        _joinable.RemoveRange(kept, _joinable.Count - kept);
         error?.Throw();
         return triangles > 0;
     }
@@ -594,11 +628,16 @@ internal sealed partial class TraceScene : IDisposable
         _layoutMoved = false;
 
         _giJoinedWindow.Include(_gi.JoinedBounds);
-        if (!_giJoinedWindow.IsEmpty && _giPendingBounds.IsEmpty && GiHierarchy.Unapplied.IsEmpty)
+        if (_giPendingBounds.IsEmpty && GiHierarchy.Unapplied.IsEmpty)
         {
             // Kept until the probe volume takes it: a frame without GI, or without a volume, must not lose it.
-            JoinedGiBounds = Aabb.Union(JoinedGiBounds, _giJoinedWindow);
-            _giJoinedWindow = Aabb.Empty;
+            if (!_giJoinedWindow.IsEmpty)
+            {
+                if (_giTracedWhole) JoinedGiBounds = Aabb.Union(JoinedGiBounds, _giJoinedWindow);
+                else GiStartOver = true;
+                _giJoinedWindow = Aabb.Empty;
+            }
+            if (GiHierarchy.Instances.Count > 0) _giTracedWhole = true;
         }
 
         if (_materials.Length < _materialIds.Count) _materials = new TraceMaterialGpu[_materialIds.Count];

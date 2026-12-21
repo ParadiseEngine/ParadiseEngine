@@ -14,6 +14,15 @@ public readonly record struct MaterialProgramOptions
     /// reliable bounds and instancing alone do not imply solid coverage.</remarks>
     public bool OpaqueCoverage { get; init; }
 
+    /// <summary>An alpha-masked material's fragments are discarded exactly where the stock material's are.</summary>
+    /// <remarks>The fragment entry applies Common/material.slang's
+    /// <c>materialCovers(materialCoverageAlpha(texcoord))</c> to the stock texture coordinates, as
+    /// <c>resolvePbrSurface</c> does, and to nothing else. The depth + normal prepass and the shadow
+    /// casters then cut the material out with the stock shaders, as they do a stock alpha-masked
+    /// material, where otherwise they draw its whole triangles. They place the stock vertices:
+    /// a displacement in the vertex entry is not followed there.</remarks>
+    public bool StockAlphaCutout { get; init; }
+
     /// <summary>An optional rigid vertex entry that reads per-instance draws through Common/pbrInstancing.slang.</summary>
     public string? InstancedVertexEntryPoint { get; init; }
 

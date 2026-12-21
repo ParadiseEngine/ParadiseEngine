@@ -189,20 +189,22 @@ float computeSsao(float2 fragCoord, float3 worldPos, float3 N)
     return pow(saturate(1.0 - occlusion * intensity), power);
 }
 
-/// The fragment seam: the WHOLE lighting path given a resolved surface. The caller owns the
-/// shading normal (already normal-mapped, gradient-derived, whatever) and the material sample:
-///   N         — world-space shading normal (unit)
-///   baseColor — rgba albedo (a = coverage for blend materials)
-///   metallic / roughness — the metallic-roughness pair (roughness re-clamped here)
-///   occlusion — baked/texture occlusion, 1 for none (SSAO is applied on top, inside)
-///   emissive  — HDR emissive added after lighting (blooms in composite)
-/// Returns LINEAR HDR + alpha, same contract as the built-in entry points.
-float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
-                    float metallic, float roughness, float occlusion, float3 emissive)
+/// The part of the lighting path that takes screen-space derivatives: decals, then the roughness
+/// the specular anti-aliasing widens. It runs for every fragment of a triangle, cut out or not,
+/// so that the derivatives are defined.
+void preparePbrSurface(FragmentInput input, inout float3 N, inout float4 baseColor,
+                       inout float metallic, inout float roughness, inout float3 emissive)
 {
     float3 decalGeoNormal = normalize(input.isFrontFace ? input.worldNormal : -input.worldNormal);
     applyDecals(input, decalGeoNormal, N, baseColor, metallic, roughness, emissive);
     roughness = applySpecularAntiAliasing(max(roughness, 0.04), N);
+}
+
+/// The lighting of a prepared surface (preparePbrSurface). It takes no implicit derivative, in
+/// any of its lights, shadows, probes or reflections, so it may run under a per-fragment branch.
+float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
+                       float metallic, float roughness, float occlusion, float3 emissive)
+{
     float3 V = normalize(frame.cameraPos.xyz - input.worldPos);
     // The GEOMETRIC normal, for the shadow-bias geometry only (see sampleSceneLightShadow):
     // the front-face-corrected vertex normal, independent of whatever normal map shaped N.
@@ -392,6 +394,39 @@ float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
 
     // Leave tone mapping to composite.slang so HDR lighting and emissive also feed bloom.
     return float4(color, baseColor.a);
+}
+
+/// The fragment seam: the WHOLE lighting path given a resolved surface. The caller owns the
+/// shading normal (already normal-mapped, gradient-derived, whatever) and the material sample:
+///   N         — world-space shading normal (unit)
+///   baseColor — rgba albedo (a = coverage for blend materials)
+///   metallic / roughness — the metallic-roughness pair (roughness re-clamped here)
+///   occlusion — baked/texture occlusion, 1 for none (SSAO is applied on top, inside)
+///   emissive  — HDR emissive added after lighting (blooms in composite)
+/// Returns LINEAR HDR + alpha, same contract as the built-in entry points.
+float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
+                    float metallic, float roughness, float occlusion, float3 emissive)
+{
+    preparePbrSurface(input, N, baseColor, metallic, roughness, emissive);
+    return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive);
+}
+
+/// shadePbrCore for a surface a mask may cut out: a fragment that is not `covered` is discarded
+/// and lit by nothing.
+/// A `discard` ahead of shadePbrCore draws the same image, but pays for the whole lighting path on
+/// every fragment it cuts out: WGSL keeps a discarded fragment running, so that the derivatives
+/// its neighbours take stay defined, and Dawn's backends follow it. Here the fragment returns as
+/// soon as those derivatives are taken, which for a leaf card is most of its quad.
+float4 shadePbrCoreMasked(FragmentInput input, float3 N, float4 baseColor,
+                          float metallic, float roughness, float occlusion, float3 emissive, bool covered)
+{
+    preparePbrSurface(input, N, baseColor, metallic, roughness, emissive);
+    if (!covered)
+    {
+        discard;
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive);
 }
 
 #endif // PARADISE_PBR_SHADING_SLANG

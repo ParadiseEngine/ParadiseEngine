@@ -1,7 +1,8 @@
 // PBR shader extension API. Individual includes expose noise, procedural recipes, lighting and
 // surface resolution separately.
 // Extension steps: displace vertices before pbrTransformVertex; modify resolvePbrSurface's
-// PbrSurface; then call shadeSurface (or shadePbrCore for individual values).
+// PbrSurface; then call shadeSurface (or shadePbrCore for individual values). A surface a mask
+// cuts out goes through shadeSurfaceMasked or shadePbrCoreMasked, which do not light what they cut.
 // Games include Common/pbrCore.slang through the packaged Slang include path, add group-2 bindings
 // from slot 7 and define entry points. See waterFixture.slang and surfaceFixture.slang for
 // examples.
@@ -53,7 +54,7 @@ VertexOutput pbrTransformVertex(VertexInput input, float3 localOffset)
 /// Composes stock surface resolution and lighting; extensions can call either seam independently.
 float4 shadePbr(FragmentInput input)
 {
-    return shadeSurface(input, resolvePbrSurface(input));
+    return shadeSurfaceMasked(input, resolvePbrSurfaceUnmasked(input));
 }
 
 /// <c>shadePbr</c> for a material that is not alpha-masked: the same color, with no <c>discard</c>.

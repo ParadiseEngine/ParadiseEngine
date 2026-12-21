@@ -72,7 +72,6 @@ internal static class ContinuousMode
         }
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(FeatureOverrides.Parse(options.Features)), options.Width, options.Height);
         var content = StressScene.Build(pbr, options, instanceCount);
-        if (options.TraceGeometryAtLoad) pbr.BuildTraceGeometry();
         pbr.Pipeline.Find<ShadowFeature>()!.ForceRedraw = options.ShadowRedraw;
         var scene = content.Scene;
         scene.Visibility.GpuDriven = configuration.GpuDriven;

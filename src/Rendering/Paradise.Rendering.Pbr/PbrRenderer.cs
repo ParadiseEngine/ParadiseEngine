@@ -144,7 +144,8 @@ public sealed partial class PbrRenderer : IDisposable
     /// 0/1/3 must be compatible subsets of the built-in layout. Optional instanced entry points
     /// use Common/pbrInstancing.slang and its group-0 storage binding. Validate at registration to avoid
     /// asynchronous GPU errors. Shadows and prepass use built-in vertices, so opaque vertex
-    /// displacement is not reflected in those passes.</remarks>
+    /// displacement is not reflected in those passes; they draw whole triangles too, unless the
+    /// program promises <see cref="MaterialProgramOptions.StockAlphaCutout"/>.</remarks>
     public int RegisterMaterialProgram(
         ShaderProgramDesc program,
         string vertexEntryPoint = "vertexMain",

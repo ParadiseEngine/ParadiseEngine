@@ -106,7 +106,8 @@ public sealed class ProbeGiFeature : IRenderFeature
     private int _updateCapacity;
     private int _framesSinceReset;
     private ProbeVolumeGpu _volume;
-    private readonly Random _random = new(1234);
+    private const int RotationSeed = 1234;
+    private Random _random = new(RotationSeed);
     // Bind group entries the passes refill every frame; BindGroup copies them.
     private GraphBinding[] _carryProbeBindings = [];
     private GraphBinding[] _traceProbeBindings = [];
@@ -223,8 +224,11 @@ public sealed class ProbeGiFeature : IRenderFeature
         EnsureVolume(fit, gi);
         fit = _fitted!;
         // Probes traced, relocated and classified while meshes were joining: their state must not outlive the
-        // joining, as it would not outlive any other streamed geometry (#540).
-        Invalidate(_ctx.Trace.TakeJoinedGiBounds());
+        // joining. Over a scene they never saw whole they start over as at load, so the converged image does not
+        // depend on which meshes had joined in which frame (#548); around meshes streamed into a scene they had
+        // settled against, every probe whose rays could reach them is reset, as for any other streamed geometry.
+        if (_ctx.Trace.TakeGiStartOver()) StartOver();
+        else Invalidate(Reach(_ctx.Trace.TakeJoinedGiBounds(), fit));
         ApplyInvalidations();
         _lightHierarchy.Build(_ctx.Scene.Lights, gi.LightCullingEnabled);
         ref readonly var lightTree = ref _lightHierarchy.Data;
@@ -530,6 +534,36 @@ public sealed class ProbeGiFeature : IRenderFeature
 
     /// <summary>Probes the last frame's invalidations reset.</summary>
     internal int InvalidatedProbesForTest { get; private set; }
+
+    /// <summary>Times the probes started over against a scene whose meshes joined over frames.</summary>
+    internal int StartsOverForTest { get; private set; }
+
+    /// <summary>Puts the probes back where a new volume starts them, in the state the load-time path starts them in:
+    /// every probe awaiting its first trace on its grid point, the update schedule from its start, and the ray
+    /// rotations from the first of their sequence. From here the probes see what they would have seen had the scene
+    /// been whole from the first frame, frame for frame.</summary>
+    /// <remarks>The atlases are not cleared: a probe awaiting its first trace is never sampled, and its first blend
+    /// overwrites its tiles.</remarks>
+    private void StartOver()
+    {
+        _scheduler.Reset(_probeCount);
+        ResetStates();
+        _invalidations.Clear();
+        _carryCount = 0;
+        _framesSinceReset = 0;
+        _current = 0;
+        _random = new Random(RotationSeed);
+        StartsOverForTest++;
+    }
+
+    /// <summary>Bounds grown to every probe whose rays reach them: a probe traces as far as
+    /// <see cref="FillVolume"/>'s maximum ray distance, from as far off its grid point as relocation moves it.</summary>
+    private static Aabb Reach(Aabb bounds, PbrProbeVolume volume)
+    {
+        if (bounds.IsEmpty) return bounds;
+        var reach = new Vector3(1.5f * volume.Spacing.Length()) + volume.Spacing * 0.45f;
+        return new Aabb(bounds.Min - reach, bounds.Max + reach);
+    }
 
     private void ApplyInvalidations()
     {

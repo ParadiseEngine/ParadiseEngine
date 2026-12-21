@@ -114,8 +114,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>Where the backends keep compiled pipelines between runs: null for their own default, <c>off</c> for nowhere, or a directory.</summary>
     public string? PipelineCache { get; init; }
 
-    /// <summary><c>true</c> builds every trace hierarchy with <see cref="PbrRenderer.BuildTraceGeometry"/> before the
-    /// first frame (<c>--trace-geometry load</c>); otherwise frames join them as they finish (<c>frame</c>).</summary>
+    /// <summary><c>--trace-geometry load</c>: the scene's trace hierarchies are built at load
+    /// (<see cref="PbrRenderer.BuildTraceGeometry"/>), so the first frame that traces sees the whole scene; by default
+    /// (<c>frames</c>) they build on workers from that frame and join over the frames after it (#540, #548).</summary>
     public bool TraceGeometryAtLoad { get; init; }
 
     /// <summary>Isolated frames, each between two drains of the GPU, or continuous ones, back to back (#526).</summary>
@@ -150,6 +151,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if ((With & SceneFeatures.Gi) != 0) parts.Add(GiProbesPerFrame > 0 ? $"{GiProbesPerFrame} probes a frame" : "whole probe volume each frame");
         if (Features is not null) parts.Add($"switches {Features}");
         if (ShadowRedraw) parts.Add("every shadow view redrawn");
+        if (TraceGeometryAtLoad) parts.Add("trace geometry built at load");
         return parts.Count == 0 ? "one shadowed sun, nothing else" : "one shadowed sun, " + string.Join(", ", parts);
     }
 
@@ -200,8 +202,8 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                     TraceGeometryAtLoad = value.ToLowerInvariant() switch
                     {
                         "load" => true,
-                        "frame" => false,
-                        _ => throw new ArgumentException($"--trace-geometry takes load or frame, not {value}."),
+                        "frames" => false,
+                        _ => throw new ArgumentException($"--trace-geometry is load or frames, not '{value}'."),
                     },
                 },
                 "--mode" => options with { Mode = Enum.Parse<FrameMode>(value, ignoreCase: true) },
