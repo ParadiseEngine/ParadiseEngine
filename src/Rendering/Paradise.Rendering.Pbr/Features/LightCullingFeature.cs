@@ -175,11 +175,7 @@ public sealed class LightCullingFeature : IRenderFeature
         {
             var light = scene.Lights[i];
             if (light.Type == PbrLightType.Directional) continue;
-            _lights[_lightCount++] = new CullLightGpu
-            {
-                ViewPositionRange = new Vector4(Vector3.Transform(light.Position, view), MathF.Max(light.Range, 0.01f)),
-                Slot = (uint)i,
-            };
+            _lights[_lightCount++] = ClusterBinning.CullLight(light, view, i);
         }
         if (_lightCount > 0) _ctx.Renderer.UpdateBuffer<CullLightGpu>(_lightBuffer, 0, _lights.AsSpan(0, _lightCount));
     }
