@@ -1,0 +1,95 @@
+// PBR shader API 2: the declarations a game shader compiled against Shaders/Common relies on, one per
+// line, as ShaderApiDeclarations (Paradise.Rendering.Pbr.Test) reads them from each header: a struct by
+// its fields in order, a function by its parameter types, a binding by its slot. SHADER_API.md says
+// what they are for. ShaderApiTests fails when a header no longer declares one of them as written here.
+// This record is frozen with its version: names may be added to it, but changing or removing one is
+// shader API 3, recorded in v3.txt.
+
+// The version.
+shaderApi.slang: #define PARADISE_PBR_SHADER_API
+
+// Names a game shader calls or reads.
+pbrCore.slang: VertexOutput pbrTransformVertex(VertexInput, float3)
+pbrCore.slang: VertexOutput pbrTransformVertex(float3, float3, float2, float4)
+pbrCore.slang: VertexOutput pbrTransformVertex(float3, float3, float2, float4, DrawUniforms)
+pbrCore.slang: float4 shadePbr(FragmentInput)
+pbrCore.slang: float4 shadePbrUnmasked(FragmentInput)
+surface.slang: struct PbrSurface { float3 N; float4 baseColor; float metallic; float roughness; float occlusion; float3 emissive; }
+surface.slang: PbrSurface resolvePbrSurface(FragmentInput)
+surface.slang: PbrSurface resolvePbrSurfaceUnmasked(FragmentInput)
+surface.slang: float4 shadeSurface(FragmentInput, PbrSurface)
+surface.slang: float4 shadeSurfaceMasked(FragmentInput, PbrSurface)
+surface.slang: float3 sampleNormal(float2, float3, float4)
+shading.slang: float4 shadePbrCore(FragmentInput, float3, float4, float, float, float, float3)
+shading.slang: float4 shadePbrCoreMasked(FragmentInput, float3, float4, float, float, float, float3, bool)
+uniforms.slang: struct VertexInput { float3 position; float3 normal; float2 texcoord; float4 tangent; }
+uniforms.slang: struct VertexOutput { float4 position; float3 worldPos; float3 worldNormal; float2 texcoord; float4 worldTangent; float4 instanceHighlight; float3 objectPos; nointerpolation uint instanceDrawIndex; }
+uniforms.slang: struct FragmentInput { float4 position; float3 worldPos; float3 worldNormal; float2 texcoord; float4 worldTangent; float4 instanceHighlight; float3 objectPos; bool isFrontFace; }
+uniforms.slang: struct DrawUniforms { float4x4 mvp; float4x4 model; float4x4 normalMatrix; float4 highlight; }
+uniforms.slang: binding(0, 0) ConstantBuffer<DrawUniforms> draw
+uniforms.slang: binding(3, 1) StructuredBuffer<uint> clusterMasks
+material.slang: struct MaterialUniforms { float4 baseColorFactor; float metallicFactor; float roughnessFactor; float normalScale; float occlusionStrength; float4 emissiveFactor; float4 uvOffsetScale; float4 uvRotation; float4 procColorA; float4 procColorB; float4 procParams; }
+material.slang: binding(0, 2) ConstantBuffer<MaterialUniforms> material
+material.slang: binding(1, 2) Texture2D<float4> baseColorTexture
+material.slang: binding(2, 2) SamplerState baseColorSampler
+material.slang: binding(3, 2) Texture2D<float4> metallicRoughnessTexture
+material.slang: binding(4, 2) Texture2D<float4> normalTexture
+material.slang: binding(5, 2) Texture2D<float4> occlusionTexture
+material.slang: binding(6, 2) Texture2D<float4> emissiveTexture
+material.slang: float2 transformBaseColorUv(float2)
+material.slang: bool materialCovers(float)
+material.slang: float materialCoverageAlpha(float2)
+lighting.slang: static const float PI
+lighting.slang: static const int MaxSceneLights
+lighting.slang: static const int MaxShadowViews
+lighting.slang: struct SceneLight { float4 positionAndType; float4 directionAndRange; float4 colorAndIntensity; float4 spotAngles; float4 shadowAtlas; float4 sizeParams; }
+lighting.slang: struct FrameUniforms { float4 cameraPos; float4 ambient; float4 ambientEquator; float4 ambientGround; float4 aaSettings; float4 ambientSh[9]; float4 cameraForward; float4 clusterParams; float4 shadowSettings; float4 time; float4 shadowFilter; float4x4 invViewProj; float4x4 viewProj; float4 contactShadowSettings; uint4 lightMasks; }
+lighting.slang: binding(0, 1) ConstantBuffer<FrameUniforms> frame
+lighting.slang: SceneLight sceneLight(int)
+lighting.slang: float4 shadowViewClip(int, float3)
+lighting.slang: float4 shadowViewRect(int)
+lighting.slang: float4 shadowViewData(int)
+lighting.slang: float4 shadowViewDepth(int)
+lighting.slang: float getDistanceAttenuation(float, float, float)
+lighting.slang: float getSpotAttenuation(SceneLight, float3)
+lighting.slang: float sampleSceneLightShadow(SceneLight, int, float3, float3, float3, float2)
+pbrInstancing.slang: binding(1, 0) StructuredBuffer<DrawUniforms> instanceDraws
+pbrInstancing.slang: binding(2, 0) StructuredBuffer<uint> visibleInstances
+pbrInstancing.slang: struct InstancedFragmentInput { FragmentInput surface; nointerpolation uint instanceDrawIndex; }
+pbrInstancing.slang: uint pbrInstanceSlot(uint)
+pbrInstancing.slang: VertexOutput pbrTransformVertexInstanced(VertexInput, uint)
+pbrInstancing.slang: DrawUniforms pbrInstanceDraw(uint)
+materialParameters.slang: struct RangeAttribute { float minimum; float maximum; }
+materialParameters.slang: struct DefaultAttribute { float x; }
+materialParameters.slang: struct Default2Attribute { float x; float y; }
+materialParameters.slang: struct Default3Attribute { float x; float y; float z; }
+materialParameters.slang: struct Default4Attribute { float x; float y; float z; float w; }
+
+// The layout a game program shares with the built-in one in groups 0, 1 and 3: not names to call, but
+// a compiled program carries them, so changing one changes what an older program reads.
+uniforms.slang: binding(4, 1) StructuredBuffer<float4x4> jointMatrices
+uniforms.slang: struct SsaoUniforms { float4 params; float4 screen; float4 rtao; }
+uniforms.slang: binding(0, 3) ConstantBuffer<SsaoUniforms> ssao
+uniforms.slang: binding(1, 3) Texture2D<float4> prepassNormalTexture
+uniforms.slang: binding(2, 3) Texture2D<float4> skySpecularLut
+uniforms.slang: binding(3, 3) SamplerState skySpecularSampler
+uniforms.slang: binding(4, 3) Texture2D<float4> dfgLut
+uniforms.slang: binding(5, 3) Texture2D<float> prepassDepthTexture
+uniforms.slang: binding(6, 3) Texture2D<float4> rtAoTexture
+uniforms.slang: binding(12, 3) Texture2D<float4> ssrTexture
+lighting.slang: struct FrameLight { float4 words[7]; }
+lighting.slang: binding(9, 1) StructuredBuffer<FrameLight> frameLights
+lighting.slang: binding(1, 1) Texture2DArray<float> shadowTexture
+lighting.slang: binding(2, 1) SamplerComparisonState shadowSampler
+decals.slang: struct DecalUniforms { float4 settings; }
+decals.slang: struct DecalData { float4x4 worldToLocal; float4 projectionNormal; float4 tangent; float4 color; float4 emission; float4 factors; float4 weights; float4 projection; float4 atlas; }
+decals.slang: binding(5, 1) ConstantBuffer<DecalUniforms> decalFrame
+decals.slang: binding(6, 1) StructuredBuffer<DecalData> decals
+decals.slang: binding(7, 1) Texture2DArray<float4> decalAtlas
+decals.slang: binding(8, 1) SamplerState decalSampler
+probes.slang: struct ProbeVolume { float4 origin; float4 spacing; int4 counts; float4 atlas; float4 atlas2; float4 params; float4 rotation; int4 window; int4 scroll; }
+probes.slang: binding(7, 3) Texture2D<float4> probeIrradianceAtlas
+probes.slang: binding(8, 3) Texture2D<float4> probeVisibilityAtlas
+probes.slang: binding(9, 3) ConstantBuffer<ProbeVolume> probeVolume
+probes.slang: binding(10, 3) StructuredBuffer<float4> probeStates
+probes.slang: binding(11, 3) SamplerState probeSampler

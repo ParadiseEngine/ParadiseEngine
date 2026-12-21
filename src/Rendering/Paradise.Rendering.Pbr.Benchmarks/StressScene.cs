@@ -39,12 +39,7 @@ internal static class StressScene
         var ground = new PbrMesh([pbr.UploadPrimitive(cubeVertices, cubeIndices, materials[0])]);
         var scene = new PbrScene
         {
-            Camera = new PbrCamera
-            {
-                View = PbrMath.LookAt(s_eye, new Vector3(0, 0, 40), Vector3.UnitY),
-                Position = s_eye,
-                Projection = PbrMath.Perspective(MathF.PI / 3f, options.Width / (float)options.Height, 0.1f, 600f),
-            },
+            Camera = Camera(options),
             ClearColor = new ColorRgba(0.4f, 0.55f, 0.75f, 1f),
         };
         scene.Lights.Add(new PbrLight
@@ -63,8 +58,7 @@ internal static class StressScene
                     * Matrix4x4.CreateTranslation((float)random.NextDouble() * 400f - 200f, scale * 0.8f, (float)random.NextDouble() * 400f - 200f),
             });
         }
-        AddPointLights(scene, options);
-        AddSpotLights(scene, options);
+        AddLights(scene, options);
         AddDebris(pbr, scene, options, materials[3]);
         AddTransparent(pbr, scene, options, random);
         var characters = AddCharacters(pbr, scene, options, materials[5]);
@@ -72,6 +66,27 @@ internal static class StressScene
         if (options.TraceGeometryAtLoad) pbr.BuildTraceGeometry();
         return new StressSceneContent(scene, characters, GeometryBytes(scene));
     }
+
+    /// <summary>The scene's camera, 14 m above the field's edge and looking down its length.</summary>
+    public static PbrCamera Camera(Options options) => new()
+    {
+        View = PbrMath.LookAt(s_eye, new Vector3(0, 0, 40), Vector3.UnitY),
+        Position = s_eye,
+        Projection = PbrMath.Perspective(MathF.PI / 3f, options.Width / (float)options.Height, 0.1f, 600f),
+    };
+
+    /// <summary>The options' point and spot lights, in the order the scene holds them after its sun. Needs no
+    /// renderer, so <see cref="LightGrid"/> places the same lights without drawing anything.</summary>
+    public static void AddLights(PbrScene scene, Options options)
+    {
+        AddPointLights(scene, options);
+        AddSpotLights(scene, options);
+    }
+
+    /// <summary>A light grid's coordinate with the grid grown about <paramref name="centre"/> by
+    /// <see cref="Options.LightField"/>; the coordinate itself, to the bit, when the field is not grown.</summary>
+    private static float Grown(float value, float centre, float field) =>
+        field == 1f ? value : centre + (value - centre) * field;
 
     /// <summary>Spot lights 6 m above the ground on a grid 25–95 m ahead of the camera, each pointing
     /// straight down at the instances below it.</summary>
@@ -86,8 +101,8 @@ internal static class StressScene
             var column = i % columns;
             var row = i / columns;
             // Half a cell off the point lights' grid, so a spot light never sits on a point light.
-            var x = columns == 1 ? 5f : -25f + 50f * column / (columns - 1);
-            var z = rows == 1 ? 100f : 135f - 70f * row / (rows - 1);
+            var x = Grown(columns == 1 ? 5f : -25f + 50f * column / (columns - 1), 0f, options.LightField);
+            var z = Grown(rows == 1 ? 100f : 135f - 70f * row / (rows - 1), 100f, options.LightField);
             scene.Lights.Add(new PbrLight
             {
                 Type = PbrLightType.Spot,
@@ -219,8 +234,8 @@ internal static class StressScene
             {
                 var column = i % columns;
                 var row = i / columns;
-                var x = columns == 1 ? 0f : -30f + 60f * column / (columns - 1);
-                var z = rows == 1 ? (nearZ + farZ) / 2f : nearZ + (farZ - nearZ) * row / (rows - 1);
+                var x = Grown(columns == 1 ? 0f : -30f + 60f * column / (columns - 1), 0f, options.LightField);
+                var z = Grown(rows == 1 ? (nearZ + farZ) / 2f : nearZ + (farZ - nearZ) * row / (rows - 1), (nearZ + farZ) / 2f, options.LightField);
                 var hue = i * 0.618034f % 1f;
                 scene.Lights.Add(new PbrLight
                 {
@@ -313,7 +328,8 @@ internal static class StressScene
             {
                 var a = (uint)(r * (segments + 1) + s);
                 var b = a + (uint)segments + 1;
-                indices.AddRange([a, b, a + 1, a + 1, b, b + 1]);
+                // Counter-clockwise seen from outside, as the vertex normals say: the renderer's front face.
+                indices.AddRange([a, a + 1, b, a + 1, b + 1, b]);
             }
         return ([.. vertices], [.. indices]);
     }

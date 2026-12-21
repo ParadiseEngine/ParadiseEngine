@@ -262,6 +262,33 @@ Stage one (#557) reloads custom material programs; the engine's own programs sti
   with its pipelines: `repeated_reloads_leave_the_backend_holding_what_the_first_did` holds the
   counts on Dawn and on the Vulkan backend.
 
+### PBR shader API
+
+Game shaders include `Shaders/Common` (`pbrCore.slang`), so its names are an API with a version,
+`PARADISE_PBR_SHADER_API` in `Common/shaderApi.slang` and `PbrShaderApi.Version` in C#.
+[SHADER_API.md](../../src/Rendering/Paradise.Rendering.Pbr/Shaders/SHADER_API.md) lists it with a
+changelog, and `Shaders/ShaderApi/v<version>.txt` records its declarations exactly: the names a game
+shader uses, and the group 0, 1 and 3 bindings (with the structs behind them) every game program carries.
+The `material` block's `[ShaderApi("Paradise.Rendering.Pbr", PARADISE_PBR_SHADER_API)]` attribute puts the
+version in each compiled program's reflection (`ShaderProgramDesc.ShaderApis`), and
+`MaterialPrograms.Register` refuses another version, or none, before its layout checks.
+
+Preserve these contracts:
+
+- A change to the name, signature or layout of anything in the current record is a new version: bump
+  both version constants, keep each replaced name as a `[deprecated("shader API N: <old> is <new>")]` shim
+  for the new version where one can be written (an `extension` property or function that reads through the
+  replacement, as `lighting.slang` keeps #547's frame arrays), remove the previous version's shims, add the
+  changelog entry and record `v<new>.txt`. A record is frozen once merged except for added names; a name
+  added to the API needs no new version. `ShaderApiTests` fails when the headers no longer declare the
+  current record, when a shim names another version, or when the changelog lacks the current version.
+- A shim adds no data and no code that runs unless a shader names it: the stock programs' WGSL and SPIR-V
+  stay byte-identical, and `deprecatedNameFixture.slang` draws what its replacement draws.
+- `Slang.Diagnostics.targets` turns slangc's diagnostics (`-enable-machine-readable-diagnostics`, one
+  `obj/…/shaders/<name>.diagnostics` per shader) into MSBuild errors at compile time and warnings on every
+  build, coded `SLANG<number>`; `tools/slang/test_shader_diagnostics.py` checks the deprecation warning's
+  file, line and replacement, and `verify_staged_packages.py` the same through the packages.
+
 ### GPU-driven instances
 
 `scene.Visibility.GpuDriven` (default false; the `rendering.gpuDriven` switch defaults on) moves
@@ -402,6 +429,18 @@ bounds. This uses WebGPU compute, without baking or hardware ray tracing:
   wrap border. Hits use current lights/shadows and previous probes for multiple bounces; misses
   use sky ambient. `pbrCore.slang` samples probes inside the volume with Chebyshev visibility.
   `RayTracedAoFeature` provides a simpler visible tracer check.
+- A relocated probe must come to rest. The lookup weighs a probe by where it stands in that frame:
+  its direction from the surface, and the Chebyshev test against distances stored from where it
+  stood before. A probe that moves changes everything shaded from it at once. `probeUpdate.slang`
+  steps a probe out of geometry when more than a quarter of its rays hit back faces, nudges it
+  `MinFrontDistanceFraction` (5% of the spacing) off a surface nearer than that, and otherwise
+  relaxes it toward its grid point, stopping `RelaxFrontDistanceFraction` (10%) short of the nearest
+  surface. The two distances must differ: each frame's rotated rays measure the nearest surface
+  differently, and with one distance for both, nearly every relocated probe hopped between the
+  nudge and the relax in every frame (#563; `relocated_probes_come_to_rest`).
+- The trace decides a back face by winding alone, whatever the material's `DoubleSided`. A closed
+  mesh wound clockwise seen from outside is drawn by the raster (double-sided is the default) but
+  reads as the inside of something to every probe that sees it, which then relocates into it.
 - Where the backend has ray queries (`SupportsRayQuery`, the Vulkan backend), `TraceScene` also keeps a
   bottom-level acceleration structure per traced mesh and a top-level one over the visible instances
   (`TraceScene.Hardware.cs`), and RTAO traces the same rays against them (`rtaoRayQuery.slang`, which
@@ -489,10 +528,13 @@ Preserve these contracts:
   without `sdfField.slang`'s frame uniforms, probes or module-scope ray state. Renderer-only code
   goes in `sdfField.slang`. `SdfFieldGpuTests` compares it with `SdfField` per point.
 - Both rendering packages ship their shaders under `shaders/` with a `build/` targets file that
-  adds the include path and imports the packaged `Slang.targets` once. Whichever imports it sets
+  adds the include path and imports the packaged `Slang.targets` once (which imports
+  `Slang.Diagnostics.targets`, packed beside it). Whichever imports it sets
   `ParadisePackagedSlang`, so the other still adds its include path; a source override that
-  imported `Slang.targets` itself supplies its own. `verify_staged_packages.py` compiles a shader
-  that includes both packages' headers. `SdfField` packs the bytes the shader reads, so a change to a
+  imported `Slang.targets` itself supplies its own. `Slang.targets` imports
+  `SlangMaterialParameters.targets` from beside it, so both packages pack that file too.
+  `verify_staged_packages.py` compiles a shader that includes both packages' headers, and a custom
+  program with `MaterialParameters="true"` whose generated type the consumer's C# sets. `SdfField` packs the bytes the shader reads, so a change to a
   formula, the fold or `SdfShapeGpu` lands in both languages; the GPU parity tests compare them
   per pixel. `sdfApplyFog` and `SdfMath.FogOpacity`, and `sdfGiRayDirection` and
   `SdfGiMath.RayDirection`, are twins in the same way.

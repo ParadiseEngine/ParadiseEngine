@@ -174,6 +174,10 @@ jobs:
         if: needs.changes.outputs.slang == 'true'
         run: python3 tools/slang/test_shader_manifest.py
 
+      - name: Verify Slang diagnostics reach MSBuild with their file and line
+        if: needs.changes.outputs.slang == 'true'
+        run: python3 tools/slang/test_shader_diagnostics.py
+
       # The browser backend's JS shim (session, ownership and rollback rules) against a mocked GPU.
       - name: Test the browser WebGPU shim
         run: node --test src/Rendering/Paradise.Rendering.Browser.Test/*.test.mjs

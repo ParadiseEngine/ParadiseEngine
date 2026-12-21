@@ -129,4 +129,10 @@ public sealed record ShaderProgramDesc(
     /// select its layout too, or mismatched strides can silently drop geometry.</remarks>
     public IReadOnlyDictionary<string, VertexBufferLayoutDesc[]> VertexBuffersByEntryPoint { get; init; } =
         new Dictionary<string, VertexBufferLayoutDesc[]>(StringComparer.Ordinal);
+
+    /// <summary>The version of each shader API the program was compiled against, by API name.</summary>
+    /// <remarks>A header declares its version with a <c>[ShaderApi("name", version)]</c> attribute on one of its
+    /// parameters, which Slang reflects; the PBR headers' is <c>Paradise.Rendering.Pbr</c>. Empty for a program
+    /// built by hand or compiled against headers that declare none.</remarks>
+    public IReadOnlyDictionary<string, int> ShaderApis { get; init; } = new Dictionary<string, int>(StringComparer.Ordinal);
 }

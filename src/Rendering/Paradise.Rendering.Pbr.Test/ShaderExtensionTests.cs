@@ -209,6 +209,7 @@ public class ShaderExtensionTests
             {
                 UniformBlocks = fixture.UniformBlocks,
                 VertexBuffersByEntryPoint = fixture.VertexBuffersByEntryPoint,
+                ShaderApis = fixture.ShaderApis,
             };
 
             await Assert.That(() => pbr.RegisterMaterialProgram(corrupted)).Throws<InvalidOperationException>();

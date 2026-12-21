@@ -63,6 +63,8 @@ internal sealed class MaterialPrograms : IDisposable
         string fragmentEntryPoint, MaterialProgramOptions options = default, int replacedProgramId = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        // Before the layout checks: a stale program's layout message names an offset, not the cause.
+        PbrShaderApi.EnsureCompatible(program);
         UniformLayoutValidator.Validate(program);
         ValidateEntry(program, vertexEntryPoint, ShaderStage.Vertex);
         ValidateEntry(program, fragmentEntryPoint, ShaderStage.Fragment);
@@ -176,7 +178,7 @@ internal sealed class MaterialPrograms : IDisposable
             return replacedProgramId;
         }
         var programId = _customPrograms.Count + 1;
-        materials.RegisterProgramLayout(programId, ShaderPrograms.FindGroup(merged, 2), options);
+        materials.RegisterProgramLayout(programId, ShaderPrograms.FindGroup(merged, 2), options, program.UniformBlocks);
         try
         {
             _customPrograms.Add(custom);

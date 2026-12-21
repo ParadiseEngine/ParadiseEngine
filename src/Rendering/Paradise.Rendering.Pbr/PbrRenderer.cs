@@ -140,7 +140,8 @@ public sealed partial class PbrRenderer : IDisposable
     /// <summary>Registers a custom rigid material shader and returns its positive program
     /// ID.</summary>
     /// <remarks>Compile game shaders against Common/pbrCore.slang and load them through
-    /// ShaderProgramLoader. Extra group-2 bindings start at StandardMaterialEntryCount; groups
+    /// ShaderProgramLoader. A program compiled against another <see cref="PbrShaderApi"/> version, or
+    /// headers that record none, is refused before any layout check. Extra group-2 bindings start at StandardMaterialEntryCount; groups
     /// 0/1/3 must be compatible subsets of the built-in layout. Optional instanced entry points
     /// use Common/pbrInstancing.slang and its group-0 storage binding. Validate at registration to avoid
     /// asynchronous GPU errors. Shadows and prepass use built-in vertices, so opaque vertex
@@ -536,6 +537,7 @@ public sealed partial class PbrRenderer : IDisposable
         _ctx.EnsureDrawCapacity(_ctx.Frame.DrawCount);
 
         Materials.ResolveTargets();
+        Materials.UploadParameters();
         timings.Partition = Lap();
         // The instance hierarchy is a per-frame CPU build; only frames that trace pay for it —
         // which means asking the switches too, or a build with the tracers configured off still
