@@ -5,6 +5,8 @@
     RestoreSlang builds the standalone helper, verifies the manifest-selected archive and
     installs it under a cross-process cache lock. CompileSlangShaders emits WGSL, SPIR-V and
     reflection JSON; _AddSlangEmbeddedResources adds those outputs to the consuming assembly.
+    Slang.Diagnostics.targets (imported at the end, packed beside this file) reports slangc's
+    diagnostics as MSBuild warnings and errors with their file and line.
     SlangEmitSpirv=false skips the SPIR-V (only the Vulkan backend reads it).
 
     Cache: $(NuGetPackageRoot)_slang/$(SlangVersion)/$(_SlangResolvedRid), or <repo>/.slang-cache
