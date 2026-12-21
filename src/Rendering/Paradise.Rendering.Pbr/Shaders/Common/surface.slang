@@ -90,6 +90,9 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
 
 /// The stock surface path: sample the five material textures, apply the procedural override, and
 /// resolve the normal map before the lighting call.
+/// The stock entries no longer call it: an extension that keeps doing so draws the same image, and
+/// one that calls resolvePbrSurfaceUnmasked and shadeSurfaceMasked instead stops lighting the
+/// fragments its mask cuts out.
 PbrSurface resolvePbrSurface(FragmentInput input)
 {
     PbrSurface surface = resolvePbrSurfaceUnmasked(input);
@@ -108,6 +111,15 @@ float4 shadeSurface(FragmentInput input, PbrSurface surface)
 {
     return shadePbrCore(input, surface.N, surface.baseColor, surface.metallic,
         surface.roughness, surface.occlusion, surface.emissive);
+}
+
+/// shadeSurface over a surface resolved without its cutout (resolvePbrSurfaceUnmasked): an
+/// alpha-masked material's fragment below its cutoff is discarded before it is lit, by the test
+/// its depth and shadow passes make (see shadePbrCoreMasked).
+float4 shadeSurfaceMasked(FragmentInput input, PbrSurface surface)
+{
+    return shadePbrCoreMasked(input, surface.N, surface.baseColor, surface.metallic,
+        surface.roughness, surface.occlusion, surface.emissive, materialCovers(surface.baseColor.a));
 }
 
 #endif // PARADISE_PBR_SURFACE_SLANG

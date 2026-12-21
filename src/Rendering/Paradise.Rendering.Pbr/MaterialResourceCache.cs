@@ -46,9 +46,12 @@ public sealed class MaterialResourceCache : IDisposable
         public int References = 1;
     }
 
+    /// <param name="DepthGroup">The standard entries alone, in the stock layout the depth passes' cutout pipelines
+    /// bind: valid for a cutout material of a custom program, whose own group holds its extras too.</param>
     private sealed record MaterialEntry(BufferHandle Ubo, BindGroupHandle Group, bool Blend, int ProgramId,
         BindGroupEntryDesc[] Entries, BindGroupLayoutDesc Layout, TextureKey[] Textures,
-        TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull, bool Cutout);
+        TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull, bool Cutout,
+        BindGroupHandle DepthGroup = default);
 
     /// <summary>The built-in group-2 entries every material carries: the material UBO, five
     /// textures and the shared sampler (bindings 0..6). Custom programs add theirs from 7 up.</summary>
@@ -187,6 +190,7 @@ public sealed class MaterialResourceCache : IDisposable
         var ubo = _renderer.CreateBufferWithData(in uboDesc, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
         var references = new List<TextureKey>(5);
         var group = default(BindGroupHandle);
+        var depthGroup = default(BindGroupHandle);
         var materialId = _materials.Count;
         try
         {
@@ -210,13 +214,18 @@ public sealed class MaterialResourceCache : IDisposable
             // Transmission needs the alpha-blend pipeline even for AlphaMode=Opaque materials.
             var blend = material.AlphaMode == PbrAlphaMode.Blend || material.TransmissionFactor > 0f;
             var opaque = !blend && material.AlphaMode == PbrAlphaMode.Opaque;
+            // The depth passes cut out with the stock shaders, so only where the program's cutout is the stock one.
+            var cutout = material.AlphaMode == PbrAlphaMode.Mask && !blend
+                && (programId == 0 || _programOptions[programId].StockAlphaCutout);
+            if (cutout && programId != 0)
+                depthGroup = _renderer.CreateBindGroup(new BindGroupDesc($"PbrMaterialDepthGroup[{materialId}]",
+                    _materialGroupLayout, entries.AsMemory(0, StandardMaterialEntryCount)));
             var entry = new MaterialEntry(ubo, group, blend, programId, entries, layout, references.ToArray(),
                 new TraceSurface(material.BaseColorFactor, material.EmissiveFactor, material.MetallicFactor),
                 opaque && (programId == 0 || _programOptions[programId].OpaqueCoverage),
                 opaque && (programId == 0 || _programOptions[programId].AllowsOpaqueReordering),
                 material.DoubleSided ? CullMode.None : CullMode.Back,
-                // Depth passes bind the stock material layout, so only stock materials cut out there.
-                material.AlphaMode == PbrAlphaMode.Mask && !blend && programId == 0);
+                cutout, depthGroup);
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
             _materialCount++;
@@ -226,6 +235,7 @@ public sealed class MaterialResourceCache : IDisposable
         {
             _targets.Remove(materialId);
             var cleanup = new ResourceCleanup();
+            if (depthGroup.IsValid) cleanup.Release(depthGroup, _renderer.DestroyBindGroup);
             if (group.IsValid) cleanup.Release(group, _renderer.DestroyBindGroup);
             ReleaseTextures(references, ref cleanup);
             cleanup.Release(ubo, _renderer.DestroyBuffer);
@@ -256,6 +266,7 @@ public sealed class MaterialResourceCache : IDisposable
         _materials[materialId] = null;
         _materialCount--;
         _targets.Remove(materialId);
+        if (material.DepthGroup.IsValid) cleanup.Release(material.DepthGroup, _renderer.DestroyBindGroup);
         cleanup.Release(material.Group, _renderer.DestroyBindGroup);
         cleanup.Release(material.Ubo, _renderer.DestroyBuffer);
         ReleaseTextures(material.Textures, ref cleanup);
@@ -408,6 +419,14 @@ public sealed class MaterialResourceCache : IDisposable
 
     public BindGroupHandle GetBindGroup(int materialId) => GetMaterial(materialId).Group;
 
+    /// <summary>The group a depth pass's cutout pipeline binds for a material <see cref="IsCutout"/> reports:
+    /// its standard entries in the stock layout, whatever its program adds to them.</summary>
+    internal BindGroupHandle GetDepthBindGroup(int materialId)
+    {
+        var material = GetMaterial(materialId);
+        return material.DepthGroup.IsValid ? material.DepthGroup : material.Group;
+    }
+
     public bool IsBlend(int materialId) => GetMaterial(materialId).Blend;
 
     /// <summary>Whether the material renders both sides of its triangles; see <see cref="PbrMaterialDesc.DoubleSided"/>.</summary>
@@ -419,7 +438,8 @@ public sealed class MaterialResourceCache : IDisposable
     /// <summary>The faces <paramref name="draw"/> culls, wound for its model matrix.</summary>
     internal Facing FacingOf(in FrameDraw draw) => new(CullOf(draw.Primitive.MaterialId), draw.Mirrored);
 
-    /// <summary>Whether depth and shadow passes cut the material out, as an alpha-masked material on the stock program.</summary>
+    /// <summary>Whether depth and shadow passes cut the material out: an alpha-masked material on the stock program,
+    /// or on a custom one whose cutout is the stock one (<see cref="MaterialProgramOptions.StockAlphaCutout"/>).</summary>
     public bool IsCutout(int materialId) => GetMaterial(materialId).Cutout;
 
     internal bool IsOccluder(int materialId) => GetMaterial(materialId).Occluder;
