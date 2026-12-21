@@ -580,7 +580,8 @@ sharing only immutable assets may evaluate concurrently.
 - Sidecar extraction fingerprints track both container and document state; material fingerprints
   cover only glTF-expressible fields. Refuse extraction when both sides changed. A key added to the
   expressible fields is written only where the source has the value, or every existing document's
-  fingerprint would move.
+  fingerprint would move; taking the source drops an expressible key the source no longer has, and
+  keeps only the document's Paradise-only keys.
 - KTX2 is build output only; `verify` rejects it beneath `assets/`.
 - Read sidecar inline tables through both `CanonicalTomlTable` and `CanonicalInlineTable` because
   root-level inline tables may deserialize as generic tables.

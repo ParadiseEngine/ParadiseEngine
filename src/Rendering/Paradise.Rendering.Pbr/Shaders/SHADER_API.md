@@ -110,7 +110,10 @@ from 128 to 352 bytes and its fields moved. Group 2's bindings did not move; a g
   | `material.uvRotation.y` (alpha cutoff) | `material.alphaCutoff` |
   | `material.uvRotation.z` (1 when masked) | `material.alphaMasked` |
 
-  The shim recovers the scale as the matrix's column lengths, so a negative scale reads as positive.
+  The shims do not reproduce a mirrored transform (a negative scale): they read the scale as the matrix's column
+  lengths, never negative, and the rotation from the second column, which a negative scale turns by half a turn. A
+  shader that applies its own transform from them draws a mirrored `KHR_texture_transform` unmirrored; one that
+  calls `transformBaseColorUv` draws it as the stock path does.
   `material.emissiveFactor.w` has no shim, the field being a `float3`: read `material.transmissionFactor`.
 - The version 2 shims (`frame.sceneLights` and the shadow-view arrays) are removed.
 

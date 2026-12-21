@@ -45,45 +45,17 @@ public class MaterialExtensionsTests
 
     private static PbrUvTransform Expected(float offset) => new(new Vector2(offset, offset + 0.5f), new Vector2(2f, 4f), offset * 2);
 
-    /// <summary>"lacquer": every extension and a transform on every texture; "plain": none of them.</summary>
-    private static byte[] LacquerGlb()
+    /// <summary>"lacquer": every extension and a transform on every texture, or, re-exported without them, none; "plain":
+    /// none of them.</summary>
+    private static byte[] LacquerGlb(bool extended = true)
     {
         var b = new GlbTestBuilder();
         var texture = b.AddTexture(source: b.AddImage(s_png, "image/png"));
-        b.AddMaterial(new JsonObject
+        b.AddMaterial(extended ? Lacquer(texture) : new JsonObject
         {
             ["name"] = "lacquer",
-            ["pbrMetallicRoughness"] = new JsonObject
-            {
-                ["baseColorTexture"] = Transformed(texture, 0.125),
-                ["metallicRoughnessTexture"] = Transformed(texture, 0.25),
-            },
-            ["normalTexture"] = Transformed(texture, 0.375, new JsonObject { ["scale"] = 0.5 }),
-            ["occlusionTexture"] = Transformed(texture, 0.5, new JsonObject { ["strength"] = 0.75 }),
-            ["emissiveTexture"] = Transformed(texture, 0.625),
-            ["alphaMode"] = "MASK",
-            ["alphaCutoff"] = 0.35,
-            ["extensions"] = new JsonObject
-            {
-                ["KHR_materials_transmission"] = new JsonObject { ["transmissionFactor"] = 0.3 },
-                ["KHR_materials_clearcoat"] = new JsonObject
-                {
-                    ["clearcoatFactor"] = 0.7,
-                    ["clearcoatRoughnessFactor"] = 0.15,
-                    ["clearcoatNormalTexture"] = new JsonObject { ["index"] = texture, ["scale"] = 0.65 },
-                },
-                ["KHR_materials_sheen"] = new JsonObject { ["sheenColorFactor"] = new JsonArray { 0.2, 0.3, 0.4 }, ["sheenRoughnessFactor"] = 0.45 },
-                ["KHR_materials_anisotropy"] = new JsonObject { ["anisotropyStrength"] = 0.55, ["anisotropyRotation"] = 1.1 },
-                ["KHR_materials_specular"] = new JsonObject { ["specularFactor"] = 0.35, ["specularColorFactor"] = new JsonArray { 0.9, 0.85, 0.8 } },
-                ["KHR_materials_ior"] = new JsonObject { ["ior"] = 1.45 },
-                ["KHR_materials_iridescence"] = new JsonObject
-                {
-                    ["iridescenceFactor"] = 0.25,
-                    ["iridescenceIor"] = 1.6,
-                    ["iridescenceThicknessMinimum"] = 150.0,
-                    ["iridescenceThicknessMaximum"] = 450.0,
-                },
-            },
+            ["pbrMetallicRoughness"] = new JsonObject { ["baseColorTexture"] = new JsonObject { ["index"] = texture } },
+            ["normalTexture"] = new JsonObject { ["index"] = texture, ["scale"] = 0.5 },
         });
         b.AddMaterial(new JsonObject { ["name"] = "plain", ["pbrMetallicRoughness"] = new JsonObject { ["metallicFactor"] = 0.5 } });
         var position = b.AddFloatAccessor([0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f], "VEC3");
@@ -91,6 +63,42 @@ public class MaterialExtensionsTests
         b.SetSceneRoots(b.AddNode(mesh: mesh, name: "Crate"));
         return b.Build();
     }
+
+    private static JsonObject Lacquer(int texture) => new()
+    {
+        ["name"] = "lacquer",
+        ["pbrMetallicRoughness"] = new JsonObject
+        {
+            ["baseColorTexture"] = Transformed(texture, 0.125),
+            ["metallicRoughnessTexture"] = Transformed(texture, 0.25),
+        },
+        ["normalTexture"] = Transformed(texture, 0.375, new JsonObject { ["scale"] = 0.5 }),
+        ["occlusionTexture"] = Transformed(texture, 0.5, new JsonObject { ["strength"] = 0.75 }),
+        ["emissiveTexture"] = Transformed(texture, 0.625),
+        ["alphaMode"] = "MASK",
+        ["alphaCutoff"] = 0.35,
+        ["extensions"] = new JsonObject
+        {
+            ["KHR_materials_transmission"] = new JsonObject { ["transmissionFactor"] = 0.3 },
+            ["KHR_materials_clearcoat"] = new JsonObject
+            {
+                ["clearcoatFactor"] = 0.7,
+                ["clearcoatRoughnessFactor"] = 0.15,
+                ["clearcoatNormalTexture"] = new JsonObject { ["index"] = texture, ["scale"] = 0.65 },
+            },
+            ["KHR_materials_sheen"] = new JsonObject { ["sheenColorFactor"] = new JsonArray { 0.2, 0.3, 0.4 }, ["sheenRoughnessFactor"] = 0.45 },
+            ["KHR_materials_anisotropy"] = new JsonObject { ["anisotropyStrength"] = 0.55, ["anisotropyRotation"] = 1.1 },
+            ["KHR_materials_specular"] = new JsonObject { ["specularFactor"] = 0.35, ["specularColorFactor"] = new JsonArray { 0.9, 0.85, 0.8 } },
+            ["KHR_materials_ior"] = new JsonObject { ["ior"] = 1.45 },
+            ["KHR_materials_iridescence"] = new JsonObject
+            {
+                ["iridescenceFactor"] = 0.25,
+                ["iridescenceIor"] = 1.6,
+                ["iridescenceThicknessMinimum"] = 150.0,
+                ["iridescenceThicknessMaximum"] = 450.0,
+            },
+        },
+    };
 
     private static MemoryFileSystem Project()
     {
@@ -140,6 +148,32 @@ public class MaterialExtensionsTests
             plain.BaseColorUvTransform, plain.MetallicRoughnessUvTransform, plain.NormalUvTransform, plain.OcclusionUvTransform, plain.EmissiveUvTransform,
         })
             await Assert.That(transform).IsEqualTo(PbrUvTransform.Identity);
+    }
+
+    /// <summary>A re-export that drops the extensions and the transforms drops their keys from an unedited document, which
+    /// then stands as extracted: kept, they would still describe the material, and read as an edit on the next run.</summary>
+    [Test]
+    public async Task a_re_export_without_them_removes_their_keys_and_the_document_stays_unedited()
+    {
+        using var fileSystem = Project();
+        await Assert.That(AssetExtractor.Extract(fileSystem, s_layout, Glb).Errors).IsEmpty();
+        const string lacquer = "/game/assets/models/crate.lacquer.material";
+        await Assert.That(MaterialDocument.Load(fileSystem, lacquer).Value("ClearcoatFactor")).IsEqualTo(0.7);
+
+        fileSystem.WriteAllBytes(Glb, LacquerGlb(extended: false));
+        var reExtracted = AssetExtractor.Extract(fileSystem, s_layout, Glb);
+        await Assert.That(reExtracted.Errors).IsEmpty();
+        await Assert.That(reExtracted.Written.Select(w => w.Path)).Contains("models/crate.lacquer.material");
+        var keys = MaterialDocument.Load(fileSystem, lacquer).Select(entry => entry.Key).ToArray();
+        foreach (var removed in new[] { "ClearcoatFactor", "SheenColorFactor", "Ior", "IridescenceFactor", "NormalUvOffset", "EmissiveUvRotation" })
+            await Assert.That(keys).DoesNotContain(removed);
+        await Assert.That(MaterialDocument.Load(fileSystem, lacquer).Value("BaseColorUvRotation")).IsEqualTo(0.0);
+
+        var again = AssetExtractor.Extract(fileSystem, s_layout, Glb);
+        await Assert.That(again.Errors).IsEmpty();
+        await Assert.That(again.Written.Select(w => w.Path)).DoesNotContain("models/crate.lacquer.material");
+        await Assert.That(again.Kept.Where(k => k.Contains("lacquer", StringComparison.Ordinal))).IsEmpty();
+        await Assert.That(again.Warnings.Where(w => w.Contains("lacquer", StringComparison.Ordinal))).IsEmpty();
     }
 
     /// <summary>A material without the extensions or the new transforms extracts to the keys it did before #571, so a

@@ -69,7 +69,8 @@ struct MaterialUniforms
 // compiles with a warning that names the replacement. They hold no data. Shader API 4 removes them.
 extension MaterialUniforms
 {
-    // xy offset, zw scale: the matrix's translation and its columns' lengths.
+    // xy offset, zw scale: the matrix's translation and its columns' lengths, so a negative (mirroring) scale is not
+    // reproduced, nor, in uvRotation, the half turn it adds.
     [deprecated("shader API 3: material.uvOffsetScale is material.baseColorUv, applied by transformBaseColorUv(uv)")]
     property float4 uvOffsetScale
     {

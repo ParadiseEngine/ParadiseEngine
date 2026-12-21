@@ -1005,13 +1005,16 @@ public static partial class AssetExtractor
         }
 
         /// <summary>The GLB's values over the document's, keeping every field glTF cannot express.</summary>
+        /// <remarks>An expressible field the GLB no longer has (an extension removed, a transform back to the identity) is
+        /// dropped with the rest of the GLB's side: kept, it would still describe the material, and make the written document's
+        /// fingerprint differ from the one recorded for it.</remarks>
         private ModelExtraction.Entry TakeSource(AssetIndex index, UPath path, CanonicalTomlTable fromSource, CanonicalTomlTable onDisk, ModelExtraction.Entry recorded, string sourceSide, string why)
         {
             var merged = new CanonicalTomlTable();
             foreach (var (key, value) in fromSource) merged.Add(key, value);
             foreach (var (key, value) in onDisk)
             {
-                if (!merged.ContainsKey(key)) merged.Add(key, value);
+                if (!merged.ContainsKey(key) && !s_expressibleKeys.Contains(key)) merged.Add(key, value);
             }
 
             fileSystem.WriteAllBytes(path, CanonicalTomlWriter.WriteBytes(merged));
