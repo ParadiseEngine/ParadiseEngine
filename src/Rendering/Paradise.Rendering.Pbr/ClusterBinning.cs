@@ -11,7 +11,7 @@ internal struct CullLightGpu
     /// <summary>xyz: the light's centre in VIEW space, w: its range.</summary>
     public Vector4 ViewPositionRange;
 
-    /// <summary>Index in <c>frame.sceneLights</c> — the bit this light owns in a froxel's mask.
+    /// <summary>Scene light slot (element of <c>frameLights</c>) — the bit this light owns in a froxel's mask.
     /// Carried rather than implied by position, because directional lights are left out of the
     /// array entirely and the remaining indices are therefore not contiguous.</summary>
     public uint Slot;

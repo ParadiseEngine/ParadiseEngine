@@ -25,28 +25,27 @@ public struct SceneLightGpu
     [FieldOffset(80)] public Vector4 SizeParams;
 }
 
-/// <summary>Inline storage for the scene lights (96-byte stride).</summary>
-[InlineArray(FrameUniformsGpu.MaxSceneLights)]
-public struct SceneLightArray
+/// <summary>A shadow view as an element of the <c>frameLights</c> storage buffer holds it (112 B).</summary>
+[StructLayout(LayoutKind.Explicit, Size = 112)]
+public struct ShadowViewGpu
 {
-    private SceneLightGpu _element0;
+    // Row by row, as Matrix4x4 lays it out: lighting.slang's shadowViewClip rebuilds it from its rows.
+    [FieldOffset(0)] public Matrix4x4 ViewProj; // the view's world-to-clip matrix (row vectors)
+    [FieldOffset(64)] public Vector4 Rect;      // xy offset, zw extent of the inset viewport
+    [FieldOffset(80)] public Vector4 Data;      // x world texel, yz camera split near/far, w array layer
+    [FieldOffset(96)] public Vector4 Depth;     // xy light near/far, z perspective flag, w viewport resolution
 }
 
-/// <summary>Inline storage for the shadow view-projection matrices, one per SHADOW VIEW and
-/// indexed by the view, independently of the packed atlas tile. Stride matches WGSL's 64-byte mat4.
-///
-/// <para>Sized by <see cref="FrameUniformsGpu.MaxShadowViews"/> rather than by the light budget,
-/// so raising the light cap does not multiply the shadow budget by six.</para></summary>
-[InlineArray(FrameUniformsGpu.MaxShadowViews)]
-public struct ShadowMatrixArray
+/// <summary>Mirror of lighting.slang <c>FrameLight</c> (112 B), an element of the <c>frameLights</c> storage buffer:
+/// a scene light or a shadow view.</summary>
+/// <remarks>The frame's lights come first, slot i at element i, and its shadow views after them, from the element
+/// <c>frame.shadowFilter.z</c> names, so every program reading lights binds one storage buffer for both. An element
+/// is as large as a view; a light leaves its last 16 bytes unused.</remarks>
+[StructLayout(LayoutKind.Explicit, Size = 112)]
+public struct FrameLightGpu
 {
-    private Matrix4x4 _element0;
-}
-
-[InlineArray(FrameUniformsGpu.MaxShadowViews)]
-public struct ShadowVectorArray
-{
-    private Vector4 _element0;
+    [FieldOffset(0)] public SceneLightGpu Light;
+    [FieldOffset(0)] public ShadowViewGpu View;
 }
 
 /// <summary>Inline storage for the 9 L2 spherical-harmonic ambient coefficients
@@ -58,7 +57,7 @@ public struct AmbientShArray
 }
 
 /// <summary>Mirror of lighting.slang <c>FrameUniforms.lightMasks</c>: which scene light slots the scene pass
-/// visits. Bit i of the pair (low word first) is <c>sceneLights[i]</c>.</summary>
+/// visits. Bit i of the pair (low word first) is <c>sceneLight(i)</c>.</summary>
 [StructLayout(LayoutKind.Sequential, Size = 16)]
 public struct LightSlotMasksGpu
 {
@@ -75,13 +74,17 @@ public struct LightSlotMasksGpu
     public uint Live1;
 }
 
-/// <summary>Mirror of pbr.slang <c>FrameUniforms</c> (49616 B).</summary>
-[StructLayout(LayoutKind.Explicit, Size = 49616)]
+/// <summary>Mirror of lighting.slang <c>FrameUniforms</c> (464 B): the camera and frame constants.</summary>
+/// <remarks>The lights and shadow views travel in the <c>frameLights</c> storage buffer
+/// (<see cref="FrameLightGpu"/>); <see cref="ShadowFilter"/>.z says where the views start.</remarks>
+[StructLayout(LayoutKind.Explicit, Size = 464)]
 public struct FrameUniformsGpu
 {
+    /// <summary>Scene light slots a frame shades: the width of the froxel masks (two words) and the
+    /// size of the CPU tables, not of any buffer layout.</summary>
     public const int MaxSceneLights = 64;
 
-    /// <summary>Shadow metadata budget: up to four views per directional light, one per spot,
+    /// <summary>Shadow views a frame may plan: up to four views per directional light, one per spot,
     /// and six per point light, all packed into one independently sized depth atlas.</summary>
     public const int MaxShadowViews = 384;
 
@@ -94,18 +97,13 @@ public struct FrameUniformsGpu
     // Forward+ froxel clustering (see pbr.slang): forward.w = cluster near, params.w = far.
     [FieldOffset(224)] public Vector4 CameraForward; // xyz world camera forward, w cluster near
     [FieldOffset(240)] public Vector4 ClusterParams; // x tilesX, y tilesY, z zSlices, w cluster far
-    [FieldOffset(256)] public SceneLightArray Lights;          // 64 × 96 = 6144 B
-    [FieldOffset(6400)] public Vector4 ShadowSettings;         // x 1/atlasSize (texel), yzw tonemap
-    [FieldOffset(6416)] public ShadowMatrixArray SceneLightShadowMatrices; // 384 × 64 = 24576 B
-    [FieldOffset(30992)] public Vector4 Time;                  // x elapsed seconds (procedural animation)
-    [FieldOffset(31008)] public Vector4 ShadowFilter;          // x soft-shadow PCF disk radius (texels)
-    [FieldOffset(31088)] public ShadowVectorArray ShadowViewRects;
-    [FieldOffset(37232)] public ShadowVectorArray ShadowViewData;
-    [FieldOffset(43376)] public ShadowVectorArray ShadowViewDepth;
-    [FieldOffset(49520)] public Matrix4x4 ViewProj;
-    [FieldOffset(49584)] public Vector4 ContactShadowSettings;
-    [FieldOffset(49600)] public LightSlotMasksGpu LightMasks;
-    [FieldOffset(31024)] public Matrix4x4 InvViewProj;         // depth → world for screen-space effects
+    [FieldOffset(256)] public Vector4 ShadowSettings;  // x 1/atlasSize (texel), yzw tonemap
+    [FieldOffset(272)] public Vector4 Time;            // x elapsed seconds (procedural animation)
+    [FieldOffset(288)] public Vector4 ShadowFilter;    // x soft-shadow PCF disk radius (texels), y cascade blend, z frameLights element of shadow view 0
+    [FieldOffset(304)] public Matrix4x4 InvViewProj;   // depth → world for screen-space effects
+    [FieldOffset(368)] public Matrix4x4 ViewProj;
+    [FieldOffset(432)] public Vector4 ContactShadowSettings;
+    [FieldOffset(448)] public LightSlotMasksGpu LightMasks;
 }
 
 /// <summary>Mirror of pbr.slang <c>DrawUniforms</c> (208 B; ring slots stride to the device's

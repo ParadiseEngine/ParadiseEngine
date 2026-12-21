@@ -30,6 +30,7 @@ public sealed class ProbeGiFeature : IRenderFeature
     private static void ValidateLayout(ShaderProgramDesc trace)
     {
         TraceScene.ValidateLayout(trace);
+        UniformLayoutValidator.ValidateFrame(trace);
 
         var volume = default(ProbeVolumeGpu);
         ShaderMirror.Uniform(trace, "probeVolume", ref volume)
@@ -417,6 +418,7 @@ public sealed class ProbeGiFeature : IRenderFeature
                 // palettes stand in rather than a buffer that exists only to be bound.
                 3 => GraphBinding.Buffer(3, _ctx.JointBuffer, 0, _ctx.JointBufferBytes),
                 4 => GraphBinding.Buffer(4, _ctx.JointBuffer, 0, _ctx.JointBufferBytes),
+                9 => GraphBinding.TrackedBuffer(9, lighting.Lights, 0, lighting.LightBytes),
                 var other => throw new InvalidOperationException($"Probe program references frame binding {other}, which this feature does not supply."),
             };
         }

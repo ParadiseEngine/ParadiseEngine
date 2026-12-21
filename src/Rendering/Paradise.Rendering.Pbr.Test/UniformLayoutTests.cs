@@ -23,9 +23,32 @@ public class UniformLayoutTests
     public async Task struct_sizes_match_wgsl_totals()
     {
         await Assert.That(Unsafe.SizeOf<DrawUniformsGpu>()).IsEqualTo(208);
-        await Assert.That(Unsafe.SizeOf<FrameUniformsGpu>()).IsEqualTo(49616);
+        await Assert.That(Unsafe.SizeOf<FrameUniformsGpu>()).IsEqualTo(464);
         await Assert.That(Unsafe.SizeOf<MaterialUniformsGpu>()).IsEqualTo(128);
         await Assert.That(Unsafe.SizeOf<SceneLightGpu>()).IsEqualTo(96);
+        await Assert.That(Unsafe.SizeOf<FrameLightGpu>()).IsEqualTo(112);
+        await Assert.That(Unsafe.SizeOf<ShadowViewGpu>()).IsEqualTo(112);
+    }
+
+    /// <summary>lighting.slang reads a light from words 0..5 of its element and a view's matrix rows from words 0..3, then
+    /// its rect, data and depth from words 4..6: the mirrors must put each field in the word the shader reads.</summary>
+    [Test]
+    public async Task frame_light_words_hold_what_the_shader_reads_from_them()
+    {
+        var record = default(FrameLightGpu);
+        await Assert.That(Word(ref record, ref record.Light.PositionAndType)).IsEqualTo(0);
+        await Assert.That(Word(ref record, ref record.Light.DirectionAndRange)).IsEqualTo(1);
+        await Assert.That(Word(ref record, ref record.Light.ColorAndIntensity)).IsEqualTo(2);
+        await Assert.That(Word(ref record, ref record.Light.SpotAngles)).IsEqualTo(3);
+        await Assert.That(Word(ref record, ref record.Light.ShadowAtlas)).IsEqualTo(4);
+        await Assert.That(Word(ref record, ref record.Light.SizeParams)).IsEqualTo(5);
+        await Assert.That(Word(ref record, ref record.View.ViewProj)).IsEqualTo(0);
+        await Assert.That(Word(ref record, ref record.View.Rect)).IsEqualTo(4);
+        await Assert.That(Word(ref record, ref record.View.Data)).IsEqualTo(5);
+        await Assert.That(Word(ref record, ref record.View.Depth)).IsEqualTo(6);
+
+        static long Word<T>(ref FrameLightGpu record, ref T field) =>
+            Unsafe.ByteOffset(ref Unsafe.As<FrameLightGpu, byte>(ref record), ref Unsafe.As<T, byte>(ref field)) / 16;
     }
 
     [Test]
@@ -61,7 +84,8 @@ public class UniformLayoutTests
         var program = LoadProgram();
         await Assert.That(program.Layout.Groups.Length).IsEqualTo(4);
         await Assert.That(program.Layout.Groups[0].Entries.Length).IsEqualTo(1); // draw UBO
-        await Assert.That(program.Layout.Groups[1].Entries.Length).IsEqualTo(9); // frame UBO + shadow depth texture + comparison sampler + cluster masks + joint palettes + four decal bindings
+        await Assert.That(program.Layout.Groups[1].Entries.Length).IsEqualTo(10); // frame UBO + shadow depth texture + comparison sampler + cluster masks + joint palettes + four decal bindings + frame lights
+        await Assert.That(program.Layout.Groups[1].Entries.Single(e => e.Binding == 9).Type).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer);
         await Assert.That(program.Layout.Groups[1].Entries.Single(e => e.Binding == 7).Type).IsEqualTo(BindingResourceType.SampledTextureArray);
         await Assert.That(program.Layout.Groups[2].Entries.Length).IsEqualTo(7); // material UBO + 5 tex + sampler
         await Assert.That(program.Layout.Groups[3].Entries.Length).IsEqualTo(13); // SSAO UBO, pre-pass normal, sky-specular LUT + sampler, DFG LUT, pre-pass depth, ray-traced AO, probe atlases (2), probe volume, probe states, probe sampler, screen-space reflection
