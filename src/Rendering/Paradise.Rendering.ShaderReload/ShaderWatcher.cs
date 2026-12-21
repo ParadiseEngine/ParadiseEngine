@@ -88,7 +88,12 @@ public sealed partial class ShaderWatcher : IDisposable
         /// tick of a coarse clock that keeps the length is still an edit.</remarks>
         public Dictionary<string, FileStamp> Stamps { get; set; } = new(s_paths);
 
-        public bool Scanned { get; set; }
+        /// <summary>Changes flushed for compiling, counted, and the count the last result handed over had seen.</summary>
+        /// <remarks>A run hands over only what a change asked for: the first compile, or a run again of a program watched anew
+        /// while its compile ran, asked for nothing. A run superseded by a change that came while it ran is dropped by the
+        /// queue, and the run after it still sees that change unmet.</remarks>
+        public int Requested { get; set; }
+        public int Delivered { get; set; }
         public long ChangeTimestamp { get; set; }
     }
 
@@ -136,7 +141,8 @@ public sealed partial class ShaderWatcher : IDisposable
 
     /// <summary>Watches the program <paramref name="shaders"/> make up under <paramref name="key"/>, replacing what
     /// it watched before, and compiles it once in the background to learn what it includes.</summary>
-    /// <remarks>That first compile hands nothing over: the program it gives is the one the build gave.</remarks>
+    /// <remarks>That first compile hands nothing over: the program it gives is the one the build gave. Nor does a compile
+    /// a change did not ask for, such as the one a key watched again while its first compile ran gets.</remarks>
     public void Watch(int key, IReadOnlyList<SlangShaderSource> shaders)
     {
         ArgumentNullException.ThrowIfNull(shaders);
@@ -231,6 +237,7 @@ public sealed partial class ShaderWatcher : IDisposable
             {
                 if (!_watched.TryGetValue(key, out var watched)) continue;
                 watched.ChangeTimestamp = _firstChange;
+                watched.Requested++;
                 _queue.Enqueue(key);
             }
 
@@ -242,10 +249,12 @@ public sealed partial class ShaderWatcher : IDisposable
     {
         Watched? watched;
         string[] known;
+        int requested;
         lock (_gate)
         {
             if (!_watched.TryGetValue(key, out watched)) return null;
             known = [.. watched.Dependencies];
+            requested = watched.Requested;
         }
 
         // What the compile is about to read: an event for a write before this is already compiled.
@@ -287,13 +296,14 @@ public sealed partial class ShaderWatcher : IDisposable
             else changedWhileCompiling = true;
         }
 
-        bool scan;
+        bool deliver;
         long changed;
         FileSystemWatcher[] retired;
         lock (_gate)
         {
             if (!_watched.TryGetValue(key, out var current) || current != watched) return null;
-            scan = !watched.Scanned;
+            deliver = requested != watched.Delivered;
+            watched.Delivered = requested;
             changed = watched.ChangeTimestamp;
             var dependencies = new HashSet<string>(compiledDependencies, s_paths);
             // A failed compile names only its source; what it included before may be what is broken.
@@ -301,7 +311,6 @@ public sealed partial class ShaderWatcher : IDisposable
 
             watched.Dependencies = dependencies;
             foreach (var (file, stamp) in discovered) watched.Stamps.TryAdd(file, stamp);
-            watched.Scanned = true;
             retired = RefreshDirectories();
             // A file it found it includes was written while it ran, before anything watched it: compile again.
             if (changedWhileCompiling) MarkChanged(key);
@@ -317,7 +326,7 @@ public sealed partial class ShaderWatcher : IDisposable
                 LogCompileFailed(_logger, compilation.Shader.Name, compilation.Diagnostics);
         }
 
-        return scan ? null : new ShaderReloadResult(key, compilations, changed) { Surface = surface };
+        return deliver ? new ShaderReloadResult(key, compilations, changed) { Surface = surface } : null;
     }
 
     private SlangSurfaceCompilation CompileSurface(SlangSurfaceSource surface, string directory, CancellationToken cancellationToken)
