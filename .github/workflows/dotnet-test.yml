@@ -55,6 +55,7 @@ jobs:
           - { name: Hosting, project: src/Platform/Paradise.Hosting.CoyoteTest }
           - { name: Rendering.WebGPU, project: src/Rendering/Paradise.Rendering.WebGPU.CoyoteTest }
           - { name: Rendering.Pbr, project: src/Rendering/Paradise.Rendering.Pbr.CoyoteTest }
+          - { name: Rendering.ShaderReload, project: src/Rendering/Paradise.Rendering.ShaderReload.CoyoteTest }
           - { name: ECS, project: src/Simulation/Paradise.ECS.CoyoteTest }
           - { name: ECS.Jobs, project: src/Simulation/Paradise.ECS.Jobs.CoyoteTest }
           - { name: Cli, project: src/Tools/Paradise.Cli.CoyoteTest }
@@ -168,6 +169,10 @@ jobs:
       - name: Verify incremental compilation of external shader includes
         if: needs.changes.outputs.slang == 'true'
         run: python3 tools/slang/test_incremental_shaders.py
+
+      - name: Verify the shader manifest and the shared WGSL patch
+        if: needs.changes.outputs.slang == 'true'
+        run: python3 tools/slang/test_shader_manifest.py
 
       - name: Verify Slang diagnostics reach MSBuild with their file and line
         if: needs.changes.outputs.slang == 'true'

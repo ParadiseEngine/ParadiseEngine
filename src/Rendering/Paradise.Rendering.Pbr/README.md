@@ -195,6 +195,11 @@ upload, texture inputs and downstream migration guidance.
 - `renderer.ReleaseMaterialProgram(id)` releases a custom program's ordinary and instanced
   pipelines. Release its materials first; a live material prevents program release. Program zero
   is built in and cannot be released. Unknown or released custom IDs return false.
+- `renderer.ReloadMaterialProgram(id, program)` replaces a custom program's shaders under its ID,
+  between frames, and destroys only that program's pipelines; its materials and their bind groups
+  stay. The replacement must keep the group-2 layout the materials were built with, or it is
+  refused and the old program keeps drawing. Shader hot reload
+  (`Paradise.Rendering.ShaderReload`) calls it.
 
 Material and custom-program IDs are not reused. Hosts own sharing and retention of primitives,
 material IDs and program IDs; copying a descriptor does not extend its lifetime. Renderer disposal

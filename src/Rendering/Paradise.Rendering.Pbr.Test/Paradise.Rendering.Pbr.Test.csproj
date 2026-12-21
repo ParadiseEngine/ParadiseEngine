@@ -51,6 +51,8 @@
     <!-- GPU tests run on Dawn, or on the Vulkan backend with PARADISE_RENDER_BACKEND=vulkan (TestBackend). -->
     <ProjectReference Include="..\Paradise.Rendering.WebGPU\Paradise.Rendering.WebGPU.csproj" />
     <ProjectReference Include="..\Paradise.Rendering.Vulkan\Paradise.Rendering.Vulkan.csproj" />
+    <!-- Shader hot reload replaces programs this suite draws (ShaderReloadTests). -->
+    <ProjectReference Include="..\Paradise.Rendering.ShaderReload\Paradise.Rendering.ShaderReload.csproj" />
     <!-- Analyzers do not flow across a ProjectReference, so the generator is asked for by name; its assembly is referenced
          too, so tests can drive it directly. -->
     <ProjectReference Include="..\Paradise.Rendering.Pbr.Generators\Paradise.Rendering.Pbr.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
