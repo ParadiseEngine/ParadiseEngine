@@ -1077,48 +1077,21 @@ counts follow the scene, not the device):
 ### Probe GI over meshes joined over frames (#548)
 
 Since #540 the trace hierarchies join over the first frames that trace, and the probes settled against the partial
-scene: the GI frame differed from run to run. Since #548 the first frame that traces the whole scene starts the
-probes over, and they make up the updates they missed, one more a frame (`Gi.CatchUp.*`), for as many frames as the
-joining took. Measured on the RX 6900 XT machine above (Windows 11), 1280x720, at f405efc, against `main` before
-#543 (5a1c15f, which gives the same frame every run). Figures are for the Vulkan backend's "CPU path" row, with Dawn
-(D3D12) in brackets.
+scene: the GI frame differed from run to run. On the RX 6900 XT machine above, at 1fc538a, two runs of
+`--instances 12500 --only "CPU path" --with gi` differed by 39–43% of the pixels at `--warmup 100` and by 10–11% at
+`--warmup 600`. Since #548 the first frame that traces the whole scene starts the probes over, as at load.
 
-```sh
-# images: --out, then --diff against 5a1c15f; also with --warmup 600, and with --with all --point-lights 48 --warmup 300
-dotnet run -c Release -f net11.0 --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --with gi --frames 5 --warmup 100 --backend dawn-d3d12,vulkan --out <dir>
-# the same with --trace-geometry load
-# steady state, before/after/after/before
-dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --with gi --warmup 300 --frames 60 --passes true --backend dawn-d3d12,vulkan
-# the first frames: the same with --warmup 0 --frames 30
-```
-
-| Scene | Default path, runs 1 to 3 | `--trace-geometry load` |
-|---|---|---|
-| `--with gi --warmup 100` | no pixel differs | no pixel differs |
-| `--with gi --warmup 600` | no pixel differs | no pixel differs |
-| `--with all --point-lights 48 --warmup 300` | no pixel differs | no pixel differs |
-
-On `main` at 1fc538a the first two differed from run to run by 39–43% and 10–11% of the pixels.
-
-| Steady state, GPU ms | `main` at 1fc538a | f405efc | 5a1c15f |
-|---|---:|---:|---:|
-| `Gi.Trace` | 1.97–2.03 [5.11–5.18] | 1.99–2.00 [5.11] | 2.00 [5.11] |
-| `Main` | 0.905–0.907 [1.180] | 0.898–0.899 [1.114] | 0.900 [1.114] |
-| Pass sum | 4.67–4.73 [8.13–8.26] | 4.67–4.69 [8.19] | 4.68 [8.19] |
-
-- **The default path gives the old frame exactly**, in every run, on both backends, with GI alone and with
-  everything on. The steady state is unchanged.
-- **The catch-up's price.** The meshes had all joined after 12 to 21 frames, depending on the row and the run. For as
-  many frames again `Gi.CatchUp.Trace` runs beside `Gi.Trace`: 1.8–2.7 ms a frame [4.4–7.1 ms], a second
-  `Gi.Trace` in effect; with its blend, carry and update, probe GI costs about twice its steady GPU time for those
-  frames. Median pass sum over the first 30 frames: 4.92 → 6.83 ms [9.70 → 11.21 ms]; 5a1c15f, which pays its
-  420–630 ms of trace build in the first frame instead, 4.86 [8.59] ms.
-- **`cpu.TraceBuild` is unchanged**: first frame 1.0–25.2 ms, later frames at most 13.0 ms; `main` at 1fc538a,
-  0.8–26.9 and 9.5 ms.
-- **Starting over without catching up**, the alternative, costs nothing after the joining, and leaves the frame 3.9–5.8%
-  of the pixels (more than 2/255) away from the load-time path's, as much as the load-time path's own frames ten
-  apart differ by (4.6%): a shift in time, not a different result. Measured at 12,500 instances, `--warmup 600`,
-  on a WSL2 host's software Vulkan (lavapipe), images only.
+- **A `frames` run is a `load` run k frames younger**, k being the frames the joining took: 12 to 21 on the RX 6900
+  XT, depending on the row and the run. At the same probe age the two render the same frame, byte for byte
+  (`GiJoinConvergenceTests`). At the same frame number they differ by 3.9–5.8% of the pixels (more than 2/255), as
+  much as the load-time path's own frames ten apart differ by (4.6%): a shift in time, not a different result.
+  Measured at 12,500 instances, `--warmup 600`, on a WSL2 host's software Vulkan (lavapipe), images only.
+- **To compare GI images between runs, pass `--trace-geometry load`**: it gives the same frame every run.
+- **Not taken: catching up.** A second GI update a frame, until the probes had had one for every frame, made the
+  default path's frame the load-time path's exactly (f405efc, not merged; on the RX 6900 XT no pixel differed on
+  either backend). It ran for as many frames as the joining took, at 1.8–2.7 ms a frame on the Vulkan backend and
+  4.4–7.1 ms on Dawn (D3D12), with a third atlas pair meanwhile. No player sees which of two frames k apart a frame
+  is, so the default path does not pay for it; the exact frame is `--trace-geometry load`'s.
 
 ## Results
 

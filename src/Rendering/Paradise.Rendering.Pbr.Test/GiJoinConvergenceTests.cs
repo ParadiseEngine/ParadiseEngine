@@ -16,14 +16,15 @@ public class GiJoinConvergenceTests
     private const int SettledFrames = 90;
 
     /// <summary>The order meshes join in: each frame lets the next batch of mesh ids join, after a few frames that
-    /// join none.</summary>
-    public sealed record JoinOrder(string Name, int LeadFrames, int Batch, bool Descending, bool GroundLast);
+    /// join none. A budget updates that many probes a frame, all of them when 0.</summary>
+    public sealed record JoinOrder(string Name, int LeadFrames, int Batch, bool Descending, bool GroundLast, int Budget = 0);
 
     public static IEnumerable<Func<JoinOrder>> Orders()
     {
         yield return () => new JoinOrder("ascending, a batch a frame", LeadFrames: 1, Batch: 16, Descending: false, GroundLast: false);
         yield return () => new JoinOrder("descending, the ground last", LeadFrames: 3, Batch: 24, Descending: true, GroundLast: true);
         yield return () => new JoinOrder("one mesh a frame, the ground last", LeadFrames: 2, Batch: 1, Descending: false, GroundLast: true);
+        yield return () => new JoinOrder("ascending, a probe budget a frame", LeadFrames: 1, Batch: 12, Descending: false, GroundLast: false, Budget: 96);
     }
 
     [Test]
@@ -48,7 +49,7 @@ public class GiJoinConvergenceTests
         byte[] loaded;
         using (var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size))
         {
-            var (scene, _) = Field(pbr);
+            var (scene, _) = Field(pbr, order.Budget);
             var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
             pbr.BuildTraceGeometry();
             for (var frame = 0; frame < SettledFrames; frame++) pbr.RenderFrame(scene);
@@ -61,7 +62,7 @@ public class GiJoinConvergenceTests
         int age;
         using (var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size))
         {
-            var (scene, ground) = Field(pbr);
+            var (scene, ground) = Field(pbr, order.Budget);
             var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
             var trace = pbr.TraceForTest;
             var allowed = new HashSet<int>();
@@ -131,7 +132,7 @@ public class GiJoinConvergenceTests
 
     /// <summary>The benchmark's kind of scene at a small scale: a ground and boxes of a mesh each, coloured so that
     /// indirect light carries their colour, under a shadowed sun, with probe GI fitted to the scene.</summary>
-    private static (PbrScene Scene, PbrPrimitive Ground) Field(PbrRenderer pbr)
+    private static (PbrScene Scene, PbrPrimitive Ground) Field(PbrRenderer pbr, int budget)
     {
         var random = new Random(548);
         var materials = Enumerable.Range(0, 6).Select(i => pbr.Materials.AddMaterial(new PbrMaterialDesc
@@ -169,7 +170,7 @@ public class GiJoinConvergenceTests
                     * Matrix4x4.CreateTranslation(random.NextSingle() * 26f - 13f, size.Y * 0.5f, random.NextSingle() * 26f - 13f),
             });
         }
-        pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi { Enabled = true, RaysPerProbe = 32, MaxProbes = 512 };
+        pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi { Enabled = true, RaysPerProbe = 32, MaxProbes = 512, ProbesPerFrame = budget };
         return (scene, ground);
     }
 
