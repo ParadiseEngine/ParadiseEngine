@@ -1,0 +1,644 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using Paradise.Features;
+using Paradise.Rendering.Graph;
+using Paradise.Rendering.WebGPU;
+
+namespace Paradise.Rendering.Pbr.Test;
+
+/// <summary>Surface shaders (#555): the fixtures under Shaders/Surfaces are compiled by this project's
+/// SlangSurfaceShader items into every pass's program, as a game's are, and drawn against the stock material
+/// texel for texel in the main pass, the depth + normal prepass, the shadow atlas and the motion vectors.</summary>
+[NotInParallel]
+public class SurfaceShaderTests
+{
+    private const uint Size = 96;
+    private const uint AtlasSize = 1024;
+
+    private static IReadbackRenderer? TryCreateHeadlessOrSkip()
+    {
+        try
+        {
+            return TestBackend.CreateHeadless(Size, Size);
+        }
+        catch (AdapterUnavailableException ex)
+        {
+            GpuRequirement.Skip($"No WebGPU adapter available on this host: {ex.Message}");
+            return null;
+        }
+        catch (DllNotFoundException ex)
+        {
+            GpuRequirement.Skip($"WebGPU native library not loadable on this host: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static PbrSurfaceShader Surface(string name) =>
+        PbrSurfaceShader.Load(typeof(SurfaceShaderTests).Assembly, "Shaders." + name);
+
+    /// <summary>What every pass of a frame left: the color target, the prepass's normal and depth, the shadow
+    /// atlas and the motion vectors, each as its bytes.</summary>
+    private sealed record Passes(byte[] Color, byte[] Prepass, byte[] Atlas, byte[] Motion);
+
+    /// <summary>A renderer with a capture of every pass, over a scene whose materials one of two ways makes: the stock
+    /// program, or a surface shader.</summary>
+    private sealed class Rig : IDisposable
+    {
+        private readonly IReadbackRenderer _backend;
+        private readonly PassCapture _capture;
+
+        public Rig(IReadbackRenderer backend, PbrSurfaceShader? surface)
+        {
+            _backend = backend;
+            Pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+            var shadows = Pbr.Pipeline.Find<ShadowFeature>()!;
+            shadows.AtlasSize = AtlasSize;
+            shadows.MapSize = 256;
+            shadows.ForceRedraw = true;
+            _capture = new PassCapture(backend, Pbr);
+            Pbr.Pipeline.Add(_capture);
+            ProgramId = surface is null ? 0 : Pbr.RegisterSurfaceShader(surface);
+        }
+
+        public PbrRenderer Pbr { get; }
+        public int ProgramId { get; }
+
+        public int Material(PbrMaterialDesc desc, PbrMaterialTextures textures = default, params BindGroupEntryDesc[] extras) =>
+            Pbr.Materials.AddMaterial(in desc, textures, ProgramId, extras);
+
+        public Passes Render(PbrScene scene, int frames, Action<int>? beforeFrame = null)
+        {
+            for (var frame = 0; frame < frames; frame++)
+            {
+                beforeFrame?.Invoke(frame);
+                Pbr.RenderFrame(scene);
+            }
+            return new Passes(_backend.ReadbackColor(out _, out _).ToArray(), _capture.Prepass(), _capture.Atlas(), _capture.Motion());
+        }
+
+        public void Dispose()
+        {
+            Pbr.Dispose();
+            _capture.Release();
+        }
+    }
+
+    /// <summary>Copies the prepass's targets, the shadow atlas and the motion vectors into buffers after every pass drew.</summary>
+    private sealed class PassCapture : IRenderFeature
+    {
+        private readonly IReadbackRenderer _backend;
+        private readonly PbrRenderer _pbr;
+        private readonly ShaderProgramDesc _prepassProgram;
+        private readonly ShaderProgramDesc _atlasProgram;
+        private readonly ShaderProgramDesc _motionProgram;
+        private readonly ComputePipelineHandle _prepassPipeline;
+        private readonly ComputePipelineHandle _atlasPipeline;
+        private readonly ComputePipelineHandle _motionPipeline;
+        private readonly BufferHandle _prepass;
+        private readonly BufferHandle _atlas;
+        private readonly BufferHandle _motion;
+
+        private const ulong ScreenBytes = (ulong)Size * Size * 16;
+        private const ulong AtlasBytes = (ulong)AtlasSize * AtlasSize * sizeof(float);
+
+        public PassCapture(IReadbackRenderer backend, PbrRenderer pbr)
+        {
+            _backend = backend;
+            _pbr = pbr;
+            var assembly = typeof(SurfaceShaderTests).Assembly;
+            _prepassProgram = ShaderProgramLoader.Load(assembly, "Shaders.prepassReadbackFixture");
+            _atlasProgram = ShaderProgramLoader.Load(assembly, "Shaders.shadowAtlasReadback");
+            _motionProgram = ShaderProgramLoader.Load(assembly, "Shaders.motionReadbackFixture");
+            _prepassPipeline = backend.CreateComputePipeline(_prepassProgram);
+            _atlasPipeline = backend.CreateComputePipeline(_atlasProgram);
+            _motionPipeline = backend.CreateComputePipeline(_motionProgram);
+            _prepass = backend.CreateBuffer(new BufferDesc("SurfacePrepassReadback", ScreenBytes, BufferUsage.Storage | BufferUsage.CopySrc));
+            _atlas = backend.CreateBuffer(new BufferDesc("SurfaceAtlasReadback", AtlasBytes, BufferUsage.Storage | BufferUsage.CopySrc));
+            _motion = backend.CreateBuffer(new BufferDesc("SurfaceMotionReadback", ScreenBytes, BufferUsage.Storage | BufferUsage.CopySrc));
+        }
+
+        public FeatureDefinition Definition { get; } = new("test.surfacePassCapture", true);
+        public FrameRequirements Requires => FrameRequirements.DepthNormalPrepass | FrameRequirements.MotionVectors;
+        public void Resize(uint width, uint height) { }
+
+        public byte[] Prepass() => _backend.ReadbackBuffer(_prepass, 0, ScreenBytes);
+        public byte[] Atlas() => _backend.ReadbackBuffer(_atlas, 0, AtlasBytes);
+        public byte[] Motion() => _backend.ReadbackBuffer(_motion, 0, ScreenBytes);
+
+        public void Setup(in FrameContext frame)
+        {
+            var graph = frame.Graph;
+            if (frame.Blackboard.TryGet(PbrResults.PrepassNormal, out var normal) && frame.Blackboard.TryGet(PbrResults.PrepassDepth, out var depth))
+                Dispatch(graph, "Test.SurfacePrepass", _prepassProgram, PrepassTarget,
+                    [GraphBinding.Texture(0, normal), GraphBinding.Texture(1, depth), GraphBinding.Buffer(2, _prepass, 0, ScreenBytes)]);
+            if (frame.Blackboard.TryGet(ShadowFrameData.Key, out var shadows) && shadows.Views.Count > 0 && shadows.AtlasSize == AtlasSize)
+                Dispatch(graph, "Test.SurfaceAtlas", _atlasProgram, AtlasTarget,
+                    [GraphBinding.TextureArray(0, shadows.Atlas), GraphBinding.Buffer(1, _atlas, 0, AtlasBytes)]);
+            if (frame.Blackboard.TryGet(PbrResults.MotionVectors, out var motion))
+                Dispatch(graph, "Test.SurfaceMotion", _motionProgram, MotionTarget,
+                    [GraphBinding.Texture(0, motion), GraphBinding.Buffer(1, _motion, 0, ScreenBytes)]);
+        }
+
+        private const int PrepassTarget = 0;
+        private const int AtlasTarget = 1;
+        private const int MotionTarget = 2;
+
+        private void Dispatch(FrameGraph graph, string name, ShaderProgramDesc program, int target, GraphBinding[] bindings) =>
+            graph.AddComputePass(name, RenderPassEvent.Overlay)
+                .BindGroup(0, name, ShaderPrograms.FindGroup(program, 0), bindings)
+                .NeverCull()
+                .Record(this, static (PassCapture self, ref PassRecording pass, int target) =>
+                {
+                    var (pipeline, x, y) = target switch
+                    {
+                        PrepassTarget => (self._prepassPipeline, (Size + 7) / 8, (Size + 7) / 8),
+                        AtlasTarget => (self._atlasPipeline, (AtlasSize * AtlasSize + 63) / 64, 1u),
+                        _ => (self._motionPipeline, (Size + 7) / 8, (Size + 7) / 8),
+                    };
+                    pass.Encoder.SetComputePipeline(pipeline);
+                    pass.SetBindGroup(0);
+                    pass.Encoder.Dispatch(new DispatchCommand(x, y, 1));
+                }, target);
+
+        public void Release()
+        {
+            _backend.DestroyComputePipeline(_prepassPipeline);
+            _backend.DestroyComputePipeline(_atlasPipeline);
+            _backend.DestroyComputePipeline(_motionPipeline);
+            _backend.DestroyBuffer(_prepass);
+            _backend.DestroyBuffer(_atlas);
+            _backend.DestroyBuffer(_motion);
+        }
+
+        public void Dispose() { }
+    }
+
+    /// <summary>A ground slab, a row of cubes that instance, an alpha-masked card, a blended pane and a skinned box
+    /// posed by a turning joint, under a shadowing light; the cubes slide and the joint turns, frame to frame.</summary>
+    private sealed class Stage
+    {
+        public required PbrScene Scene { get; init; }
+        public required PbrInstance[] Cubes { get; init; }
+        public required PbrRenderer Pbr { get; init; }
+
+        public void Animate(int frame)
+        {
+            Scene.ElapsedSeconds = frame * 0.1f;
+            for (var i = 0; i < Cubes.Length; i++)
+                Cubes[i].Model = Matrix4x4.CreateScale(0.4f) * Matrix4x4.CreateTranslation(-1.2f + i * 0.6f + frame * 0.05f, 0.2f, 0.4f);
+            Pbr.SetJointPalette(0, [Matrix4x4.CreateRotationY(frame * 0.2f)]);
+        }
+
+        public static Stage Build(Rig rig, PbrLightType light, bool withCard = true)
+        {
+            var pbr = rig.Pbr;
+            var (vertices, indices) = Procedural.UnitCube();
+            var grey = rig.Material(new PbrMaterialDesc { BaseColorFactor = new Vector4(0.6f, 0.62f, 0.66f, 1), RoughnessFactor = 0.8f });
+            var orange = rig.Material(new PbrMaterialDesc { BaseColorFactor = new Vector4(0.85f, 0.55f, 0.2f, 1), RoughnessFactor = 0.4f });
+            var glass = rig.Material(new PbrMaterialDesc
+            {
+                BaseColorFactor = new Vector4(0.5f, 0.75f, 0.95f, 0.45f), RoughnessFactor = 0.2f, AlphaMode = PbrAlphaMode.Blend,
+            });
+            var ground = new PbrMesh([pbr.UploadPrimitive(vertices, indices, grey)]);
+            var cube = new PbrMesh([pbr.UploadPrimitive(vertices, indices, orange)]);
+            var pane = new PbrMesh([pbr.UploadPrimitive(vertices, indices, glass)]);
+            var joints = new float[vertices.Length / 12 * 8];
+            for (var i = 0; i < joints.Length; i += 8) joints[i + 4] = 1;
+            var skinned = new PbrMesh([pbr.UploadSkinnedPrimitive(vertices, joints, indices, orange)]);
+
+            var eye = new Vector3(1.8f, 2.4f, 3.4f);
+            var scene = new PbrScene
+            {
+                Camera = new PbrCamera
+                {
+                    View = PbrMath.LookAt(eye, new Vector3(0, 0.2f, 0), Vector3.UnitY),
+                    Projection = PbrMath.Perspective(MathF.PI / 3, 1, 0.1f, 40),
+                    Position = eye,
+                },
+                Ssao = new PbrSsao { Enabled = true, Radius = 0.6f },
+                MotionVectors = new PbrMotionVectors { Enabled = true },
+            };
+            scene.Lights.Add(light == PbrLightType.Point
+                ? new PbrLight { Type = PbrLightType.Point, Position = new Vector3(1.2f, 2.6f, 1.4f), Range = 10, Intensity = 12, CastsShadows = true }
+                : new PbrLight { Direction = Vector3.Normalize(new Vector3(0.4f, 1, 0.5f)), Intensity = 2.5f, CastsShadows = true });
+            scene.Instances.Add(new PbrInstance { Mesh = ground, Model = Matrix4x4.CreateScale(5, 0.1f, 5) * Matrix4x4.CreateTranslation(0, -0.05f, 0) });
+            var cubes = new PbrInstance[4];
+            for (var i = 0; i < cubes.Length; i++)
+            {
+                cubes[i] = new PbrInstance { Mesh = cube };
+                scene.Instances.Add(cubes[i]);
+            }
+            if (withCard)
+            {
+                var card = rig.Material(new PbrMaterialDesc { AlphaMode = PbrAlphaMode.Mask, BaseColorFactor = new Vector4(0.3f, 0.8f, 0.4f, 1) },
+                    new PbrMaterialTextures { BaseColor = HalfOpaque() });
+                scene.Instances.Add(new PbrInstance
+                {
+                    Mesh = new PbrMesh([pbr.UploadPrimitive(CardVertices(), [0, 1, 2, 0, 2, 3], card)]),
+                    Model = Matrix4x4.CreateTranslation(-0.6f, 0, -0.8f),
+                });
+            }
+            scene.Instances.Add(new PbrInstance
+            {
+                Mesh = skinned, JointOffset = 0,
+                Model = Matrix4x4.CreateScale(0.5f) * Matrix4x4.CreateTranslation(0.9f, 0.25f, -0.4f),
+            });
+            scene.Instances.Add(new PbrInstance
+            {
+                Mesh = pane, Model = Matrix4x4.CreateScale(1.2f, 0.8f, 0.05f) * Matrix4x4.CreateTranslation(0.2f, 0.4f, 1.2f),
+            });
+            return new Stage { Scene = scene, Cubes = cubes, Pbr = pbr };
+        }
+    }
+
+    /// <summary>An upright card facing +Z, two metres wide, its u running across it.</summary>
+    private static float[] CardVertices() =>
+    [
+        -1, 0.2f, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1,
+        1, 0.2f, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1,
+        1, 1.8f, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1,
+        -1, 1.8f, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1,
+    ];
+
+    /// <summary>A white texture whose alpha falls from opaque to clear across it, so a cutoff cuts mid-card.</summary>
+    private static CompressedTextureData HalfOpaque()
+    {
+        const int width = 64;
+        var data = new byte[width * 4];
+        for (var x = 0; x < width; x++)
+        {
+            data[x * 4] = data[x * 4 + 1] = data[x * 4 + 2] = 255;
+            data[x * 4 + 3] = (byte)(255 - x * 4);
+        }
+        return new CompressedTextureData(data, width, 1, TextureFormat.Rgba8UnormSrgb, 1, 1, 4,
+            [new CompressedTextureMipLevel(width, 1, 0, data.Length, data.Length, 1, width, 1)]);
+    }
+
+    private static Passes RenderStage(IReadbackRenderer backend, PbrSurfaceShader? surface, PbrLightType light, bool instancing,
+        bool gpuDriven, out Rig rig)
+    {
+        rig = new Rig(backend, surface);
+        var stage = Stage.Build(rig, light);
+        stage.Scene.Instancing.Enabled = instancing;
+        stage.Scene.Visibility.GpuDriven = gpuDriven;
+        return rig.Render(stage.Scene, 4, stage.Animate);
+    }
+
+    [Test]
+    [Arguments(PbrLightType.Directional, false, false)]
+    [Arguments(PbrLightType.Directional, true, false)]
+    [Arguments(PbrLightType.Point, true, false)]
+    [Arguments(PbrLightType.Directional, true, true)]
+    public async Task a_surface_that_changes_nothing_draws_what_the_stock_material_draws_in_every_pass(
+        PbrLightType light, bool instancing, bool gpuDriven)
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        try
+        {
+            var stock = RenderStage(backend, null, light, instancing, gpuDriven, out var stockRig);
+            stockRig.Dispose();
+            var surface = RenderStage(backend, Surface("plainSurface"), light, instancing, gpuDriven, out var surfaceRig);
+            var masked = surfaceRig.Pbr.SurfacePipelineCountForTest(SurfacePass.Prepass);
+            surfaceRig.Dispose();
+
+            await Assert.That(stock.Color.Any(static b => b != 0)).IsTrue();
+            await Assert.That(stock.Motion.Any(static b => b != 0)).IsTrue();
+            await Assert.That(surface.Color.AsSpan().SequenceEqual(stock.Color)).IsTrue();
+            await Assert.That(surface.Prepass.AsSpan().SequenceEqual(stock.Prepass)).IsTrue();
+            await Assert.That(surface.Atlas.AsSpan().SequenceEqual(stock.Atlas)).IsTrue();
+            await Assert.That(surface.Motion.AsSpan().SequenceEqual(stock.Motion)).IsTrue();
+            // The alpha-masked card is cut out by the surface's own opacity, through its own depth program.
+            await Assert.That(masked).IsGreaterThan(0);
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    [Test]
+    public async Task a_surface_that_changes_neither_vertices_nor_coverage_builds_no_depth_shadow_or_motion_pipeline()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        try
+        {
+            using var rig = new Rig(backend, Surface("plainSurface"));
+            var stage = Stage.Build(rig, PbrLightType.Directional, withCard: false);
+            rig.Render(stage.Scene, 3, stage.Animate);
+
+            foreach (var pass in new[] { SurfacePass.Prepass, SurfacePass.Shadow, SurfacePass.Motion, SurfacePass.DepthPrime })
+                await Assert.That(rig.Pbr.SurfacePipelineCountForTest(pass)).IsEqualTo(0);
+            // The skinned box draws through the surface's own main program.
+            await Assert.That(rig.Pbr.SurfacePipelineCountForTest(SurfacePass.MainSkinned)).IsGreaterThan(0);
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    /// <summary>surfaceFixture.slang written as a surface shader draws what the whole program draws.</summary>
+    [Test]
+    public async Task the_surface_fixture_as_a_surface_shader_draws_what_the_whole_program_draws()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        try
+        {
+            using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+            var whole = pbr.RegisterMaterialProgram(ShaderProgramLoader.Load(typeof(SurfaceShaderTests).Assembly, "Shaders.surfaceFixture"));
+            var surface = pbr.RegisterSurfaceShader(Surface("tintSurface"));
+            var desc = new PbrMaterialDesc { BaseColorFactor = new Vector4(0.6f, 0.5f, 0.4f, 1), RoughnessFactor = 0.4f, ProcColorA = new Vector3(0, 0, 4) };
+            var (vertices, indices) = Procedural.UnitCube();
+
+            byte[] RenderWith(int programId)
+            {
+                var material = pbr.Materials.AddMaterial(in desc, default, programId);
+                var scene = new PbrScene
+                {
+                    Camera = new PbrCamera
+                    {
+                        View = PbrMath.LookAt(new Vector3(0, 1.5f, 3), Vector3.Zero, Vector3.UnitY),
+                        Projection = PbrMath.Perspective(MathF.PI / 3, 1, 0.1f, 100),
+                        Position = new Vector3(0, 1.5f, 3),
+                    },
+                };
+                scene.Lights.Add(new PbrLight { Direction = Vector3.Normalize(new Vector3(0.4f, 1, 0.5f)), Intensity = 1.2f });
+                scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]) });
+                for (var i = 0; i < 3; i++) pbr.RenderFrame(scene);
+                return backend.ReadbackColor(out _, out _).ToArray();
+            }
+
+            var stock = RenderWith(0);
+            var program = RenderWith(whole);
+            var generated = RenderWith(surface);
+            await Assert.That(generated.AsSpan().SequenceEqual(program)).IsTrue();
+            await Assert.That(generated.AsSpan().SequenceEqual(stock)).IsFalse();
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    private static (TextureHandle Texture, TextureViewHandle View) Heightfield(IRenderer renderer, float height)
+    {
+        var texture = renderer.CreateTexture(new TextureDesc("SurfaceHeightfield", 4, 4, 1, 1, 1, TextureDimension.D2,
+            TextureFormat.Rgba16Float, TextureUsage.TextureBinding | TextureUsage.CopyDst));
+        var texels = new Half[4 * 4 * 4];
+        for (var i = 0; i < 16; i++)
+        {
+            texels[i * 4] = (Half)height;
+            texels[i * 4 + 3] = (Half)1f;
+        }
+        renderer.WriteTexture(texture, 0, MemoryMarshal.AsBytes<Half>(texels), 4 * 8, 4, 4, 4);
+        return (texture, renderer.CreateTextureView(new TextureViewDesc("SurfaceHeightfieldView", texture, TextureViewDimension.D2, 0, 1)));
+    }
+
+    /// <summary>One cube on a slab, drawn either by the wave surface, lifted by its heightfield and rising at
+    /// <paramref name="speed"/> metres a second, or by the stock material, its model lifted by as much.</summary>
+    private static Passes RenderLifted(IReadbackRenderer backend, bool surface, float lift, float speed, out int depthPipelines)
+    {
+        using var rig = new Rig(backend, surface ? Surface("waveSurface") : null);
+        var (vertices, indices) = Procedural.UnitCube();
+        var (texture, view) = Heightfield(backend, lift);
+        var desc = new PbrMaterialDesc { BaseColorFactor = new Vector4(0.8f, 0.5f, 0.3f, 1), RoughnessFactor = 0.5f, ProcColorB = new Vector3(speed, 0, 0) };
+        var material = surface ? rig.Material(desc, default, BindGroupEntryDesc.ForTextureView(7, view)) : rig.Material(desc);
+        var slab = rig.Pbr.Materials.AddDefaultMaterial(new Vector4(0.5f, 0.5f, 0.5f, 1));
+        var eye = new Vector3(0, 2.2f, 3.2f);
+        var scene = new PbrScene
+        {
+            Camera = new PbrCamera
+            {
+                View = PbrMath.LookAt(eye, new Vector3(0, 0.4f, 0), Vector3.UnitY),
+                Projection = PbrMath.Perspective(MathF.PI / 3, 1, 0.1f, 40),
+                Position = eye,
+            },
+            Ssao = new PbrSsao { Enabled = true },
+            MotionVectors = new PbrMotionVectors { Enabled = true },
+        };
+        scene.Lights.Add(new PbrLight { Direction = Vector3.Normalize(new Vector3(0.6f, 1, 0.2f)), Intensity = 2, CastsShadows = true });
+        scene.Instances.Add(new PbrInstance
+        {
+            Mesh = new PbrMesh([rig.Pbr.UploadPrimitive(vertices, indices, slab)]),
+            Model = Matrix4x4.CreateScale(6, 0.1f, 6) * Matrix4x4.CreateTranslation(0, -0.6f, 0),
+        });
+        var cube = new PbrInstance { Mesh = new PbrMesh([rig.Pbr.UploadPrimitive(vertices, indices, material)]) };
+        scene.Instances.Add(cube);
+        var passes = rig.Render(scene, 3, frame =>
+        {
+            scene.ElapsedSeconds = frame * 0.1f;
+            if (!surface) cube.Model = Matrix4x4.CreateTranslation(0, lift + speed * scene.ElapsedSeconds, 0);
+        });
+        depthPipelines = rig.Pbr.SurfacePipelineCountForTest(SurfacePass.Prepass) + rig.Pbr.SurfacePipelineCountForTest(SurfacePass.Shadow);
+        backend.DestroyTextureView(view);
+        backend.DestroyTexture(texture);
+        return passes;
+    }
+
+    /// <summary>Texels whose floats differ by more than <paramref name="tolerance"/>.</summary>
+    private static int Differing(byte[] expected, byte[] actual, float tolerance)
+    {
+        var a = MemoryMarshal.Cast<byte, float>(expected);
+        var b = MemoryMarshal.Cast<byte, float>(actual);
+        var differing = 0;
+        for (var i = 0; i < a.Length; i++)
+            if (!(MathF.Abs(a[i] - b[i]) <= tolerance)) differing++;
+        return differing;
+    }
+
+    [Test]
+    public async Task a_displacing_surface_casts_the_shadow_and_writes_the_depth_normals_and_motion_of_the_displaced_mesh()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        try
+        {
+            var unlifted = RenderLifted(backend, surface: false, lift: 0, speed: 0, out _);
+            var expected = RenderLifted(backend, surface: false, lift: 0.5f, speed: 1, out _);
+            var actual = RenderLifted(backend, surface: true, lift: 0.5f, speed: 1, out var depthPipelines);
+
+            await Assert.That(depthPipelines).IsGreaterThan(0);
+            // The lift moves every pass: far from the unlifted cube, within rounding of the cube whose model is lifted.
+            // A transform folded into the model rounds otherwise than an offset in object space, by a few ulps in depth
+            // and a texel along a silhouette.
+            var texels = (int)(Size * Size * 4);
+            await Assert.That(Differing(unlifted.Prepass, expected.Prepass, 1e-3f)).IsGreaterThan(texels / 50);
+            await Assert.That(Differing(expected.Prepass, actual.Prepass, 1e-3f)).IsLessThan(texels / 200);
+            var atlasTexels = (int)(AtlasSize * AtlasSize);
+            await Assert.That(Differing(unlifted.Atlas, expected.Atlas, 1e-4f)).IsGreaterThan(atlasTexels / 500);
+            await Assert.That(Differing(expected.Atlas, actual.Atlas, 1e-4f)).IsLessThan(atlasTexels / 5000);
+            await Assert.That(Differing(unlifted.Motion, expected.Motion, 1e-3f)).IsGreaterThan(texels / 50);
+            await Assert.That(Differing(expected.Motion, actual.Motion, 1e-3f)).IsLessThan(texels / 200);
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    [Test]
+    public async Task a_displacing_surface_that_does_not_move_draws_what_the_stock_material_draws()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        try
+        {
+            var stock = RenderLifted(backend, surface: false, lift: 0, speed: 0, out _);
+            var surface = RenderLifted(backend, surface: true, lift: 0, speed: 0, out var depthPipelines);
+            await Assert.That(depthPipelines).IsGreaterThan(0);
+            await Assert.That(surface.Color.AsSpan().SequenceEqual(stock.Color)).IsTrue();
+            await Assert.That(surface.Prepass.AsSpan().SequenceEqual(stock.Prepass)).IsTrue();
+            await Assert.That(surface.Atlas.AsSpan().SequenceEqual(stock.Atlas)).IsTrue();
+            await Assert.That(surface.Motion.AsSpan().SequenceEqual(stock.Motion)).IsTrue();
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    /// <summary>Covered prepass texels (depth above the far plane) and shadow atlas texels nearer than the far plane.</summary>
+    private static (int Prepass, int Atlas) Coverage(Passes passes)
+    {
+        var prepass = 0;
+        var texels = MemoryMarshal.Cast<byte, Vector4>(passes.Prepass);
+        foreach (var texel in texels)
+            if (texel.W > 0) prepass++;
+        var atlas = 0;
+        foreach (var depth in MemoryMarshal.Cast<byte, float>(passes.Atlas))
+            if (depth < 1) atlas++;
+        return (prepass, atlas);
+    }
+
+    /// <summary>The dissolve fixture alone over an empty view, on an alpha-masked or an opaque material.</summary>
+    private static Passes RenderDissolve(IReadbackRenderer backend, PbrAlphaMode mode, bool instanced)
+    {
+        using var rig = new Rig(backend, Surface("dissolveSurface"));
+        var (vertices, indices) = Procedural.UnitCube();
+        var material = rig.Material(new PbrMaterialDesc { AlphaMode = mode, BaseColorFactor = Vector4.One });
+        var eye = new Vector3(0.5f, 1.5f, 3);
+        var scene = new PbrScene
+        {
+            Camera = new PbrCamera
+            {
+                View = PbrMath.LookAt(eye, Vector3.Zero, Vector3.UnitY),
+                Projection = PbrMath.Perspective(MathF.PI / 3, 1, 0.1f, 40),
+                Position = eye,
+            },
+            Ssao = new PbrSsao { Enabled = true },
+            MotionVectors = new PbrMotionVectors { Enabled = true },
+        };
+        scene.Instancing.Enabled = instanced;
+        scene.Lights.Add(new PbrLight { Direction = Vector3.Normalize(new Vector3(0.3f, 1, 0.4f)), Intensity = 2, CastsShadows = true });
+        var mesh = new PbrMesh([rig.Pbr.UploadPrimitive(vertices, indices, material)]);
+        scene.Instances.Add(new PbrInstance { Mesh = mesh, Model = Matrix4x4.CreateTranslation(-0.6f, 0, 0) });
+        scene.Instances.Add(new PbrInstance { Mesh = mesh, Model = Matrix4x4.CreateTranslation(0.6f, 0, 0) });
+        return rig.Render(scene, 2);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task a_surface_that_cuts_out_by_its_own_rule_is_cut_out_in_the_prepass_and_its_shadow(bool instanced)
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        try
+        {
+            var whole = Coverage(RenderDissolve(backend, PbrAlphaMode.Opaque, instanced));
+            var cut = Coverage(RenderDissolve(backend, PbrAlphaMode.Mask, instanced));
+            // Half of each cube is gone: what is left covers less, though the hollow half still covers some.
+            await Assert.That(cut.Prepass).IsGreaterThan(0);
+            await Assert.That(cut.Prepass).IsLessThan(whole.Prepass * 9 / 10);
+            await Assert.That(cut.Atlas).IsGreaterThan(0);
+            await Assert.That(cut.Atlas).IsLessThan(whole.Atlas * 9 / 10);
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    [Test]
+    public async Task the_build_finds_the_vertex_hook_in_the_file()
+    {
+        await Assert.That(Surface("plainSurface").Displaces).IsFalse();
+        await Assert.That(Surface("tintSurface").Displaces).IsFalse();
+        await Assert.That(Surface("dissolveSurface").Displaces).IsFalse();
+        await Assert.That(Surface("waveSurface").Displaces).IsTrue();
+    }
+
+    [Test]
+    public async Task a_name_no_slang_surface_shader_item_built_is_refused_at_load() =>
+        await Assert.That(() => PbrSurfaceShader.Load(typeof(SurfaceShaderTests).Assembly, "Shaders.waterFixture"))
+            .Throws<InvalidOperationException>();
+
+    /// <summary>A surface takes a program ID, binds its own parameters from 7 up as a whole program does, and gives its
+    /// pipelines back when it is released.</summary>
+    [Test]
+    public async Task a_surface_registers_as_a_program_and_releases_its_pipelines()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var programId = pbr.RegisterSurfaceShader(Surface("waveSurface"));
+        var desc = new PbrMaterialDesc { BaseColorFactor = Vector4.One };
+        await Assert.That(() => pbr.Materials.AddMaterial(in desc, default, programId)).Throws<ArgumentException>();
+        var (texture, view) = Heightfield(backend, 0.25f);
+        var material = pbr.Materials.AddMaterial(in desc, default, programId, [BindGroupEntryDesc.ForTextureView(7, view)]);
+        var (vertices, indices) = Procedural.UnitCube();
+        var joints = new float[vertices.Length / 12 * 8];
+        for (var i = 0; i < joints.Length; i += 8) joints[i + 4] = 1;
+        var scene = new PbrScene
+        {
+            Camera = new PbrCamera
+            {
+                View = PbrMath.LookAt(new Vector3(0, 1, 3), Vector3.Zero, Vector3.UnitY),
+                Projection = PbrMath.Perspective(MathF.PI / 3, 1, 0.1f, 40),
+            },
+            Ssao = new PbrSsao { Enabled = true },
+            MotionVectors = new PbrMotionVectors { Enabled = true },
+        };
+        scene.Lights.Add(new PbrLight { Direction = Vector3.UnitY, CastsShadows = true });
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]) });
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadSkinnedPrimitive(vertices, joints, indices, material)]), JointOffset = 0 });
+        pbr.SetJointPalette(0, [Matrix4x4.Identity]);
+        pbr.RenderFrame(scene);
+
+        foreach (var pass in new[] { SurfacePass.MainSkinned, SurfacePass.Prepass, SurfacePass.Shadow, SurfacePass.Motion, SurfacePass.DepthPrime })
+            await Assert.That(pbr.SurfacePipelineCountForTest(pass)).IsGreaterThan(0);
+        scene.Instances.Clear();
+        pbr.Materials.ReleaseMaterial(material);
+        await Assert.That(pbr.ReleaseMaterialProgram(programId)).IsTrue();
+        foreach (var pass in Enum.GetValues<SurfacePass>())
+            await Assert.That(pbr.SurfacePipelineCountForTest(pass)).IsEqualTo(0);
+        backend.DestroyTextureView(view);
+        backend.DestroyTexture(texture);
+    }
+
+    [Test]
+    public async Task the_gpu_driven_path_takes_a_surface_that_changes_neither_vertices_nor_coverage()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        try
+        {
+            using var rig = new Rig(backend, Surface("plainSurface"));
+            var stage = Stage.Build(rig, PbrLightType.Directional, withCard: false);
+            stage.Scene.Visibility.GpuDriven = true;
+            rig.Render(stage.Scene, 2, stage.Animate);
+            var report = rig.Pbr.LastPathReport;
+            await Assert.That(report.Content(PbrPathReason.NoInstancedProgram).Instances).IsEqualTo(0);
+            // The slab and the cubes; the skinned box and the blended pane keep the CPU path for reasons of their own.
+            await Assert.That(report.Content(PbrPathReason.None).Instances).IsEqualTo(5);
+            await Assert.That(report.Content(PbrPathReason.Skinned).Instances).IsEqualTo(1);
+            await Assert.That(report.Content(PbrPathReason.Blended).Instances).IsEqualTo(1);
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+}

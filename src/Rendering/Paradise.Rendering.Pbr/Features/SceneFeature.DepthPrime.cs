@@ -50,7 +50,8 @@ public sealed partial class SceneFeature
     /// them, through the stock transform.</summary>
     /// <remarks>A custom program is primed only when it promises the stock geometry and coverage
     /// (<see cref="MaterialProgramOptions.OpaqueCoverage"/>); a displaced or discarding one is left
-    /// to its own draw.</remarks>
+    /// to its own draw. A surface shader that displaces an opaque material primes through its own
+    /// transform, which binds the material its vertex hook may read.</remarks>
     private void EncodeDepthPrime(ref PassRecording pass)
     {
         var ctx = _ctx;
@@ -67,14 +68,19 @@ public sealed partial class SceneFeature
             var count = OpaqueBatchCount(first, visible);
             var slot = first;
             first += count;
-            if (!visible || !materials.IsOccluder(primitive.MaterialId)) continue;
+            var material = primitive.MaterialId;
+            var surface = materials.Displaces(material) && !materials.IsCutout(material) ? materials.GetProgramId(material) : 0;
+            if (!visible || (surface == 0 && !materials.IsOccluder(material))) continue;
 
-            var pipeline = ctx.Programs.GetDepthPrime(count > 1, primitive.Skinned, materials.FacingOf(draw));
+            var pipeline = surface != 0
+                ? ctx.Programs.GetSurfaceDepthPrime(surface, count > 1, primitive.Skinned, materials.FacingOf(draw))
+                : ctx.Programs.GetDepthPrime(count > 1, primitive.Skinned, materials.FacingOf(draw));
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
                 activePipeline = pipeline;
             }
+            if (surface != 0) encoder.SetBindGroup(2, materials.GetBindGroup(material));
             if (count > 1) encoder.SetBindGroup(0, _instancing.GroupFor(opaque: true));
             else encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(slot * ctx.DrawStride));
             encoder.SetGeometry(primitive);

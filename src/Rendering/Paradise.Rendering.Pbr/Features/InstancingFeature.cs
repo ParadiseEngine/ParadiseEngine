@@ -112,10 +112,10 @@ public sealed class InstancingFeature : IRenderFeature
             {
                 var primitive = bucket[first].Primitive;
                 var programId = _ctx.Materials.GetProgramId(primitive.MaterialId);
-                if (primitive.Skinned && programId != 0)
+                if (primitive.Skinned && !_ctx.Programs.SupportsSkinning(programId))
                     throw new InvalidOperationException(
                         $"Material program {programId} is rigid-only, but it is assigned to a skinned primitive. " +
-                        "Custom material programs do not support the skinned vertex path (v1).");
+                        "Whole material programs do not support the skinned vertex path; a surface shader does.");
                 if (!resourcesPrepared)
                 {
                     EnsureResources();

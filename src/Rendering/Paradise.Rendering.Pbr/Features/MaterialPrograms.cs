@@ -2,7 +2,7 @@ namespace Paradise.Rendering.Pbr;
 
 /// <summary>The built-in PBR program, the game-registered extensions of it, and the pipeline
 /// variants built from either: opaque or blend, rigid or skinned.</summary>
-internal sealed class MaterialPrograms : IDisposable
+internal sealed partial class MaterialPrograms : IDisposable
 {
     private readonly IRenderer _renderer;
     // Cull is part of every key: a single-sided material needs its own back-face-culling variant.
@@ -23,7 +23,11 @@ internal sealed class MaterialPrograms : IDisposable
     private bool _disposed;
 
     private sealed record CustomProgram(ShaderProgramDesc Program, string VertexEntry, string FragmentEntry,
-        ShaderProgramDesc? InstancedProgram, string? InstancedVertexEntry, string? InstancedFragmentEntry);
+        ShaderProgramDesc? InstancedProgram, string? InstancedVertexEntry, string? InstancedFragmentEntry)
+    {
+        /// <summary>The generated programs of a surface shader (RegisterSurface); null for a whole program.</summary>
+        public SurfacePrograms? Surface { get; init; }
+    }
 
     public MaterialPrograms(IRenderer renderer)
     {
@@ -189,6 +193,7 @@ internal sealed class MaterialPrograms : IDisposable
             throw new InvalidOperationException($"Material program {programId} has no registered layout in this material cache.");
         _customPrograms[programId - 1] = null;
         _customProgramCount--;
+        ReleaseSurfacePipelines(programId);
         foreach (var key in _pipelines.Keys.Where(key => key.ProgramId == programId).ToArray())
         {
             _pipelines.Remove(key, out var pipeline);
@@ -225,6 +230,8 @@ internal sealed class MaterialPrograms : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (programId == 0) return (Instanced, skinned ? "vertexMainSkinned" : "vertexMain", BuiltInFragmentEntry(blend, masked));
         var custom = GetCustom(programId);
+        if (custom.Surface is not null)
+            return (custom.InstancedProgram!, SurfacePrograms.InstancedVertexEntry(skinned), SurfacePrograms.FragmentEntry(blend, masked));
         if (skinned || custom.InstancedProgram is null)
             throw new ArgumentException($"Material program {programId} does not support this instanced vertex path.", nameof(programId));
         return (custom.InstancedProgram!, custom.InstancedVertexEntry!, custom.InstancedFragmentEntry!);
@@ -234,8 +241,8 @@ internal sealed class MaterialPrograms : IDisposable
     public PipelineHandle GetInstancedPipeline(int programId, bool skinned, BlendMode blend, Facing facing, bool masked = true)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        // Only the built-in program's opaque pipelines have an unmasked twin.
-        masked |= programId != 0 || blend != BlendMode.Opaque;
+        // Only the built-in program's and surface shaders' opaque pipelines have an unmasked twin.
+        masked |= !HasUnmaskedTwin(programId) || blend != BlendMode.Opaque;
         if (_instancedPipelines.TryGetValue((programId, skinned, blend, facing, masked), out var pipeline)) return pipeline;
         var (program, vertexEntry, fragmentEntry) = GetInstanced(programId, skinned, blend, masked);
         pipeline = _renderer.CreatePipeline(program, PbrTargets.HdrFormat,
@@ -253,7 +260,7 @@ internal sealed class MaterialPrograms : IDisposable
     /// which a scene whose renderables come and go may reach only after minutes of play: a compile in
     /// the middle of a frame, with the allocations and native objects it brings.</remarks>
     private void WarmSingleDrawTwin(int programId, bool skinned, BlendMode blend, Facing facing, bool masked) =>
-        _ = skinned ? GetSkinned(blend, facing, masked) : Get(programId, blend, facing, masked);
+        _ = skinned ? GetSkinned(programId, blend, facing, masked) : Get(programId, blend, facing, masked);
 
     private CustomProgram GetCustom(int programId)
     {
@@ -266,12 +273,12 @@ internal sealed class MaterialPrograms : IDisposable
     public PipelineHandle Get(int programId, BlendMode blend, Facing facing, bool masked = true)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        masked |= programId != 0 || blend != BlendMode.Opaque;
+        masked |= !HasUnmaskedTwin(programId) || blend != BlendMode.Opaque;
         if (_pipelines.TryGetValue((programId, blend, facing, masked), out var pipeline)) return pipeline;
         var custom = programId == 0 ? null : GetCustom(programId);
         var (program, vertexEntry, fragmentEntry) = custom is null
             ? (BuiltIn, "vertexMain", BuiltInFragmentEntry(blend, masked))
-            : (custom.Program, custom.VertexEntry, custom.FragmentEntry);
+            : (custom.Program, custom.VertexEntry, custom.Surface is null ? custom.FragmentEntry : SurfacePrograms.FragmentEntry(blend, masked));
         pipeline = _renderer.CreatePipeline(
             program,
             PbrTargets.HdrFormat, // the main pass emits LINEAR HDR; the composite pass tonemaps
@@ -343,6 +350,7 @@ internal sealed class MaterialPrograms : IDisposable
         foreach (var pipeline in _skinnedPipelines.Values) _renderer.DestroyPipeline(pipeline);
         foreach (var pipeline in _instancedPipelines.Values) _renderer.DestroyPipeline(pipeline);
         foreach (var pipeline in _depthPrimePipelines.Values) _renderer.DestroyPipeline(pipeline);
+        DisposeSurfacePipelines();
         _pipelines.Clear();
         _skinnedPipelines.Clear();
         _instancedPipelines.Clear();

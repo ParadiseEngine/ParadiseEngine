@@ -160,6 +160,20 @@ public sealed partial class PbrRenderer : IDisposable
         string fragmentEntryPoint = "fragmentMain") =>
         _programs.Register(Materials, program, vertexEntryPoint, fragmentEntryPoint, options);
 
+    /// <summary>Registers a surface shader's generated programs and returns its positive program ID, which
+    /// <see cref="MaterialResourceCache.AddMaterial"/> takes as a whole program's.</summary>
+    /// <remarks>Build the surface with a <c>SlangSurfaceShader</c> item and load it with
+    /// <see cref="PbrSurfaceShader.Load"/>. Its materials draw rigid and skinned, single and instanced, and on the
+    /// GPU-driven path where the stock material would. A surface without a vertex hook leaves the depth, shadow and
+    /// motion passes to the stock programs unless a material of it is alpha-masked, which they then cut out by the
+    /// surface's opacity; a surface with one is placed by it in every pass, and is never culled by its mesh's bounds.
+    /// Release it with <see cref="ReleaseMaterialProgram"/>.</remarks>
+    public int RegisterSurfaceShader(PbrSurfaceShader surface)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _programs.RegisterSurface(Materials, surface);
+    }
+
     /// <summary>Releases an unused custom material program and its cached pipelines.</summary>
     public bool ReleaseMaterialProgram(int programId)
     {
@@ -581,6 +595,7 @@ public sealed partial class PbrRenderer : IDisposable
     internal int CulledPassCountForTest => _graph.CulledPassCount;
     internal int SkinnedPipelineVariantCountForTest => _programs.SkinnedPipelineCount;
     internal int CustomProgramCountForTest => _programs.CustomProgramCount;
+    internal int SurfacePipelineCountForTest(SurfacePass pass) => _programs.SurfacePipelineCount(pass);
     internal int PackedDrawCapacityForTest => _ctx.Frame.Draws.Length;
     internal int JointCapacityForTest => _ctx.JointCapacity;
     internal bool FramePackingEnabledForTest => _ctx.Frame.Packed;
