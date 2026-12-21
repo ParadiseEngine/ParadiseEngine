@@ -325,12 +325,15 @@ Preserve these contracts:
 - A change to the name, signature or layout of anything in the current record is a new version: bump
   both version constants, keep each replaced name as a `[deprecated("shader API N: <old> is <new>")]` shim
   for the new version where one can be written (an `extension` property or function that reads through the
-  replacement, as `lighting.slang` keeps #547's frame arrays), remove the previous version's shims, add the
+  replacement, as `material.slang` keeps the base-color transform's old lanes), remove the previous version's shims, add the
   changelog entry and record `v<new>.txt`. A record is frozen once merged except for added names; a name
   added to the API needs no new version. `ShaderApiTests` fails when the headers no longer declare the
   current record, when a shim names another version, or when the changelog lacks the current version.
 - A shim adds no data and no code that runs unless a shader names it: the stock programs' WGSL and SPIR-V
   stay byte-identical, and `deprecatedNameFixture.slang` draws what its replacement draws.
+- Every program a game's shader can include binds at most 15 sampled textures a stage, so that a game's program
+  has one of WebGPU's default 16 for itself (`SampledTextureBudgetTests`, beside `StorageBufferBudgetTests`). A
+  new stock texture binding takes that slot from every game: it needs the owner's decision, not a test edit.
 - `Slang.Diagnostics.targets` turns slangc's diagnostics (`-enable-machine-readable-diagnostics`, one
   `obj/…/shaders/<name>.diagnostics` per shader) into MSBuild errors at compile time and warnings on every
   build, coded `SLANG<number>`; `tools/slang/test_shader_diagnostics.py` checks the deprecation warning's

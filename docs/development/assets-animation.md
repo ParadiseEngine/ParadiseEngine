@@ -100,7 +100,14 @@ documents before a new one picks a free stem, so inserting or removing a named m
 other document, and two materials never share one. Unnamed or repeated names pair only by content
 or index, so identical unnamed materials can still trade documents. A
 document-side material edit records both fingerprints as they stand, so the document holds until
-the source's material changes. An embedded image whose SHA-256 equals a
+the source's material changes. A material document holds glTF's metallic-roughness values,
+`alphaCutoff`, `KHR_materials_transmission` and the base color's `KHR_texture_transform` always,
+and, only where the source has them (#571), the other four textures' transforms
+(`<Texture>UvOffset`, `UvScale`, `UvRotation`) and the factors of `KHR_materials_clearcoat`,
+`_sheen`, `_anisotropy`, `_specular`, `_ior` and `_iridescence` (`ClearcoatFactor`,
+`SheenColorFactor` and so on, colours as three linear numbers): a material without them extracts to
+the document and the fingerprint it did before. Those extensions' textures are not extracted yet;
+no material slot binds them. An embedded image whose SHA-256 equals a
 stamped dependency under `assets/` (the exporter embeds an unmodified external texture as its file's
 bytes) binds that file instead of being extracted, and is not recorded. A GLB with skins or
 animations but no drawable mesh extracts `.skeleton` and `.anim` documents only: no mesh document
@@ -571,7 +578,9 @@ sharing only immutable assets may evaluate concurrently.
   that GLB, never one belonging to another. Materials, textures and prefabs become authored when
   created and only `extract` writes them.
 - Sidecar extraction fingerprints track both container and document state; material fingerprints
-  cover only glTF-expressible fields. Refuse extraction when both sides changed.
+  cover only glTF-expressible fields. Refuse extraction when both sides changed. A key added to the
+  expressible fields is written only where the source has the value, or every existing document's
+  fingerprint would move.
 - KTX2 is build output only; `verify` rejects it beneath `assets/`.
 - Read sidecar inline tables through both `CanonicalTomlTable` and `CanonicalInlineTable` because
   root-level inline tables may deserialize as generic tables.
