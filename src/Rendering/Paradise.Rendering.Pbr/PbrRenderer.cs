@@ -518,6 +518,7 @@ public sealed partial class PbrRenderer : IDisposable
         _ctx.EnsureDrawCapacity(_ctx.Frame.DrawCount);
 
         Materials.ResolveTargets();
+        Materials.UploadParameters();
         timings.Partition = Lap();
         // The instance hierarchy is a per-frame CPU build; only frames that trace pay for it —
         // which means asking the switches too, or a build with the tracers configured off still

@@ -166,7 +166,7 @@ internal sealed class MaterialPrograms : IDisposable
         var custom = new CustomProgram(merged, vertexEntryPoint, fragmentEntryPoint,
             instanced, instancedVertex, instancedFragment);
         var programId = _customPrograms.Count + 1;
-        materials.RegisterProgramLayout(programId, ShaderPrograms.FindGroup(merged, 2), options);
+        materials.RegisterProgramLayout(programId, ShaderPrograms.FindGroup(merged, 2), options, program.UniformBlocks);
         try
         {
             _customPrograms.Add(custom);
