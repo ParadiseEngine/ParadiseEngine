@@ -30,6 +30,11 @@ public sealed class ShadowFeature : IRenderFeature
     private readonly PipelineHandle[] _cutoutPipelines = new PipelineHandle[4];
     private readonly DrawRing _drawUniforms;
     private readonly JointBinding _jointGroup;
+    // Casters a surface shader places or cuts out, drawn by its depth program: the main pass's draw uniforms with the
+    // light's transform for mvp, one draw at a time (ring) or a batch's in a row (instances, at binding 3).
+    private DrawRing? _surfaceDraws;
+    private int _stagedSurfaceDraws;
+    private readonly DepthInstanceBuffer<DrawUniformsGpu> _surfaceInstances;
     private uint _mapSize = DefaultMapSize;
     private float _blurTexels = 3f;
     private uint _allocatedAtlasSize;
@@ -72,6 +77,7 @@ public sealed class ShadowFeature : IRenderFeature
         _ctx = ctx;
         var renderer = ctx.Renderer;
         _instances = new DepthInstanceBuffer<ShadowDrawUniformsGpu>(renderer, "PbrShadowInstances");
+        _surfaceInstances = new DepthInstanceBuffer<DrawUniformsGpu>(renderer, "PbrShadowSurfaceInstances");
         _gpuCasters = new GpuShadowCasters(ctx);
 
         // Shader taps clamp to tile texel centers before hardware comparison filtering.
@@ -201,6 +207,8 @@ public sealed class ShadowFeature : IRenderFeature
 
         _stagedDraws = 0;
         _instances.Count = 0;
+        _stagedSurfaceDraws = 0;
+        _surfaceInstances.Count = 0;
         _listedLight = -1;
         _casterBoundsReady = false;
         _atlasRecorded = false;
@@ -229,8 +237,11 @@ public sealed class ShadowFeature : IRenderFeature
     public void BeforeSubmit()
     {
         _instances.Upload();
+        _surfaceInstances.Upload();
         if (_stagedDraws > 0)
             _ctx.Renderer.UpdateBuffer<byte>(_drawUniforms.Buffer, 0, _drawUniforms.Staging.AsSpan(0, _stagedDraws * (int)_ctx.DrawStride));
+        if (_stagedSurfaceDraws > 0)
+            _ctx.Renderer.UpdateBuffer<byte>(_surfaceDraws!.Buffer, 0, _surfaceDraws.Staging.AsSpan(0, _stagedSurfaceDraws * (int)_ctx.DrawStride));
     }
 
     // Matrix indices remain compact regardless of where the allocator places the tiles.
@@ -377,7 +388,8 @@ public sealed class ShadowFeature : IRenderFeature
         {
             var draw = Caster(i);
             if (!draw.CastsShadow) continue;
-            _cache.AddCaster(draw.Instance, draw.Primitive, in objects[draw.ObjectIndex].Model);
+            _cache.AddCaster(draw.Instance, draw.Primitive, in objects[draw.ObjectIndex].Model,
+                _ctx.Materials.Displaces(draw.Primitive.MaterialId));
         }
         _cache.EndCasters();
     }
@@ -410,7 +422,15 @@ public sealed class ShadowFeature : IRenderFeature
     {
         self._atlasRecorded = true;
         if (!self._ctx.Frame.InstancingEnabled)
+        {
             self._drawUniforms.EnsureCapacity(checked(self._views.Count * self.CasterCount));
+            if (self._ctx.Materials.HasSurfaceShaders)
+            {
+                self._surfaceDraws ??= new DrawRing(self._ctx.Renderer, "PbrShadowSurfaceDrawRing", self._ctx.Programs.Group(0),
+                    (uint)Unsafe.SizeOf<DrawUniformsGpu>());
+                self._surfaceDraws.EnsureCapacity(checked(self._views.Count * self.CasterCount));
+            }
+        }
         for (var view = 0; view < self._views.Count; view++)
         {
             if (!self._redraw[view]) continue;
@@ -451,8 +471,9 @@ public sealed class ShadowFeature : IRenderFeature
         // Clip-space clipping confines geometry to this integer-aligned viewport; the empty
         // border and shader tap clamping keep hardware PCF from reaching adjacent tiles.
         encoder.SetViewport(item.Tile.X + 1, item.Tile.Y + 1, item.Tile.Size - 2, item.Tile.Size - 2);
-        encoder.SetBindGroup(1, _jointGroup.Group);
-        var activePipeline = -1;
+        var frameGroup = _jointGroup.Group;
+        encoder.SetBindGroup(1, frameGroup);
+        var activePipeline = default(PipelineHandle);
         var boundMaterial = -1;
         var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
         var listed = PointLightCasters(item, out var candidates);
@@ -467,17 +488,36 @@ public sealed class ShadowFeature : IRenderFeature
             if (!CasterVisible(in draw, data.Model * vp)) continue;
             var skinned = primitive.Skinned;
             var cutout = _ctx.Materials.IsCutout(primitive.MaterialId);
-            var pipelineKey = (cutout ? 2 : 0) + (skinned ? 1 : 0);
-            if (activePipeline != pipelineKey)
+            var surface = _ctx.Materials.SurfaceDepthProgram(primitive.MaterialId);
+            var pipeline = surface != 0 ? _ctx.Programs.GetSurfaceShadow(surface, instanced: false, skinned, cutout)
+                : cutout ? CutoutPipeline(instanced: false, skinned)
+                : skinned ? SkinnedPipeline() : _pipeline;
+            if (activePipeline != pipeline)
             {
-                encoder.SetPipeline(cutout ? CutoutPipeline(instanced: false, skinned)
-                    : skinned ? SkinnedPipeline() : _pipeline);
-                activePipeline = pipelineKey;
+                encoder.SetPipeline(pipeline);
+                activePipeline = pipeline;
             }
-            if (cutout && boundMaterial != primitive.MaterialId)
+            var group = surface != 0 ? _ctx.SurfaceFrameGroup : _jointGroup.Group;
+            if (frameGroup != group)
+            {
+                encoder.SetBindGroup(1, group);
+                frameGroup = group;
+            }
+            if ((cutout || surface != 0) && boundMaterial != primitive.MaterialId)
             {
                 encoder.SetBindGroup(2, _ctx.Materials.GetDepthBindGroup(primitive.MaterialId));
                 boundMaterial = primitive.MaterialId;
+            }
+            if (surface != 0)
+            {
+                var surfaceSlot = _stagedSurfaceDraws++;
+                var caster = data with { Mvp = data.Model * vp };
+                MemoryMarshal.Write(_surfaceDraws!.Staging.AsSpan(surfaceSlot * (int)_ctx.DrawStride), in caster);
+                encoder.SetBindGroup(0, _surfaceDraws.Group, dynamicOffset: (uint)(surfaceSlot * _ctx.DrawStride));
+                encoder.SetGeometry(primitive);
+                encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
+                DrawCalls++;
+                continue;
             }
             // RecordAtlas reserves every view's worst-case ring space before encoding.
             var uniforms = new ShadowDrawUniformsGpu
@@ -566,7 +606,7 @@ public sealed class ShadowFeature : IRenderFeature
         {
             var draw = Caster(i);
             // Infinite or NaN boxes (a degenerate model) stay on every face's list.
-            if (DrawVisibility.TryStockBounds(_ctx.Frame, in draw, out var min, out var max))
+            if (DrawVisibility.TryCasterBounds(_ctx.Frame, _ctx.Materials, in draw, out var min, out var max))
                 ShadowViewCache.TryWorldBox(min, max, in objects[draw.ObjectIndex].Model, out _casterMin[i], out _casterMax[i]);
             else
                 _casterMin[i] = _casterMax[i] = new Vector3(float.NaN);
@@ -575,10 +615,10 @@ public sealed class ShadowFeature : IRenderFeature
 
     private bool CasterVisible(in FrameDraw draw, in Matrix4x4 lightMvp)
     {
-        // This pass always uses the common caster vertex shader, even for custom materials. Mutable streams, and
-        // skinned ones whose palette nothing bounds, remain visible.
+        // This pass places the stock vertices for every material but a displacing surface shader's. Mutable streams,
+        // skinned ones whose palette nothing bounds, and displaced ones remain visible.
         var visible = !CasterCullingEnabled
-            || !DrawVisibility.TryStockBounds(_ctx.Frame, in draw, out var min, out var max)
+            || !DrawVisibility.TryCasterBounds(_ctx.Frame, _ctx.Materials, in draw, out var min, out var max)
             || Visibility.IntersectsFrustum(min, max, lightMvp);
         if (!visible) CulledDrawCount++;
         return visible;
@@ -612,26 +652,39 @@ public sealed class ShadowFeature : IRenderFeature
             if (!CasterVisible(in draw, data.Model * item.Vp)) continue;
             // Casters render both sides whatever the material says: a single-sided wall still
             // blocks light arriving from behind it.
-            var materialId = draw.Primitive.MaterialId;
-            _batches.Add(i, DepthGeometry.From(draw.Primitive, _ctx.Frame.IsSkinned(draw), default,
-                _ctx.Materials.IsCutout(materialId) ? materialId : -1), reorder: true);
+            _batches.Add(i, DepthGeometry.Of(draw.Primitive, _ctx.Frame.IsSkinned(draw), default, _ctx.Materials), reorder: true);
         }
 
         ref var encoder = ref pass.Encoder;
         encoder.SetViewport(item.Tile.X + 1, item.Tile.Y + 1, item.Tile.Size - 2, item.Tile.Size - 2);
-        encoder.SetBindGroup(1, _jointGroup.Group);
-        var activePipeline = -1;
+        var frameGroup = _jointGroup.Group;
+        encoder.SetBindGroup(1, frameGroup);
+        var activePipeline = default(PipelineHandle);
         foreach (var batch in _batches.Batches)
         {
             var geometry = batch.Geometry;
-            var pipelineKey = (geometry.IsCutout ? 2 : 0) + (geometry.SkinnedStream ? 1 : 0);
-            if (activePipeline != pipelineKey)
+            var surface = geometry.Surface != 0;
+            var pipeline = surface
+                ? _ctx.Programs.GetSurfaceShadow(geometry.Surface, instanced: true, geometry.SkinnedStream, _ctx.Materials.IsCutout(geometry.Cutout))
+                : geometry.IsCutout ? CutoutPipeline(instanced: true, geometry.SkinnedStream)
+                : InstancedPipeline(geometry.SkinnedStream);
+            if (activePipeline != pipeline)
             {
-                encoder.SetPipeline(geometry.IsCutout ? CutoutPipeline(instanced: true, geometry.SkinnedStream)
-                    : InstancedPipeline(geometry.SkinnedStream));
-                activePipeline = pipelineKey;
+                encoder.SetPipeline(pipeline);
+                activePipeline = pipeline;
+            }
+            var group = surface ? _ctx.SurfaceFrameGroup : _jointGroup.Group;
+            if (frameGroup != group)
+            {
+                encoder.SetBindGroup(1, group);
+                frameGroup = group;
             }
             if (geometry.IsCutout) encoder.SetBindGroup(2, _ctx.Materials.GetDepthBindGroup(geometry.Cutout));
+            if (surface)
+            {
+                RecordSurfaceBatch(ref encoder, batch, item.Vp, objects);
+                continue;
+            }
             var first = _instances.Count;
             for (var index = batch.First; index >= 0; index = _batches.Next(index))
             {
@@ -648,6 +701,27 @@ public sealed class ShadowFeature : IRenderFeature
             DrawCalls++;
             SavedDrawCalls += batch.Count - 1;
         }
+    }
+
+    /// <summary>A batch of casters a surface shader's depth program draws: each its draw uniforms with the light's
+    /// transform for mvp, in a row of <see cref="_surfaceInstances"/>.</summary>
+    private void RecordSurfaceBatch(ref RenderCommandEncoder encoder, in DepthBatch batch, in Matrix4x4 vp,
+        ReadOnlySpan<DrawUniformsGpu> objects)
+    {
+        // Sized like the stock instances, for every view's casters, so a later view never replaces this one's rows.
+        _surfaceInstances.EnsureCapacity(checked(_views.Count * CasterCount), program: null);
+        var first = _surfaceInstances.Count;
+        for (var index = batch.First; index >= 0; index = _batches.Next(index))
+        {
+            ref readonly var data = ref objects[Caster(index).ObjectIndex];
+            _surfaceInstances.Staging[_surfaceInstances.Count++] = data with { Mvp = data.Model * vp };
+        }
+        var geometry = batch.Geometry;
+        encoder.SetBindGroup(0, _surfaceInstances.GroupFor(MaterialPrograms.SurfaceDepthInstancesGroup));
+        encoder.SetGeometry(geometry);
+        encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)batch.Count, 0, 0, (uint)first));
+        DrawCalls++;
+        SavedDrawCalls += batch.Count - 1;
     }
 
     private PipelineHandle InstancedPipeline(bool skinned)
@@ -773,6 +847,8 @@ public sealed class ShadowFeature : IRenderFeature
         foreach (var pipeline in _cutoutPipelines)
             if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
         _instances.Dispose();
+        _surfaceInstances.Dispose();
+        _surfaceDraws?.Dispose();
         if (_skinnedPipeline.IsValid) renderer.DestroyPipeline(_skinnedPipeline);
         renderer.DestroyPipeline(_pipeline);
         _drawUniforms.Dispose();

@@ -167,6 +167,31 @@ public class PassMatrixBaselineTests
         }
     }
 
+    /// <summary>Every case drawn with its materials on a surface shader that changes nothing (#555) is the stock
+    /// frame, byte for byte.</summary>
+    [Test]
+    public async Task a_surface_shader_that_changes_nothing_renders_every_case_as_the_stock_material_does()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        var drift = new StringBuilder();
+        try
+        {
+            var surface = PbrSurfaceShader.Load(typeof(PassMatrixBaselineTests).Assembly, "Shaders.plainSurface");
+            foreach (var testCase in Matrix())
+            {
+                var expected = RenderCase(backend, testCase);
+                var actual = RenderCase(backend, testCase, surface);
+                if (!actual.AsSpan().SequenceEqual(expected)) drift.Append("  ").Append(testCase.Name).Append('\n');
+            }
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+        await Assert.That(drift.ToString()).IsEmpty();
+    }
+
     private static WebGpuRenderer? TryCreateDawn(WebGpuBackend backend)
     {
         try
@@ -179,12 +204,12 @@ public class PassMatrixBaselineTests
         }
     }
 
-    private static byte[] RenderCase(IReadbackRenderer backend, Case testCase)
+    private static byte[] RenderCase(IReadbackRenderer backend, Case testCase, PbrSurfaceShader? surface = null)
     {
         var switches = new FeatureSwitches();
         using var pbr = new PbrRenderer(backend, switches, Size, Size);
         switches.Set(PbrFeatures.SceneColorCapture.Id, testCase.Capture);
-        var scene = BuildScene(pbr, testCase);
+        var scene = BuildScene(pbr, testCase, surface is null ? 0 : pbr.RegisterSurfaceShader(surface));
         for (var i = 0; i < 4; i++) pbr.RenderFrame(scene);
         return backend.ReadbackColor(out _, out _).ToArray();
     }
@@ -319,13 +344,18 @@ public class PassMatrixBaselineTests
     /// the capture split has a second half to render). Bright emissive-ish albedo under a strong
     /// light keeps some pixels above the bloom threshold, so the bloom chain has something to
     /// gather — a black bloom mip would make the case pass for the wrong reason.</summary>
-    private static PbrScene BuildScene(PbrRenderer pbr, Case testCase)
+    /// <param name="programId">The program every material draws with: the stock one, or a surface shader's.</param>
+    private static PbrScene BuildScene(PbrRenderer pbr, Case testCase, int programId = 0)
     {
         var (vertices, indices) = Procedural.UnitCube();
 
-        var groundId = pbr.Materials.AddDefaultMaterial(new Vector4(0.45f, 0.46f, 0.5f, 1f));
-        var cubeId = pbr.Materials.AddDefaultMaterial(new Vector4(0.85f, 0.62f, 0.18f, 1f), metallic: 0.1f, roughness: 0.35f);
-        var glassId = pbr.Materials.AddMaterial(BlendMaterial());
+        int Material(PbrMaterialDesc desc) => pbr.Materials.AddMaterial(in desc, default, programId);
+        var groundId = Material(new PbrMaterialDesc { Name = "default", BaseColorFactor = new Vector4(0.45f, 0.46f, 0.5f, 1f), RoughnessFactor = 0.8f });
+        var cubeId = Material(new PbrMaterialDesc
+        {
+            Name = "default", BaseColorFactor = new Vector4(0.85f, 0.62f, 0.18f, 1f), MetallicFactor = 0.1f, RoughnessFactor = 0.35f,
+        });
+        var glassId = Material(BlendMaterial());
 
         var ground = new PbrMesh([pbr.UploadPrimitive(vertices, indices, groundId)]);
         var cube = new PbrMesh([pbr.UploadPrimitive(vertices, indices, cubeId)]);

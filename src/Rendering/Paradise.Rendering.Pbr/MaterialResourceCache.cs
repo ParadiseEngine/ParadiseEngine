@@ -36,6 +36,8 @@ public sealed class MaterialResourceCache : IDisposable
     // standard seven entries plus that program's extras, in binding order.
     private readonly Dictionary<int, BindGroupLayoutDesc> _programGroup2Layouts = new();
     private readonly Dictionary<int, MaterialProgramOptions> _programOptions = new();
+    // Surface shaders among them (PbrRenderer.RegisterSurfaceShader), and whether each has a vertex hook.
+    private readonly Dictionary<int, bool> _surfaceDisplaces = new();
     // Each registered program's reflected uniform blocks, which material parameters are checked against.
     private readonly Dictionary<int, UniformBlockDesc[]> _programUniformBlocks = new();
     // Parameters of live materials changed since the last UploadParameters.
@@ -52,11 +54,15 @@ public sealed class MaterialResourceCache : IDisposable
 
     /// <param name="DepthGroup">The standard entries alone, in the stock layout the depth passes' cutout pipelines
     /// bind: valid for a cutout material of a custom program, whose own group holds its extras too.</param>
+    /// <param name="SurfaceDepth">Whether the depth passes draw it with its surface shader's own depth program: it is
+    /// cut out by the surface's opacity, or placed by its vertex hook.</param>
+    /// <param name="Displaces">Whether its surface shader moves its vertices, in every pass.</param>
     /// <param name="ParameterBuffers">One for each block of <paramref name="Parameters"/>, which the material owns.</param>
     private sealed record MaterialEntry(BufferHandle Ubo, BindGroupHandle Group, bool Blend, int ProgramId,
         BindGroupEntryDesc[] Entries, BindGroupLayoutDesc Layout, TextureKey[] Textures,
         TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull, bool Cutout,
-        BindGroupHandle DepthGroup = default, MaterialParameters? Parameters = null, BufferHandle[]? ParameterBuffers = null);
+        BindGroupHandle DepthGroup = default, bool SurfaceDepth = false, bool Displaces = false,
+        MaterialParameters? Parameters = null, BufferHandle[]? ParameterBuffers = null);
 
     /// <summary>The built-in group-2 entries every material carries: the material UBO, five
     /// textures and the shared sampler (bindings 0..6). Custom programs add theirs from 7 up.</summary>
@@ -330,10 +336,12 @@ public sealed class MaterialResourceCache : IDisposable
             // Transmission needs the alpha-blend pipeline even for AlphaMode=Opaque materials.
             var blend = material.AlphaMode == PbrAlphaMode.Blend || material.TransmissionFactor > 0f;
             var opaque = !blend && material.AlphaMode == PbrAlphaMode.Opaque;
-            // The depth passes cut out with the stock shaders, so only where the program's cutout is the stock one.
+            // The depth passes cut out with the stock shaders where the program's cutout is the stock one, and with a
+            // surface shader's own depth program where the surface decides.
+            var surface = _surfaceDisplaces.TryGetValue(programId, out var displaces);
             var cutout = material.AlphaMode == PbrAlphaMode.Mask && !blend
-                && (programId == 0 || _programOptions[programId].StockAlphaCutout);
-            if (cutout && programId != 0)
+                && (programId == 0 || surface || _programOptions[programId].StockAlphaCutout);
+            if (cutout && programId != 0 && !surface)
                 depthGroup = _renderer.CreateBindGroup(new BindGroupDesc($"PbrMaterialDepthGroup[{materialId}]",
                     _materialGroupLayout, entries.AsMemory(0, StandardMaterialEntryCount)));
             var entry = new MaterialEntry(ubo, group, blend, programId, entries, layout, references.ToArray(),
@@ -341,7 +349,7 @@ public sealed class MaterialResourceCache : IDisposable
                 opaque && (programId == 0 || _programOptions[programId].OpaqueCoverage),
                 opaque && (programId == 0 || _programOptions[programId].AllowsOpaqueReordering),
                 material.DoubleSided ? CullMode.None : CullMode.Back,
-                cutout, depthGroup, parameters, parameterBuffers);
+                cutout, depthGroup, surface && (cutout || displaces), displaces, parameters, parameterBuffers);
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
             _materialCount++;
@@ -571,9 +579,35 @@ public sealed class MaterialResourceCache : IDisposable
                 throw new InvalidOperationException($"Material program {programId} still has live materials.");
         _programGroup2Layouts.Remove(programId);
         _programOptions.Remove(programId);
+        _surfaceDisplaces.Remove(programId);
         _programUniformBlocks.Remove(programId);
         return true;
     }
+
+    /// <summary>Whether any surface shader is registered, so that a pass prepares what draws by one need.</summary>
+    internal bool HasSurfaceShaders => _surfaceDisplaces.Count > 0;
+
+    /// <summary>Marks a registered program as a surface shader, whose materials the depth passes draw with its own
+    /// programs where it displaces or cuts them out.</summary>
+    internal void RegisterSurfaceProgram(int programId, bool displaces)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_programGroup2Layouts.ContainsKey(programId))
+            throw new ArgumentException($"Material program {programId} has no registered layout.", nameof(programId));
+        _surfaceDisplaces.Add(programId, displaces);
+    }
+
+    /// <summary>The surface shader whose own depth program draws the material in the prepass and the shadow
+    /// casters, or 0 where the stock depth programs draw it.</summary>
+    internal int SurfaceDepthProgram(int materialId)
+    {
+        var material = GetMaterial(materialId);
+        return material.SurfaceDepth ? material.ProgramId : 0;
+    }
+
+    /// <summary>Whether the material's surface shader moves its vertices, so that every pass places them with its
+    /// own program and its bounds hold nothing.</summary>
+    internal bool Displaces(int materialId) => GetMaterial(materialId).Displaces;
 
     internal bool PreservesMeshBounds(int materialId)
     {
@@ -632,7 +666,8 @@ public sealed class MaterialResourceCache : IDisposable
     internal Facing FacingOf(in FrameDraw draw) => new(CullOf(draw.Primitive.MaterialId), draw.Mirrored);
 
     /// <summary>Whether depth and shadow passes cut the material out: an alpha-masked material on the stock program,
-    /// or on a custom one whose cutout is the stock one (<see cref="MaterialProgramOptions.StockAlphaCutout"/>).</summary>
+    /// on a custom one whose cutout is the stock one (<see cref="MaterialProgramOptions.StockAlphaCutout"/>), or on a
+    /// surface shader, which cuts it out by its own opacity.</summary>
     public bool IsCutout(int materialId) => GetMaterial(materialId).Cutout;
 
     internal bool IsOccluder(int materialId) => GetMaterial(materialId).Occluder;
@@ -754,6 +789,7 @@ public sealed class MaterialResourceCache : IDisposable
         _targets.Clear();
         _programGroup2Layouts.Clear();
         _programOptions.Clear();
+        _surfaceDisplaces.Clear();
         _programUniformBlocks.Clear();
         _changedParameters.Clear();
         cleanup.Release(_defaultNormal, _renderer.DestroyTexture);

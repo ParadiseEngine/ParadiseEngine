@@ -178,8 +178,15 @@ internal sealed class PbrContext : IDisposable
 
     public TextureDesc FrameTarget(TextureFormat format) => PbrTargets.RenderTarget(Width, Height, format);
 
+    /// <summary>Group 1 of surface shaders' depth programs (<see cref="MaterialPrograms.SurfaceFrameGroup"/>), over the
+    /// frame uniforms and the current joint palette, as the prepass and the shadow casters bind it.</summary>
+    public BindGroupHandle SurfaceFrameGroup => (_surfaceFrame ??= new FrameBinding(this, "PbrSurfaceDepthFrame", Programs.SurfaceFrameGroup)).Group;
+
+    private FrameBinding? _surfaceFrame;
+
     public void Dispose()
     {
+        _surfaceFrame?.Dispose();
         _drawRing.Dispose();
         Renderer.DestroyBuffer(JointBuffer);
         Renderer.DestroySampler(LinearClampSampler);
@@ -199,6 +206,41 @@ internal static class Fullscreen
         pass.Encoder.SetPipeline(pipeline);
         pass.SetBindGroup(0);
         pass.Encoder.Draw(new DrawCommand(3, 1, 0, 0));
+    }
+}
+
+/// <summary>A bind group over the frame uniforms (binding 0), the joint palette (4) and, where the layout has it, another
+/// palette-sized buffer (10), which follows the palette when <see cref="PbrContext.EnsureJointCapacity"/> replaces it.</summary>
+/// <remarks>Group 1 of a surface shader's depth and motion programs, which hold the main program's binding numbers.</remarks>
+internal sealed class FrameBinding(PbrContext ctx, string name, BindGroupLayoutDesc layout) : IDisposable
+{
+    private BindGroupHandle _group;
+    private int _generation = -1;
+    private BufferHandle _previous;
+
+    /// <summary>The group over the current palette, and <paramref name="previousJoints"/> at binding 10.</summary>
+    public BindGroupHandle GroupWith(BufferHandle previousJoints)
+    {
+        if (_generation == ctx.JointGeneration && _previous == previousJoints) return _group;
+        if (_group.IsValid) ctx.Renderer.DestroyBindGroup(_group);
+        var entries = new List<BindGroupEntryDesc>
+        {
+            BindGroupEntryDesc.ForBuffer(0, ctx.FrameUniformBuffer, 0, PbrContext.FrameUniformBytes),
+            BindGroupEntryDesc.ForBuffer(4, ctx.JointBuffer, 0, ctx.JointBufferBytes),
+        };
+        if (previousJoints.IsValid) entries.Add(BindGroupEntryDesc.ForBuffer(10, previousJoints, 0, ctx.JointBufferBytes));
+        _group = ctx.Renderer.CreateBindGroup(new BindGroupDesc(name, layout, entries.ToArray()));
+        _generation = ctx.JointGeneration;
+        _previous = previousJoints;
+        return _group;
+    }
+
+    public BindGroupHandle Group => GroupWith(default);
+
+    public void Dispose()
+    {
+        if (_group.IsValid) ctx.Renderer.DestroyBindGroup(_group);
+        _group = default;
     }
 }
 

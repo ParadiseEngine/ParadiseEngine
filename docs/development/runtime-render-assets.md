@@ -71,11 +71,13 @@ Browser-wasm apps that reference `Paradise.Assets.Textures`, directly or through
 workload. An app that uses `Paradise.Rendering.Pbr` alone links no libktx. `third_party/ktx/build-browser-wasm.sh` rebuilds the archive with that workload's
 emscripten.
 
-Custom programs, extra bindings and target-following entries use the same `AddMaterial` method:
-`programId`, `extraEntries` and `targets` are optional named arguments. Extra GPU resources remain
-caller-owned. A custom program must be compiled against the package's own headers:
-`RegisterMaterialProgram` refuses one that records another PBR shader API version, or none, before it
-checks the layout (`PbrShaderApi`, and the package's `shaders/SHADER_API.md` for what changed). PBR alpha modes preserve blending and conservative coverage classification.
+Custom programs, surface shaders, extra bindings and target-following entries use the same `AddMaterial`
+method: `programId` (from `RegisterMaterialProgram` or `RegisterSurfaceShader`), `extraEntries` and
+`targets` are optional named arguments. Extra GPU resources remain caller-owned. A custom program must
+be compiled against the package's own headers: `RegisterMaterialProgram` refuses one that records another
+PBR shader API version, or none, before it checks the layout (`PbrShaderApi`, and the package's
+`shaders/SHADER_API.md` for what changed), and `RegisterSurfaceShader` refuses a surface's main program the
+same way. PBR alpha modes preserve blending and conservative coverage classification.
 `Mask` cuts a material out where its base-color alpha is below `PbrMaterialDesc.AlphaCutoff`
 (glTF's `alphaCutoff`, 0.5 by default) in the main pass, and for stock materials in the depth
 prepass and the shadow casters too, so SSAO, contact shadows and shadows see the cutout. A custom
@@ -83,7 +85,10 @@ program that resolves its surface through the stock path cuts out in the main pa
 passes draw full triangles, unless it is registered with `MaterialProgramOptions.StockAlphaCutout`:
 the promise that its fragments are discarded exactly where the stock material's are. The depth passes
 then cut it out with the stock shaders, binding its standard entries (bindings 0..6) in the stock
-material layout, a second bind group the cache keeps for each such material. Loaders map the source's
+material layout, a second bind group the cache keeps for each such material. A surface shader's masked
+materials are cut out in every pass by the surface's own opacity (`s.baseColor.a` after `surface`), the
+depth passes through the surface's generated depth program, which binds the material's own group with
+its extra entries (see [surface shaders](rendering.md#surface-shaders)). Loaders map the source's
 `alphaCutoff` and `doubleSided` onto the description. The stock opaque pipelines of a material that
 is not masked use `fragmentMainUnmasked`, which resolves the surface through
 `resolvePbrSurfaceUnmasked` and holds no `discard`: a `discard` anywhere in a fragment shader can

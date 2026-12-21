@@ -20,7 +20,7 @@ internal sealed class DrawRing(IRenderer renderer, string name, BindGroupLayoutD
         try
         {
             group = renderer.CreateBindGroup(new BindGroupDesc(name + "Group", layout,
-                new[] { BindGroupEntryDesc.ForBuffer(0, buffer, 0, uniformBytes) }));
+                new[] { BindGroupEntryDesc.ForBuffer(layout.Entries[0].Binding, buffer, 0, uniformBytes) }));
         }
         catch
         {

@@ -312,14 +312,10 @@ public sealed partial class SceneFeature : IRenderFeature
             // Vertex stride follows the uploaded stream even when no palette is assigned.
             var skinned = primitive.Skinned;
             var programId = materials.GetProgramId(primitive.MaterialId);
-            if (skinned && programId != 0)
-                throw new InvalidOperationException(
-                    $"Material program {programId} is rigid-only, but it is assigned to a skinned primitive. " +
-                    "Custom material programs do not support the skinned vertex path (v1).");
             var facing = materials.FacingOf(draw);
             var masked = materials.IsCutout(primitive.MaterialId);
             var pipeline = count > 1 ? batch.Pipeline
-                : skinned ? ctx.Programs.GetSkinned(blend, facing, masked) : ctx.Programs.Get(programId, blend, facing, masked);
+                : skinned ? ctx.Programs.GetSkinned(programId, blend, facing, masked) : ctx.Programs.Get(programId, blend, facing, masked);
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
