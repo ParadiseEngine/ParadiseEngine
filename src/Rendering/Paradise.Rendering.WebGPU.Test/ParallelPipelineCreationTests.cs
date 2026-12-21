@@ -131,6 +131,21 @@ public class ParallelPipelineCreationTests
         await Assert.That(outcomes.All(outcome => outcome == PipelineCacheOutcome.Hit)).IsTrue();
     }
 
+    [Test]
+    public async Task a_renderer_that_skips_shader_optimizations_draws_the_same_frame()
+    {
+        using var optimized = Create(new WebGpuRendererOptions { PipelineCache = null });
+        using var unoptimized = Create(new WebGpuRendererOptions { PipelineCache = null, SkipShaderOptimizations = true });
+        if (optimized is null || unoptimized is null) return;
+
+        unoptimized.NativeDevice.PushErrorScope(WebGpuSharp.ErrorFilter.Validation);
+        var drawn = Draw(unoptimized, CreatePipelines(unoptimized));
+        var (type, message) = unoptimized.NativeDevice.PopErrorScopeSync(5_000_000_000UL);
+
+        await Assert.That(type).IsEqualTo(WebGpuSharp.ErrorType.NoError).Because(message ?? string.Empty);
+        await Assert.That(drawn.SequenceEqual(Draw(optimized, CreatePipelines(optimized)))).IsTrue();
+    }
+
     private static PipelineHandle[] CreatePipelines(WebGpuRenderer renderer)
     {
         var program = new ShaderProgramDesc(

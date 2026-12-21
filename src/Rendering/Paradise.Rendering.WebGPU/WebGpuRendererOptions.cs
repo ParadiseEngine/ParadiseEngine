@@ -43,4 +43,14 @@ public sealed record WebGpuRendererOptions
     /// <see cref="WebGpuRenderer.PipelineCreations"/> reports a pipeline when it is built.</para>
     /// </remarks>
     public bool ParallelPipelineCreation { get; init; } = true;
+
+    /// <summary>Has Dawn's D3D12 backend compile shaders without optimizing them (its <c>d3d_skip_shader_optimizations</c>
+    /// device toggle); off by default. For development builds and shader hot reload, never for a shipping build.</summary>
+    /// <remarks>FXC spends most of a cold start optimizing: with an empty <see cref="PipelineCache"/> the PBR renderer's
+    /// first frame came about two and a half times sooner with it, and a reloaded material program's pipelines compile
+    /// as much faster (#557). The unoptimized code costs GPU time, about 5% of the PBR renderer's passes with every
+    /// feature on and up to a fifth more in its heaviest compute pass (#566), and the image differs from the optimized
+    /// one by at most one level in 255. What it compiles is cached apart from optimized code, under keys that differ.
+    /// Other backends ignore it.</remarks>
+    public bool SkipShaderOptimizations { get; init; }
 }

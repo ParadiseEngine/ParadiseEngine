@@ -131,13 +131,15 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         // Everything after this line asks the target and never asks which kind it is.
         if (surface.Platform == SurfacePlatform.Headless)
         {
-            _device = WebGpuDevice.Create(instance, compatibleSurface: null, log, backendType, allowUnsafeApis, pipelineCache);
+            _device = WebGpuDevice.Create(instance, compatibleSurface: null, log, backendType, allowUnsafeApis, pipelineCache,
+                options.SkipShaderOptimizations);
             _target = new OffscreenTarget(_device, surface.Width, surface.Height);
         }
         else
         {
             var nativeSurface = SurfaceFactory.Create(instance, surface);
-            _device = WebGpuDevice.Create(instance, nativeSurface, log, backendType, allowUnsafeApis, pipelineCache);
+            _device = WebGpuDevice.Create(instance, nativeSurface, log, backendType, allowUnsafeApis, pipelineCache,
+                options.SkipShaderOptimizations);
             _target = new SurfaceTarget(
                 new SurfaceState(_device, nativeSurface, surface.Width, surface.Height, options.AllowCapture));
         }

@@ -150,7 +150,7 @@ internal sealed partial class WebGpuDevice : IDisposable
 
     public static WebGpuDevice Create(WgInstance instance, WgSurface? compatibleSurface, ILogger? logger = null,
         WebGpuSharp.BackendType backendType = WebGpuSharp.BackendType.Undefined, bool allowUnsafeApis = false,
-        IWebGpuPipelineCache? pipelineCache = null)
+        IWebGpuPipelineCache? pipelineCache = null, bool skipShaderOptimizations = false)
     {
         const ulong AdapterTimeoutNs = 10_000_000_000UL; // 10s — generous for cold first-run on CI
 
@@ -208,7 +208,8 @@ internal sealed partial class WebGpuDevice : IDisposable
         // Dawn may invoke the device's callbacks on foreign threads; the logger's sinks must be
         // thread-safe. Each device logs to its own, so each host routes device diagnostics itself.
         var sink = new DawnDevice.Sink(logger ?? NullLogger.Instance, pipelineCache);
-        var (device, sinkId) = DawnDevice.Request(instance, adapter, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(features), sink, AdapterTimeoutNs);
+        var (device, sinkId) = DawnDevice.Request(instance, adapter, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(features), sink,
+            AdapterTimeoutNs, skipShaderOptimizations);
 
         var queue = device.GetQueue();
         var result = new WebGpuDevice(instance, adapter, device, queue, sinkId)

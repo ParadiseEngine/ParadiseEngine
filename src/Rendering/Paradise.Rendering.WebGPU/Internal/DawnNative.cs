@@ -14,7 +14,7 @@ internal static unsafe partial class DawnNative
     public const FeatureName MultiDrawIndirect = (FeatureName)0x50031;
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct DawnTogglesDescriptor
+    internal struct DawnTogglesDescriptor
     {
         public ChainedStruct Chain;
         public nuint EnabledToggleCount;

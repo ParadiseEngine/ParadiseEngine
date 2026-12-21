@@ -122,6 +122,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// rather than when a stream first binds it, in parallel (<c>WebGpuRendererOptions.ParallelPipelineCreation</c>).</summary>
     public bool ParallelPipelines { get; init; } = true;
 
+    /// <summary><c>--skip-shader-optimizations true</c>: Dawn's D3D12 backend compiles shaders without optimizing them
+    /// (<c>WebGpuRendererOptions.SkipShaderOptimizations</c>).</summary>
+    public bool SkipShaderOptimizations { get; init; }
+
     /// <summary><c>--trace-geometry load</c>: the scene's trace hierarchies are built at load
     /// (<see cref="PbrRenderer.BuildTraceGeometry"/>), so the first frame that traces sees the whole scene; by default
     /// (<c>frames</c>) they build on workers from that frame and join over the frames after it (#540, #548).</summary>
@@ -214,6 +218,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                         _ => throw new ArgumentException($"--pipeline-creation is parallel or sync, not '{value}'."),
                     },
                 },
+                "--skip-shader-optimizations" => options with { SkipShaderOptimizations = bool.Parse(value) },
                 "--trace-geometry" => options with
                 {
                     TraceGeometryAtLoad = value.ToLowerInvariant() switch

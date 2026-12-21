@@ -136,7 +136,7 @@ static Result? Measure(Options options, string backendName, Configuration config
     try
     {
         backend = Backends.Create(backendName, configuration.MultiDraw, options.Width, options.Height, options.PipelineCache,
-            parallelPipelines: options.ParallelPipelines);
+            parallelPipelines: options.ParallelPipelines, skipShaderOptimizations: options.SkipShaderOptimizations);
     }
     catch (Exception error) when (error is AdapterUnavailableException or VulkanUnavailableException or DllNotFoundException)
     {
@@ -345,8 +345,9 @@ internal static class Backends
     /// <param name="framesInFlight">Frames the headless target may have submitted and unfinished: one for isolated frames,
     /// <c>--in-flight</c> for continuous ones.</param>
     /// <param name="parallelPipelines">Dawn's <see cref="WebGpuRendererOptions.ParallelPipelineCreation"/>.</param>
+    /// <param name="skipShaderOptimizations">Dawn's <see cref="WebGpuRendererOptions.SkipShaderOptimizations"/>.</param>
     public static IReadbackRenderer Create(string backend, bool multiDraw, uint width, uint height, string? pipelineCache, int framesInFlight = 1,
-        bool parallelPipelines = true)
+        bool parallelPipelines = true, bool skipShaderOptimizations = false)
     {
         var off = pipelineCache is not null && pipelineCache.Equals("off", StringComparison.OrdinalIgnoreCase);
         if (backend == Vulkan)
@@ -372,6 +373,7 @@ internal static class Backends
             AllowUnsafeApis = multiDraw,
             HeadlessFramesInFlight = framesInFlight,
             ParallelPipelineCreation = parallelPipelines,
+            SkipShaderOptimizations = skipShaderOptimizations,
         };
         if (pipelineCache is not null) webGpu = webGpu with { PipelineCache = off ? null : WebGpuDiskPipelineCache.For(Path.Combine(pipelineCache, "dawn")) };
         return WebGpuRenderer.CreateHeadless(webGpu, width, height);
