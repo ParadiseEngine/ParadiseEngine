@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Security.Cryptography;
 
 using Microsoft.Extensions.Logging;
@@ -1023,6 +1024,16 @@ public static partial class AssetExtractor
         [
             "MetallicFactor", "RoughnessFactor", "NormalScale", "OcclusionStrength", "AlphaMode", "AlphaCutoff", "DoubleSided",
             "TransmissionFactor", "BaseColorUvOffset", "BaseColorUvScale", "BaseColorUvRotation",
+            "MetallicRoughnessUvOffset", "MetallicRoughnessUvScale", "MetallicRoughnessUvRotation",
+            "NormalUvOffset", "NormalUvScale", "NormalUvRotation",
+            "OcclusionUvOffset", "OcclusionUvScale", "OcclusionUvRotation",
+            "EmissiveUvOffset", "EmissiveUvScale", "EmissiveUvRotation",
+            "ClearcoatFactor", "ClearcoatRoughnessFactor", "ClearcoatNormalScale",
+            "SheenColorFactor", "SheenRoughnessFactor",
+            "AnisotropyStrength", "AnisotropyRotation",
+            "SpecularFactor", "SpecularColorFactor",
+            "Ior",
+            "IridescenceFactor", "IridescenceIor", "IridescenceThicknessMinimum", "IridescenceThicknessMaximum",
             "BaseColorTexture", "MetallicRoughnessTexture", "NormalTexture", "OcclusionTexture", "EmissiveTexture",
             "BaseColorFactor", "EmissiveFactor",
         ];
@@ -1058,6 +1069,46 @@ public static partial class AssetExtractor
                 { "BaseColorUvRotation", Widen(material.BaseColorUvTransform.Rotation) },
             };
 
+            // Written only where the source has them, so that a material without them extracts to the
+            // document, and the fingerprint, it did before #571.
+            AddUvTransform(table, "MetallicRoughness", material.MetallicRoughnessUvTransform);
+            AddUvTransform(table, "Normal", material.NormalUvTransform);
+            AddUvTransform(table, "Occlusion", material.OcclusionUvTransform);
+            AddUvTransform(table, "Emissive", material.EmissiveUvTransform);
+            if (material.Clearcoat is { } clearcoat)
+            {
+                table.Add("ClearcoatFactor", Widen(clearcoat.Factor));
+                table.Add("ClearcoatRoughnessFactor", Widen(clearcoat.RoughnessFactor));
+                table.Add("ClearcoatNormalScale", Widen(clearcoat.NormalScale));
+            }
+
+            if (material.Sheen is { } sheen)
+            {
+                table.Add("SheenColorFactor", Triple(sheen.ColorFactor));
+                table.Add("SheenRoughnessFactor", Widen(sheen.RoughnessFactor));
+            }
+
+            if (material.Anisotropy is { } anisotropy)
+            {
+                table.Add("AnisotropyStrength", Widen(anisotropy.Strength));
+                table.Add("AnisotropyRotation", Widen(anisotropy.Rotation));
+            }
+
+            if (material.Specular is { } specular)
+            {
+                table.Add("SpecularFactor", Widen(specular.Factor));
+                table.Add("SpecularColorFactor", Triple(specular.ColorFactor));
+            }
+
+            if (material.Ior is { } ior) table.Add("Ior", Widen(ior));
+            if (material.Iridescence is { } iridescence)
+            {
+                table.Add("IridescenceFactor", Widen(iridescence.Factor));
+                table.Add("IridescenceIor", Widen(iridescence.Ior));
+                table.Add("IridescenceThicknessMinimum", Widen(iridescence.ThicknessMinimum));
+                table.Add("IridescenceThicknessMaximum", Widen(iridescence.ThicknessMaximum));
+            }
+
             foreach (var (key, image) in new[]
             {
                 ("BaseColorTexture", material.BaseColorImage),
@@ -1076,6 +1127,18 @@ public static partial class AssetExtractor
             table.Add("EmissiveFactor", Colour(material.EmissiveFactor.X, material.EmissiveFactor.Y, material.EmissiveFactor.Z, 1f));
             return table;
         }
+
+        private static void AddUvTransform(CanonicalTomlTable table, string texture, GltfUvTransform transform)
+        {
+            if (transform == GltfUvTransform.Identity) return;
+            table.Add($"{texture}UvOffset", new List<object> { Widen(transform.Offset.X), Widen(transform.Offset.Y) });
+            table.Add($"{texture}UvScale", new List<object> { Widen(transform.Scale.X), Widen(transform.Scale.Y) });
+            table.Add($"{texture}UvRotation", Widen(transform.Rotation));
+        }
+
+        /// <summary>A linear colour as three numbers, which the document contract reads at full precision, where it reads a
+        /// <see cref="Colour"/> table as an 8-bit <c>Color32</c>.</summary>
+        private static List<object> Triple(Vector3 value) => [Widen(value.X), Widen(value.Y), Widen(value.Z)];
 
         private static CanonicalTomlTable Colour(float r, float g, float b, float a)
             => new() { { "r", Widen(r) }, { "g", Widen(g) }, { "b", Widen(b) }, { "a", Widen(a) } };

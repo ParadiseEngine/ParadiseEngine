@@ -4,8 +4,9 @@ namespace Paradise.Assets.Gltf.Json;
 
 // Source-generated records mirroring the glTF 2.0 JSON subset the Paradise export contract
 // produces: triangle meshes with optional joint/weight attributes, skins, animation channels,
-// metallic-roughness materials (+ KHR_materials_transmission), images, KHR_texture_basisu,
-// KHR_texture_transform (baseColor). Records stay tolerant of extra keys (default STJ behavior)
+// metallic-roughness materials (+ the factors of KHR_materials_transmission, _clearcoat, _sheen,
+// _anisotropy, _specular, _ior and _iridescence), images, KHR_texture_basisu, KHR_texture_transform
+// (on the five metallic-roughness textures). Records stay tolerant of extra keys (default STJ behavior)
 // so richer producers still load; unsupported *structural* features (sparse accessors,
 // non-triangle modes, external buffers) are rejected by GltfSceneReader with clear messages.
 
@@ -86,10 +87,43 @@ internal sealed record GltfMaterial(
     [property: JsonPropertyName("extensions")] GltfMaterialExtensions? Extensions);
 
 internal sealed record GltfMaterialExtensions(
-    [property: JsonPropertyName("KHR_materials_transmission")] GltfTransmission? Transmission);
+    [property: JsonPropertyName("KHR_materials_transmission")] GltfTransmission? Transmission,
+    [property: JsonPropertyName("KHR_materials_clearcoat")] GltfClearcoatJson? Clearcoat,
+    [property: JsonPropertyName("KHR_materials_sheen")] GltfSheenJson? Sheen,
+    [property: JsonPropertyName("KHR_materials_anisotropy")] GltfAnisotropyJson? Anisotropy,
+    [property: JsonPropertyName("KHR_materials_specular")] GltfSpecularJson? Specular,
+    [property: JsonPropertyName("KHR_materials_ior")] GltfIorJson? Ior,
+    [property: JsonPropertyName("KHR_materials_iridescence")] GltfIridescenceJson? Iridescence);
 
 internal sealed record GltfTransmission(
     [property: JsonPropertyName("transmissionFactor")] float TransmissionFactor);
+
+// The extensions' factors; their textures are not read (#571: no slot binds them yet).
+internal sealed record GltfClearcoatJson(
+    [property: JsonPropertyName("clearcoatFactor")] float? ClearcoatFactor,
+    [property: JsonPropertyName("clearcoatRoughnessFactor")] float? ClearcoatRoughnessFactor,
+    [property: JsonPropertyName("clearcoatNormalTexture")] GltfNormalTextureRef? ClearcoatNormalTexture);
+
+internal sealed record GltfSheenJson(
+    [property: JsonPropertyName("sheenColorFactor")] float[]? SheenColorFactor,
+    [property: JsonPropertyName("sheenRoughnessFactor")] float? SheenRoughnessFactor);
+
+internal sealed record GltfAnisotropyJson(
+    [property: JsonPropertyName("anisotropyStrength")] float? AnisotropyStrength,
+    [property: JsonPropertyName("anisotropyRotation")] float? AnisotropyRotation);
+
+internal sealed record GltfSpecularJson(
+    [property: JsonPropertyName("specularFactor")] float? SpecularFactor,
+    [property: JsonPropertyName("specularColorFactor")] float[]? SpecularColorFactor);
+
+internal sealed record GltfIorJson(
+    [property: JsonPropertyName("ior")] float? Ior);
+
+internal sealed record GltfIridescenceJson(
+    [property: JsonPropertyName("iridescenceFactor")] float? IridescenceFactor,
+    [property: JsonPropertyName("iridescenceIor")] float? IridescenceIor,
+    [property: JsonPropertyName("iridescenceThicknessMinimum")] float? IridescenceThicknessMinimum,
+    [property: JsonPropertyName("iridescenceThicknessMaximum")] float? IridescenceThicknessMaximum);
 
 internal sealed record GltfPbrMetallicRoughness(
     [property: JsonPropertyName("baseColorFactor")] float[]? BaseColorFactor,
@@ -113,11 +147,13 @@ internal sealed record GltfTextureTransform(
 
 internal sealed record GltfNormalTextureRef(
     [property: JsonPropertyName("index")] int Index,
-    [property: JsonPropertyName("scale")] float? Scale);
+    [property: JsonPropertyName("scale")] float? Scale,
+    [property: JsonPropertyName("extensions")] GltfTextureRefExtensions? Extensions);
 
 internal sealed record GltfOcclusionTextureRef(
     [property: JsonPropertyName("index")] int Index,
-    [property: JsonPropertyName("strength")] float? Strength);
+    [property: JsonPropertyName("strength")] float? Strength,
+    [property: JsonPropertyName("extensions")] GltfTextureRefExtensions? Extensions);
 
 internal sealed record GltfTexture(
     [property: JsonPropertyName("source")] int? Source,
