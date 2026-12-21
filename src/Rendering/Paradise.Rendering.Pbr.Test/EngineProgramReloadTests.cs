@@ -249,8 +249,9 @@ public class EngineProgramReloadTests
             var dawn = backend is WebGpuRenderer;
             var live = dawn ? LiveWgsl(backend) : [];
             var used = EngineProgramNames.Where(name => ShaderPrograms.Load(name).Modules.Any(module => live.Contains(module.Wgsl))).ToArray();
-            Console.WriteLine($"Engine programs this scene builds pipelines from ({used.Length} of {EngineProgramNames.Length}): " +
-                $"{string.Join(", ", used)}; not: {string.Join(", ", EngineProgramNames.Except(used))}");
+            if (dawn)
+                Console.WriteLine($"Engine programs this scene builds pipelines from ({used.Length} of {EngineProgramNames.Length}): " +
+                    $"{string.Join(", ", used)}; not: {string.Join(", ", EngineProgramNames.Except(used))}");
 
             var stale = new List<string>();
             foreach (var name in EngineProgramNames)
@@ -268,7 +269,7 @@ public class EngineProgramReloadTests
 
             await Assert.That(TestBackend.PopValidationScope(backend)).IsEmpty();
             await Assert.That(stale).IsEmpty();
-            if (dawn) await Assert.That(used.Length).IsGreaterThanOrEqualTo(30);
+            if (dawn) await Assert.That(used.Length).IsGreaterThanOrEqualTo(40);
         }
         finally
         {
