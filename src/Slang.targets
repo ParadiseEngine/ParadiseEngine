@@ -180,51 +180,14 @@
 
   <!--
     Correct the pinned compiler's shadow-map declaration and scalar loads for WGSL comparison
-    sampling: shadowTexture must be texture_depth_2d_array rather than texture_2d_array<f32>.
-    The textual guard rejects comparison-sampling output with no texture_depth_2d_array text;
-    it does not prove that every comparison call uses a patched shadow texture.
+    sampling (SlangWgslPatch.cs, which Paradise.Rendering.ShaderReload compiles too, so a shader
+    compiled at run time is patched exactly as here).
   -->
   <UsingTask TaskName="PatchShadowDepthTextureWgsl"
              TaskFactory="RoslynCodeTaskFactory"
              AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
-    <ParameterGroup>
-      <WgslFile ParameterType="System.String" Required="true" />
-    </ParameterGroup>
     <Task>
-      <Using Namespace="System.IO" />
-      <Using Namespace="System.Text.RegularExpressions" />
-      <Code Type="Fragment" Language="cs"><![CDATA[
-        if (File.Exists(WgslFile))
-        {
-            var code = File.ReadAllText(WgslFile);
-            var patched = Regex.Replace(code,
-                @"(var\s+shadowTexture(?:_\d+)?\s*:\s*)texture_2d_array<f32>",
-                "$1texture_depth_2d_array");
-            // A sampled texture load yields vec4, but a depth load yields f32. Slang emits
-            // .x for Texture2DArray<float>; remove it only from this patched texture's loads.
-            for (var start = patched.IndexOf("textureLoad(", StringComparison.Ordinal); start >= 0;
-                 start = patched.IndexOf("textureLoad(", start + 1, StringComparison.Ordinal))
-            {
-                var end = start + "textureLoad".Length;
-                var nesting = 0;
-                do
-                {
-                    if (patched[end] == '(') nesting++;
-                    if (patched[end] == ')') nesting--;
-                    end++;
-                } while (end < patched.Length && nesting > 0);
-                var comma = patched.IndexOf(',', start);
-                if (comma > start && comma < end &&
-                    Regex.IsMatch(patched.Substring(start, comma - start), @"\bshadowTexture(?:_\d+)?\b") &&
-                    end + 1 < patched.Length && patched[end] == '.' && patched[end + 1] == 'x')
-                    patched = patched.Remove(end, 2);
-            }
-            if (patched.Contains("textureSampleCompareLevel(") && !patched.Contains("texture_depth_2d_array"))
-                throw new Exception("Shadow comparison sampling present but no texture_depth_2d_array shadow texture after patch: " + WgslFile);
-            if (patched != code)
-                File.WriteAllText(WgslFile, patched);
-        }
-      ]]></Code>
+      <Code Type="Class" Language="cs" Source="$(MSBuildThisFileDirectory)SlangWgslPatch.cs" />
     </Task>
   </UsingTask>
 
@@ -262,5 +225,7 @@
       </EmbeddedResource>
     </ItemGroup>
   </Target>
+
+  <Import Project="$(MSBuildThisFileDirectory)SlangShaderManifest.targets" />
 
 </Project>
