@@ -51,18 +51,26 @@ public readonly record struct MaterialTexture
     {
         var wanted = type switch
         {
-            BindingResourceType.SampledTexture => TextureViewDimension.D2,
-            BindingResourceType.SampledTextureArray => TextureViewDimension.D2Array,
+            BindingResourceType.SampledTexture or BindingResourceType.UnfilterableFloatTexture => TextureViewDimension.D2,
+            BindingResourceType.SampledTextureArray or BindingResourceType.DepthTextureArray => TextureViewDimension.D2Array,
             BindingResourceType.SampledTexture3D => TextureViewDimension.D3,
             _ => (TextureViewDimension?)null,
         };
         if (wanted is null) return $"its binding is a {type}, which takes no texture";
         if (Dimension != wanted) return $"it samples a {wanted} view, not {Dimension}";
         if (Multisampled) return "it samples a single-sampled texture, not a multisampled one";
-        // The binding's sample type is filterable float: WebGPU refuses these formats there without an optional feature.
-        if (Format is TextureFormat.Rgba32Float or TextureFormat.R32Float or TextureFormat.Depth32Float or TextureFormat.Depth24PlusStencil8)
-            return $"it samples a filterable float format, not {Format}";
-        return Format == TextureFormat.Undefined ? "the texture's format is undefined" : null;
+        if (Format == TextureFormat.Undefined) return "the texture's format is undefined";
+        var depth = Format is TextureFormat.Depth32Float or TextureFormat.Depth24PlusStencil8;
+        return type switch
+        {
+            BindingResourceType.DepthTextureArray when !depth => $"it samples a depth format, not {Format}",
+            BindingResourceType.DepthTextureArray => null,
+            // WebGPU reads a depth texture as unfilterable float (textureLoad), and any float format besides.
+            BindingResourceType.UnfilterableFloatTexture => Format == TextureFormat.Depth24PlusStencil8 ? $"it loads a float format, not {Format}" : null,
+            // A filterable float binding: WebGPU refuses these formats there without an optional feature.
+            _ when depth || Format is TextureFormat.Rgba32Float or TextureFormat.R32Float => $"it samples a filterable float format, not {Format}",
+            _ => null,
+        };
     }
 
     internal BindGroupEntryDesc Entry(uint binding) =>

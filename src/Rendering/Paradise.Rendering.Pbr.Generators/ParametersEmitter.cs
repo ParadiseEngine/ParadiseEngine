@@ -257,9 +257,6 @@ internal static class ParametersEmitter
             source.AppendLine($"        /// <summary>Shader field <c>{field.Name}</c>.</summary>");
             switch (field.Type.Kind)
             {
-                case ShaderTypeKind.Scalar when field.Type.Scalar == "bool":
-                    EmitBool(source, "        ", field.Offset, name, Camel(field.Name));
-                    break;
                 case ShaderTypeKind.Array:
                     source.AppendLine($"        [{Interop}FieldOffset({field.Offset})]");
                     source.AppendLine($"        public {ArrayName(field)} {name};");
@@ -287,16 +284,8 @@ internal static class ParametersEmitter
             source.AppendLine($"        public struct {ElementName(field)}");
             source.AppendLine("        {");
             source.AppendLine("            /// <summary>The element's value.</summary>");
-            if (element.Kind == ShaderTypeKind.Scalar && element.Scalar == "bool")
-            {
-                EmitBool(source, "            ", 0, "Value", "value");
-            }
-            else
-            {
-                source.AppendLine($"            [{Interop}FieldOffset(0)]");
-                source.AppendLine($"            public {elementType} Value;");
-            }
-
+            source.AppendLine($"            [{Interop}FieldOffset(0)]");
+            source.AppendLine($"            public {elementType} Value;");
             source.AppendLine("        }");
             source.AppendLine();
             elementType = ElementName(field);
@@ -308,18 +297,6 @@ internal static class ParametersEmitter
         source.AppendLine("        {");
         source.AppendLine($"            private {elementType} _element;");
         source.AppendLine("        }");
-    }
-
-    private static void EmitBool(StringBuilder source, string indent, uint offset, string name, string backing)
-    {
-        source.AppendLine($"{indent}public bool {name}");
-        source.AppendLine($"{indent}{{");
-        source.AppendLine($"{indent}    readonly get => _{backing} != 0;");
-        source.AppendLine($"{indent}    set => _{backing} = value ? 1u : 0u;");
-        source.AppendLine($"{indent}}}");
-        source.AppendLine();
-        source.AppendLine($"{indent}[{Interop}FieldOffset({offset})]");
-        source.AppendLine($"{indent}private uint _{backing};");
     }
 
     private static bool NeedsPadding(ShaderType array) => array.Stride != SizeOf(array.Element!);
@@ -339,8 +316,7 @@ internal static class ParametersEmitter
         {
             "float32" => "float",
             "int32" => "int",
-            "uint32" => "uint",
-            _ => "bool",
+            _ => "uint",
         },
         ShaderTypeKind.Vector => $"{Numerics}Vector{type.Components}",
         ShaderTypeKind.Matrix => $"{Numerics}Matrix4x4",
@@ -356,8 +332,7 @@ internal static class ParametersEmitter
     {
         "float32" => ((float)value).ToString("R", CultureInfo.InvariantCulture) + "f",
         "int32" => ((long)value).ToString(CultureInfo.InvariantCulture),
-        "uint32" => ((long)value).ToString(CultureInfo.InvariantCulture) + "u",
-        _ => value != 0 ? "true" : "false",
+        _ => ((long)value).ToString(CultureInfo.InvariantCulture) + "u",
     };
 
     private static string Double(double value) => value.ToString("R", CultureInfo.InvariantCulture);
@@ -394,6 +369,6 @@ internal static class ParametersEmitter
     private static string Camel(string name)
     {
         var pascal = Pascal(name);
-        return pascal[0] == '_' ? pascal.Substring(1) : char.ToLowerInvariant(pascal[0]) + pascal.Substring(1);
+        return char.ToLowerInvariant(pascal[0]) + pascal.Substring(1);
     }
 }

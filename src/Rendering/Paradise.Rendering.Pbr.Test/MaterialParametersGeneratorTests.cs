@@ -82,6 +82,7 @@ public class MaterialParametersGeneratorTests
     [Arguments("rotation", """{ "kind": "matrix", "rowCount": 3, "columnCount": 3, "elementType": { "kind": "scalar", "scalarType": "float32" } }""", 48u, "",
         "field 'custom.rotation' is a float3x3")]
     [Arguments("half", """{ "kind": "scalar", "scalarType": "float16" }""", 2u, "", "field 'custom.half' is a float16")]
+    [Arguments("glow", """{ "kind": "scalar", "scalarType": "bool" }""", 4u, "", "field 'custom.glow' is a bool, which WGSL cannot hold")]
     [Arguments("grid", """{ "kind": "array", "elementCount": 2, "uniformStride": 32, "elementType": { "kind": "array", "elementCount": 2, "uniformStride": 16, "elementType": { "kind": "scalar", "scalarType": "float32" } } }""",
         64u, "", "field 'custom.grid' is an array of arrays")]
     [Arguments("tint", Float3, 12u, """, "userAttribs": [{ "name": "Range", "arguments": [0, 1] }]""", "field 'custom.tint' has a [Range]")]
@@ -107,6 +108,24 @@ public class MaterialParametersGeneratorTests
         var source = ParametersEmitter.Emit(ShaderParameterReader.Read(Reflection(field, 16, resource)), "custom", "Game", out var problems);
         await Assert.That(source).IsNull();
         await Assert.That(problems.Single()).Contains(message);
+    }
+
+    [Test]
+    public async Task well_known_depth_names_take_the_kind_the_loader_binds()
+    {
+        const string Float4 = """{ "kind": "vector", "elementCount": 4, "elementType": { "kind": "scalar", "scalarType": "float32" } }""";
+        var resources = $$"""
+            , { "name": "prepassDepthTexture", "binding": { "kind": "descriptorTableSlot", "space": 2, "index": 8 },
+                "type": { "kind": "resource", "baseShape": "texture2D", "resultType": {{Float4}} } }
+            , { "name": "shadowSampler", "binding": { "kind": "descriptorTableSlot", "space": 2, "index": 9 },
+                "type": { "kind": "samplerState" } }
+            """;
+        var field = """{ "name": "scale", "type": { "kind": "scalar", "scalarType": "float32" }, "binding": { "kind": "uniform", "offset": 0, "size": 4 } }""";
+        var parameters = ShaderParameterReader.Read(Reflection(field, 16, resources));
+        await Assert.That(parameters.Textures.Single().Type).IsEqualTo(nameof(BindingResourceType.UnfilterableFloatTexture));
+        await Assert.That(parameters.Samplers.Single().Type).IsEqualTo(nameof(BindingResourceType.ComparisonSampler));
+        await Assert.That(ParametersEmitter.Emit(parameters, "custom", "Game", out var problems)).Contains("BindingResourceType.UnfilterableFloatTexture");
+        await Assert.That(problems).IsEmpty();
     }
 
     [Test]

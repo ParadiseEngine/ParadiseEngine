@@ -9,12 +9,12 @@ internal enum ShaderTypeKind
     Array,
 }
 
-/// <summary>A field type the generator can mirror: float, int, uint and bool scalars, float vectors, float4x4,
+/// <summary>A field type the generator can mirror: float, int and uint scalars, float vectors, float4x4,
 /// structs of these and arrays of any of them.</summary>
 internal sealed class ShaderType
 {
     public ShaderTypeKind Kind;
-    /// <summary>Slang's scalar spelling: float32, int32, uint32 or bool.</summary>
+    /// <summary>Slang's scalar spelling: float32, int32 or uint32.</summary>
     public string Scalar = "";
     public int Components = 1;
     public string StructName = "";

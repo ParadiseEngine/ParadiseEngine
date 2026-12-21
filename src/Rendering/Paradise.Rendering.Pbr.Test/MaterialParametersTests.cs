@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using Paradise.Rendering.Graph;
 using Paradise.Rendering.WebGPU;
 
 namespace Paradise.Rendering.Pbr.Test;
@@ -67,7 +68,7 @@ public class MaterialParametersTests
         var group = fixture.Materials.GetBindGroup(id);
 
         lava.Flow = 0.25f;
-        lava.Glow = true;
+        lava.Glow = 1;
         lava.SetBands(1, new Vector4(0, 1, 0, 0));
         await Assert.That(FloatAt(fixture.Renderer.BufferData[buffer], 12)).IsEqualTo(0.5f);
         fixture.Materials.UploadParameters();
@@ -215,6 +216,45 @@ public class MaterialParametersTests
     }
 
     [Test]
+    public async Task an_unset_texture_can_follow_a_frame_target_and_refuses_a_texture_while_it_does()
+    {
+        var renderer = new ResourceTrackingRenderer();
+        using var targets = new GraphTextureRegistry(renderer);
+        using var programs = new MaterialPrograms(renderer);
+        using var materials = new MaterialResourceCache(renderer, programs.BuiltIn, 16, targets);
+        var program = programs.Register(materials, RefractionFixtureParameters.LoadProgram(), "vertexMain", "fragmentMain");
+        var target = new TextureDesc(null, 4, 4, 1, 1, 1, TextureDimension.D2, TextureFormat.Rgba8Unorm,
+            TextureUsage.TextureBinding | TextureUsage.RenderAttachment);
+        targets.Ensure("capture", target);
+        var refraction = new RefractionFixtureParameters();
+        var id = materials.AddMaterial(Material(), default, program, refraction, [], [new MaterialTarget(7, "capture")]);
+        BindGroupEntryDesc Bound() => renderer.BindGroups[materials.GetBindGroup(id)].Entries.ToArray()[7];
+        await Assert.That(Bound().View).IsEqualTo(targets.View("capture"));
+        var followed = materials.TargetsOf(id).ToArray();
+        await Assert.That(followed).IsEquivalentTo(["capture"]);
+
+        var desc = new TextureDesc("still", 4, 4, 1, 1, 1, TextureDimension.D2, TextureFormat.Rgba8Unorm, TextureUsage.TextureBinding);
+        var still = renderer.CreateTexture(in desc);
+        await Assert.That(() => refraction.SceneColorTexture = MaterialTexture.Of(still, in desc))
+            .Throws<InvalidOperationException>().WithMessageContaining("RefractionFixtureParameters.SceneColorTexture ('sceneColorTexture')");
+        targets.Ensure("capture", target with { Width = 8 });
+        materials.ResolveTargets();
+        materials.UploadParameters();
+        await Assert.That(Bound().View).IsEqualTo(targets.View("capture"));
+
+        // Released, the texture is the parameters' to set again; set, a target cannot bind it too.
+        materials.ReleaseMaterial(id);
+        refraction.SceneColorTexture = MaterialTexture.Of(still, in desc);
+        await Assert.That(() => materials.AddMaterial(Material(), default, program, refraction, [], [new MaterialTarget(7, "capture")]))
+            .Throws<ArgumentException>().WithMessageContaining("which is set");
+        id = materials.AddMaterial(Material(), default, program, refraction);
+        await Assert.That(Bound().Texture).IsEqualTo(still);
+        await Assert.That(materials.TargetsOf(id).Length).IsEqualTo(0);
+        materials.ReleaseMaterial(id);
+        renderer.DestroyTexture(still);
+    }
+
+    [Test]
     public async Task values_outside_a_declared_range_and_unfit_textures_are_refused_by_name()
     {
         var lava = new LavaFixtureParameters();
@@ -285,7 +325,7 @@ public class MaterialParametersTests
         {
             lava.Flow = frame % 10 * 0.1f;
             lava.Tint = new Vector3(frame, 1, 2);
-            lava.Glow = frame % 2 == 0;
+            lava.Glow = (uint)(frame % 2);
             lava.SetBands(frame % LavaFixtureParameters.BandsLength, new Vector4(frame));
             other.Flow = 0.5f;
             fixture.Materials.UploadParameters();
@@ -357,11 +397,11 @@ public class MaterialParametersTests
             lava.Tint = new Vector3(0, 0, 1);
             var blue = Mean();
             lava.Flow = 0;
-            lava.Glow = true;
+            lava.Glow = 1;
             lava.SetBands(1, new Vector4(0, 1, 0, 0));
             var green = Mean();
             // The emission is the tint times the noise texture: black turns it off again.
-            lava.Glow = false;
+            lava.Glow = 0;
             lava.Flow = 1;
             lava.Tint = new Vector3(1, 0, 0);
             lava.LavaNoise = MaterialTexture.Of(noise, in black);
@@ -392,13 +432,13 @@ public class MaterialParametersTests
         await Assert.That(Marshal.SizeOf<ParameterLayoutFixtureParameters.LayoutExtraGpu>()).IsEqualTo(16);
 
         var frame = new Matrix4x4(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
-        var ripple = new ParameterLayoutFixtureParameters.RippleGpu { Direction = new Vector2(1, 2), Amplitude = 3, Active = true };
+        var ripple = new ParameterLayoutFixtureParameters.RippleGpu { Direction = new Vector2(1, 2), Amplitude = 3, Active = 1 };
         var parameters = new ParameterLayoutFixtureParameters
         {
             Scale = 1.5f,
             Mode = -3,
             Flags = 7,
-            Enabled = true,
+            Enabled = 1,
             Offset = new Vector2(4, 5),
             Tint = new Vector3(6, 7, 8),
             Color = new Vector4(9, 10, 11, 12),
@@ -410,7 +450,7 @@ public class MaterialParametersTests
         parameters.SetPalette(2, new Vector4(13, 14, 15, 16));
         parameters.SetWeights(1, 17);
         parameters.SetAxes(1, new Vector3(18, 19, 20));
-        parameters.SetSwitches(1, true);
+        parameters.SetSwitches(1, 1);
         parameters.SetRipples(1, ripple with { Amplitude = 21 });
         var bytes = parameters.Block(0).ToArray();
 
@@ -434,7 +474,7 @@ public class MaterialParametersTests
         await Assert.That(BitConverter.ToInt32(bytes, (int)At("steps"))).IsEqualTo(4);
         await Assert.That(BitConverter.ToUInt32(bytes, (int)At("count"))).IsEqualTo(9u);
         await Assert.That(parameters.GetWeights(1)).IsEqualTo(17f);
-        await Assert.That(parameters.GetSwitches(0)).IsFalse();
+        await Assert.That(parameters.GetSwitches(0)).IsEqualTo(0u);
         await Assert.That(() => parameters.GetPalette(3)).Throws<IndexOutOfRangeException>();
 
         var extra = parameters.Block(1).ToArray();

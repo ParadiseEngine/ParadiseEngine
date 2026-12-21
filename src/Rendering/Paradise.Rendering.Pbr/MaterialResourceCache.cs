@@ -118,9 +118,10 @@ public sealed class MaterialResourceCache : IDisposable
     /// <remarks>The parameters are checked against the program's reflection first, so a type generated from an older shader is
     /// refused, naming the field that differs. The material owns a uniform buffer for each of their blocks, written with their
     /// values now and with each change before a later frame, and released with it, which also frees the parameters for
-    /// another material. A texture left unset binds white; a sampler left unset binds the material sampler. Bindings the type
-    /// does not hold (storage buffers, say) still come from <paramref name="extraEntries"/> or <paramref name="targets"/>, which
-    /// must not name one it does.</remarks>
+    /// another material. A sampler left unset binds the material sampler. A texture left unset binds white, unless
+    /// <paramref name="targets"/> or <paramref name="extraEntries"/> names its binding: the material then binds that instead
+    /// (a frame target, say), and the property refuses a texture while it lives. Bindings the type does not hold (storage
+    /// buffers, say) come from those too; they must not name a block, a sampler or a texture that is set.</remarks>
     /// <exception cref="InvalidOperationException">The parameters do not match the program, or already belong to a material.</exception>
     public int AddMaterial(in PbrMaterialDesc material, PbrMaterialTextures textures, int programId, MaterialParameters parameters,
         ReadOnlySpan<BindGroupEntryDesc> extraEntries = default, ReadOnlySpan<MaterialTarget> targets = default)
@@ -134,30 +135,30 @@ public sealed class MaterialResourceCache : IDisposable
         parameters.CheckAttachable();
         var declared = parameters.Layout;
         declared.Verify(layout, _programUniformBlocks[programId]);
+        var external = new bool[declared.Textures.Count];
         foreach (var entry in extraEntries)
-            if (declared.Owns(entry.Binding))
-                throw new ArgumentException($"Extra entry at binding {entry.Binding} names a binding {declared.TypeName} sets.", nameof(extraEntries));
+            ClaimExternal(parameters, external, entry.Binding, $"Extra entry at binding {entry.Binding}", nameof(extraEntries));
         foreach (var target in targets)
-            if (declared.Owns(target.Binding))
-                throw new ArgumentException($"Target '{target.Target}' binds slot {target.Binding}, which {declared.TypeName} sets.", nameof(targets));
+            ClaimExternal(parameters, external, target.Binding, $"Target '{target.Target}' at slot {target.Binding}", nameof(targets));
 
         var buffers = new BufferHandle[declared.Blocks.Count];
-        var entries = new BindGroupEntryDesc[buffers.Length + declared.Textures.Count + declared.Samplers.Count];
+        var entries = new List<BindGroupEntryDesc>(buffers.Length + declared.Textures.Count + declared.Samplers.Count);
         try
         {
             for (var block = 0; block < buffers.Length; block++)
             {
                 var desc = new BufferDesc($"{declared.TypeName}[{_materials.Count}].{declared.Blocks[block].Name}", 0, BufferUsage.Uniform);
                 buffers[block] = _renderer.CreateBufferWithData(in desc, parameters.Block(block));
-                entries[block] = BindGroupEntryDesc.ForBuffer(declared.Blocks[block].Binding, buffers[block], 0, declared.Blocks[block].Size);
+                entries.Add(BindGroupEntryDesc.ForBuffer(declared.Blocks[block].Binding, buffers[block], 0, declared.Blocks[block].Size));
             }
 
             for (var slot = 0; slot < declared.Textures.Count; slot++)
-                entries[buffers.Length + slot] = ParameterTextureEntry(parameters, slot);
+                if (!external[slot]) entries.Add(ParameterTextureEntry(parameters, slot));
             for (var slot = 0; slot < declared.Samplers.Count; slot++)
-                entries[buffers.Length + declared.Textures.Count + slot] = ParameterSamplerEntry(parameters, slot);
-            var materialId = CreateMaterial(in material, textures, programId, entries, extraEntries, targets, parameters, buffers);
-            parameters.Attach(this, materialId);
+                entries.Add(ParameterSamplerEntry(parameters, slot));
+            var materialId = CreateMaterial(in material, textures, programId, CollectionsMarshal.AsSpan(entries), extraEntries, targets,
+                parameters, buffers);
+            parameters.Attach(this, materialId, external);
             return materialId;
         }
         catch (Exception error)
@@ -168,6 +169,26 @@ public sealed class MaterialResourceCache : IDisposable
             cleanup.ThrowIfFailed(error);
             throw;
         }
+    }
+
+    /// <summary>Lets an extra entry or a target bind an unset texture of <paramref name="parameters"/>, and refuses one that names
+    /// anything else they set.</summary>
+    private static void ClaimExternal(MaterialParameters parameters, bool[] external, uint binding, string what, string argument)
+    {
+        var declared = parameters.Layout;
+        for (var slot = 0; slot < declared.Textures.Count; slot++)
+        {
+            if (declared.Textures[slot].Binding != binding) continue;
+            if (parameters.Texture(slot).IsSet)
+                throw new ArgumentException(
+                    $"{what} names {declared.TypeName}.{declared.Textures[slot].Property} ('{declared.Textures[slot].Name}'), which is set; " +
+                    "leave it unset to bind it this way.", argument);
+            external[slot] = true;
+            return;
+        }
+
+        if (declared.Owns(binding))
+            throw new ArgumentException($"{what} names a binding {declared.TypeName} sets.", argument);
     }
 
     private BindGroupEntryDesc ParameterTextureEntry(MaterialParameters parameters, int slot)
@@ -182,8 +203,12 @@ public sealed class MaterialResourceCache : IDisposable
 
     private BindGroupEntryDesc ParameterSamplerEntry(MaterialParameters parameters, int slot)
     {
+        var declared = parameters.Layout.Samplers[slot];
         var sampler = parameters.Sampler(slot);
-        return BindGroupEntryDesc.ForSampler(parameters.Layout.Samplers[slot].Binding, sampler.IsValid ? sampler : _sampler);
+        if (sampler.IsValid) return BindGroupEntryDesc.ForSampler(declared.Binding, sampler);
+        if (declared.Type == BindingResourceType.Sampler) return BindGroupEntryDesc.ForSampler(declared.Binding, _sampler);
+        throw new InvalidOperationException(
+            $"{parameters.Layout.TypeName}.{declared.Property} ('{declared.Name}', a {declared.Type}) is not set; only a plain sampler defaults.");
     }
 
     /// <param name="parameterEntries">The entries of <paramref name="parameters"/>, whose buffers the material takes on success.</param>
@@ -426,7 +451,7 @@ public sealed class MaterialResourceCache : IDisposable
             throw new ArgumentException(
                 $"Binding {entry.Binding} is a standard material entry (0..{StandardMaterialEntryCount - 1}) — " +
                 "only extra entries can be updated.", nameof(entry));
-        if (material.Parameters?.Layout.Owns(entry.Binding) == true)
+        if (material.Parameters?.Sets(entry.Binding) == true)
             throw new ArgumentException(
                 $"Binding {entry.Binding} of material {materialId} belongs to its {material.Parameters.Layout.TypeName}; set it there.", nameof(entry));
         var index = -1;
@@ -486,7 +511,8 @@ public sealed class MaterialResourceCache : IDisposable
         for (var i = StandardMaterialEntryCount; i < entries.Length; i++)
         {
             for (var slot = 0; slot < layout.Textures.Count; slot++)
-                if (layout.Textures[slot].Binding == entries[i].Binding) entries[i] = ParameterTextureEntry(parameters, slot);
+                if (layout.Textures[slot].Binding == entries[i].Binding && !parameters.IsExternal(slot))
+                    entries[i] = ParameterTextureEntry(parameters, slot);
             for (var slot = 0; slot < layout.Samplers.Count; slot++)
                 if (layout.Samplers[slot].Binding == entries[i].Binding) entries[i] = ParameterSamplerEntry(parameters, slot);
         }

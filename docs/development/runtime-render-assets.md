@@ -136,17 +136,22 @@ build too. The type is the shader file's name plus `Parameters` (`lava.slang` gi
 in the project's root namespace. It holds:
 
 - a blittable struct per uniform block (`LavaGpu`), its fields at the reflected offsets, and a
-  property per field. Mirrored types are `float`, `int`, `uint`, `bool` (32 bits on the GPU),
-  `float2`/`3`/`4` (`Vector2`/`3`/`4`), `float4x4` (`Matrix4x4`, laid out as `DrawUniformsGpu`'s
-  matrices), structs of these, and one-dimensional arrays of any of them, as `GetX(i)`/`SetX(i, v)`
-  and `XLength` (elements padded to the uniform stride, so a `float[4]` is 64 bytes). Anything else
-  (`int3`, `float3x3`, `half`, arrays of arrays, arrays of resources, a texture that is not a float
-  `Texture2D`, `Texture2DArray` or `Texture3D`) fails the build with `PMP001`, naming the field;
-  storage buffers and storage textures are left to `extraEntries`.
-- a `MaterialTexture` property per texture and a `SamplerHandle` property per sampler. A texture of
-  the wrong dimension, a multisampled one or one whose format is not filterable float is refused
-  when it is set, by name. An unset `Texture2D` binds white and an unset sampler the material
-  sampler; another unset texture is refused when the material is made.
+  property per field. Mirrored types are `float`, `int`, `uint`, `float2`/`3`/`4`
+  (`Vector2`/`3`/`4`), `float4x4` (`Matrix4x4`, laid out as `DrawUniformsGpu`'s matrices), structs
+  of these, and one-dimensional arrays of any of them, as `GetX(i)`/`SetX(i, v)` and `XLength`
+  (elements padded to the uniform stride, so a `float[4]` is 64 bytes). Anything else fails the
+  build with `PMP001`, naming the field: `bool` (Slang emits a WGSL `bool`, which a uniform buffer
+  cannot hold, so the program would not compile on WebGPU; declare a `uint`), `int3`, `float3x3`,
+  `half`, arrays of arrays, arrays of resources, a texture that is not a float `Texture2D`,
+  `Texture2DArray` or `Texture3D`. Storage buffers and storage textures are left to `extraEntries`.
+- a `MaterialTexture` property per texture and a `SamplerHandle` property per sampler, of the kind
+  the loader binds (the well-known depth names, such as `prepassDepthTexture`, are unfilterable;
+  `shadowSampler` compares). A texture of the wrong dimension, a multisampled one or one of a format
+  the binding cannot sample is refused when it is set, by name. An unset `Texture2D` binds white and
+  an unset sampler the material sampler; another unset one is refused when the material is made,
+  unless a target or an extra entry binds it: an unset texture can follow a frame target
+  (`new MaterialTarget(8, PbrTargets.SceneColor)`), and its property then refuses a texture while
+  the material lives.
 - `[Range(min, max)]` on a scalar becomes a setter that refuses a value outside it (NaN included);
   `[Default(x)]` to `[Default4(x, y, z, w)]` the value a new instance starts with. Slang 2026.7
   reflects user attributes but not field initializers, so `float flow = 0.4;` is not carried over;
@@ -164,7 +169,8 @@ group at that upload. `ReleaseMaterial` releases the buffers and frees the param
 material; textures stay caller-owned. The generated code uses no run-time reflection, so it is
 trimming and NativeAOT safe. The values live in the type, not in the buffer, so a different storage
 (a record in a bindless table) can back the same type. Hand-written `extraEntries`, `targets` and
-`UpdateExtraEntry` keep working, for bindings the type does not hold; they cannot name one it does.
+`UpdateExtraEntry` keep working, for bindings the type does not hold or textures it leaves unset;
+they cannot name a block, a sampler or a texture it sets.
 
 ## Cooked geometry
 

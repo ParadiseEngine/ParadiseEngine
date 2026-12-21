@@ -10,6 +10,20 @@ internal static class ShaderParameterReader
     public const uint FirstParameterBinding = 7;
     private const uint MaterialGroup = 2;
 
+    /// <summary>The names ShaderProgramLoader binds as another kind than their declaration says, whatever their group.</summary>
+    private static readonly Dictionary<string, string> s_loaderBindingTypes = new(StringComparer.Ordinal)
+    {
+        ["shadowTexture"] = "DepthTextureArray",
+        ["shadowSampler"] = "ComparisonSampler",
+        ["prepassDepthTexture"] = "UnfilterableFloatTexture",
+        ["captureDepthTexture"] = "UnfilterableFloatTexture",
+        ["historyDepthTexture"] = "UnfilterableFloatTexture",
+        ["sdfDepthTexture"] = "UnfilterableFloatTexture",
+        ["sdfConeStarts"] = "UnfilterableFloatTexture",
+        ["sdfEyeDepth"] = "UnfilterableFloatTexture",
+        ["sdfFallbackSlots"] = "UnfilterableFloatTexture",
+    };
+
     /// <exception cref="FormatException">The text is not JSON.</exception>
     public static ShaderParameters Read(string json)
     {
@@ -40,7 +54,12 @@ internal static class ShaderParameterReader
                     ReadBlock(result, name, (uint)index, type!);
                     break;
                 case "samplerState":
-                    result.Samplers.Add(new ShaderResource { Name = name, Binding = (uint)index, Type = "Sampler" });
+                    result.Samplers.Add(new ShaderResource
+                    {
+                        Name = name,
+                        Binding = (uint)index,
+                        Type = s_loaderBindingTypes.TryGetValue(name, out var samplerType) ? samplerType : "Sampler",
+                    });
                     break;
                 case "resource":
                     ReadTexture(result, name, (uint)index, type!);
@@ -73,6 +92,7 @@ internal static class ShaderParameterReader
 
         string? bindingType = (shape, array) switch
         {
+            ("texture2D", _) when s_loaderBindingTypes.TryGetValue(name, out var loaderType) => loaderType,
             ("texture2D", false) => "SampledTexture",
             ("texture2D", true) => "SampledTextureArray",
             ("texture3D", false) => "SampledTexture3D",
@@ -172,9 +192,12 @@ internal static class ShaderParameterReader
             case "scalar":
                 {
                     var scalar = Text(type, "scalarType");
-                    if (scalar is "float32" or "int32" or "uint32" or "bool")
+                    if (scalar is "float32" or "int32" or "uint32")
                         return new ShaderType { Kind = ShaderTypeKind.Scalar, Scalar = scalar };
-                    result.Problems.Add($"field '{where}' is a {scalar}; generated parameters mirror float, int, uint and bool scalars");
+                    // Slang emits a uniform bool as a WGSL bool, which WGSL refuses in a uniform buffer: the program would not compile.
+                    result.Problems.Add(scalar == "bool"
+                        ? $"field '{where}' is a bool, which WGSL cannot hold in a uniform buffer; declare it uint"
+                        : $"field '{where}' is a {scalar}; generated parameters mirror float, int and uint scalars");
                     return null;
                 }
             case "vector":
@@ -259,7 +282,7 @@ internal static class ShaderParameterReader
             }
             else if (name == "Range")
             {
-                if (!scalar || type.Scalar == "bool" || values.Length != 2 || values[0] > values[1])
+                if (!scalar || values.Length != 2 || values[0] > values[1])
                     result.Problems.Add($"field '{where}' has a [Range] that is not (minimum, maximum) on a float, int or uint");
                 else if (type.Scalar != "float32" && values.Any(value => Math.Floor(value) != value))
                     result.Problems.Add($"field '{where}' is an integer with a fractional [Range]");
@@ -273,6 +296,8 @@ internal static class ShaderParameterReader
                     result.Problems.Add($"field '{where}' has a [{name}] of {values.Length} value(s) for {components} component(s)");
                 else if (scalar && type.Scalar is "int32" or "uint32" && Math.Floor(values[0]) != values[0])
                     result.Problems.Add($"field '{where}' is an integer with a fractional [{name}]");
+                else if (scalar && type.Scalar == "uint32" && values[0] < 0)
+                    result.Problems.Add($"field '{where}' is a uint with a negative [{name}]");
                 else
                     mirrored.Default = values;
             }

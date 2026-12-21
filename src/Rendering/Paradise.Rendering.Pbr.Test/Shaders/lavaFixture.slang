@@ -7,7 +7,7 @@ struct LavaMaterial
 {
     [Default3(1.0, 0.3, 0.1)] float3 tint;
     [Range(0.0, 1.0)] [Default(0.5)] float flow;
-    bool glow;
+    uint glow;
     float4 bands[2];
 };
 
@@ -26,6 +26,6 @@ float4 fragmentMain(FragmentInput input) : SV_Target
 {
     PbrSurface surface = resolvePbrSurface(input);
     float3 noise = lavaNoise.Sample(lavaSampler, input.texcoord).rgb;
-    surface.emissive += lava.tint * lava.flow * noise * 4.0 + (lava.glow ? lava.bands[1].rgb : float3(0.0, 0.0, 0.0));
+    surface.emissive += lava.tint * lava.flow * noise * 4.0 + (lava.glow != 0u ? lava.bands[1].rgb : float3(0.0, 0.0, 0.0));
     return shadeSurface(input, surface);
 }

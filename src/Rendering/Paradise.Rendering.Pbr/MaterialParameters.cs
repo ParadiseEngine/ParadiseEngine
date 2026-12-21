@@ -16,6 +16,8 @@ namespace Paradise.Rendering.Pbr;
 public abstract class MaterialParameters
 {
     private readonly MaterialTexture[] _textures;
+    // Unset textures the material binds from a target or an extra entry instead, while it lives.
+    private readonly bool[] _external;
     private readonly SamplerHandle[] _samplers;
     private MaterialResourceCache? _owner;
     private uint _changedBlocks;
@@ -27,6 +29,7 @@ public abstract class MaterialParameters
         ArgumentNullException.ThrowIfNull(layout);
         Layout = layout;
         _textures = new MaterialTexture[layout.Textures.Count];
+        _external = new bool[layout.Textures.Count];
         _samplers = new SamplerHandle[layout.Samplers.Count];
     }
 
@@ -55,9 +58,14 @@ public abstract class MaterialParameters
     protected MaterialTexture GetTexture(int slot) => _textures[slot];
 
     /// <exception cref="ArgumentException">The texture cannot be sampled by the shader's binding; names the property.</exception>
+    /// <exception cref="InvalidOperationException">The material binds a target or an extra entry there instead.</exception>
     protected void SetTexture(int slot, MaterialTexture texture)
     {
         var declared = Layout.Textures[slot];
+        if (_external[slot])
+            throw new InvalidOperationException(
+                $"{Layout.TypeName}.{declared.Property} ('{declared.Name}') is bound by material {MaterialId}'s target or extra entry; " +
+                "release the material to set it.");
         if (texture.IsSet && texture.Refusal(declared.Type) is { } refusal)
             throw new ArgumentException(
                 $"{Layout.TypeName}.{declared.Property} ('{declared.Name}', a {declared.Type}) refuses the texture: {refusal}.", nameof(texture));
@@ -85,6 +93,17 @@ public abstract class MaterialParameters
 
     internal MaterialTexture Texture(int slot) => _textures[slot];
 
+    internal bool IsExternal(int slot) => _external[slot];
+
+    /// <summary>Whether the parameters set binding <paramref name="binding"/> of their material: a block, a sampler, or a
+    /// texture no target or extra entry binds.</summary>
+    internal bool Sets(uint binding)
+    {
+        for (var slot = 0; slot < _textures.Length; slot++)
+            if (Layout.Textures[slot].Binding == binding) return !_external[slot];
+        return Layout.Owns(binding);
+    }
+
     internal SamplerHandle Sampler(int slot) => _samplers[slot];
 
     /// <summary>Checks that the parameters may join a material: they belong to none, and each block is as large as its layout.</summary>
@@ -101,11 +120,13 @@ public abstract class MaterialParameters
         }
     }
 
-    /// <summary>Joins a material, whose storage holds the current values.</summary>
-    internal void Attach(MaterialResourceCache owner, int materialId)
+    /// <summary>Joins a material, whose storage holds the current values, and which binds <paramref name="external"/>'s
+    /// textures itself.</summary>
+    internal void Attach(MaterialResourceCache owner, int materialId, ReadOnlySpan<bool> external)
     {
         _owner = owner;
         MaterialId = materialId;
+        external.CopyTo(_external);
         Uploaded();
     }
 
@@ -114,6 +135,7 @@ public abstract class MaterialParameters
         _owner = null;
         MaterialId = -1;
         _queued = false;
+        Array.Clear(_external);
     }
 
     /// <summary>The blocks changed since the last upload, one bit each.</summary>

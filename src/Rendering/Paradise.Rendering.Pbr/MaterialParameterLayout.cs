@@ -69,7 +69,8 @@ public sealed class MaterialParameterLayout
     /// <summary>Checks the program's group-2 layout and uniform blocks.</summary>
     /// <remarks>Every uniform block, sampled texture and sampler the program declares from binding 7 must be this type's:
     /// the generator mirrors all of them, so one it lacks means the shader changed since. Other kinds (storage buffers,
-    /// storage textures) are left to extra entries.</remarks>
+    /// storage textures) are left to extra entries. Texture and sampler kinds follow the loader, which binds a few
+    /// well-known names (<c>prepassDepthTexture</c>, <c>shadowSampler</c>) as depth or comparison kinds.</remarks>
     internal void Verify(BindGroupLayoutDesc group2, IReadOnlyList<UniformBlockDesc> uniformBlocks)
     {
         var stale = $"{TypeName} was generated from an older '{ProgramName}'; rebuild to regenerate it";
@@ -98,7 +99,8 @@ public sealed class MaterialParameterLayout
                 case BindingResourceType.UniformBuffer:
                     break;
                 case BindingResourceType.SampledTexture or BindingResourceType.SampledTextureArray or BindingResourceType.SampledTexture3D
-                    or BindingResourceType.Sampler when resource is null:
+                    or BindingResourceType.UnfilterableFloatTexture or BindingResourceType.DepthTextureArray
+                    or BindingResourceType.Sampler or BindingResourceType.ComparisonSampler when resource is null:
                     throw new InvalidOperationException(
                         $"The program declares a {entry.Type} at group 2 binding {entry.Binding}, which {TypeName} does not hold: {stale}.");
                 default:

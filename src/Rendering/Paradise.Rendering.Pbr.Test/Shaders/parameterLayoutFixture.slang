@@ -8,7 +8,7 @@ struct Ripple
 {
     float2 direction;
     float amplitude;
-    bool active;
+    uint active;
 };
 
 struct LayoutMaterial
@@ -16,7 +16,7 @@ struct LayoutMaterial
     float scale;
     int mode;
     uint flags;
-    bool enabled;
+    uint enabled;
     float2 offset;
     float3 tint;
     float4 color;
@@ -25,7 +25,7 @@ struct LayoutMaterial
     float4 palette[3];
     float weights[2];
     float3 axes[2];
-    bool switches[2];
+    uint switches[2];
     Ripple ripples[2];
     [Range(-2, 5)] [Default(3)] int steps;
     [Range(0, 10)] uint count;
@@ -52,10 +52,10 @@ VertexOutput vertexMain(VertexInput input)
 float4 fragmentMain(FragmentInput input) : SV_Target
 {
     PbrSurface surface = resolvePbrSurface(input);
-    float3 sum = fixture.tint * fixture.scale + float3(float(fixture.mode), float(fixture.flags), fixture.enabled ? 1.0 : 0.0)
+    float3 sum = fixture.tint * fixture.scale + float3(float(fixture.mode), float(fixture.flags), float(fixture.enabled))
         + float3(fixture.offset, 0.0) + fixture.color.rgb + mul(fixture.frame, float4(1.0, 1.0, 1.0, 1.0)).xyz
-        + float3(fixture.ripple.direction, fixture.ripple.amplitude) * (fixture.ripple.active ? 1.0 : 0.0)
-        + fixture.palette[2].rgb + fixture.weights[1] + fixture.axes[1] + (fixture.switches[1] ? 1.0 : 0.0)
+        + float3(fixture.ripple.direction, fixture.ripple.amplitude) * float(fixture.ripple.active)
+        + fixture.palette[2].rgb + fixture.weights[1] + fixture.axes[1] + float(fixture.switches[1])
         + fixture.ripples[1].amplitude + float(fixture.steps + int(fixture.count)) + extra.fade.rgb
         + layers.Sample(volumeSampler, float3(input.texcoord, 1.0)).rgb
         + volume.Sample(volumeSampler, float3(input.texcoord, 0.5)).rgb;
