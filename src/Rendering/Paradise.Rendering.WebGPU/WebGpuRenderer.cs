@@ -55,7 +55,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     /// <see cref="CaptureQueue"/> rather than here so they can be tested apart from Dawn.</summary>
     private readonly CaptureQueue _captureRequests = new();
     private readonly PipelineCache _pipelineCache = new();
-    private readonly Dictionary<PipelineHandle, RefCountedCache<PipelineCache.Key, NativeResource<WebGpuSharp.RenderPipeline>>.Lease> _pipelineLeases = [];
+    private readonly Dictionary<PipelineHandle, RefCountedCache<PipelineCache.Key, NativeResource<DeferredRenderPipeline>>.Lease> _pipelineLeases = [];
     // Pipeline ↔ pass depth compatibility is a Dawn validation error (async, via the uncaptured
     // -error callback) — this side table lets Submit surface the mismatch as a synchronous,
     // descriptive exception at SetPipeline time instead. Keyed by public handle; entries follow
@@ -102,25 +102,25 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     /// <remarks>Explicit backends never fall back to another API; use <see cref="WebGpuBackend.Default"/> for Dawn's platform selection.</remarks>
     public static WebGpuRenderer CreateWithBackend(in SurfaceDescriptor surface, WebGpuBackend backend,
         bool allowCapture = false, ILogger? logger = null) =>
-        new(in surface, backend, allowCapture, allowUnsafeApis: false, WebGpuDiskPipelineCache.Default, logger);
+        new(in surface, backend, allowCapture, logger);
 
     /// <summary>Creates a renderer as <paramref name="options"/> describe.</summary>
     public static WebGpuRenderer Create(in SurfaceDescriptor surface, WebGpuRendererOptions options, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return new(in surface, options.Backend, options.AllowCapture, options.AllowUnsafeApis, options.PipelineCache, logger,
-            options.HeadlessFramesInFlight);
+        return new(in surface, options, logger);
     }
 
     private WebGpuRenderer(in SurfaceDescriptor surface, WebGpuBackend backend, bool allowCapture, ILogger? logger)
-        : this(in surface, backend, allowCapture, allowUnsafeApis: false, WebGpuDiskPipelineCache.Default, logger)
+        : this(in surface, new WebGpuRendererOptions { Backend = backend, AllowCapture = allowCapture }, logger)
     {
     }
 
-    private WebGpuRenderer(in SurfaceDescriptor surface, WebGpuBackend backend, bool allowCapture, bool allowUnsafeApis,
-        IWebGpuPipelineCache? pipelineCache, ILogger? logger, int headlessFramesInFlight = 1)
+    private WebGpuRenderer(in SurfaceDescriptor surface, WebGpuRendererOptions options, ILogger? logger)
     {
-        var backendType = WebGpuDevice.NativeBackend(backend);
+        var backendType = WebGpuDevice.NativeBackend(options.Backend);
+        var allowUnsafeApis = options.AllowUnsafeApis;
+        var pipelineCache = options.PipelineCache;
         var log = logger ?? NullLogger.Instance;
         var instance = allowUnsafeApis
             ? DawnNative.CreateInstance("allow_unsafe_apis")
@@ -139,11 +139,12 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
             var nativeSurface = SurfaceFactory.Create(instance, surface);
             _device = WebGpuDevice.Create(instance, nativeSurface, log, backendType, allowUnsafeApis, pipelineCache);
             _target = new SurfaceTarget(
-                new SurfaceState(_device, nativeSurface, surface.Width, surface.Height, allowCapture));
+                new SurfaceState(_device, nativeSurface, surface.Width, surface.Height, options.AllowCapture));
         }
 
         if (!_target.PacesFrames) _fences = new FrameFences(_device.Queue, _device.Instance);
-        FramePacer = new FramePacer(_target.PacesFrames, headlessFramesInFlight, frame => _fences!.Wait(frame, ReadbackTimeoutNs));
+        FramePacer = new FramePacer(_target.PacesFrames, options.HeadlessFramesInFlight, frame => _fences!.Wait(frame, ReadbackTimeoutNs));
+        if (options.ParallelPipelineCreation) _device.BuildInParallel(ReportBuilt);
     }
 
     /// <summary>Creates a headless renderer with an owned BGRA8Unorm target.</summary>
@@ -460,11 +461,19 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     }
 
     /// <inheritdoc/>
-    /// <remarks>Dawn builds every pipeline synchronously here, on the calling thread: the backend calls
-    /// <c>wgpuDeviceCreateRenderPipeline</c> and <c>wgpuDeviceCreateComputePipeline</c>, never their async forms, and
-    /// Dawn translates and compiles the shaders (FXC on D3D12) inside those calls. A pipeline's time is that whole call,
-    /// shader modules and layouts included. Its cache outcome comes from the lookups Dawn made of the
-    /// <see cref="WebGpuRendererOptions.PipelineCache"/> during it; without one it is unknown.</remarks>
+    /// <remarks>
+    /// <para>With <see cref="WebGpuRendererOptions.ParallelPipelineCreation"/> (the default), a pipeline is built when a
+    /// submitted stream first binds it, by Dawn's asynchronous creation, and reported once built, inside the frame
+    /// that waited for it: its time is what the render thread spent on it, the call that created it and the wait, or the
+    /// build, where a stream bound it. Pipelines built at the same time overlap, so the time of a frame's pipelines adds
+    /// up to what the frame waited, not to what each took to compile. A pipeline no stream ever binds is never built and
+    /// never reported.</para>
+    /// <para>Otherwise Dawn builds every pipeline in the call that creates it, on the calling thread, and its time is that
+    /// whole call, shader modules and layouts included.</para>
+    /// <para>The cache outcome comes from the lookups Dawn made of the <see cref="WebGpuRendererOptions.PipelineCache"/>
+    /// while it built: exact for a pipeline built alone, and, for pipelines built at the same time, a hit or a miss when
+    /// every lookup among them was one, and unknown otherwise; without a cache it is unknown.</para>
+    /// </remarks>
     public PipelineCreationLog PipelineCreations { get; } = new();
 
     public PipelineHandle CreatePipeline(in PipelineDesc desc)
@@ -473,15 +482,16 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         var started = Stopwatch.GetTimestamp();
         var lookups = _device.CacheLookups;
         var handle = CreatePipelineCore(in desc, out var built);
-        if (built)
+        if (built is not null)
         {
-            ReportPipeline(desc.WritesColor ? PipelineKind.Render : PipelineKind.DepthOnly, null, desc.VertexEntryPoint,
+            ReportPipeline(built, desc.WritesColor ? PipelineKind.Render : PipelineKind.DepthOnly, null, desc.VertexEntryPoint,
                 desc.FragmentShader.IsValid ? desc.FragmentEntryPoint : null, started, lookups);
         }
         return handle;
     }
 
-    private PipelineHandle CreatePipelineCore(in PipelineDesc desc, out bool built)
+    /// <param name="built">The native pipeline it created, or null when it shares one created before.</param>
+    private PipelineHandle CreatePipelineCore(in PipelineDesc desc, out DeferredPipeline? built)
     {
         // Cache the native WebGPU pipeline below the public handle layer so two calls with the
         // same content share the GPU compile, but each caller gets a distinct PipelineHandle.
@@ -490,11 +500,12 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         var vertex = _device.ResolveShader(desc.VertexShader);
         var fragment = desc.FragmentShader.IsValid ? _device.ResolveShader(desc.FragmentShader) : null;
         var descriptor = desc;
-        var building = false;
+        DeferredPipeline? building = null;
         var lease = _pipelineCache.Acquire(desc, vertex, fragment, () =>
         {
-            building = true;
-            return _device.BuildNativePipeline(descriptor);
+            var resource = _device.BuildNativePipeline(descriptor);
+            building = resource.Native;
+            return resource;
         });
         built = building;
         try
@@ -604,7 +615,8 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                 Layout = program.Layout,
             };
             var handle = CreatePipelineCore(in pipelineDesc, out var built);
-            if (built) ReportPipeline(PipelineKind.Render, program.Name, vsModule.EntryPoint, fsModule.EntryPoint, started, lookups);
+            if (built is not null)
+                ReportPipeline(built, PipelineKind.Render, program.Name, vsModule.EntryPoint, fsModule.EntryPoint, started, lookups);
             return handle;
         }
         finally
@@ -679,7 +691,8 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                 Layout = program.Layout,
             };
             var handle = CreatePipelineCore(in pipelineDesc, out var built);
-            if (built) ReportPipeline(PipelineKind.DepthOnly, program.Name, vsModule.EntryPoint, fsModule?.EntryPoint, started, lookups);
+            if (built is not null)
+                ReportPipeline(built, PipelineKind.DepthOnly, program.Name, vsModule.EntryPoint, fsModule?.EntryPoint, started, lookups);
             return handle;
         }
         finally
@@ -733,7 +746,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                 resource.Dispose();
                 throw;
             }
-            ReportPipeline(PipelineKind.Compute, program.Name, csModule.EntryPoint, null, started, lookups);
+            ReportPipeline(resource.Native, PipelineKind.Compute, program.Name, csModule.EntryPoint, null, started, lookups);
             return handle;
         }
         finally
@@ -742,11 +755,19 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         }
     }
 
-    private void ReportPipeline(PipelineKind kind, string? program, string? entryPoint, string? fragmentEntryPoint, long started,
-        (long Hits, long Misses) before)
+    /// <summary>Reports a pipeline built in the call that created it, or leaves its report to the builder that will build it.</summary>
+    private void ReportPipeline(DeferredPipeline pipeline, PipelineKind kind, string? program, string? entryPoint,
+        string? fragmentEntryPoint, long started, (long Hits, long Misses) before)
     {
+        var spent = Stopwatch.GetElapsedTime(started);
+        if (pipeline.State != DeferredPipeline.Stage.Built)
+        {
+            pipeline.Report = new DeferredPipeline.Description(kind, program, entryPoint, fragmentEntryPoint);
+            pipeline.Spent += spent;
+            return;
+        }
         var (hits, misses) = _device.CacheLookups;
-        PipelineCreations.Record(kind, program, entryPoint, fragmentEntryPoint, Stopwatch.GetElapsedTime(started),
+        PipelineCreations.Record(kind, program, entryPoint, fragmentEntryPoint, spent,
             (hits - before.Hits, misses - before.Misses) switch
             {
                 (0, 0) => PipelineCacheOutcome.Unknown,
@@ -754,6 +775,13 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                 (0, _) => PipelineCacheOutcome.Miss,
                 _ => PipelineCacheOutcome.Partial,
             });
+    }
+
+    /// <summary>Reports a pipeline the builder built.</summary>
+    private void ReportBuilt(DeferredPipeline pipeline, PipelineCacheOutcome cache)
+    {
+        var report = pipeline.Report!.Value;
+        PipelineCreations.Record(report.Kind, report.Program, report.EntryPoint, report.FragmentEntryPoint, pipeline.Spent, cache);
     }
 
     public void DestroyComputePipeline(ComputePipelineHandle handle)
@@ -1090,6 +1118,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     {
         var passes = stream.Passes.Span;
         var commands = stream.Commands.Span;
+        BuildBoundPipelines(commands);
         if (timed) _hostTimingSlots.Clear();
         var passOrdinal = 0;
         var timedPasses = 0;
@@ -1292,6 +1321,19 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
             activeComputePass?.End();
         }
         return timedPasses;
+    }
+
+    /// <summary>Hands the builder the pipelines <paramref name="commands"/> bind, in the order they bind them, before
+    /// those no stream binds; the stream then waits for each where it first binds it.</summary>
+    private void BuildBoundPipelines(ReadOnlySpan<RenderCommand> commands)
+    {
+        if (_device.Builder is not { HasWork: true } builder) return;
+        foreach (ref readonly var command in commands)
+        {
+            if (command.Kind == RenderCommandKind.SetPipeline) _device.Need(command.SetPipeline.Pipeline);
+            else if (command.Kind == RenderCommandKind.SetComputePipeline) _device.Need(command.SetComputePipeline.Pipeline);
+        }
+        builder.Pump();
     }
 
     private static WgRenderPassEncoder RequireActiveRenderPass(WgRenderPassEncoder? pass, WgComputePassEncoder? computePass) =>

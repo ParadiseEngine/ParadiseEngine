@@ -28,4 +28,19 @@ public sealed record WebGpuRendererOptions
     /// <remarks>One by default, so a readback, capture or teardown waits for at most one frame: on a software adapter an
     /// unpaced loop would otherwise queue hundreds. A benchmark raises it to run frames as a swapchain paces them.</remarks>
     public int HeadlessFramesInFlight { get; init; } = 1;
+
+    /// <summary>Builds each pipeline when a submitted stream first binds it, through Dawn's asynchronous creation, two at a
+    /// time; on by default. Off, Dawn builds each one in the call that creates it.</summary>
+    /// <remarks>
+    /// <para>What a frame draws does not change, only when a pipeline is compiled: a stream that binds a pipeline not yet
+    /// built waits for it there, while Dawn builds the others the stream binds beside it. Dawn's D3D12 backend compiles
+    /// with FXC, seconds for the PBR renderer's largest programs and on one thread, so with an empty
+    /// <see cref="PipelineCache"/> the PBR renderer's first frame comes about three times sooner (#566). With a filled
+    /// cache there is little to compile, and nothing changes.</para>
+    /// <para>A pipeline no stream has bound is not built: the first frame that binds one, a feature turned on in play,
+    /// waits for it then rather than at start-up, and a renderer is disposed without waiting for builds nobody asked
+    /// for. A creation error Dawn reports is reported as before, when the pipeline is first bound rather than created.
+    /// <see cref="WebGpuRenderer.PipelineCreations"/> reports a pipeline when it is built.</para>
+    /// </remarks>
+    public bool ParallelPipelineCreation { get; init; } = true;
 }

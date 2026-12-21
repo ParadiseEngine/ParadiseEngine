@@ -1,6 +1,7 @@
 using WebGpuSharp;
 using WebGpuSharp.FFI;
 using WgComputePipeline = WebGpuSharp.ComputePipeline;
+using WgComputePipelineHandle = WebGpuSharp.FFI.ComputePipelineHandle;
 using WgRenderPipeline = WebGpuSharp.RenderPipeline;
 
 namespace Paradise.Rendering.WebGPU.Internal;
@@ -157,11 +158,11 @@ internal sealed class DeferredComputePipeline : DeferredPipeline<WgComputePipeli
     protected override Future RequestNative() =>
         (_recipe ?? throw new InvalidOperationException("The pipeline was destroyed before it was built.")).Request(this);
 
-    protected override void Adopt(nuint native) => Native = new ComputePipelineHandle(native).ToSafeHandle();
+    protected override void Adopt(nuint native) => Native = new WgComputePipelineHandle(native).ToSafeHandle();
 
     protected override void ReleaseNative(nuint native)
     {
-        if (native != 0) new ComputePipelineHandle(native).Release();
+        if (native != 0) new WgComputePipelineHandle(native).Release();
     }
 
     protected override void DropRecipe() => _recipe = null;

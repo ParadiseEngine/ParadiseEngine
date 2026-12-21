@@ -42,7 +42,7 @@ public class DeviceCallbackTests
         using (var first = TryCreateHeadlessOrSkip(options))
         {
             if (first is null) return;
-            first.CreateComputePipeline(program);
+            first.Build(first.CreateComputePipeline(program));
         }
         await Assert.That(cache.Stores).IsGreaterThan(0);
         await Assert.That(((WebGpuPipelineCache)cache.Inner).Count).IsGreaterThan(0);
@@ -50,7 +50,7 @@ public class DeviceCallbackTests
         var hits = cache.Hits;
         using var second = TryCreateHeadlessOrSkip(options);
         if (second is null) return;
-        second.CreateComputePipeline(program);
+        second.Build(second.CreateComputePipeline(program));
         await Assert.That(cache.Hits).IsGreaterThan(hits);
     }
 
@@ -63,8 +63,8 @@ public class DeviceCallbackTests
         if (renderer is null) return;
 
         renderer.NativeDevice.PushErrorScope(WebGpuSharp.ErrorFilter.Validation);
-        renderer.CreateComputePipeline(program);
-        renderer.CreateComputePipeline(program);
+        renderer.Build(renderer.CreateComputePipeline(program));
+        renderer.Build(renderer.CreateComputePipeline(program));
         var (type, message) = renderer.NativeDevice.PopErrorScopeSync(5_000_000_000UL);
 
         await Assert.That(type).IsEqualTo(WebGpuSharp.ErrorType.NoError).Because(message ?? string.Empty);
@@ -82,7 +82,7 @@ public class DeviceCallbackTests
             using (var first = TryCreateHeadlessOrSkip(new WebGpuRendererOptions { PipelineCache = new WebGpuDiskPipelineCache(directory) }))
             {
                 if (first is null) return;
-                first.CreateComputePipeline(program);
+                first.Build(first.CreateComputePipeline(program));
             }
             await Assert.That(Directory.GetFiles(directory).Length).IsGreaterThan(0);
 
@@ -90,7 +90,7 @@ public class DeviceCallbackTests
             var later = new CountingCache(new WebGpuDiskPipelineCache(directory));
             using (var second = TryCreateHeadlessOrSkip(new WebGpuRendererOptions { PipelineCache = later }))
             {
-                second!.CreateComputePipeline(program);
+                second!.Build(second!.CreateComputePipeline(program));
             }
             await Assert.That(later.Hits).IsGreaterThan(0);
         }
@@ -110,7 +110,7 @@ public class DeviceCallbackTests
             using (var first = TryCreateHeadlessOrSkip(new WebGpuRendererOptions { PipelineCache = new WebGpuDiskPipelineCache(directory) }))
             {
                 if (first is null) return;
-                first.CreateComputePipeline(program);
+                first.Build(first.CreateComputePipeline(program));
             }
             foreach (var file in Directory.GetFiles(directory))
             {
@@ -122,7 +122,7 @@ public class DeviceCallbackTests
             var damaged = new CountingCache(new WebGpuDiskPipelineCache(directory));
             using var second = TryCreateHeadlessOrSkip(new WebGpuRendererOptions { PipelineCache = damaged });
             second!.NativeDevice.PushErrorScope(WebGpuSharp.ErrorFilter.Validation);
-            second.CreateComputePipeline(program);
+            second.Build(second.CreateComputePipeline(program));
             var (type, message) = second.NativeDevice.PopErrorScopeSync(5_000_000_000UL);
 
             await Assert.That(type).IsEqualTo(WebGpuSharp.ErrorType.NoError).Because(message ?? string.Empty);
