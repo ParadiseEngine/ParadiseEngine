@@ -333,9 +333,11 @@ public sealed class PrepassFeature : IRenderFeature, IEngineProgramUser
         switch (name)
         {
             case Program:
-                _program = ShaderPrograms.WithDynamicDrawRing(program);
-                DestroyPipelines(_pipelines);
-                _pipelines[PipelineVariants.Index(skinned: false, default)] = CreateVariant(_program, skinned: false, default);
+                var laidOut = ShaderPrograms.WithDynamicDrawRing(program);
+                var warmed = PipelineVariants.Index(skinned: false, default);
+                EnginePrograms.Swap(_ctx.Renderer, ref _pipelines[warmed], CreateVariant(laidOut, skinned: false, default));
+                _program = laidOut;
+                DestroyPipelines(_pipelines, keep: warmed);
                 break;
             case InstancedProgram when _instancedProgram is not null:
                 _instancedProgram = program;
@@ -356,10 +358,11 @@ public sealed class PrepassFeature : IRenderFeature, IEngineProgramUser
         }
     }
 
-    private void DestroyPipelines(PipelineHandle[] pipelines)
+    private void DestroyPipelines(PipelineHandle[] pipelines, int keep = -1)
     {
         for (var i = 0; i < pipelines.Length; i++)
         {
+            if (i == keep) continue;
             if (pipelines[i].IsValid) _ctx.Renderer.DestroyPipeline(pipelines[i]);
             pipelines[i] = default;
         }

@@ -240,8 +240,10 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         _history.Reset();
     }
 
-    private PipelineHandle CreatePipeline(bool skinned, Facing facing) => _ctx.Renderer.CreatePipeline(
-        _program!, TextureFormat.Rgba16Float, depthStencilFormat: TextureFormat.Depth32Float,
+    private PipelineHandle CreatePipeline(bool skinned, Facing facing) => CreatePipeline(_program!, skinned, facing);
+
+    private PipelineHandle CreatePipeline(ShaderProgramDesc program, bool skinned, Facing facing) => _ctx.Renderer.CreatePipeline(
+        program, TextureFormat.Rgba16Float, depthStencilFormat: TextureFormat.Depth32Float,
         depthWriteEnabled: true, depthCompare: PbrTargets.NearerDepth,
         vertexEntryPoint: skinned ? "vertexMainSkinned" : "vertexMain", cullMode: facing.Cull, frontFace: facing.FrontFace);
 
@@ -490,9 +492,11 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         switch (name)
         {
             case Program when _program is not null:
-                _program = ShaderPrograms.WithDynamicDrawRing(program);
-                DestroyPipelines(_pipelines);
-                _pipelines[PipelineVariants.Index(skinned: false, default)] = CreatePipeline(skinned: false, default);
+                var laidOut = ShaderPrograms.WithDynamicDrawRing(program);
+                var warmed = PipelineVariants.Index(skinned: false, default);
+                EnginePrograms.Swap(_ctx.Renderer, ref _pipelines[warmed], CreatePipeline(laidOut, skinned: false, default));
+                _program = laidOut;
+                DestroyPipelines(_pipelines, keep: warmed);
                 break;
             case InstancedProgram when _instancedProgram is not null:
                 _instancedProgram = program;
@@ -505,10 +509,11 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         }
     }
 
-    private void DestroyPipelines(PipelineHandle[] pipelines)
+    private void DestroyPipelines(PipelineHandle[] pipelines, int keep = -1)
     {
         for (var i = 0; i < pipelines.Length; i++)
         {
+            if (i == keep) continue;
             if (pipelines[i].IsValid) _ctx.Renderer.DestroyPipeline(pipelines[i]);
             pipelines[i] = default;
         }
