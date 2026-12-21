@@ -142,9 +142,12 @@ public partial class ShaderReloadTests
                 reload.Watch(stage.Rig.ProgramId, workspace.Surface);
                 await Idle(reload).ConfigureAwait(false);
 
+                var saved = System.Diagnostics.Stopwatch.GetTimestamp();
                 workspace.Edit(WaveRise, WaveRiseEdited);
                 await ApplyOnceReplaced(reload).ConfigureAwait(false);
                 reloaded = stage.Render(3, 1);
+                Console.WriteLine($"Surface save to new image on {Describe(backend)}: " +
+                    $"{System.Diagnostics.Stopwatch.GetElapsedTime(saved).TotalMilliseconds:F0} ms ({Logged(log)})");
                 await Assert.That(log.Errors).IsEmpty();
             }
 
