@@ -12,6 +12,10 @@ RWStructuredBuffer<float4> probeStatesOut;
 static const float BackFaceFraction = 0.25; // above this share of back faces the probe is inside something
 static const float MaxOffsetFraction = 0.45; // of the spacing, so neighbours stay ordered
 static const float MinFrontDistanceFraction = 0.05; // of the spacing: closer than this is "against a wall"
+// Of the spacing: how far off the nearest surface a probe relaxing toward its grid point stops. Twice the nudge
+// distance, because each frame's rotated rays measure the nearest surface differently: a probe that relaxed
+// right up to the nudge distance was nudged away again by the next frame's rays, for ever.
+static const float RelaxFrontDistanceFraction = 2.0 * MinFrontDistanceFraction;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -85,9 +89,9 @@ void updateMain(uint3 id: SV_DispatchThreadID)
     {
         // Nothing wrong here: relax toward the grid point so a probe freed by a moved prop
         // returns home — but never further than the nearest surface allows, or a probe pushed
-        // out of a wall walks back into it and is pushed out again, a two-frame oscillation
-        // that flickers everything shaded from it.
-        float room = closestFront - MinFrontDistanceFraction * minSpacing;
+        // out of a wall walks back into it and is pushed out again, an oscillation that
+        // flickers everything shaded from it.
+        float room = closestFront - RelaxFrontDistanceFraction * minSpacing;
         float back = min(room, length(offset));
         if (back > 0.0) offset -= normalize(offset) * back;
     }
