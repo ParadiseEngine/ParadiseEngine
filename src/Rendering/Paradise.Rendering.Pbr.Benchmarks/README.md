@@ -1143,6 +1143,54 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 - **Tests:** `Paradise.Rendering.Pbr.Test` on Dawn (D3D12) had 503 passed, 3 skipped, 0 failed. On the Vulkan
   backend, 502 of 506 passed; the 4 failures are the ones this host has on `main`.
 
+### Probe GI from frame to frame (#563)
+
+The scene is static, yet with `--with gi` its frame kept changing long after the probes had converged, at 600, 1,200
+and 2,400 frames alike: whole objects dimmed by 16–27 levels from one frame to the next and recovered over about
+six. Without `gi`, consecutive frames were identical. Two things caused it:
+
+- **The scene's spheres were wound clockwise seen from outside**, against their own normals. The raster drew them
+  all the same, as the back faces of double-sided materials, which get no direct sun. The probe trace read each one
+  as the inside of something. Of the 2,025 probes above the field, 1,222 saw more than a quarter back faces in their
+  first frame and relocated into the objects; 654 were inactive by frame 600. `StressScene.Sphere` now winds its
+  triangles counter-clockwise.
+- **A relocated probe never came to rest**: about 1,014 probes moved in every frame, most by up to 5% of the spacing.
+  `probeUpdate.slang` now stops a relaxing probe twice as far from a surface as the nudge starts
+  ([rendering contracts](../../../docs/development/rendering.md#compute-ray-tracing-and-probe-gi)).
+
+Measured on an Apple M3 Max (Dawn on Metal), 1280x720. Before is `main` at c9bc565.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --frames 5 --with gi --trace-geometry load --warmup 600 --out w600
+# the same with --warmup 599, 588, 2399 and 2400, then
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --diff w599 w600
+```
+
+| `--warmup` of the two runs | | Pixels > 2/255 | > 8/255 | > 32/255 | Max |
+|---|---|---:|---:|---:|---:|
+| 599 and 600 | Before | 24,113 (2.62%) | 6,493 (0.70%) | 723 (0.08%) | 124 |
+| | After | 0 | 0 | 0 | 2 |
+| 588 and 600 | Before | 45,592 (4.95%) | 21,353 (2.32%) | 1,599 (0.17%) | 128 |
+| | After | 43 (0.00%) | 0 | 0 | 8 |
+| 2,399 and 2,400 | After | 1 | 0 | 0 | 3 |
+
+Both "CPU path" rows give these numbers. The same warm-up still gives the same frame, byte for byte. What is left
+is the ray rotation under a hysteresis of 0.97.
+
+- **Every image this tool saves changes**: the objects are sunlit now. Compare `--out` runs only on the same side
+  of #563.
+- **Rows with `gi` trace for longer: `Gi.Trace` went from 6.5–8.0 to 9.3–11.2 ms** on this host, over the four rows
+  it offers at 12,500 instances (`--with gi --trace-geometry load --warmup 300 --passes true`, two runs a side in the
+  order before, after, after, before, with another session at work on the machine). All 4,050 probes trace now, and
+  a ray that hits an object is lit where it used to return at once as a back face. Rows without `gi` did not move
+  beyond the spread between runs (the CPU path row's Frame was 25.9 and 27.1 ms before, 23.5 and 30.0 ms after).
+- **The tables in this file from before #563 were measured with the old winding**: every RX 6900 XT table. Their
+  figures with `gi` (`Gi.Trace` under #545) will read higher when measured again; they are not re-measured here.
+- **With the winding right, no probe of this scene relocates.** Its fitted volume is two layers of probes 9.6 m
+  apart, one under the ground and one above every object. `relocated_probes_come_to_rest` covers the renderer's
+  fix, in a scene whose probes do relocate: 44 to 51 of 52 relocated probes moved in every frame before, one of 53
+  after.
+
 ## Results
 
 ### AMD RX 6900 XT, native Windows: Dawn and the Vulkan backend
