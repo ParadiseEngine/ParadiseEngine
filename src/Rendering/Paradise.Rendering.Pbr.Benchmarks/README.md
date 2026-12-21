@@ -47,6 +47,7 @@ Options:
 | `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
 | `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
 | `--pipeline-cache` | Where both backends keep compiled pipelines between runs (`dawn` and `vulkan` under it), or `off` | the renderers' own, a per-user directory |
+| `--pipeline-creation` | `parallel`: Dawn builds a pipeline when a stream first binds it, several at a time; `sync`: in the call that creates it, as before #566 (`WebGpuRendererOptions.ParallelPipelineCreation`) | `parallel` |
 | `--trace-geometry` | `load` builds the scene's trace hierarchies with the scene (`PbrRenderer.BuildTraceGeometry()`), so the first frame that traces sees all of it; `frames` builds them on workers from that frame and joins them over the frames after it (#540). Probe GI starts over in the first frame that traces the whole scene (#548), so in a `frames` run the probes are k frames younger than in a `load` run, k being the frames the joining took, and otherwise the same | `frames` |
 | `--diff A B` | Compares the frames two `--out` runs saved, pixel by pixel, and writes the difference beside B. Given alone | |
 | `--light-grid [counts]` | Prints what the light grid's froxels would hold with that many point and spot lights (`63,256,1024,4096` when left out), without drawing anything ([below](#lights-beyond-64-what-the-froxels-would-hold-553)). Given alone | |
@@ -779,8 +780,11 @@ a row for every step and every other frame that built a pipeline:
 Under the table, every late frame lists what it built: kind, program, entry points, time and cache outcome (`Hit`,
 `Miss`, `Partial` where Dawn found a stage and compiled the rest, `Unknown` where the backend cannot tell). Frame ms
 minus Steady ms is the hitch; when it is well above Building ms, the driver compiled more at the first draw than at
-creation, which no pipeline report sees. Dawn builds every pipeline synchronously on the calling thread (the backend
-never calls its async forms), so Building ms is time the frame waited.
+creation, which no pipeline report sees. Building ms is time the frame waited. The tables below were measured before
+#566, when Dawn built every pipeline in the call that created it, on the calling thread; `--pipeline-creation sync`
+still measures that way. Since #566 Dawn builds a pipeline when a stream first binds it, several at a time, and
+reports it in that frame with the time the frame spent on it, so the pipelines a feature creates with the renderer
+(bloom, probe GI, SSR) are built, and reported, in the frame that turns it on ([below](#start-up-pipelines-built-in-parallel-566)).
 
 Run it the three ways of the table above, each in a process of its own: the cache off, a new directory, and that
 directory again once filled.

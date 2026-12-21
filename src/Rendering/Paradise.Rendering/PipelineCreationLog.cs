@@ -35,7 +35,9 @@ public enum PipelineCacheOutcome : byte
 /// <param name="Program">The program's <see cref="ShaderProgramDesc.Name"/>; null for a program without one.</param>
 /// <param name="EntryPoint">The vertex, compute, mesh or ray generation entry point.</param>
 /// <param name="FragmentEntryPoint">The fragment entry point; null for a pipeline without one.</param>
-/// <param name="Duration">The whole call that built it, shader modules and layouts included: what its caller waited for.</param>
+/// <param name="Duration">What its caller waited for: the whole call that built it, shader modules and layouts included,
+/// or, for a backend that builds pipelines while frames go on, the call that created it and the wait of the stream that
+/// first bound it. Pipelines built at the same time overlap, so their durations add up to the wait, not the work.</param>
 public readonly record struct PipelineCreation(
     long Sequence,
     PipelineKind Kind,

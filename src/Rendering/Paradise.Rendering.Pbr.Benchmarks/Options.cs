@@ -118,6 +118,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>Where the backends keep compiled pipelines between runs: null for their own default, <c>off</c> for nowhere, or a directory.</summary>
     public string? PipelineCache { get; init; }
 
+    /// <summary><c>--pipeline-creation sync</c>: Dawn builds each pipeline in the call that creates it, as before #566,
+    /// rather than when a stream first binds it, in parallel (<c>WebGpuRendererOptions.ParallelPipelineCreation</c>).</summary>
+    public bool ParallelPipelines { get; init; } = true;
+
     /// <summary><c>--trace-geometry load</c>: the scene's trace hierarchies are built at load
     /// (<see cref="PbrRenderer.BuildTraceGeometry"/>), so the first frame that traces sees the whole scene; by default
     /// (<c>frames</c>) they build on workers from that frame and join over the frames after it (#540, #548).</summary>
@@ -201,6 +205,15 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--out" => options with { OutDirectory = value },
                 "--report" => options with { Report = bool.Parse(value) },
                 "--pipeline-cache" => options with { PipelineCache = value },
+                "--pipeline-creation" => options with
+                {
+                    ParallelPipelines = value.ToLowerInvariant() switch
+                    {
+                        "parallel" => true,
+                        "sync" => false,
+                        _ => throw new ArgumentException($"--pipeline-creation is parallel or sync, not '{value}'."),
+                    },
+                },
                 "--trace-geometry" => options with
                 {
                     TraceGeometryAtLoad = value.ToLowerInvariant() switch

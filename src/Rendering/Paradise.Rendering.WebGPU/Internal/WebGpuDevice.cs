@@ -631,8 +631,8 @@ internal sealed partial class WebGpuDevice : IDisposable
         }
     }
 
-    /// <summary>Build a native WebGPU pipeline from <paramref name="desc"/> without allocating a
-    /// slot-table entry. Used by <c>WebGpuRenderer.CreatePipeline</c> in conjunction with
+    /// <summary>A native WebGPU pipeline for <paramref name="desc"/>, built now, or queued for <see cref="Builder"/>,
+    /// without allocating a slot-table entry. Used by <c>WebGpuRenderer.CreatePipeline</c> in conjunction with
     /// the cache + <see cref="RegisterPipeline"/>: the cache compares full structural keys,
     /// and every CreatePipeline call mints its own public handle pointing at the
     /// shared native pipeline.</summary>
@@ -797,8 +797,8 @@ internal sealed partial class WebGpuDevice : IDisposable
         _ => throw new NotSupportedException($"Storage texture access '{access}' has no WebGPU mapping."),
     };
 
-    /// <summary>Build a native compute pipeline. Layout follows the render path's rule: explicit
-    /// when the program reflects groups, otherwise Dawn's implicit/auto layout.</summary>
+    /// <summary>A native compute pipeline, built now or queued for <see cref="Builder"/>. Layout follows the render
+    /// path's rule: explicit when the program reflects groups, otherwise Dawn's implicit/auto layout.</summary>
     public NativeResource<DeferredComputePipeline> BuildNativeComputePipeline(ShaderHandle shader, string entryPoint, PipelineLayoutDesc? layout)
     {
         var dependencies = new List<IDisposable>();

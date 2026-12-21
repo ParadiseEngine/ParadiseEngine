@@ -135,7 +135,8 @@ static Result? Measure(Options options, string backendName, Configuration config
     IReadbackRenderer backend;
     try
     {
-        backend = Backends.Create(backendName, configuration.MultiDraw, options.Width, options.Height, options.PipelineCache);
+        backend = Backends.Create(backendName, configuration.MultiDraw, options.Width, options.Height, options.PipelineCache,
+            parallelPipelines: options.ParallelPipelines);
     }
     catch (Exception error) when (error is AdapterUnavailableException or VulkanUnavailableException or DllNotFoundException)
     {
@@ -343,7 +344,9 @@ internal static class Backends
     /// <param name="pipelineCache">The renderers' own cache for null, none for <c>off</c>, or a directory.</param>
     /// <param name="framesInFlight">Frames the headless target may have submitted and unfinished: one for isolated frames,
     /// <c>--in-flight</c> for continuous ones.</param>
-    public static IReadbackRenderer Create(string backend, bool multiDraw, uint width, uint height, string? pipelineCache, int framesInFlight = 1)
+    /// <param name="parallelPipelines">Dawn's <see cref="WebGpuRendererOptions.ParallelPipelineCreation"/>.</param>
+    public static IReadbackRenderer Create(string backend, bool multiDraw, uint width, uint height, string? pipelineCache, int framesInFlight = 1,
+        bool parallelPipelines = true)
     {
         var off = pipelineCache is not null && pipelineCache.Equals("off", StringComparison.OrdinalIgnoreCase);
         if (backend == Vulkan)
@@ -363,7 +366,13 @@ internal static class Backends
             "dawn-metal" => WebGpuBackend.Metal,
             _ => WebGpuBackend.Default,
         };
-        var webGpu = new WebGpuRendererOptions { Backend = api, AllowUnsafeApis = multiDraw, HeadlessFramesInFlight = framesInFlight };
+        var webGpu = new WebGpuRendererOptions
+        {
+            Backend = api,
+            AllowUnsafeApis = multiDraw,
+            HeadlessFramesInFlight = framesInFlight,
+            ParallelPipelineCreation = parallelPipelines,
+        };
         if (pipelineCache is not null) webGpu = webGpu with { PipelineCache = off ? null : WebGpuDiskPipelineCache.For(Path.Combine(pipelineCache, "dawn")) };
         return WebGpuRenderer.CreateHeadless(webGpu, width, height);
     }

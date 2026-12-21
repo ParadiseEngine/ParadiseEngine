@@ -31,8 +31,8 @@ internal static unsafe class DawnDevice
         public int CacheFailures;
 
         // Lookups the cache answered and lookups it could not, which pipeline reports tell apart. Dawn looks
-        // up on the thread that builds the pipeline, which for the synchronous calls the backend makes is the
-        // render thread; the counts are interlocked all the same.
+        // up on the thread that builds the pipeline: the render thread, or one of Dawn's workers for an
+        // asynchronous build (PipelineBuilder).
         public long CacheHits;
         public long CacheMisses;
     }
