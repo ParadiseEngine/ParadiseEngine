@@ -8,8 +8,9 @@
 
       <SlangShader Include="Shaders/lava.slang" MaterialParameters="true" />
 
-    The reflection is compiled before the generator runs, in design-time builds too, so an IDE sees the
-    generated type without a full build first.
+    Items are read when the target runs, so a target that adds SlangShader items before compilation can
+    mark them too. The shaders are compiled first, in an IDE's design-time build as well (which does not
+    run BeforeBuild), but only when one opts in: a design-time build of any other project compiles none.
   -->
 
   <!-- The SDK already shows the generator RootNamespace, which names the generated type's namespace. -->
@@ -18,12 +19,13 @@
   </ItemGroup>
 
   <!-- Before the analyzer config is written: it carries each AdditionalFiles item's metadata to the generator. -->
-  <Target Name="_AddSlangMaterialParameterFiles"
-          DependsOnTargets="CompileSlangShaders"
-          BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;CoreCompile"
-          Condition="'@(SlangShader-&gt;WithMetadataValue(&quot;MaterialParameters&quot;, &quot;true&quot;))' != ''">
+  <Target Name="_AddSlangMaterialParameterFiles" BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;CoreCompile">
     <ItemGroup>
       <_SlangMaterialParameterShader Include="@(SlangShader-&gt;WithMetadataValue('MaterialParameters', 'true'))" />
+    </ItemGroup>
+    <!-- Runs at most once a build, like any target: a no-op where BeforeBuild already compiled them. -->
+    <CallTarget Targets="CompileSlangShaders" Condition="'@(_SlangMaterialParameterShader)' != ''" />
+    <ItemGroup>
       <AdditionalFiles Include="@(_SlangMaterialParameterShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).reflection.json')"
                        ParadiseMaterialParameters="true" />
     </ItemGroup>
