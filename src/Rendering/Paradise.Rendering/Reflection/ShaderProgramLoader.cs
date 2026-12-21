@@ -36,6 +36,8 @@ public static class ShaderProgramLoader
     // Which of the SDF scene pass's pixels the fallback pass shaded again, and in which slot of its
     // list (R32Float, textureLoad only).
     private const string SdfFallbackSlotsTextureName = "sdfFallbackSlots";
+    // The attribute a header's version is declared with (Pbr's Common/shaderApi.slang).
+    private const string ShaderApiAttribute = "ShaderApi";
 
     /// <summary>Load <paramref name="logicalNamePrefix"/>.wgsl + .reflection.json from
     /// <paramref name="assembly"/>. Returns a <see cref="ShaderProgramDesc"/> with one
@@ -139,7 +141,28 @@ public static class ShaderProgramLoader
             UniformBlocks = uniformBlocks,
             StorageBlocks = BuildStorageBlocks(parameters),
             VertexBuffersByEntryPoint = byEntryPoint,
+            ShaderApis = ShaderApis(parameters),
         };
+    }
+
+    /// <summary>The API versions the program's headers declared, from the
+    /// <c>[ShaderApi("name", version)]</c> attributes on its global parameters.</summary>
+    private static Dictionary<string, int> ShaderApis(SlangParameter[] parameters)
+    {
+        var apis = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var parameter in parameters)
+        {
+            foreach (var attribute in parameter.UserAttribs ?? [])
+            {
+                if (attribute is { Name: ShaderApiAttribute, Arguments: [{ ValueKind: JsonValueKind.String } name, { ValueKind: JsonValueKind.Number } version] }
+                    && version.TryGetInt32(out var number))
+                {
+                    apis[name.GetString()!] = number;
+                }
+            }
+        }
+
+        return apis;
     }
 
     /// <summary>Build bind-group layouts + uniform-block byte layouts from the reflection's

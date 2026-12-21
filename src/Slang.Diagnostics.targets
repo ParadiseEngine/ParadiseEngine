@@ -1,0 +1,99 @@
+<Project>
+
+  <!--
+    Slang's diagnostics as MSBuild warnings and errors, with their file, line and column, imported by
+    Slang.targets (and packed beside it under build/). The pinned slangc prints multi-line diagnostics
+    that MSBuild's Exec does not recognize: a deprecated name's warning reached a build log as text,
+    counted as no warning, and -warnaserror passed it. CompileSlangShaders writes each shader's
+    -enable-machine-readable-diagnostics lines to obj/…/shaders/<name>.diagnostics and reports its
+    errors there; _ReportSlangWarnings reports every shader's warnings on each build, compiled or up
+    to date, so an incremental build keeps them and -warnaserror cannot pass on a second build.
+
+    Codes are SLANG plus Slang's number (SLANG31200: use of a [deprecated] declaration). They follow
+    MSBuild's rules: NoWarn hides one, -warnaserror or MSBuildTreatWarningsAsErrors makes one an error
+    (WarningsNotAsErrors or MSBuildWarningsNotAsErrors exempts it), and C#'s TreatWarningsAsErrors
+    leaves them warnings.
+  -->
+
+  <UsingTask TaskName="ReportSlangDiagnostics"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <!-- "error" reports errors (and a failed run that printed none), "warning" warnings. -->
+      <Severity ParameterType="System.String" Required="true" />
+      <ExitCodes ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Method" Language="cs"><![CDATA[
+      public override bool Execute()
+      {
+        // A line is code, severity, file, line, column, end line, end column, message, tab-separated.
+        // A diagnostic's span and note lines follow it and carry the specific text.
+        var reported = 0;
+        var unparsed = new List<string>();
+        void Report(string[] head, List<string> details)
+        {
+            var isError = head[1] == "error" || head[1] == "fatal";
+            if (head[1] != "warning" && !isError) return;
+            if (isError != (Severity == "error")) return;
+            int line, column, endLine, endColumn;
+            int.TryParse(head[3], out line);
+            int.TryParse(head[4], out column);
+            int.TryParse(head[5], out endLine);
+            int.TryParse(head[6], out endColumn);
+            var code = Regex.IsMatch(head[0], @"^E\d+$") ? "SLANG" + head[0].Substring(1) : head[0];
+            var text = details.Count == 0 ? head[7] : head[7] + ": " + string.Join("; ", details);
+            if (isError) Log.LogError("Slang", code, null, head[2], line, column, endLine, endColumn, text);
+            else Log.LogWarning("Slang", code, null, head[2], line, column, endLine, endColumn, text);
+            reported++;
+        }
+
+        foreach (var file in Files)
+        {
+            if (!File.Exists(file.ItemSpec)) continue;
+            string[] head = null;
+            var details = new List<string>();
+            foreach (var raw in File.ReadAllLines(file.ItemSpec))
+            {
+                var fields = raw.Split('\t');
+                if (fields.Length < 8)
+                {
+                    if (raw.Trim().Length > 0) unparsed.Add(raw);
+                    continue;
+                }
+                if (fields[1] == "span" || fields[1] == "note")
+                {
+                    if (head == null) continue;
+                    var sameLine = fields[2] == head[2] && fields[3] == head[3];
+                    details.Add(sameLine ? fields[7] : fields[2] + "(" + fields[3] + "): " + fields[7]);
+                    continue;
+                }
+                if (head != null) Report(head, details);
+                head = fields;
+                details = new List<string>();
+            }
+            if (head != null) Report(head, details);
+        }
+
+        var failed = false;
+        foreach (var exitCode in ExitCodes ?? new Microsoft.Build.Framework.ITaskItem[0])
+            failed |= exitCode.ItemSpec != "0";
+        if (Severity == "error" && failed && reported == 0)
+            Log.LogError("slangc failed without a diagnostic MSBuild could read: " + string.Join(Environment.NewLine, unparsed));
+        return !Log.HasLoggedErrors;
+      }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="_ReportSlangWarnings"
+          AfterTargets="CompileSlangShaders"
+          Condition="@(SlangShader-&gt;Count()) &gt; 0">
+    <ReportSlangDiagnostics Files="@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).diagnostics')" Severity="warning" />
+  </Target>
+
+</Project>

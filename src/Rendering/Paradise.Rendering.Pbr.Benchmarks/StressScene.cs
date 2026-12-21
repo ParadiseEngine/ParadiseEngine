@@ -328,7 +328,8 @@ internal static class StressScene
             {
                 var a = (uint)(r * (segments + 1) + s);
                 var b = a + (uint)segments + 1;
-                indices.AddRange([a, b, a + 1, a + 1, b, b + 1]);
+                // Counter-clockwise seen from outside, as the vertex normals say: the renderer's front face.
+                indices.AddRange([a, a + 1, b, a + 1, b + 1, b]);
             }
         return ([.. vertices], [.. indices]);
     }

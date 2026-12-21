@@ -1,0 +1,107 @@
+# PBR shader API
+
+A game's material shaders include this package's headers (`#include "Common/pbrCore.slang"`, through the
+include path that `build/Paradise.Rendering.Pbr.targets` adds) and call into them. This file says which
+of their names a game shader may rely on, and what each version of that API changed.
+
+## The version
+
+The version is `PARADISE_PBR_SHADER_API`, an integer defined in `Common/shaderApi.slang`, which
+`pbrCore.slang` and `material.slang` include. A shader can test it:
+
+```slang
+#if PARADISE_PBR_SHADER_API >= 2
+    SceneLight light = sceneLight(i);
+#else
+    SceneLight light = frame.sceneLights[i];
+#endif
+```
+
+A program compiled against the headers carries the version: the `material` block (group 2, binding 0) is
+marked `[ShaderApi("Paradise.Rendering.Pbr", PARADISE_PBR_SHADER_API)]`, Slang writes the attribute into
+the program's reflection, and `ShaderProgramLoader` reads it into `ShaderProgramDesc.ShaderApis`
+(`PbrShaderApi.VersionOf(program)`). `PbrRenderer.RegisterMaterialProgram` refuses a program of any other
+version, or of none, before it checks the layout, with a message that names both versions: rebuild the
+shader against the package the game runs with. An older program is refused even when its layout still
+matches, because what the engine writes into a binding can change without its layout changing.
+`PbrShaderApi.Version` is the version this engine accepts.
+
+## The API
+
+These are the names a game shader may use. Each version's exact declarations are recorded in
+`ShaderApi/v<version>.txt` beside this file; everything else in `Common/` is internal and changes
+without notice.
+
+| Header | Names |
+| --- | --- |
+| `pbrCore.slang` | The entry point to include. `pbrTransformVertex` (from a `VertexInput` and an object-space offset, or from explicit components, optionally with a `DrawUniforms`), `shadePbr`, `shadePbrUnmasked` |
+| `surface.slang` | `PbrSurface`, `resolvePbrSurface`, `resolvePbrSurfaceUnmasked`, `shadeSurface`, `shadeSurfaceMasked`, `sampleNormal` |
+| `shading.slang` | `shadePbrCore`, `shadePbrCoreMasked` |
+| `uniforms.slang` | `VertexInput`, `VertexOutput`, `FragmentInput`, `DrawUniforms` and its binding `draw`, `clusterMasks` |
+| `material.slang` | `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `transformBaseColorUv`, `materialCovers`, `materialCoverageAlpha` |
+| `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `MaxShadowViews` |
+| `pbrInstancing.slang` | `instanceDraws`, `visibleInstances`, `InstancedFragmentInput`, `pbrInstanceSlot`, `pbrTransformVertexInstanced`, `pbrInstanceDraw` |
+
+A game's own bindings stay in group 2 from binding 7 (`MaterialResourceCache.StandardMaterialEntryCount`)
+up. The record also lists the bindings of groups 0, 1 and 3 that a game program shares with the built-in
+one and the structs behind them: a shader should not read those, but a compiled program carries their
+layout, so a change to one is a new version as well.
+
+## Deprecated names
+
+When a version replaces a name and the old one can still be written in terms of the new, the old name stays
+for that version as a shim marked `[deprecated("shader API N: <old> is <replacement>")]`, and the next
+version removes it. A shader that uses one compiles, draws what its replacement draws, and builds with a
+warning at the use's file, line and column that names the replacement:
+
+```
+Shaders/water.slang(25,30,25,41): Slang warning SLANG31200: use of deprecated declaration: sceneLights has been deprecated: shader API 2: frame.sceneLights[i] is sceneLight(i)
+```
+
+The package's Slang build reports every Slang diagnostic this way, as `SLANG<number>` (it used to print
+Slang's own text, which MSBuild counted as no warning at all). The warnings follow MSBuild's settings:
+`<NoWarn>SLANG31200</NoWarn>` hides them; `-warnaserror` or `MSBuildTreatWarningsAsErrors` turns them into
+errors, and `<WarningsNotAsErrors>SLANG31200</WarningsNotAsErrors>` (`MSBuildWarningsNotAsErrors` outside
+an SDK project) exempts them; C#'s `TreatWarningsAsErrors` leaves them warnings. They are reported on every
+build, not only the one that compiled the shader.
+
+Where no shim can be written (a field removed from a uniform block), the changelog says so, and
+registration's version check refuses the programs compiled before it.
+
+## Changing the API (engine side)
+
+A change to the name, signature or layout of anything in the current version's record is a new version:
+bump `PARADISE_PBR_SHADER_API` and `PbrShaderApi.Version`, keep each replaced name as a shim for the new
+version where one can be written, remove the previous version's shims, add the version's entry below and
+record its declarations as `ShaderApi/v<new>.txt`. A name added to the API needs no new version: add it to
+the current record. `ShaderApiTests` fails when a header no longer declares the current record, when a shim
+names another version, or when the changelog has no entry for the current version.
+
+## Changelog
+
+### Version 2
+
+What #547 left, the first version a program records. Programs compiled before it record no version and are
+refused at registration.
+
+- The lights and shadow views left `FrameUniforms` (49,616 B to 464 B) for one storage buffer, `frameLights`
+  (group 1, binding 9), read through accessors. Each old name is a deprecated shim in this version:
+
+  | Version 1 | Version 2 |
+  | --- | --- |
+  | `frame.sceneLights[i]` | `sceneLight(i)` |
+  | `mul(frame.sceneLightShadowMatrices[v], float4(p, 1))` | `shadowViewClip(v, p)` |
+  | `frame.shadowViewRects[v]` | `shadowViewRect(v)` |
+  | `frame.shadowViewData[v]` | `shadowViewData(v)` |
+  | `frame.shadowViewDepth[v]` | `shadowViewDepth(v)` |
+
+- `frame.shadowFilter.z` is the `frameLights` element of shadow view 0.
+- `frameLights` costs a storage buffer in every stage that shades: a custom instanced material now has room
+  for one storage buffer of its own within WebGPU's default of eight, where it had two.
+- `PARADISE_PBR_SHADER_API` and the `ShaderApi` attribute on `material` are new.
+
+### Version 1
+
+The headers before #547, which defined no version: the lights and shadow views were arrays in
+`FrameUniforms` (`sceneLights`, `sceneLightShadowMatrices`, `shadowViewRects`, `shadowViewData`,
+`shadowViewDepth`).

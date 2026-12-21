@@ -5,10 +5,12 @@
 // cuts out goes through shadeSurfaceMasked or shadePbrCoreMasked, which do not light what they cut.
 // Games include Common/pbrCore.slang through the packaged Slang include path, add group-2 bindings
 // from slot 7 and define entry points. See waterFixture.slang and surfaceFixture.slang for
-// examples.
+// examples. The names a game shader may rely on, and what each shader API version changed, are
+// in Shaders/SHADER_API.md; PARADISE_PBR_SHADER_API (shaderApi.slang) is the version.
 #ifndef PARADISE_PBR_CORE_SLANG
 #define PARADISE_PBR_CORE_SLANG
 
+#include "shaderApi.slang"
 #include "uniforms.slang"
 #include "probes.slang"
 #include "noise.slang"

@@ -73,7 +73,9 @@ emscripten.
 
 Custom programs, extra bindings and target-following entries use the same `AddMaterial` method:
 `programId`, `extraEntries` and `targets` are optional named arguments. Extra GPU resources remain
-caller-owned. PBR alpha modes preserve blending and conservative coverage classification.
+caller-owned. A custom program must be compiled against the package's own headers:
+`RegisterMaterialProgram` refuses one that records another PBR shader API version, or none, before it
+checks the layout (`PbrShaderApi`, and the package's `shaders/SHADER_API.md` for what changed). PBR alpha modes preserve blending and conservative coverage classification.
 `Mask` cuts a material out where its base-color alpha is below `PbrMaterialDesc.AlphaCutoff`
 (glTF's `alphaCutoff`, 0.5 by default) in the main pass, and for stock materials in the depth
 prepass and the shadow casters too, so SSAO, contact shadows and shadows see the cutout. A custom

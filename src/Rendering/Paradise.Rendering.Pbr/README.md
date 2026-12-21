@@ -206,6 +206,18 @@ src/Rendering/Paradise.Rendering.Browser.Test/Paradise.Rendering.Browser.Test.cs
 The Node tests exercise the shipped JavaScript shim with a mock WebGPU device; the Linux CI lane
 runs them. One `BrowserRenderer` is live per page: dispose it before creating another.
 
+## Game shaders and the shader API
+
+A game's material shaders include `Common/pbrCore.slang` from the include path this package's
+`build/Paradise.Rendering.Pbr.targets` adds, and register through `RegisterMaterialProgram`. The names
+they may rely on are versioned: [SHADER_API.md](Shaders/SHADER_API.md), packed as
+`shaders/SHADER_API.md`, lists them with a changelog, and `PARADISE_PBR_SHADER_API`
+(`Common/shaderApi.slang`) is the version a shader can test with `#if`. A compiled program records the
+version it was built against (`ShaderProgramDesc.ShaderApis`), and registration refuses another version,
+or none, before its layout checks, naming both versions: rebuild the shader against the package the game
+runs with. A name a version replaced stays as a deprecated shim for that version, so the shader still
+builds and draws, with an MSBuild warning (`SLANG31200`) at each use that names the replacement.
+
 ## DDGI debugging
 
 GI settings belong to `ProbeGiFeature`, not `PbrScene`. Replace them on the rendering thread
