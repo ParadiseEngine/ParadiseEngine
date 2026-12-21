@@ -872,6 +872,94 @@ Pipelines is Dawn's count, then Vulkan's where it differs:
   all but one late pipeline (unknown, no lookup during its call). The Vulkan backend reports miss for all with an
   empty cache and hit for all 82 once filled.
 
+### Start-up pipelines built in parallel (#566)
+
+Dawn on D3D12 compiles with FXC, on the thread that asks. Since #566 the WebGPU backend builds a pipeline when a
+stream first binds it, through Dawn's asynchronous creation: Dawn's two worker threads take the pipelines a stream
+binds, in the order it binds them, the render thread compiles a third while it waits, and a pipeline no stream binds
+is not built ([rendering contracts](../../../docs/development/rendering.md)). `--pipeline-creation sync` builds them
+as before.
+
+RX 6900 XT, i5-12400 (12 logical processors), Windows 11, `main` at db44284 against this change on it, the cache
+off, two rows a process:
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 1000 --frames 5 --warmup 2 --only "CPU path" --backend dawn-d3d12 --pipeline-cache off
+```
+
+Other sessions ran builds and test suites on the machine. Each process waited for three seconds under 1.5 busy
+logical processors, the machine's load was sampled every 250 ms while it ran, and a process with more than 8% of
+its samples above what it uses itself (1.2 processors for the synchronous runs, 3.2 for the parallel ones) was run
+again; only the others are below. In those the machine's median was 1.2-1.3 busy processors in the synchronous runs
+and 2.2 in the parallel ones. The builds ran in turn.
+
+| Build | Start ms, both rows of each process | Median | Process wall s |
+|---|---|---:|---:|
+| `main` | 15,267 / 14,698, 14,839 / 14,820, 14,939 / 14,551, 14,816 / 14,941 | 14,830 | 31.0-31.5 |
+| this change, `--pipeline-creation sync` | 15,045 / 15,097, 15,077 / 14,612, 15,021 / 14,498, 14,687 / 14,972 | 14,996 | 30.9-31.5 |
+| this change | 5,184 / 5,016, 5,115 / 4,818, 5,276 / 5,318, 5,342 / 5,019 | 5,149 | 11.4-12.1 |
+| `main`, `--with all --trace-geometry load` | 15,065 / 15,084, 15,399 / 14,993, 15,319 / 14,900 | 15,074 | 32.1-32.4 |
+| this change, `--with all --trace-geometry load` | 9,948 / 10,719, 10,806 / 9,816, 10,223 / 9,694 | 10,086 | 22.1-22.9 |
+| `main`, a filled cache | 796 / 556, 807 / 549, 792 / 571 | | 2.7 |
+| this change, a filled cache | 759 / 541, 754 / 543, 759 / 538 | | 2.7 |
+
+- **The default scene's first frame comes 2.9 times sooner**, 14.8 s to 5.1 s. Its first frame binds the two main-pass
+  fragment stages of `Shaders.pbr` and `Shaders.pbrInstanced`, which compile side by side; nothing it does not bind
+  is built. `main` itself starts in 14.8 s now, against 18.1 s at c9bc565 in #566; that was not looked into.
+- **With every feature on, 15.1 s to 10.1 s**: the first frame then binds `Shaders.probeTrace`, and no schedule is
+  shorter than its compile.
+- **With a filled cache nothing changes** (0.76-0.81 s for a process's first renderer either way).
+- **A process ends sooner**: 11.4-12.1 s against 31.0-31.5 s for two rows. Disposing a renderer waits only for builds
+  Dawn has started, and nothing is started before a stream binds it.
+- **The image does not change.** `--out` of `main` against this change, cache off, `--diff`: `--instances 12500
+  --frames 5 --warmup 2`, all six rows, and `--instances 12500 --only "CPU path" --frames 5 --with all
+  --point-lights 48 --shadowed-lights 6 --spot-lights 8 --shadowed-spot-lights 4 --warmup 300 --trace-geometry load`,
+  both rows: no pixel differs, maximum 0.
+
+`--scenario traversal --backend dawn-d3d12 --pipeline-cache off`, one process each, quiet:
+
+| | `main` | This change |
+|---|---:|---:|
+| First playable, ms | 14,917 | 5,575 |
+| Built at start-up | 39 in 13,920 ms | 7 in 4,482 ms |
+| Built late | 44 in 25,561 ms over 9 frames | 48 in 23,069 ms over 14 frames |
+| The cutout, single-sided and blended materials' frames, ms | 5,798, 5,539, 5,486 | 2,780, 2,684, 2,769 |
+| The probe GI frame, ms | 106 | 6,338 |
+| The GPU-driven path's frame, ms | 3,149 | 2,958 |
+
+The frames waited 27.6 s in all against 39.5 s. A new material's frame builds only the main-pass variant it draws:
+the single-draw twin `MaterialPrograms` creates beside an instanced one is built when a stream first binds it, not
+with it. The other side of it: a feature whose pipelines the renderer creates with it, such as probe GI, has them
+built in the frame that turns it on, 6.3 s for `Shaders.probeTrace` with no cache. The stall when a new variant
+first appears in play remains; removing it needs a readiness contract (#566).
+
+### Skipping shader optimizations (#566)
+
+`WebGpuRendererOptions.SkipShaderOptimizations` (`--skip-shader-optimizations true`) sets Dawn's
+`d3d_skip_shader_optimizations` device toggle: FXC compiles with `D3DCOMPILE_SKIP_OPTIMIZATION`. It is off by
+default, for development builds and shader hot reload (#557), where every edit pays FXC again. Same machine and
+command, three processes each after one that filled AMD's driver cache with the unoptimized code:
+
+| | Optimized | Skipped |
+|---|---:|---:|
+| Start ms, parallel (median) | 5,149 | 1,848 (1,711-1,989) |
+| Start ms, `--pipeline-creation sync` (median) | 14,996 | 5,628 (5,466-5,958) |
+
+Its GPU cost, `--instances 12500 --only "CPU path" --with all --point-lights 48 --shadowed-lights 6 --spot-lights 8
+--shadowed-spot-lights 4 --warmup 300 --frames 60 --passes true`, the cache filled, in the order optimized, skipped,
+skipped, optimized (CPU path row, ms):
+
+| | Optimized | Skipped |
+|---|---:|---:|
+| Pass sum | 18.42, 18.28 | 19.20, 19.14 (+4.4%) |
+| `Rtao.Trace` | 2.556, 2.556 | 3.015, 3.015 (+18%) |
+| `Gi.Trace` | 7.209, 7.209 | 7.602, 7.602 (+5.5%) |
+| `Main` | 4.456, 4.456 | 4.456, 4.456 |
+
+No pixel differs by more than 1/255 from the optimized frame, as two optimized runs differ. What Dawn compiles with
+the toggle is cached under other keys: a cache filled without it is not used with it (1,979 ms for the first renderer
+over the filled directory of the table above).
+
 ### What stays off the GPU-driven path in `mixed` (#524)
 
 `--report true` prints `PbrRenderer.LastPathReport` of each row's last frame under the row: the scene's

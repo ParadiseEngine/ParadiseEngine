@@ -852,10 +852,13 @@ Preserve these contracts:
   feature turned on in play waits for its pipelines then, and disposal waits only for builds a stream started; one
   destroyed while Dawn builds it is dropped when Dawn ends it. A failed asynchronous build is created again
   synchronously where it is bound, so its error reaches the device as before. What Dawn builds asynchronously goes
-  through the `IWebGpuPipelineCache` as a synchronous build does, from its worker threads.
+  through the `IWebGpuPipelineCache` as a synchronous build does, from its worker threads. On the RX 6900 XT with
+  the cache off, the PBR benchmark's first frame came in 5.1 s instead of 14.8 s, 10.1 s instead of 15.1 s with every
+  feature on, and the image did not change (`Paradise.Rendering.Pbr.Benchmarks/README.md`, #566).
 - `WebGpuRendererOptions.SkipShaderOptimizations` (off by default) sets Dawn's `d3d_skip_shader_optimizations`
-  device toggle: FXC compiles without optimizing, for development builds and shader hot reload (#557), at a cost in
-  GPU time. It changes nothing off D3D12.
+  device toggle: FXC compiles without optimizing, for development builds and shader hot reload (#557). The same cold
+  start took 1.8 s instead of 5.1 s, for 4% more pass time with every feature on (18% in `Rtao.Trace`) and an image
+  within 1/255. It changes nothing off D3D12.
 - `VulkanRendererOptions.PipelineCacheDirectory` keeps the backend's `VkPipelineCache` between runs, a file
   a device, loaded at creation and saved at dispose by a renderer that built a pipeline. Both caches use
   `Internal/PipelineCacheFiles.cs` in `Paradise.Rendering`: files written beside their name and moved over
