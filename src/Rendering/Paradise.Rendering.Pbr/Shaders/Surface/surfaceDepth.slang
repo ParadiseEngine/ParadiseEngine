@@ -58,7 +58,8 @@ float4 fragmentMain(SurfaceInput input) : SV_Target
     return surfacePrepassNormal(input);
 }
 
-// Of the surface only its opacity is read here; the compiler drops the rest.
+// Of the surface only its opacity is read here: what it does for the rest is dead code to the
+// downstream compilers.
 [shader("fragment")]
 float4 fragmentCutout(SurfaceInput input) : SV_Target
 {
