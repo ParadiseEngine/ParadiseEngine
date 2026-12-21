@@ -1,0 +1,105 @@
+"""Verify that Slang's diagnostics reach MSBuild as warnings and errors with their file and line.
+
+A game shader that names a deprecated PBR shader API name builds with a warning at each use that names the
+replacement, on every build, and MSBuild's warning settings apply to it; a shader that does not compile
+fails the build with an error at its file and line (#554).
+"""
+
+import pathlib
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+
+root = pathlib.Path(__file__).resolve().parents[2]
+fixture = root / "src" / "Rendering" / "Paradise.Rendering.Pbr.Test" / "Shaders" / "deprecatedNameFixture.slang"
+replacements = {
+    "sceneLights": "sceneLight(i)",
+    "sceneLightShadowMatrices": "shadowViewClip(v, p)",
+    "shadowViewRects": "shadowViewRect(v)",
+    "shadowViewData": "shadowViewData(v)",
+    "shadowViewDepth": "shadowViewDepth(v)",
+}
+
+
+def uses(path, names):
+    """(line, column, name) of every frame.<name> in the file, 1-based as Slang reports them."""
+    found = []
+    for number, text in enumerate(path.read_text().splitlines(), start=1):
+        for name in names:
+            start = text.find(f"frame.{name}[")
+            if start >= 0:
+                found.append((number, start + len("frame.") + 1, name))
+    return found
+
+
+with tempfile.TemporaryDirectory(prefix="slang-diagnostics-") as directory:
+    temporary = pathlib.Path(directory)
+
+    def consumer(name, shader):
+        project = ET.Element("Project")
+        properties = ET.SubElement(project, "PropertyGroup")
+        ET.SubElement(properties, "IntermediateOutputPath").text = str(temporary / f"obj-{name}") + "/"
+        ET.SubElement(project, "Import", Project=str(root / "src" / "Slang.targets"))
+        items = ET.SubElement(project, "ItemGroup")
+        ET.SubElement(items, "SlangShader", Include=str(shader))
+        ET.SubElement(items, "SlangIncludeDir", Include=str(root / "src" / "Rendering" / "Paradise.Rendering.Pbr" / "Shaders"))
+        path = temporary / f"{name}.proj"
+        ET.ElementTree(project).write(path, encoding="unicode")
+        return path
+
+    def build(project, *arguments):
+        run = subprocess.run([
+            "dotnet", "msbuild", str(project), "-t:CompileSlangShaders", "-nologo", "-m:1", "-nr:false", "-v:m",
+            *arguments,
+        ], capture_output=True, text=True)
+        return run.returncode, run.stdout + run.stderr
+
+    deprecated = consumer("deprecated", fixture)
+    expected = uses(fixture, replacements)
+    assert len(expected) == len(replacements), expected
+
+    def assert_reported(output, severity):
+        for line, column, name in expected:
+            prefix = f"{fixture}({line},{column},"
+            reported = [text for text in output.splitlines() if text.strip().startswith(prefix)]
+            assert reported, f"No diagnostic at {prefix}:\n{output}"
+            assert f"{severity} SLANG31200:" in reported[0] and replacements[name] in reported[0], reported[0]
+
+    code, output = build(deprecated)
+    assert code == 0, output
+    assert_reported(output, "warning")
+    reflection = temporary / "obj-deprecated" / "shaders" / "deprecatedNameFixture.reflection.json"
+    compiled = reflection.stat().st_mtime_ns
+
+    # An up-to-date build reports them again without compiling.
+    code, output = build(deprecated)
+    assert code == 0, output
+    assert_reported(output, "warning")
+    assert reflection.stat().st_mtime_ns == compiled, "An unchanged shader was compiled again"
+
+    code, output = build(deprecated, "-warnaserror")
+    assert code != 0, output
+    assert_reported(output, "error")
+    code, output = build(deprecated, "-warnaserror", "-p:MSBuildWarningsNotAsErrors=SLANG31200")
+    assert code == 0, output
+    assert_reported(output, "warning")
+    code, output = build(deprecated, "-p:MSBuildWarningsAsMessages=SLANG31200")
+    assert code == 0 and "warning SLANG31200" not in output, output
+
+    # A shader that does not compile: an error at its file and line, and no later step runs on its outputs.
+    broken = temporary / "broken.slang"
+    broken.write_text(
+        '#include "Common/pbrCore.slang"\n'
+        '[shader("fragment")]\n'
+        "float4 fragmentMain(FragmentInput input) : SV_Target\n"
+        "{\n"
+        "    return frame.lightsOfTheFrame[0];\n"
+        "}\n"
+    )
+    code, output = build(consumer("broken", broken))
+    assert code != 0, output
+    errors = [text for text in output.splitlines() if text.strip().startswith(f"{broken}(5,18,")]
+    assert errors and "error SLANG30027:" in errors[0] and "'lightsOfTheFrame' is not a member of 'FrameUniforms'" in errors[0], output
+    assert "MSB3030" not in output, output
+    print("PASS: deprecated names warn at each use with the replacement on every build, under MSBuild's warning "
+          "settings; a compile error fails the build at its file and line")

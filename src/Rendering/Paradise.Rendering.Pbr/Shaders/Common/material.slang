@@ -3,6 +3,8 @@
 #ifndef PARADISE_PBR_MATERIAL_SLANG
 #define PARADISE_PBR_MATERIAL_SLANG
 
+#include "shaderApi.slang"
+
 struct MaterialUniforms
 {
     float4 baseColorFactor;   // glTF pbrMetallicRoughness.baseColorFactor (rgba)
@@ -21,6 +23,8 @@ struct MaterialUniforms
     float4 procParams;        // x: kind (0 = off), y: noise scale, z: flow speed, w: emissive strength
 };
 
+// Carries the shader API version into every material program's reflection.
+[ShaderApi("Paradise.Rendering.Pbr", PARADISE_PBR_SHADER_API)]
 [[vk::binding(0, 2)]]
 ConstantBuffer<MaterialUniforms> material;
 

@@ -15,11 +15,14 @@ The packages that also ship lib/net10.0 (all of them, built for NativeAOT-LLVM b
 second, net10.0 consumer: one of them depending on a package without a net10.0 build fails there.
 
 The consumer also compiles a game shader that includes the PBR and SDF packages' shader headers,
-so both packages must bring their include paths and the Slang toolchain whichever imports first.
+so both packages must bring their include paths and the Slang toolchain whichever imports first,
+and a PBR material shader that tests the packaged headers' shader API version and names a deprecated
+shim: its build must warn at that name with the replacement, and its reflection record the version.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -108,14 +111,60 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     results[id.x] = float4(sdfFieldNormal(p, 1, 1e-3), fbm(p) + sdfFieldDistance(p, 1));
 }
 """, encoding="utf-8")
+    (work / "consumerPbr.slang").write_text("""#include "Common/pbrCore.slang"
+#if !defined(PARADISE_PBR_SHADER_API) || PARADISE_PBR_SHADER_API < 2
+#error "The packaged PBR headers define no shader API version"
+#endif
+
+[shader("vertex")]
+VertexOutput vertexMain(VertexInput input)
+{
+    return pbrTransformVertex(input, float3(0.0, 0.0, 0.0));
+}
+
+[shader("fragment")]
+float4 fragmentMain(FragmentInput input) : SV_Target
+{
+    PbrSurface surface = resolvePbrSurface(input);
+    surface.emissive += frame.sceneLights[0].colorAndIntensity.rgb;
+    return shadeSurface(input, surface);
+}
+""", encoding="utf-8")
     project = work / "StagedConsumer.csproj"
     project.write_text(project.read_text(encoding="utf-8").replace(
-        "</Project>", "  <ItemGroup>\n    <SlangShader Include=\"consumer.slang\" />\n  </ItemGroup>\n</Project>"), encoding="utf-8")
+        "</Project>", "  <ItemGroup>\n    <SlangShader Include=\"consumer.slang\" />\n    <SlangShader Include=\"consumerPbr.slang\" />\n"
+        "  </ItemGroup>\n</Project>"), encoding="utf-8")
+
+
+def check_consumer_shader(work: Path, framework: str, output: str) -> bool:
+    """The packaged PBR headers' deprecated shim warned at its use, and the program recorded their version."""
+    warnings = [line for line in output.splitlines()
+                if "consumerPbr.slang(16," in line and "warning SLANG31200:" in line and "sceneLight(i)" in line]
+    if not warnings:
+        print("::error::Building a shader that names a deprecated PBR shader API name gave no SLANG31200 warning at "
+              "its line naming the replacement.")
+        return False
+    reflection = json.loads((work / "obj" / "Release" / framework / "shaders" / "consumerPbr.reflection.json")
+                            .read_text(encoding="utf-8"))
+    recorded = [attribute["arguments"] for parameter in reflection["parameters"]
+                for attribute in parameter.get("userAttribs", []) if attribute["name"] == "ShaderApi"]
+    if not recorded or recorded[0][0] != "Paradise.Rendering.Pbr":
+        print("::error::A shader compiled against the packaged PBR headers records no shader API version.")
+        return False
+    print(f"The packaged PBR headers are shader API {recorded[0][1]}, and their deprecated shim warns: {warnings[0].strip()}")
+    return True
 
 
 def run(arguments: list[str], work: Path, environment: dict[str, str]) -> int:
     print("+ " + " ".join(arguments), flush=True)
     return subprocess.run(arguments, cwd=work, env=environment, check=False).returncode
+
+
+def run_captured(arguments: list[str], work: Path, environment: dict[str, str]) -> tuple[int, str]:
+    print("+ " + " ".join(arguments), flush=True)
+    completed = subprocess.run(arguments, cwd=work, env=environment, check=False, capture_output=True, text=True)
+    print(completed.stdout + completed.stderr, flush=True)
+    return completed.returncode, completed.stdout + completed.stderr
 
 
 def main() -> int:
@@ -152,8 +201,11 @@ def consume(feed: Path, version: str, ids: list[str], framework: str) -> int:
                   "dependency is missing from the staging feed, names another version or has no build for "
                   f"{framework}.")
             return 1
-        if run(["dotnet", "build", "StagedConsumer.csproj", "--no-restore", "-c", "Release"], work, environment) != 0:
+        code, output = run_captured(["dotnet", "build", "StagedConsumer.csproj", "--no-restore", "-c", "Release"], work, environment)
+        if code != 0:
             print(f"::error::A {framework} consumer of the staged packages does not build.")
+            return 1
+        if SHADER_PACKAGES.issubset(ids) and not check_consumer_shader(work, framework, output):
             return 1
     print(f"The staged packages restore and build as a {framework} consumer.")
     return 0
