@@ -47,8 +47,12 @@
          include path. -->
     <!-- NuGet appends the glob's recursive dir itself, so the path is the bare folder. -->
     <None Include="Shaders/**/*.slang" Pack="true" PackagePath="shaders" />
+    <!-- The shader API's list and changelog, and each version's record, beside the headers they describe. -->
+    <None Include="Shaders/SHADER_API.md" Pack="true" PackagePath="shaders/" />
+    <None Include="Shaders/ShaderApi/*.txt" Pack="true" PackagePath="shaders/ShaderApi/" />
     <None Include="build/Paradise.Rendering.Pbr.targets" Pack="true" PackagePath="build/" />
     <None Include="$(MSBuildThisFileDirectory)../../Slang.targets" Pack="true" PackagePath="build/Slang.targets" />
+    <None Include="$(MSBuildThisFileDirectory)../../Slang.Diagnostics.targets" Pack="true" PackagePath="build/Slang.Diagnostics.targets" />
     <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/slang.manifest.json" Pack="true" PackagePath="tools/slang/" />
     <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/SlangBootstrap.cs" Pack="true" PackagePath="tools/slang/" />
     <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/SlangBootstrap.csproj" Pack="true" PackagePath="tools/slang/" />
