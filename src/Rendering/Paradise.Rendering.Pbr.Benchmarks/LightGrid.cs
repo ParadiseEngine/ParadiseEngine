@@ -20,9 +20,11 @@ internal static class LightGrid
     {
         var counts = args.Length == 0
             ? s_defaultCounts
-            : [.. args[0].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(v => int.Parse(v, CultureInfo.InvariantCulture))];
+            : [.. args[0].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(v => int.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out var count) ? count : 0)];
+        // What is not a count parses as 0, so one message covers it and a count below 1.
         if (counts.Length == 0 || counts.Any(count => count < 1))
-            throw new ArgumentException("--light-grid takes light counts, each at least 1, such as 63,256,1024,4096.");
+            throw new ArgumentException($"--light-grid takes light counts, each at least 1, such as 63,256,1024,4096, not '{args[0]}'.");
 
         Console.WriteLine("Froxels are 32 px tiles in 32 depth slices. Every froxel tests every light, so Tests is what binning does a frame.");
         Console.WriteLine("Occupied: froxels a light reaches. Mean, p95 and Largest: lights in an occupied froxel.");
