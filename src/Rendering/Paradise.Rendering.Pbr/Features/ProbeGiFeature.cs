@@ -112,11 +112,6 @@ public sealed class ProbeGiFeature : IRenderFeature
     private int _behind;
     private int _steps = 1;
     private bool _carryAll;
-    // Updates since the volume's reset made while the scene had GI geometry, traced or building, and whether this
-    // frame's did: a start over owes only these. An authored volume updates over an empty scene too, for as long as
-    // a host shows one, and the load-time path's frame count starts with its geometry (#549 review).
-    private int _updatesOverGeometry;
-    private bool _overGeometry;
     // The catch-up update's own resources, held only while the probes catch up.
     private const string CatchUpIrradiance = "PbrGiIrradianceCatchUp";
     private const string CatchUpVisibility = "PbrGiVisibilityCatchUp";
@@ -267,7 +262,6 @@ public sealed class ProbeGiFeature : IRenderFeature
         // load-time path's, each frame runs one more before its own (#548). It writes an atlas pair and states of
         // its own, which the frame's update reads, since a pass may not write what an earlier one read this frame.
         _steps = _behind > 0 ? 2 : 1;
-        _overGeometry = !_ctx.Trace.SceneBounds.IsEmpty;
         if (_steps > 1)
         {
             EnsureCatchUp();
@@ -430,7 +424,6 @@ public sealed class ProbeGiFeature : IRenderFeature
         _carryCount = _nextCarryCount;
         _current = 1 - _current;
         _framesSinceReset += _steps;
-        if (_overGeometry) _updatesOverGeometry += _steps;
         if (_steps > 1) _behind--;
         _carryAll = _steps > 1;
     }
@@ -442,7 +435,7 @@ public sealed class ProbeGiFeature : IRenderFeature
     /// two while catching up.</summary>
     internal int FramesSinceResetForTest => _framesSinceReset;
 
-    /// <summary>Updates the probes still owe the frames with GI geometry they missed before starting over, for tests.</summary>
+    /// <summary>Updates the probes still owe the frames they missed before starting over, for tests.</summary>
     internal int BehindForTest => _behind;
 
     private static void RecordTrace(ProbeGiFeature self, ref PassRecording pass, int workgroups)
@@ -597,7 +590,6 @@ public sealed class ProbeGiFeature : IRenderFeature
             ResetStates();
             _carryCount = 0;
             _framesSinceReset = 0;
-            _updatesOverGeometry = 0;
             // A new volume starts as the load-time path's does: there is nothing to catch up with.
             _behind = 0;
             _carryAll = false;
@@ -630,12 +622,11 @@ public sealed class ProbeGiFeature : IRenderFeature
     /// rotations from the first of their sequence. From here the probes see what they would have seen had the scene
     /// been whole from the first frame, frame for frame.</summary>
     /// <remarks>The atlases are not cleared: a probe awaiting its first trace is never sampled, and its first blend
-    /// overwrites its tiles. The load-time path's probes have had an update for every frame since the scene had GI
-    /// geometry, which these now owe, and make up one a frame: once caught up, the frame is the load-time path's at the same frame.</remarks>
+    /// overwrites its tiles. The load-time path's probes have had an update for every frame so far, which these
+    /// now owe, and make up one a frame: once caught up, the frame is the load-time path's at the same frame.</remarks>
     private void StartOver()
     {
-        _behind += _updatesOverGeometry;
-        _updatesOverGeometry = 0;
+        _behind += _framesSinceReset;
         _carryAll = false;
         _scheduler.Reset(_probeCount);
         ResetStates();
