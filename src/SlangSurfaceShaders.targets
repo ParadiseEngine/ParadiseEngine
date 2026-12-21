@@ -38,10 +38,11 @@
     <ItemGroup>
       <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).slang')" MaterialParameters="surface"
                    Condition="'%(SlangSurfaceShader.MaterialParameters)' != 'false'" />
-      <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).slang')"
+      <!-- The item's own MaterialParameters never reaches the generated items: the main program's type serves the three. -->
+      <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).slang')" MaterialParameters=""
                    Condition="'%(SlangSurfaceShader.MaterialParameters)' == 'false'" />
-      <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).depth.slang')" />
-      <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).motion.slang')" />
+      <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).depth.slang')" MaterialParameters="" />
+      <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).motion.slang')" MaterialParameters="" />
       <SlangShaderInclude Include="@(SlangSurfaceShader-&gt;'%(FullPath)')" />
     </ItemGroup>
   </Target>

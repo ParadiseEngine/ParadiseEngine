@@ -596,6 +596,7 @@ public class SurfaceShaderTests
         await Assert.That(Surface("plainSurface").Displaces).IsFalse();
         await Assert.That(Surface("tintSurface").Displaces).IsFalse();
         await Assert.That(Surface("dissolveSurface").Displaces).IsFalse();
+        await Assert.That(Surface("rawSurface").Displaces).IsFalse();
         await Assert.That(Surface("waveSurface").Displaces).IsTrue();
     }
 
@@ -660,6 +661,11 @@ public class SurfaceShaderTests
         var assembly = typeof(SurfaceShaderTests).Assembly;
         foreach (var name in new[] { "PlainSurfaceParameters", "TintSurfaceParameters", "DissolveSurfaceParameters" })
             await Assert.That(assembly.GetType("Paradise.Rendering.Pbr.Test." + name)).IsNull();
+
+        // Opted out with MaterialParameters="false": its binding, which the generator would refuse, is left to extraEntries.
+        await Assert.That(assembly.GetType("Paradise.Rendering.Pbr.Test.RawSurfaceParameters")).IsNull();
+        var raw = Surface("rawSurface");
+        await Assert.That(ShaderPrograms.FindGroup(raw.Main, 2).Entries.Any(static entry => entry.Binding == 7)).IsTrue();
     }
 
     /// <summary>The depth and motion programs bind the material's group, so a material made from the surface's parameters
