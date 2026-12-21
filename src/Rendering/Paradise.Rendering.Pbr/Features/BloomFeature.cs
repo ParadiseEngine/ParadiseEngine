@@ -13,15 +13,16 @@ namespace Paradise.Rendering.Pbr;
 /// <para>The chain is declared every frame whether or not bloom is on. It is reachable only
 /// through mip 0, published as <see cref="PbrResults.Bloom"/> in the frames the effect runs;
 /// when it is not published the composite binds black and the graph culls all 2L−1 passes.</para></summary>
-public sealed class BloomFeature : IRenderFeature
+public sealed class BloomFeature : IRenderFeature, IEngineProgramUser
 {
     private const int MaxLevels = 6;
     private const uint MinDim = 8;
+    private const string Program = "Shaders.bloom";
 
     private readonly PbrContext _ctx;
-    private readonly PipelineHandle _brightPipeline;
-    private readonly PipelineHandle _downPipeline;
-    private readonly PipelineHandle _upPipeline;
+    private PipelineHandle _brightPipeline;
+    private PipelineHandle _downPipeline;
+    private PipelineHandle _upPipeline;
     private readonly BufferHandle _uniformBuffer;
     private readonly BindGroupLayoutDesc _groupLayout;
     private readonly List<GraphTexture> _mips = [];
@@ -32,16 +33,37 @@ public sealed class BloomFeature : IRenderFeature
         _ctx = ctx;
         var renderer = ctx.Renderer;
         // Pipelines built once; they share one bind-group layout: source texture + sampler + params.
-        var program = ShaderPrograms.Load("Shaders.bloom");
+        var program = ctx.Shaders.Load(Program);
         var uniforms = default(CompositeUniformsGpu);
         ShaderMirror.Uniform(program, "bloom", ref uniforms).Field("params", ref uniforms.Tone).End();
         _groupLayout = ShaderPrograms.FindGroup(program, 0);
         _uniformBuffer = renderer.CreateBuffer(new BufferDesc(
             "PbrBloomUniforms", (ulong)Unsafe.SizeOf<CompositeUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+        CreatePipelines(program);
+        EnsureChain();
+    }
+
+    private void CreatePipelines(ShaderProgramDesc program)
+    {
+        var renderer = _ctx.Renderer;
         _brightPipeline = renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "brightFragment");
         _downPipeline = renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "downsampleFragment");
         _upPipeline = renderer.CreatePipeline(program, PbrTargets.HdrFormat, blend: BlendMode.Additive, fragmentEntryPoint: "upsampleFragment");
-        EnsureChain();
+    }
+
+    private void DestroyPipelines()
+    {
+        var renderer = _ctx.Renderer;
+        renderer.DestroyPipeline(_brightPipeline);
+        renderer.DestroyPipeline(_downPipeline);
+        renderer.DestroyPipeline(_upPipeline);
+    }
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != Program) return;
+        DestroyPipelines();
+        CreatePipelines(program);
     }
 
     public FeatureDefinition Definition => PbrFeatures.Bloom;
@@ -119,10 +141,7 @@ public sealed class BloomFeature : IRenderFeature
 
     public void Dispose()
     {
-        var renderer = _ctx.Renderer;
-        renderer.DestroyPipeline(_brightPipeline);
-        renderer.DestroyPipeline(_downPipeline);
-        renderer.DestroyPipeline(_upPipeline);
-        renderer.DestroyBuffer(_uniformBuffer);
+        DestroyPipelines();
+        _ctx.Renderer.DestroyBuffer(_uniformBuffer);
     }
 }

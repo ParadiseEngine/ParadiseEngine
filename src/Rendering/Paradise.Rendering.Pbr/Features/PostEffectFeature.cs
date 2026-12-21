@@ -19,9 +19,12 @@ internal struct PostUniformsGpu
 }
 
 /// <summary>Shared resource ownership and explicit color-chain advancement for one post effect.</summary>
-public abstract class PostEffectFeature : IRenderFeature
+public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
 {
-    private readonly PipelineHandle _pipeline;
+    private const string Program = "Shaders.postEffects";
+
+    private readonly string _fragment;
+    private PipelineHandle _pipeline;
     private readonly BindGroupLayoutDesc _layout;
     private readonly BufferHandle _uniforms;
     private readonly string _passName;
@@ -39,7 +42,8 @@ public abstract class PostEffectFeature : IRenderFeature
         _target = "PbrPost" + name;
         _display = display;
         _event = passEvent;
-        var program = ShaderPrograms.Load("Shaders.postEffects");
+        _fragment = fragment;
+        var program = ctx.Shaders.Load(Program);
         var uniforms = default(PostUniformsGpu);
         ShaderMirror.Uniform(program, "post", ref uniforms)
             .Field("screen", ref uniforms.Screen)
@@ -54,6 +58,13 @@ public abstract class PostEffectFeature : IRenderFeature
         _pipeline = ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: fragment);
         _uniforms = ctx.Renderer.CreateBuffer(new BufferDesc(_target + "Uniforms",
             (ulong)Unsafe.SizeOf<PostUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+    }
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != Program) return;
+        Context.Renderer.DestroyPipeline(_pipeline);
+        _pipeline = Context.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: _fragment);
     }
 
     private protected PbrContext Context { get; }

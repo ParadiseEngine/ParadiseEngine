@@ -9,9 +9,14 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>Stabilized directional cascades and a dynamic atlas shared with local lights.
 /// Each tile is rendered through its own viewport in one depth pass. A whole light's faces are
 /// admitted together; atlas pressure lowers their resolution before dropping the light.</summary>
-public sealed class ShadowFeature : IRenderFeature
+public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
 {
     private const uint DefaultMapSize = 1024;
+    private const string Program = "Shaders.shadow";
+    private const string InstancedProgram = "Shaders.shadowInstanced";
+    private const string CutoutProgram = "Shaders.shadowCutout";
+    private const string CutoutInstancedProgram = "Shaders.shadowCutoutInstanced";
+    private const string ClearProgram = "Shaders.shadowClear";
     // Metadata and texture budgets are independent of the number of unshadowed lights.
     private const int MaxViews = FrameUniformsGpu.MaxShadowViews;
 
@@ -21,8 +26,8 @@ public sealed class ShadowFeature : IRenderFeature
     private ShaderProgramDesc? _instancedProgram;
     private PipelineHandle _instancedPipeline;
     private PipelineHandle _instancedSkinnedPipeline;
-    private readonly ShaderProgramDesc _program;
-    private readonly PipelineHandle _pipeline;
+    private ShaderProgramDesc _program;
+    private PipelineHandle _pipeline;
     private PipelineHandle _skinnedPipeline;
     // Alpha-tested casters, by [instanced, skinned]: they bind the material in group 2 and discard.
     private ShaderProgramDesc? _cutoutProgram;
@@ -97,11 +102,10 @@ public sealed class ShadowFeature : IRenderFeature
         // Depth-only caster pipeline. Its group-0 draw UBO is a dynamic-offset ring like the main
         // one; the vertex layout reads position from the full interleaved mesh stride (shadow.slang
         // declares only location 0).
-        _program = ShaderPrograms.WithDynamicDrawRing(ShaderPrograms.Load("Shaders.shadow"));
+        _program = ShaderPrograms.WithDynamicDrawRing(ctx.Shaders.Load(Program));
         var draw = default(ShadowDrawUniformsGpu);
         ShadowDrawFields(ShaderMirror.Uniform(_program, "draw", ref draw), ref draw);
-        _pipeline = renderer.CreateDepthOnlyPipeline(_program, TextureFormat.Depth32Float,
-            ShaderPrograms.PositionOnlyLayout(ctx.Programs.MeshStride));
+        _pipeline = CreatePipeline(_program);
 
         _drawUniforms = new DrawRing(renderer, "PbrShadowDrawRing", ShaderPrograms.FindGroup(_program, 0),
             (uint)Unsafe.SizeOf<ShadowDrawUniformsGpu>());
@@ -446,7 +450,7 @@ public sealed class ShadowFeature : IRenderFeature
     {
         if (!_clearPipeline.IsValid)
         {
-            var program = ShaderPrograms.Load("Shaders.shadowClear");
+            var program = _ctx.Shaders.Load(ClearProgram);
             _clearPipeline = _ctx.Renderer.CreateDepthOnlyPipeline(program, TextureFormat.Depth32Float,
                 ReadOnlyMemory<VertexBufferLayoutDesc>.Empty, CompareFunction.Always);
         }
@@ -633,7 +637,7 @@ public sealed class ShadowFeature : IRenderFeature
     {
         if (_instancedProgram is null)
         {
-            _instancedProgram = ShaderPrograms.Load("Shaders.shadowInstanced");
+            _instancedProgram = _ctx.Shaders.Load(InstancedProgram);
             var draw = default(ShadowDrawUniformsGpu);
             ShadowDrawFields(ShaderMirror.Storage(_instancedProgram, "instances", ref draw), ref draw);
         }
@@ -743,9 +747,8 @@ public sealed class ShadowFeature : IRenderFeature
         ref var pipeline = ref _cutoutPipelines[(instanced ? 2 : 0) + (skinned ? 1 : 0)];
         if (pipeline.IsValid) return pipeline;
         var program = instanced
-            ? _cutoutInstancedProgram ??= ShaderPrograms.WithMaterialGroup(ShaderPrograms.Load("Shaders.shadowCutoutInstanced"), _ctx.Programs.Group(2))
-            : _cutoutProgram ??= ShaderPrograms.WithMaterialGroup(
-                ShaderPrograms.WithDynamicDrawRing(ShaderPrograms.Load("Shaders.shadowCutout")), _ctx.Programs.Group(2));
+            ? _cutoutInstancedProgram ??= ShaderPrograms.WithMaterialGroup(_ctx.Shaders.Load(CutoutInstancedProgram), _ctx.Programs.Group(2))
+            : _cutoutProgram ??= CutoutLayout(_ctx.Shaders.Load(CutoutProgram));
         var entry = skinned ? "vertexMainSkinned" : "vertexMain";
         pipeline = _ctx.Renderer.CreateDepthOnlyPipeline(program, TextureFormat.Depth32Float,
             program.VertexBuffersByEntryPoint[entry], vertexEntryPoint: entry, fragmentEntryPoint: "fragmentCutout");
@@ -837,20 +840,67 @@ public sealed class ShadowFeature : IRenderFeature
         extent = (max - min) * 0.5f;
     }
 
+    private PipelineHandle CreatePipeline(ShaderProgramDesc program) => _ctx.Renderer.CreateDepthOnlyPipeline(program,
+        TextureFormat.Depth32Float, ShaderPrograms.PositionOnlyLayout(_ctx.Programs.MeshStride));
+
+    private ShaderProgramDesc CutoutLayout(ShaderProgramDesc program) =>
+        ShaderPrograms.WithMaterialGroup(ShaderPrograms.WithDynamicDrawRing(program), _ctx.Programs.Group(2));
+
+    /// <summary>Rebuilds the caster pipeline from a replaced <c>shadow</c>, and destroys the others built from a replaced
+    /// program, which rebuild from it on their next use. Every view is drawn again next frame, after any replacement:
+    /// the cache compares casters, not what draws them.</summary>
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        switch (name)
+        {
+            case Program:
+                _program = ShaderPrograms.WithDynamicDrawRing(program);
+                Destroy(ref _pipeline);
+                Destroy(ref _skinnedPipeline);
+                _pipeline = CreatePipeline(_program);
+                break;
+            case InstancedProgram when _instancedProgram is not null:
+                _instancedProgram = program;
+                Destroy(ref _instancedPipeline);
+                Destroy(ref _instancedSkinnedPipeline);
+                break;
+            case CutoutProgram when _cutoutProgram is not null:
+                _cutoutProgram = CutoutLayout(program);
+                Destroy(ref _cutoutPipelines[0]);
+                Destroy(ref _cutoutPipelines[1]);
+                break;
+            case CutoutInstancedProgram when _cutoutInstancedProgram is not null:
+                _cutoutInstancedProgram = ShaderPrograms.WithMaterialGroup(program, _ctx.Programs.Group(2));
+                Destroy(ref _cutoutPipelines[2]);
+                Destroy(ref _cutoutPipelines[3]);
+                break;
+            case ClearProgram:
+                Destroy(ref _clearPipeline);
+                break;
+        }
+        _gpuCasters.ProgramReplaced(name, program);
+        _cache.Invalidate();
+    }
+
+    private void Destroy(ref PipelineHandle pipeline)
+    {
+        if (pipeline.IsValid) _ctx.Renderer.DestroyPipeline(pipeline);
+        pipeline = default;
+    }
+
     public void Dispose()
     {
         var renderer = _ctx.Renderer;
-        if (_instancedPipeline.IsValid) renderer.DestroyPipeline(_instancedPipeline);
-        if (_clearPipeline.IsValid) renderer.DestroyPipeline(_clearPipeline);
+        Destroy(ref _instancedPipeline);
+        Destroy(ref _clearPipeline);
         _gpuCasters.Dispose();
-        if (_instancedSkinnedPipeline.IsValid) renderer.DestroyPipeline(_instancedSkinnedPipeline);
-        foreach (var pipeline in _cutoutPipelines)
-            if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
+        Destroy(ref _instancedSkinnedPipeline);
+        for (var i = 0; i < _cutoutPipelines.Length; i++) Destroy(ref _cutoutPipelines[i]);
         _instances.Dispose();
         _surfaceInstances.Dispose();
         _surfaceDraws?.Dispose();
-        if (_skinnedPipeline.IsValid) renderer.DestroyPipeline(_skinnedPipeline);
-        renderer.DestroyPipeline(_pipeline);
+        Destroy(ref _skinnedPipeline);
+        Destroy(ref _pipeline);
         _drawUniforms.Dispose();
         _jointGroup.Dispose();
         renderer.DestroySampler(Sampler);

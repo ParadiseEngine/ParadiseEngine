@@ -7,7 +7,7 @@ using Paradise.Rendering.Graph;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Accumulates jittered HDR color using camera, rigid and skinned motion vectors.</summary>
-public sealed class TemporalAntiAliasingFeature : IRenderFeature
+public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgramUser
 {
     [StructLayout(LayoutKind.Sequential)]
     private struct TemporalUniformsGpu
@@ -141,7 +141,7 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature
     private void EnsureResources()
     {
         if (_program is not null) return;
-        _program = ShaderPrograms.Load("Shaders.taa");
+        _program = _ctx.Shaders.Load(Program);
         var uniforms = default(TemporalUniformsGpu);
         ShaderMirror.Uniform(_program, "temporal", ref uniforms)
             .Field("screen", ref uniforms.Screen)
@@ -170,6 +170,16 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature
         _historyValid = true;
         _sample = (_sample + 1) % AntiAliasingMath.SampleCount;
         _writeIndex = 1 - _writeIndex;
+    }
+
+    private const string Program = "Shaders.taa";
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != Program || _program is null) return;
+        _ctx.Renderer.DestroyComputePipeline(_resolvePipeline);
+        _program = program;
+        _resolvePipeline = _ctx.Renderer.CreateComputePipeline(program);
     }
 
     public void Dispose()

@@ -7,8 +7,10 @@ namespace Paradise.Rendering.Pbr;
 /// <see cref="PbrFog.Integration"/> is <see cref="PbrFogIntegration.RayMarch"/>.</summary>
 /// <remarks>Exact box clipping and per-pixel shadows, at a cost that grows with resolution. Shares
 /// the <c>rendering.fog</c> switch with <see cref="FroxelFogFeature"/>.</remarks>
-public sealed class RayMarchFogFeature : IRenderFeature
+public sealed class RayMarchFogFeature : IRenderFeature, IEngineProgramUser
 {
+    private const string Program = "Shaders.fog";
+
     private readonly PbrContext _ctx;
     private readonly FogMedium _medium;
     private PipelineHandle _pipeline;
@@ -59,7 +61,7 @@ public sealed class RayMarchFogFeature : IRenderFeature
     private void EnsureResources()
     {
         if (_pipeline.IsValid) return;
-        var program = FogMedium.Load("Shaders.fog", volumes: true);
+        var program = FogMedium.Load(_ctx.Shaders, Program, volumes: true);
         _layout = ShaderPrograms.FindGroup(program, 0);
         _lightingLayout = ShaderPrograms.FindGroup(program, 1);
         _pipeline = _ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat);
@@ -73,9 +75,21 @@ public sealed class RayMarchFogFeature : IRenderFeature
         pass.Encoder.Draw(new DrawCommand(3, 1, 0, 0));
     }
 
-    public void Dispose()
+    /// <summary>Destroys the pipeline, which the next frame that draws fog builds from the replacement.</summary>
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name == Program) DestroyPipeline();
+    }
+
+    private void DestroyPipeline()
     {
         if (_pipeline.IsValid) _ctx.Renderer.DestroyPipeline(_pipeline);
+        _pipeline = default;
+    }
+
+    public void Dispose()
+    {
+        DestroyPipeline();
         _medium.Dispose();
     }
 }

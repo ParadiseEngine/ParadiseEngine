@@ -60,11 +60,10 @@ internal sealed class GpuShadowCasters : IDisposable
         var (arguments, visible) = DeclareCull(graph, views, casterCulling);
         if (_program is null)
         {
-            _program = ShaderPrograms.WithDynamicBinding(ShaderPrograms.Load("Shaders.shadowGpu"), 0, 2);
+            _program = ShaderPrograms.WithDynamicBinding(_ctx.Shaders.Load(CasterProgram), 0, 2);
             var view = default(Matrix4x4);
             ShaderMirror.Uniform(_program, "shadowView", ref view).Field("viewProj", ref view).End();
-            _pipeline = _ctx.Renderer.CreateDepthOnlyPipeline(_program, TextureFormat.Depth32Float,
-                ShaderPrograms.PositionOnlyLayout(_ctx.Programs.MeshStride));
+            _pipeline = CreateCasterPipeline(_program);
         }
         var stride = (int)_ctx.DrawStride;
         if (_viewCapacity < views.Count)
@@ -85,6 +84,36 @@ internal sealed class GpuShadowCasters : IDisposable
                 GraphBinding.TrackedBuffer(1, visible, 0, _visible.Bytes),
                 GraphBinding.Buffer(2, _views, 0, (ulong)Unsafe.SizeOf<Matrix4x4>()),
             ]);
+    }
+
+    private const string CasterProgram = "Shaders.shadowGpu";
+    private const string CullProgram = "Shaders.gpuShadowCull";
+
+    private PipelineHandle CreateCasterPipeline(ShaderProgramDesc program) => _ctx.Renderer.CreateDepthOnlyPipeline(program,
+        TextureFormat.Depth32Float, ShaderPrograms.PositionOnlyLayout(_ctx.Programs.MeshStride));
+
+    private void CreateCullPipelines(ShaderProgramDesc program)
+    {
+        _reset = _ctx.Renderer.CreateComputePipeline(program, "resetArguments");
+        _cull = _ctx.Renderer.CreateComputePipeline(program, "cullShadowViews");
+    }
+
+    /// <summary>Rebuilds the pipelines built so far from a replaced program; those not built yet load it when first needed.</summary>
+    public void ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        var renderer = _ctx.Renderer;
+        if (name == CasterProgram && _program is not null)
+        {
+            renderer.DestroyPipeline(_pipeline);
+            _program = ShaderPrograms.WithDynamicBinding(program, 0, 2);
+            _pipeline = CreateCasterPipeline(_program);
+        }
+        else if (name == CullProgram && _reset.IsValid)
+        {
+            renderer.DestroyComputePipeline(_reset);
+            renderer.DestroyComputePipeline(_cull);
+            CreateCullPipelines(program);
+        }
     }
 
     /// <summary>Draws <paramref name="view"/>'s groups into the viewport already set for it.</summary>
@@ -108,7 +137,7 @@ internal sealed class GpuShadowCasters : IDisposable
     {
         if (!_reset.IsValid)
         {
-            var program = ShaderPrograms.Load("Shaders.gpuShadowCull");
+            var program = _ctx.Shaders.Load(CullProgram);
             var uniforms = default(CullUniformsGpu);
             ShaderMirror.Uniform(program, "cull", ref uniforms)
                 .Field("counts", ref uniforms.Slots, trailingPadding: 12)
@@ -117,8 +146,7 @@ internal sealed class GpuShadowCasters : IDisposable
                 .End();
             GpuDrivenFeature.ValidateInstances(program);
             _cullGroup = ShaderPrograms.FindGroup(program, 0);
-            _reset = _ctx.Renderer.CreateComputePipeline(program, "resetArguments");
-            _cull = _ctx.Renderer.CreateComputePipeline(program, "cullShadowViews");
+            CreateCullPipelines(program);
             _cullUniforms = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuShadowCullUniforms",
                 (ulong)Unsafe.SizeOf<CullUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         }

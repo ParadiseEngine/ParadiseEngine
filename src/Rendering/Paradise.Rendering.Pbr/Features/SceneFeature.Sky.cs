@@ -38,7 +38,7 @@ public sealed partial class SceneFeature
         // Fullscreen triangle (the vertex shader uses SV_VertexID), depth-write off + compare
         // Always so it never occludes or is occluded by scene geometry. Always the linear entry:
         // the sRGB decision lives in the composite.
-        var skyProgram = ShaderPrograms.Load("Shaders.sky");
+        var skyProgram = _ctx.Shaders.Load(SkyProgram);
         var sky = default(SkyUniformsGpu);
         ShaderMirror.Uniform(skyProgram, "sky", ref sky)
             .Field("skyTop", ref sky.SkyTop)
@@ -51,18 +51,29 @@ public sealed partial class SceneFeature
             .Field("sunColor", ref sky.SunColor)
             .Field("invViewProj", ref sky.InvViewProj)
             .End();
-        _skyPipeline = renderer.CreatePipeline(
-            skyProgram, PbrTargets.HdrFormat,
-            depthStencilFormat: TextureFormat.Depth32Float,
-            depthWriteEnabled: false,
-            depthCompare: CompareFunction.Always,
-            fragmentEntryPoint: "skyFragment");
+        _skyPipeline = CreateSkyPipeline(skyProgram);
         var skyUniformDesc = new BufferDesc("PbrSkyUniforms", (ulong)Unsafe.SizeOf<SkyUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst);
         _skyUniformBuffer = renderer.CreateBuffer(in skyUniformDesc);
         _skyGroup = renderer.CreateBindGroup(new BindGroupDesc("PbrSkyGroup", ShaderPrograms.FindGroup(skyProgram, 0), new[]
         {
             BindGroupEntryDesc.ForBuffer(0, _skyUniformBuffer, 0, (ulong)Unsafe.SizeOf<SkyUniformsGpu>()),
         }));
+    }
+
+    private const string SkyProgram = "Shaders.sky";
+
+    private PipelineHandle CreateSkyPipeline(ShaderProgramDesc program) => _ctx.Renderer.CreatePipeline(
+        program, PbrTargets.HdrFormat,
+        depthStencilFormat: TextureFormat.Depth32Float,
+        depthWriteEnabled: false,
+        depthCompare: CompareFunction.Always,
+        fragmentEntryPoint: "skyFragment");
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != SkyProgram) return;
+        _ctx.Renderer.DestroyPipeline(_skyPipeline);
+        _skyPipeline = CreateSkyPipeline(program);
     }
 
     private void CreateLuts()

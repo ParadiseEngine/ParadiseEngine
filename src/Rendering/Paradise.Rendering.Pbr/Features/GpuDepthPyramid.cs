@@ -9,8 +9,11 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>Level 0 holds the farthest depth of each 8-pixel tile of the frame's depth, as
 /// <c>occlusionDepth.slang</c> reduces it; every further level keeps the farthest of 2x2 texels below
 /// it, down to one texel. The levels lie end to end in one buffer of floats.</remarks>
-internal sealed class GpuDepthPyramid : IDisposable
+internal sealed class GpuDepthPyramid : IDisposable, IEngineProgramUser
 {
+    private const string TileProgram = "Shaders.occlusionDepth";
+    private const string LevelProgram = "Shaders.gpuDepthPyramid";
+
     [StructLayout(LayoutKind.Sequential)]
     private struct TileUniformsGpu
     {
@@ -33,8 +36,8 @@ internal sealed class GpuDepthPyramid : IDisposable
     private readonly IRenderer _renderer;
     private readonly BindGroupLayoutDesc _tileGroup;
     private readonly BindGroupLayoutDesc _levelGroup;
-    private readonly ComputePipelineHandle _tiles;
-    private readonly ComputePipelineHandle _level;
+    private ComputePipelineHandle _tiles;
+    private ComputePipelineHandle _level;
     private readonly BufferHandle _tileUniforms;
     private readonly uint _levelStride;
     private BufferHandle _levelUniforms;
@@ -43,16 +46,16 @@ internal sealed class GpuDepthPyramid : IDisposable
     private uint _width;
     private uint _height;
 
-    public GpuDepthPyramid(IRenderer renderer)
+    public GpuDepthPyramid(IRenderer renderer, EnginePrograms shaders)
     {
         _renderer = renderer;
-        var tiles = ShaderPrograms.Load("Shaders.occlusionDepth");
+        var tiles = shaders.Load(TileProgram);
         var tileUniforms = default(TileUniformsGpu);
         ShaderMirror.Uniform(tiles, "occlusion", ref tileUniforms)
             .Field("screen", ref tileUniforms.Screen)
             .Field("counts", ref tileUniforms.Counts)
             .End();
-        var level = ShaderPrograms.Load("Shaders.gpuDepthPyramid");
+        var level = shaders.Load(LevelProgram);
         var levelUniforms = default(LevelGpu);
         ShaderMirror.Uniform(level, "level", ref levelUniforms)
             .Field("source", ref levelUniforms.SourceOffset, trailingPadding: 12)
@@ -65,6 +68,20 @@ internal sealed class GpuDepthPyramid : IDisposable
         _tileUniforms = renderer.CreateBuffer(new BufferDesc("PbrGpuDepthTileUniforms",
             (ulong)Unsafe.SizeOf<TileUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         _levelStride = Math.Max(renderer.UniformBufferOffsetAlignment, (uint)Unsafe.SizeOf<LevelGpu>());
+    }
+
+    public void ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name == TileProgram)
+        {
+            _renderer.DestroyComputePipeline(_tiles);
+            _tiles = _renderer.CreateComputePipeline(program, "reduceDepth");
+        }
+        else if (name == LevelProgram)
+        {
+            _renderer.DestroyComputePipeline(_level);
+            _level = _renderer.CreateComputePipeline(program, "reduceLevel");
+        }
     }
 
     public BufferHandle Buffer { get; private set; }

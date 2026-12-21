@@ -70,8 +70,9 @@ public sealed partial class PbrRenderer : IDisposable
         _renderer = renderer;
         BeginStartupReport();
         _log = logger ?? NullLogger.Instance;
-        _programs = new MaterialPrograms(renderer);
-        _ctx = new PbrContext(renderer, _log, _programs, width, height);
+        var shaders = new EnginePrograms();
+        _programs = new MaterialPrograms(renderer, shaders);
+        _ctx = new PbrContext(renderer, _log, _programs, shaders, width, height);
         if (renderer.SupportsMultiDrawIndirect) _pool = new GeometryPool(renderer, FloatsPerVertex);
         _graph = new FrameGraph(_ctx.Targets, _ctx.BindGroups, _log);
         Materials = new MaterialResourceCache(renderer, _programs.BuiltIn, maxAnisotropy, _ctx.Targets)
@@ -223,6 +224,34 @@ public sealed partial class PbrRenderer : IDisposable
         _programs.ReloadSurface(Materials, programId, surface);
         // The shadow cache compares casters, not what draws them: a surface's opacity cuts its masked materials' shadows.
         Pipeline.Find<ShadowFeature>()?.InvalidateKeptViews();
+    }
+
+    /// <summary>Replaces one of the engine's own programs, <c>Shaders.pbr</c>, <c>Shaders.shadow</c> or
+    /// <c>Shaders.bloom</c> say, with one compiled from an edited source; the next frame draws with it.</summary>
+    /// <remarks>Call between frames. The replacement must keep the program's interface: its entry points, every
+    /// binding of its bind groups, its push constants, vertex inputs and the fields of its buffers, which the renderer
+    /// built its bind groups and uniform data around; only its code changes. One that does not is refused before
+    /// anything changes, and the program it would replace keeps drawing. Otherwise every part of the renderer that
+    /// built pipelines from the program destroys them and builds them again from the replacement, now or on its next
+    /// use; the shadow views kept from earlier frames are drawn again. Programs the renderer loads later, a feature's
+    /// first use of one say, load the replacement. Shader hot reload (<c>Paradise.Rendering.ShaderReload</c>) calls this;
+    /// a host that never does pays nothing in its frames.</remarks>
+    /// <param name="name">The program's name, <c>Shaders.</c> and its source's file name without extension, as
+    /// <see cref="ShaderProgramDesc.Name"/> has it for a program the run-time compiler built.</param>
+    /// <param name="program">The replacement.</param>
+    /// <exception cref="ArgumentException">The engine has no program <paramref name="name"/>.</exception>
+    /// <exception cref="InvalidOperationException">The replacement changes the program's interface; the message names
+    /// what.</exception>
+    public void ReloadEngineProgram(string name, ShaderProgramDesc program)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(program);
+        if (_rendering) throw new InvalidOperationException("Reload engine programs between frames.");
+        _ctx.Shaders.Replace(name, program);
+        _programs.ProgramReplaced(name, program);
+        foreach (var feature in Pipeline.Features)
+            if (feature is IEngineProgramUser user) user.ProgramReplaced(name, program);
     }
 
     /// <summary>Stage one instance's joint matrices at <paramref name="offset"/> in the palette

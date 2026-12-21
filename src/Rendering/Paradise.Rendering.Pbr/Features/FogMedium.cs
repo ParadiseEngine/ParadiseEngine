@@ -112,9 +112,9 @@ internal sealed class FogMedium(PbrContext ctx) : IDisposable
     }
 
     /// <summary>Loads a fog program and checks the CPU mirrors against its reflection.</summary>
-    public static ShaderProgramDesc Load(string name, bool volumes)
+    public static ShaderProgramDesc Load(EnginePrograms shaders, string name, bool volumes)
     {
-        var program = ShaderPrograms.Load(name);
+        var program = shaders.Load(name);
         var uniforms = default(FogUniformsGpu);
         ShaderMirror.Uniform(program, "fog", ref uniforms)
             .Field("colorDensity", ref uniforms.ColorDensity)

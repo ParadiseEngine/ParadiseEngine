@@ -10,8 +10,11 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>Requires opaque geometry and the depth/normal prepass, then publishes RayTracedAo;
 /// disabled frames declare no pass. Where the backend has ray queries the same rays are traced
 /// against hardware acceleration structures instead of the compute tracer's BVH.</remarks>
-public sealed class RayTracedAoFeature : IRenderFeature
+public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
 {
+    private const string Program = "Shaders.rtao";
+    private const string RayQueryProgram = "Shaders.rtaoRayQuery";
+
     [StructLayout(LayoutKind.Sequential, Size = 96)]
     private struct RtaoUniformsGpu
     {
@@ -21,10 +24,10 @@ public sealed class RayTracedAoFeature : IRenderFeature
     }
 
     private readonly PbrContext _ctx;
-    private readonly ComputePipelineHandle _pipeline;
+    private ComputePipelineHandle _pipeline;
     private readonly BindGroupLayoutDesc _group0;
     private readonly BindGroupLayoutDesc _traceGroup;
-    private readonly ComputePipelineHandle _rayQueryPipeline;
+    private ComputePipelineHandle _rayQueryPipeline;
     private readonly BindGroupLayoutDesc? _rayQueryGroup0;
     private readonly BindGroupLayoutDesc? _rayQueryTraceGroup;
     private bool _usesRayQueries;
@@ -37,7 +40,7 @@ public sealed class RayTracedAoFeature : IRenderFeature
     internal RayTracedAoFeature(PbrContext ctx)
     {
         _ctx = ctx;
-        var program = ShaderPrograms.Load("Shaders.rtao");
+        var program = ctx.Shaders.Load(Program);
         TraceScene.ValidateLayout(program);
         var uniforms = default(RtaoUniformsGpu);
         ShaderMirror.Uniform(program, "rtao", ref uniforms)
@@ -50,7 +53,7 @@ public sealed class RayTracedAoFeature : IRenderFeature
         _traceGroup = ShaderPrograms.FindGroup(program, 1);
         if (ctx.Renderer.SupportsRayQuery)
         {
-            var rayQuery = ShaderPrograms.Load("Shaders.rtaoRayQuery");
+            var rayQuery = ctx.Shaders.Load(RayQueryProgram);
             var mirrored = default(RtaoUniformsGpu);
             ShaderMirror.Uniform(rayQuery, "rtao", ref mirrored)
                 .Field("params", ref mirrored.Params)
@@ -123,6 +126,21 @@ public sealed class RayTracedAoFeature : IRenderFeature
         pass.SetBindGroup(0);
         pass.SetBindGroup(1);
         pass.Encoder.Dispatch(new DispatchCommand((self._targetWidth + 7) / 8, (self._targetHeight + 7) / 8, 1));
+    }
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        var renderer = _ctx.Renderer;
+        if (name == Program)
+        {
+            renderer.DestroyComputePipeline(_pipeline);
+            _pipeline = renderer.CreateComputePipeline(program);
+        }
+        else if (name == RayQueryProgram && _rayQueryPipeline.IsValid)
+        {
+            renderer.DestroyComputePipeline(_rayQueryPipeline);
+            _rayQueryPipeline = renderer.CreateComputePipeline(program);
+        }
     }
 
     public void Dispose()

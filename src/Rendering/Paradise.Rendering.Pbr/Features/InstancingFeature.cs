@@ -13,7 +13,7 @@ namespace Paradise.Rendering.Pbr;
 /// and their slots are listed, in order, from the run's first slot on. With occlusion culling active and <see cref="IRenderer.SupportsIndirectFirstInstance"/>,
 /// opaque batches stay batched: a compute pass lists each batch's surviving slots in a culled visible
 /// list and counts them into the batch's indirect draw.</remarks>
-public sealed class InstancingFeature : IRenderFeature
+public sealed class InstancingFeature : IRenderFeature, IEngineProgramUser
 {
     private const uint NotBatched = uint.MaxValue;
     private const int IndirectWords = (int)(OcclusionCullingFeature.IndirectStride / sizeof(uint));
@@ -304,7 +304,7 @@ public sealed class InstancingFeature : IRenderFeature
     {
         if (!_compactPipeline.IsValid)
         {
-            var program = ShaderPrograms.Load("Shaders.instanceCompact");
+            var program = _ctx.Shaders.Load(CompactProgram);
             var uniforms = default(CompactUniformsGpu);
             ShaderMirror.Uniform(program, "compact", ref uniforms)
                 .Field("counts", ref uniforms.DrawCount, trailingPadding: 12)
@@ -334,6 +334,16 @@ public sealed class InstancingFeature : IRenderFeature
             _batchArgumentData = new uint[capacity * IndirectWords];
         }
         _culledCapacity = capacity;
+    }
+
+    private const string CompactProgram = "Shaders.instanceCompact";
+
+    /// <summary>Destroys the compaction pipeline, which the next frame that culls instances builds from the replacement.</summary>
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != CompactProgram || !_compactPipeline.IsValid) return;
+        _ctx.Renderer.DestroyComputePipeline(_compactPipeline);
+        _compactPipeline = default;
     }
 
     private void DestroyCulledResources()
