@@ -854,10 +854,10 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
         switch (name)
         {
             case Program:
-                _program = ShaderPrograms.WithDynamicDrawRing(program);
-                Destroy(ref _pipeline);
+                var laidOut = ShaderPrograms.WithDynamicDrawRing(program);
+                EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, CreatePipeline(laidOut));
+                _program = laidOut;
                 Destroy(ref _skinnedPipeline);
-                _pipeline = CreatePipeline(_program);
                 break;
             case InstancedProgram when _instancedProgram is not null:
                 _instancedProgram = program;

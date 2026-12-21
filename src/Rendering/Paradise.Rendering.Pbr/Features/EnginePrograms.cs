@@ -19,17 +19,38 @@ internal sealed class EnginePrograms
 
     /// <summary>Makes <paramref name="program"/> what <see cref="Load"/> returns for <paramref name="name"/>, once it
     /// keeps the interface of the program it replaces; changes nothing otherwise.</summary>
+    /// <returns>The program it replaced.</returns>
     /// <exception cref="ArgumentException">The assembly embeds no program <paramref name="name"/>.</exception>
     /// <exception cref="InvalidOperationException">The replacement changes the program's interface; the message names
     /// what.</exception>
-    public void Replace(string name, ShaderProgramDesc program)
+    public ShaderProgramDesc Replace(string name, ShaderProgramDesc program)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
         ArgumentNullException.ThrowIfNull(program);
         if (typeof(PbrRenderer).Assembly.GetManifestResourceInfo(name + ".reflection.json") is null)
             throw new ArgumentException($"'{name}' is not one of the engine's programs.", nameof(name));
-        RequireSameInterface(name, Load(name), program);
+        var current = Load(name);
+        RequireSameInterface(name, current, program);
         _replaced[name] = program;
+        return current;
+    }
+
+    /// <summary>Puts <paramref name="created"/> where <paramref name="pipeline"/> was and destroys the one it held.</summary>
+    /// <remarks>Create the replacement in the call: if creating it throws, the pipeline it would replace is still there,
+    /// whole, for <see cref="PbrRenderer.ReloadEngineProgram"/> to roll back to.</remarks>
+    public static void Swap(IRenderer renderer, ref PipelineHandle pipeline, PipelineHandle created)
+    {
+        var old = pipeline;
+        pipeline = created;
+        if (old.IsValid) renderer.DestroyPipeline(old);
+    }
+
+    /// <inheritdoc cref="Swap(IRenderer, ref PipelineHandle, PipelineHandle)"/>
+    public static void Swap(IRenderer renderer, ref ComputePipelineHandle pipeline, ComputePipelineHandle created)
+    {
+        var old = pipeline;
+        pipeline = created;
+        if (old.IsValid) renderer.DestroyComputePipeline(old);
     }
 
     /// <summary>Throws unless <paramref name="replacement"/> has <paramref name="current"/>'s entry points, bind group
@@ -120,5 +141,8 @@ internal interface IEngineProgramUser
 {
     /// <summary>Destroys what it built from program <paramref name="name"/>, if anything, and builds it again from
     /// <paramref name="program"/> now or on its next use; between frames.</summary>
+    /// <remarks>A pipeline built again at once is created before the one it replaces is destroyed
+    /// (<see cref="EnginePrograms.Swap(IRenderer, ref PipelineHandle, PipelineHandle)"/>): if the backend refuses it,
+    /// every handle the part holds is still whole, and the renderer calls this again with the program it had.</remarks>
     void ProgramReplaced(string name, ShaderProgramDesc program);
 }

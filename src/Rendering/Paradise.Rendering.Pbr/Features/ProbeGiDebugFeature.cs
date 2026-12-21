@@ -89,9 +89,8 @@ public sealed class ProbeGiDebugFeature : IRenderFeature, IEngineProgramUser
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
         if (name != Program || !_debugPipeline.IsValid) return;
-        _ctx.Renderer.DestroyPipeline(_debugPipeline);
+        EnginePrograms.Swap(_ctx.Renderer, ref _debugPipeline, CreatePipeline(program));
         _debugProgram = program;
-        _debugPipeline = CreatePipeline(program);
     }
 
     public void Dispose()

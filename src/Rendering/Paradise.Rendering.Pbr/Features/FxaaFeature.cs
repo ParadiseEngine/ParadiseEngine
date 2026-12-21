@@ -77,9 +77,8 @@ public sealed class FxaaFeature : IRenderFeature, IEngineProgramUser
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
         if (name != Program || _program is null) return;
-        _ctx.Renderer.DestroyPipeline(_pipeline);
+        EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, _ctx.Renderer.CreatePipeline(program, TextureFormat.Rgba16Float));
         _program = program;
-        _pipeline = _ctx.Renderer.CreatePipeline(program, TextureFormat.Rgba16Float);
     }
 
     public void Dispose()

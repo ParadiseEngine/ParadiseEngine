@@ -240,19 +240,39 @@ public sealed partial class PbrRenderer : IDisposable
     /// <see cref="ShaderProgramDesc.Name"/> has it for a program the run-time compiler built.</param>
     /// <param name="program">The replacement.</param>
     /// <exception cref="ArgumentException">The engine has no program <paramref name="name"/>.</exception>
-    /// <exception cref="InvalidOperationException">The replacement changes the program's interface; the message names
-    /// what.</exception>
+    /// <exception cref="InvalidOperationException">The replacement changes the program's interface, and the message names
+    /// what; or the backend refused a pipeline built from it, and every part of the renderer builds its pipelines from
+    /// the program it had again.</exception>
     public void ReloadEngineProgram(string name, ShaderProgramDesc program)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrEmpty(name);
         ArgumentNullException.ThrowIfNull(program);
         if (_rendering) throw new InvalidOperationException("Reload engine programs between frames.");
-        _ctx.Shaders.Replace(name, program);
+        var previous = _ctx.Shaders.Replace(name, program);
+        try
+        {
+            RebuildFrom(name, program);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+            // The backend refused a pipeline: every part goes back to the program it had, whose pipelines it built before.
+            _ctx.Shaders.Replace(name, previous);
+            RebuildFrom(name, previous);
+            throw new InvalidOperationException(
+                $"Engine program '{name}' cannot be replaced: the backend refused a pipeline built from it, and the program " +
+                $"it would replace draws again. {error.Message}", error);
+        }
+    }
+
+    private void RebuildFrom(string name, ShaderProgramDesc program)
+    {
         _programs.ProgramReplaced(name, program);
         foreach (var feature in Pipeline.Features)
             if (feature is IEngineProgramUser user) user.ProgramReplaced(name, program);
     }
+
+    internal ShaderProgramDesc EngineProgramForTest(string name) => _ctx.Shaders.Load(name);
 
     /// <summary>Stage one instance's joint matrices at <paramref name="offset"/> in the palette
     /// buffer. Call for every skinned instance each frame before <see cref="RenderFrame"/>, which

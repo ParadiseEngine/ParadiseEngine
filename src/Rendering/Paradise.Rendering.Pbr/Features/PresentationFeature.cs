@@ -29,9 +29,7 @@ public sealed class PresentationFeature : IRenderFeature, IEngineProgramUser
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name != Program) return;
-        _ctx.Renderer.DestroyPipeline(_pipeline);
-        _pipeline = CreatePipeline(program);
+        if (name == Program) EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, CreatePipeline(program));
     }
 
     public FeatureDefinition Definition => PbrFeatures.Presentation;

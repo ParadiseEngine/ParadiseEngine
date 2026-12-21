@@ -63,8 +63,8 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
         if (name != Program) return;
-        Context.Renderer.DestroyPipeline(_pipeline);
-        _pipeline = Context.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: _fragment);
+        EnginePrograms.Swap(Context.Renderer, ref _pipeline,
+            Context.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: _fragment));
     }
 
     private protected PbrContext Context { get; }

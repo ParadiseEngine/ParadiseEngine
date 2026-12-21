@@ -343,9 +343,10 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
 
     private void CreateCullPipelines(ShaderProgramDesc program)
     {
-        _reset = _ctx.Renderer.CreateComputePipeline(program, "resetArguments");
-        _cullCamera = _ctx.Renderer.CreateComputePipeline(program, "cullCamera");
-        _cullOcclusion = _ctx.Renderer.CreateComputePipeline(program, "cullOcclusion");
+        var renderer = _ctx.Renderer;
+        EnginePrograms.Swap(renderer, ref _reset, renderer.CreateComputePipeline(program, "resetArguments"));
+        EnginePrograms.Swap(renderer, ref _cullCamera, renderer.CreateComputePipeline(program, "cullCamera"));
+        EnginePrograms.Swap(renderer, ref _cullOcclusion, renderer.CreateComputePipeline(program, "cullOcclusion"));
     }
 
     /// <summary>Rebuilds the pipelines built so far from a replaced program; those not built yet load it when first needed.</summary>
@@ -353,17 +354,9 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
     {
         var renderer = _ctx.Renderer;
         if (name == CompactProgram && _compact.IsValid)
-        {
-            renderer.DestroyComputePipeline(_compact);
-            _compact = renderer.CreateComputePipeline(program, "compactArguments");
-        }
+            EnginePrograms.Swap(renderer, ref _compact, renderer.CreateComputePipeline(program, "compactArguments"));
         else if (name == CullProgram && _reset.IsValid)
-        {
-            renderer.DestroyComputePipeline(_reset);
-            renderer.DestroyComputePipeline(_cullCamera);
-            renderer.DestroyComputePipeline(_cullOcclusion);
             CreateCullPipelines(program);
-        }
         _pyramid?.ProgramReplaced(name, program);
     }
 

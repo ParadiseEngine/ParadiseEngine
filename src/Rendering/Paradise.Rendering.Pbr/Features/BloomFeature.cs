@@ -46,9 +46,12 @@ public sealed class BloomFeature : IRenderFeature, IEngineProgramUser
     private void CreatePipelines(ShaderProgramDesc program)
     {
         var renderer = _ctx.Renderer;
-        _brightPipeline = renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "brightFragment");
-        _downPipeline = renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "downsampleFragment");
-        _upPipeline = renderer.CreatePipeline(program, PbrTargets.HdrFormat, blend: BlendMode.Additive, fragmentEntryPoint: "upsampleFragment");
+        EnginePrograms.Swap(renderer, ref _brightPipeline,
+            renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "brightFragment"));
+        EnginePrograms.Swap(renderer, ref _downPipeline,
+            renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "downsampleFragment"));
+        EnginePrograms.Swap(renderer, ref _upPipeline,
+            renderer.CreatePipeline(program, PbrTargets.HdrFormat, blend: BlendMode.Additive, fragmentEntryPoint: "upsampleFragment"));
     }
 
     private void DestroyPipelines()
@@ -61,9 +64,7 @@ public sealed class BloomFeature : IRenderFeature, IEngineProgramUser
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name != Program) return;
-        DestroyPipelines();
-        CreatePipelines(program);
+        if (name == Program) CreatePipelines(program);
     }
 
     public FeatureDefinition Definition => PbrFeatures.Bloom;

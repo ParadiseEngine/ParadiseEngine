@@ -177,9 +177,8 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
         if (name != Program || _program is null) return;
-        _ctx.Renderer.DestroyComputePipeline(_resolvePipeline);
+        EnginePrograms.Swap(_ctx.Renderer, ref _resolvePipeline, _ctx.Renderer.CreateComputePipeline(program));
         _program = program;
-        _resolvePipeline = _ctx.Renderer.CreateComputePipeline(program);
     }
 
     public void Dispose()

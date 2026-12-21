@@ -132,15 +132,9 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
     {
         var renderer = _ctx.Renderer;
         if (name == Program)
-        {
-            renderer.DestroyComputePipeline(_pipeline);
-            _pipeline = renderer.CreateComputePipeline(program);
-        }
+            EnginePrograms.Swap(renderer, ref _pipeline, renderer.CreateComputePipeline(program));
         else if (name == RayQueryProgram && _rayQueryPipeline.IsValid)
-        {
-            renderer.DestroyComputePipeline(_rayQueryPipeline);
-            _rayQueryPipeline = renderer.CreateComputePipeline(program);
-        }
+            EnginePrograms.Swap(renderer, ref _rayQueryPipeline, renderer.CreateComputePipeline(program));
     }
 
     public void Dispose()

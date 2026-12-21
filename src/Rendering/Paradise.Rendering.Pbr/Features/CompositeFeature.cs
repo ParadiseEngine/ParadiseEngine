@@ -36,18 +36,16 @@ public sealed class CompositeFeature : IRenderFeature, IEngineProgramUser
     private void CreatePipelines(ShaderProgramDesc program)
     {
         var renderer = _ctx.Renderer;
-        _pipeline = renderer.CreatePipeline(
+        EnginePrograms.Swap(renderer, ref _pipeline, renderer.CreatePipeline(
             program, renderer.ColorFormat,
-            fragmentEntryPoint: UsesSrgbEntryPoint ? "compositeFragmentSrgb" : "compositeFragment");
-        _linearPipeline = renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "compositeFragment");
+            fragmentEntryPoint: UsesSrgbEntryPoint ? "compositeFragmentSrgb" : "compositeFragment"));
+        EnginePrograms.Swap(renderer, ref _linearPipeline,
+            renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "compositeFragment"));
     }
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name != Program) return;
-        _ctx.Renderer.DestroyPipeline(_pipeline);
-        _ctx.Renderer.DestroyPipeline(_linearPipeline);
-        CreatePipelines(program);
+        if (name == Program) CreatePipelines(program);
     }
 
     public FeatureDefinition Definition => PbrFeatures.Composite;

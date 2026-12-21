@@ -171,6 +171,7 @@ internal sealed class RecordingRenderer : IRenderer
         FrontFace frontFace = FrontFace.CounterClockwise,
         ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
     {
+        RefuseIfAsked(program);
         var handle = _inner.CreatePipeline(in program, colorFormat, topology, stripIndexFormat, depthStencilFormat,
             blend, depthWriteEnabled, depthCompare, fragmentEntryPoint, vertexEntryPoint, cullMode, frontFace, additionalColorFormats);
         Programs[handle] = program;
@@ -179,6 +180,15 @@ internal sealed class RecordingRenderer : IRenderer
 
     /// <summary>The program each pipeline was built from, so assertions can tell passes apart.</summary>
     internal Dictionary<PipelineHandle, ShaderProgramDesc> Programs { get; } = [];
+
+    /// <summary>Which programs pipeline creation refuses, as a backend refuses one it cannot build: by throwing.</summary>
+    internal Func<ShaderProgramDesc, bool>? Refuse { get; set; }
+
+    private void RefuseIfAsked(ShaderProgramDesc program)
+    {
+        if (Refuse?.Invoke(program) == true)
+            throw new InvalidOperationException($"The test's backend refuses a pipeline of '{program.Name}'.");
+    }
 
     public PipelineHandle CreateDepthOnlyPipeline(
         in ShaderProgramDesc program,
@@ -190,6 +200,7 @@ internal sealed class RecordingRenderer : IRenderer
         string? fragmentEntryPoint = null,
         FrontFace frontFace = FrontFace.CounterClockwise)
     {
+        RefuseIfAsked(program);
         var handle = _inner.CreateDepthOnlyPipeline(in program, depthStencilFormat, vertexLayouts, depthCompare, vertexEntryPoint, cullMode, fragmentEntryPoint, frontFace);
         Programs[handle] = program;
         return handle;
@@ -197,8 +208,11 @@ internal sealed class RecordingRenderer : IRenderer
 
     public void DestroyPipeline(PipelineHandle handle) => _inner.DestroyPipeline(handle);
 
-    public ComputePipelineHandle CreateComputePipeline(in ShaderProgramDesc program, string? entryPoint = null) =>
-        _inner.CreateComputePipeline(in program, entryPoint);
+    public ComputePipelineHandle CreateComputePipeline(in ShaderProgramDesc program, string? entryPoint = null)
+    {
+        RefuseIfAsked(program);
+        return _inner.CreateComputePipeline(in program, entryPoint);
+    }
 
     public void DestroyComputePipeline(ComputePipelineHandle handle) => _inner.DestroyComputePipeline(handle);
 }

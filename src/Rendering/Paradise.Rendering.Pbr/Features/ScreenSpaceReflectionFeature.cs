@@ -179,15 +179,9 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
     {
         var renderer = _ctx.Renderer;
         if (name == Program)
-        {
-            renderer.DestroyComputePipeline(_pipeline);
-            _pipeline = renderer.CreateComputePipeline(program);
-        }
+            EnginePrograms.Swap(renderer, ref _pipeline, renderer.CreateComputePipeline(program));
         else if (name == HistoryProgram)
-        {
-            renderer.DestroyPipeline(_historyPipeline);
-            _historyPipeline = renderer.CreatePipeline(program, PbrTargets.HdrFormat);
-        }
+            EnginePrograms.Swap(renderer, ref _historyPipeline, renderer.CreatePipeline(program, PbrTargets.HdrFormat));
     }
 
     public void Dispose()

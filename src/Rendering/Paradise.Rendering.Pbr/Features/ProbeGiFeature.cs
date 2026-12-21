@@ -715,25 +715,26 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
             "PbrProbeCarryIndices", (ulong)probes * sizeof(int), BufferUsage.Storage | BufferUsage.CopyDst));
     }
 
-    /// <summary>Builds the pipelines of program <paramref name="name"/> from <paramref name="program"/>.</summary>
+    /// <summary>Builds the pipelines of program <paramref name="name"/> from <paramref name="program"/>, in place of those
+    /// built before; nothing for a program the feature does not use.</summary>
     private void CreatePipelines(string name, ShaderProgramDesc program)
     {
         var renderer = _ctx.Renderer;
         switch (name)
         {
             case TraceProgram:
-                _tracePipeline = renderer.CreateComputePipeline(program);
+                EnginePrograms.Swap(renderer, ref _tracePipeline, renderer.CreateComputePipeline(program));
                 break;
             case BlendProgram:
-                _blendIrradiancePipeline = renderer.CreateComputePipeline(program, "blendIrradiance");
-                _blendVisibilityPipeline = renderer.CreateComputePipeline(program, "blendVisibility");
+                EnginePrograms.Swap(renderer, ref _blendIrradiancePipeline, renderer.CreateComputePipeline(program, "blendIrradiance"));
+                EnginePrograms.Swap(renderer, ref _blendVisibilityPipeline, renderer.CreateComputePipeline(program, "blendVisibility"));
                 break;
             case UpdateProgram:
-                _updatePipeline = renderer.CreateComputePipeline(program);
+                EnginePrograms.Swap(renderer, ref _updatePipeline, renderer.CreateComputePipeline(program));
                 break;
             case CarryProgram:
-                _carryIrradiancePipeline = renderer.CreateComputePipeline(program, "carryIrradiance");
-                _carryVisibilityPipeline = renderer.CreateComputePipeline(program, "carryVisibility");
+                EnginePrograms.Swap(renderer, ref _carryIrradiancePipeline, renderer.CreateComputePipeline(program, "carryIrradiance"));
+                EnginePrograms.Swap(renderer, ref _carryVisibilityPipeline, renderer.CreateComputePipeline(program, "carryVisibility"));
                 break;
         }
     }
@@ -762,8 +763,6 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name is not (TraceProgram or BlendProgram or UpdateProgram or CarryProgram)) return;
-        DestroyPipelines(name);
         CreatePipelines(name, program);
     }
 

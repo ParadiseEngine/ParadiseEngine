@@ -197,9 +197,7 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name != Program) return;
-        _ctx.Renderer.DestroyComputePipeline(_pipeline);
-        _pipeline = _ctx.Renderer.CreateComputePipeline(program);
+        if (name == Program) EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, _ctx.Renderer.CreateComputePipeline(program));
     }
 
     public void Dispose()

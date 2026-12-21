@@ -450,6 +450,42 @@ public class EngineProgramReloadTests
         }
     }
 
+    /// <summary>The backend refuses the third of the four exposure pipelines a replacement builds again: every feature goes
+    /// back to the program it had, the frame draws as before, and nothing built on the way is left behind.</summary>
+    [Test]
+    public async Task a_replacement_the_backend_refuses_is_rolled_back_and_the_program_it_had_draws_again()
+    {
+        var backend = Backend();
+        if (backend is null) return;
+        try
+        {
+            var recording = new Baseline.RecordingRenderer(backend);
+            using var pbr = new PbrRenderer(recording, new FeatureSwitches(), Size, Size);
+            var scene = CubeScene(pbr);
+            scene.Bloom = new PbrBloom { Enabled = true, Threshold = 0.2f };
+            scene.Exposure = new PbrExposure { Enabled = true, CompensationEv = 0.5f };
+            var before = Render(pbr, backend, scene);
+            var residency = ShaderReloadTests.Residency(backend);
+            const string Name = "Shaders.exposure";
+            var original = pbr.EngineProgramForTest(Name);
+
+            var built = 0;
+            recording.Refuse = program => program.Modules[0].Wgsl.EndsWith("// refused\n", StringComparison.Ordinal) && ++built == 3;
+            await Assert.That(() => pbr.ReloadEngineProgram(Name, Marked(original, "refused"))).Throws<InvalidOperationException>()
+                .WithMessageContaining("Engine program 'Shaders.exposure' cannot be replaced: the backend refused");
+            recording.Refuse = null;
+
+            await Assert.That(built).IsEqualTo(3);
+            await Assert.That(pbr.EngineProgramForTest(Name).Modules[0].Wgsl).IsEqualTo(original.Modules[0].Wgsl);
+            await Assert.That(Render(pbr, backend, scene).AsSpan().SequenceEqual(before)).IsTrue().Because("the frame draws as before");
+            await Assert.That(ShaderReloadTests.Residency(backend)).IsEqualTo(residency);
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
     /// <summary>The WGSL of every shader module Dawn holds.</summary>
     private static HashSet<string> LiveWgsl(IReadbackRenderer backend)
     {

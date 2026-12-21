@@ -71,9 +71,7 @@ public sealed partial class SceneFeature
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name != SkyProgram) return;
-        _ctx.Renderer.DestroyPipeline(_skyPipeline);
-        _skyPipeline = CreateSkyPipeline(program);
+        if (name == SkyProgram) EnginePrograms.Swap(_ctx.Renderer, ref _skyPipeline, CreateSkyPipeline(program));
     }
 
     private void CreateLuts()

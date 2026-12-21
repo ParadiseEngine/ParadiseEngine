@@ -54,10 +54,11 @@ public sealed class ExposureFeature : IRenderFeature, IEngineProgramUser
 
     private void CreatePipelines(ShaderProgramDesc program)
     {
-        _logPipeline = _ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "logLuminanceFragment");
-        _reducePipeline = _ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "reduceLuminanceFragment");
-        _adaptPipeline = _ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "adaptExposureFragment");
-        _applyPipeline = _ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "applyExposureFragment");
+        var renderer = _ctx.Renderer;
+        EnginePrograms.Swap(renderer, ref _logPipeline, renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "logLuminanceFragment"));
+        EnginePrograms.Swap(renderer, ref _reducePipeline, renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "reduceLuminanceFragment"));
+        EnginePrograms.Swap(renderer, ref _adaptPipeline, renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "adaptExposureFragment"));
+        EnginePrograms.Swap(renderer, ref _applyPipeline, renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "applyExposureFragment"));
     }
 
     private void DestroyPipelines()
@@ -70,9 +71,7 @@ public sealed class ExposureFeature : IRenderFeature, IEngineProgramUser
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name != Program) return;
-        DestroyPipelines();
-        CreatePipelines(program);
+        if (name == Program) CreatePipelines(program);
     }
 
     public FeatureDefinition Definition => PbrFeatures.Exposure;

@@ -106,8 +106,7 @@ public sealed class SceneColorCaptureFeature : IRenderFeature, IEngineProgramUse
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
         if (name != Program || !_pipeline.IsValid) return;
-        _ctx.Renderer.DestroyPipeline(_pipeline);
-        _pipeline = _ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat);
+        EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, _ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat));
     }
 
     public void Dispose()

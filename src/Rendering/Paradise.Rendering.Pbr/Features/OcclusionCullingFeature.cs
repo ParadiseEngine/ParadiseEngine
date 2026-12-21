@@ -263,12 +263,10 @@ public sealed class OcclusionCullingFeature : IRenderFeature, IEngineProgramUser
                 DestroyDepthPipelines();
                 break;
             case ReduceProgram:
-                renderer.DestroyComputePipeline(_reducePipeline);
-                _reducePipeline = renderer.CreateComputePipeline(program);
+                EnginePrograms.Swap(renderer, ref _reducePipeline, renderer.CreateComputePipeline(program));
                 break;
             case CullProgram:
-                renderer.DestroyComputePipeline(_cullPipeline);
-                _cullPipeline = renderer.CreateComputePipeline(program);
+                EnginePrograms.Swap(renderer, ref _cullPipeline, renderer.CreateComputePipeline(program));
                 break;
         }
     }

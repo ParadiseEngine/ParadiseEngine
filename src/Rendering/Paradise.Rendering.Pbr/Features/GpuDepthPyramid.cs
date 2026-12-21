@@ -72,16 +72,8 @@ internal sealed class GpuDepthPyramid : IDisposable, IEngineProgramUser
 
     public void ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name == TileProgram)
-        {
-            _renderer.DestroyComputePipeline(_tiles);
-            _tiles = _renderer.CreateComputePipeline(program, "reduceDepth");
-        }
-        else if (name == LevelProgram)
-        {
-            _renderer.DestroyComputePipeline(_level);
-            _level = _renderer.CreateComputePipeline(program, "reduceLevel");
-        }
+        if (name == TileProgram) EnginePrograms.Swap(_renderer, ref _tiles, _renderer.CreateComputePipeline(program, "reduceDepth"));
+        else if (name == LevelProgram) EnginePrograms.Swap(_renderer, ref _level, _renderer.CreateComputePipeline(program, "reduceLevel"));
     }
 
     public BufferHandle Buffer { get; private set; }

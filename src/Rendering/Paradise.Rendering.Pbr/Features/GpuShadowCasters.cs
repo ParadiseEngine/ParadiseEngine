@@ -94,8 +94,9 @@ internal sealed class GpuShadowCasters : IDisposable
 
     private void CreateCullPipelines(ShaderProgramDesc program)
     {
-        _reset = _ctx.Renderer.CreateComputePipeline(program, "resetArguments");
-        _cull = _ctx.Renderer.CreateComputePipeline(program, "cullShadowViews");
+        var renderer = _ctx.Renderer;
+        EnginePrograms.Swap(renderer, ref _reset, renderer.CreateComputePipeline(program, "resetArguments"));
+        EnginePrograms.Swap(renderer, ref _cull, renderer.CreateComputePipeline(program, "cullShadowViews"));
     }
 
     /// <summary>Rebuilds the pipelines built so far from a replaced program; those not built yet load it when first needed.</summary>
@@ -104,14 +105,12 @@ internal sealed class GpuShadowCasters : IDisposable
         var renderer = _ctx.Renderer;
         if (name == CasterProgram && _program is not null)
         {
-            renderer.DestroyPipeline(_pipeline);
-            _program = ShaderPrograms.WithDynamicBinding(program, 0, 2);
-            _pipeline = CreateCasterPipeline(_program);
+            var laidOut = ShaderPrograms.WithDynamicBinding(program, 0, 2);
+            EnginePrograms.Swap(renderer, ref _pipeline, CreateCasterPipeline(laidOut));
+            _program = laidOut;
         }
         else if (name == CullProgram && _reset.IsValid)
         {
-            renderer.DestroyComputePipeline(_reset);
-            renderer.DestroyComputePipeline(_cull);
             CreateCullPipelines(program);
         }
     }
