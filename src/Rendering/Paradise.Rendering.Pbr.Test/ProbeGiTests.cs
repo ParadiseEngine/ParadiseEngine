@@ -194,6 +194,79 @@ public class ProbeGiTests
         }
     }
 
+    /// <summary>A probe relocated beside a surface comes to rest there. The relax step walked it back toward its
+    /// grid point up to exactly the distance at which the nudge pushes a probe away, and each frame's rotated rays
+    /// measure the nearest surface differently, so nearly every relocated probe hopped between the two for ever,
+    /// and everything shaded from it changed with it. The states are read back: props relocate a good share of
+    /// the probes, and once they have settled, few of them move again.</summary>
+    [Test]
+    public async Task relocated_probes_come_to_rest()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        using var _ = backend;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = PropField(pbr);
+        var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
+        Render(backend, pbr, scene, frames: 60);
+
+        var settled = ReadStates(backend, gi);
+        var relocated = 0;
+        for (var probe = 0; probe < gi.ProbeCount; probe++)
+            if (settled[probe * 4 + 3] > 0.5f && Offset(settled, probe) != Vector3.Zero) relocated++;
+        var moved = new HashSet<int>();
+        var previous = settled;
+        for (var frame = 0; frame < 8; frame++)
+        {
+            pbr.RenderFrame(scene);
+            var states = ReadStates(backend, gi);
+            for (var probe = 0; probe < gi.ProbeCount; probe++)
+                if (Vector3.Distance(Offset(states, probe), Offset(previous, probe)) > 1e-4f || states[probe * 4 + 3] != previous[probe * 4 + 3])
+                    moved.Add(probe);
+            previous = states;
+        }
+
+        // Before the relax step kept its distance, 44 to 51 of 52 relocated probes moved in every frame here; with
+        // it, one of 53 does.
+        await Assert.That(relocated).IsGreaterThanOrEqualTo(30);
+        await Assert.That(moved.Count).IsLessThanOrEqualTo(relocated / 5);
+
+        static Vector3 Offset(float[] states, int probe) => new(states[probe * 4], states[probe * 4 + 1], states[probe * 4 + 2]);
+    }
+
+    /// <summary>A floor with boxes of many sizes standing on it, inside a one-metre probe grid: probes inside
+    /// boxes, against their faces and in the open.</summary>
+    private static PbrScene PropField(PbrRenderer pbr)
+    {
+        var (vertices, indices) = Procedural.UnitCube();
+        var white = pbr.Materials.AddDefaultMaterial(new Vector4(0.6f, 0.6f, 0.6f, 1f));
+        var cube = new PbrMesh([pbr.UploadPrimitive(vertices, indices, white)]);
+        var scene = Camera(new Vector3(0f, 4f, 7f), Vector3.Zero);
+        scene.Ambient = new PbrAmbient { Sky = new Vector3(0.5f), Equator = new Vector3(0.5f), Ground = new Vector3(0.5f), Flat = true };
+        pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi
+        {
+            Enabled = true,
+            Volume = new PbrProbeVolume(new Vector3(-4f, 0.25f, -4f), Vector3.One, 9, 3, 9),
+        };
+        scene.Instances.Add(new PbrInstance { Mesh = cube, Model = Matrix4x4.CreateScale(new Vector3(12f, 0.2f, 12f)) * Matrix4x4.CreateTranslation(0f, -0.1f, 0f) });
+        var random = new Random(563);
+        for (var i = 0; i < 40; i++)
+        {
+            var size = 0.4f + (float)random.NextDouble() * 1.1f;
+            scene.Instances.Add(new PbrInstance
+            {
+                Mesh = cube,
+                Model = Matrix4x4.CreateScale(size) * Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau)
+                    * Matrix4x4.CreateTranslation((float)random.NextDouble() * 8f - 4f, size * 0.5f, (float)random.NextDouble() * 8f - 4f),
+            });
+        }
+        return scene;
+    }
+
+    private static float[] ReadStates(IReadbackRenderer backend, ProbeGiFeature gi) =>
+        System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(
+            backend.ReadbackBuffer(gi.ShadingStateBuffer, 0, (ulong)gi.ProbeCount * 16).AsSpan(0, gi.ProbeCount * 16)).ToArray();
+
     private static HashSet<int> ReadInactive(IReadbackRenderer backend, ProbeGiFeature gi, int probes)
     {
         var bytes = backend.ReadbackBuffer(gi.ShadingStateBuffer, 0, (ulong)probes * 16);

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Paradise.Rendering;
@@ -24,7 +25,14 @@ internal sealed record SlangParameter(
     // ("rgba16f") — reflected at the PARAMETER level, not on the type node. Absent when the
     // attribute is missing (in which case slangc silently defaults the WGSL to rgba32float —
     // the loader throws instead of guessing).
-    [property: JsonPropertyName("format")] string? Format = null);
+    [property: JsonPropertyName("format")] string? Format = null,
+    // Attributes the shader declared with [__AttributeUsage] on the parameter, such as the
+    // [ShaderApi(name, version)] that records a header's API version.
+    [property: JsonPropertyName("userAttribs")] SlangUserAttribute[]? UserAttribs = null);
+
+internal sealed record SlangUserAttribute(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("arguments")] JsonElement[]? Arguments);
 
 internal sealed record SlangBinding(
     [property: JsonPropertyName("kind")] string? Kind,

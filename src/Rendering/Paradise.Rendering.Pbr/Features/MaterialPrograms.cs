@@ -61,6 +61,8 @@ internal sealed class MaterialPrograms : IDisposable
         string fragmentEntryPoint, MaterialProgramOptions options = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        // Before the layout checks: a stale program's layout message names an offset, not the cause.
+        PbrShaderApi.EnsureCompatible(program);
         UniformLayoutValidator.Validate(program);
         ValidateEntry(program, vertexEntryPoint, ShaderStage.Vertex);
         ValidateEntry(program, fragmentEntryPoint, ShaderStage.Fragment);

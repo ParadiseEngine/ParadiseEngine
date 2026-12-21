@@ -7,6 +7,9 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <Nullable>enable</Nullable>
+    <!-- deprecatedNameFixture.slang names the shader API 2 shims on purpose;
+         tools/slang/test_shader_diagnostics.py checks the warnings it builds with. -->
+    <NoWarn>$(NoWarn);SLANG31200</NoWarn>
   </PropertyGroup>
 
   <Import Project="$(MSBuildThisFileDirectory)../../Slang.targets" />
@@ -29,6 +32,13 @@
   <ItemGroup>
     <None Include="../../Assets/Paradise.Assets.Textures.Test/fixtures/*.ktx2"
           Link="fixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <!-- ShaderApiTests compares the headers with the shader API's records and changelog. -->
+    <None Include="../Paradise.Rendering.Pbr/Shaders/Common/*.slang"
+          Link="ShaderApi/Common/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../Paradise.Rendering.Pbr/Shaders/ShaderApi/*.txt"
+          Link="ShaderApi/Records/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../Paradise.Rendering.Pbr/Shaders/SHADER_API.md"
+          Link="ShaderApi/SHADER_API.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
