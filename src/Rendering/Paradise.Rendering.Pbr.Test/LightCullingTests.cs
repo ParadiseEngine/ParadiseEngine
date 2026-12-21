@@ -440,7 +440,7 @@ public class LightCullingTests
     {
         var words = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(culling.ListBuffer, 0, culling.ListBufferBytes)).ToArray();
         var cursor = (int)MemoryMarshal.Read<uint>(backend.ReadbackBuffer(culling.CursorBuffer, 0, sizeof(uint)));
-        var grid = culling.GridForTest;
+        var grid = culling.Grid;
         var depths = new float[ClusterBinning.ZSlices + 1];
         ClusterBinning.FillSliceDepths(culling.Near, culling.Far, depths);
         var lists = new ushort[grid.FroxelCount][];

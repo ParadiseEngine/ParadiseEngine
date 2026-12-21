@@ -143,7 +143,8 @@ public sealed class LightCullingFeature : IRenderFeature
         if (words <= _listWords && _listBuffer.IsValid) return;
         var capacity = Math.Max((long)_listWords, 1024);
         while (capacity < words) capacity *= 2;
-        // A storage buffer binding is addressed in 32-bit bytes on every backend.
+        // A binding's size is 32 bits on every backend. The device's storage binding limit (128 MiB by WebGPU's default)
+        // is far above what 64 lights can take: every froxel holding all of them at 3840x2160 is about 36 MB.
         if (capacity * sizeof(uint) > uint.MaxValue)
             throw new InvalidOperationException($"The froxel light lists would take {capacity * sizeof(uint)} bytes.");
         if (_listBuffer.IsValid) _ctx.Renderer.DestroyBuffer(_listBuffer);
@@ -169,7 +170,7 @@ public sealed class LightCullingFeature : IRenderFeature
 
         var froxels = FroxelCount;
         _firstFroxelSlotWord = FroxelLightLayout.RecordsWords(froxels) + FroxelLightLayout.SlotWords(_unboundedCount);
-        var slotBound = ClusterBinning.SlotBound(GridForTest, _sliceDepths, _lights.AsSpan(0, _lightCount));
+        var slotBound = ClusterBinning.SlotBound(Grid, _sliceDepths, _lights.AsSpan(0, _lightCount));
         EnsureListCapacity(_firstFroxelSlotWord + FroxelLightLayout.SlotWordsBound(slotBound, froxels));
         UploadFrameList(froxels);
 
@@ -243,7 +244,8 @@ public sealed class LightCullingFeature : IRenderFeature
     /// hands <see cref="ClusterBinning.Bin"/> to reproduce the lists.</summary>
     internal ReadOnlySpan<CullLightGpu> LightsForTest => _lights.AsSpan(0, _lightCount);
 
-    internal ClusterGrid GridForTest =>
+    /// <summary>The grid this frame bins against.</summary>
+    internal ClusterGrid Grid =>
         new(_mapping, _ctx.Width, _ctx.Height, _tilesX, _tilesY, _near, _far);
 
     private static void Record(LightCullingFeature self, ref PassRecording pass, int froxels)
