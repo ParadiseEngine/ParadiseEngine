@@ -62,6 +62,23 @@ public class ParallelPipelineCreationTests
     }
 
     [Test]
+    public async Task a_pipeline_reports_the_time_the_stream_waited_for_it()
+    {
+        using var renderer = Create(new WebGpuRendererOptions { PipelineCache = null });
+        if (renderer is null) return;
+        renderer.PipelineCreations.Recording = true;
+        var wait = TimeSpan.FromMilliseconds(250);
+        renderer.DeviceForTest.Builder!.WaitStarting = () => Thread.Sleep(wait);
+
+        Draw(renderer, CreatePipelines(renderer)[..1]);
+
+        await Assert.That(renderer.DeviceForTest.Builder.WaitsForBuilding).IsEqualTo(1);
+        var record = renderer.PipelineCreations.Records[0];
+        await Assert.That(record.FragmentEntryPoint).IsEqualTo(s_fragments[0]);
+        await Assert.That(record.Duration).IsGreaterThanOrEqualTo(wait);
+    }
+
+    [Test]
     public async Task a_pipeline_no_stream_binds_is_not_built_and_one_destroyed_while_dawn_builds_it_is_dropped()
     {
         using var renderer = Create(new WebGpuRendererOptions { PipelineCache = null });

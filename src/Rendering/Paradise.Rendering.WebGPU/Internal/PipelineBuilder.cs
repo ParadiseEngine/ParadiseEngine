@@ -44,6 +44,7 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
     private readonly List<DeferredPipeline> _built = [];
     private bool _primed;
     private TimeSpan _requesting;
+    private bool _resolving;
     private bool _batchOpen;
     private int _batchMembers;
     private (long Hits, long Misses) _batchLookups;
@@ -59,6 +60,9 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
 
     /// <summary>Calls to <see cref="Resolve"/> for a pipeline Dawn was building, for tests.</summary>
     internal int WaitsForBuilding { get; private set; }
+
+    /// <summary>Runs where <see cref="Resolve"/> starts to wait for a pipeline Dawn holds, for tests.</summary>
+    internal Action? WaitStarting { get; set; }
 
     /// <summary>Queues a pipeline until a stream binds it.</summary>
     public void Add(DeferredPipeline pipeline) => _unbound.Add(pipeline);
@@ -95,9 +99,29 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
         // Time this thread spent building or requesting pipelines meanwhile, which each of those counts as its own.
         var elsewhere = TimeSpan.Zero;
         var requesting = _requesting;
-        if (pipeline.State == DeferredPipeline.Stage.Building) WaitsForBuilding++;
-        Need(pipeline);
-        Pump();
+        if (pipeline.State == DeferredPipeline.Stage.Building)
+        {
+            WaitsForBuilding++;
+            WaitStarting?.Invoke();
+        }
+        // What is built meanwhile is reported once this wait is added to the pipeline it was for.
+        _resolving = true;
+        try
+        {
+            Need(pipeline);
+            Pump();
+            WaitFor(pipeline, started, ref elsewhere);
+        }
+        finally
+        {
+            _resolving = false;
+        }
+        pipeline.Spent += Stopwatch.GetElapsedTime(started) - elsewhere - (_requesting - requesting);
+        ReportIfIdle();
+    }
+
+    private void WaitFor(DeferredPipeline pipeline, long started, ref TimeSpan elsewhere)
+    {
         while (pipeline.State != DeferredPipeline.Stage.Built)
         {
             switch (pipeline.State)
@@ -126,8 +150,6 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
             }
             Pump();
         }
-        pipeline.Spent += Stopwatch.GetElapsedTime(started) - elsewhere - (_requesting - requesting);
-        ReportIfIdle();
     }
 
     /// <summary>Drops everything queued and stops the callbacks of what Dawn is still building from reaching it.</summary>
@@ -229,7 +251,7 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
 
     private void ReportIfIdle()
     {
-        if (!_batchOpen || _building.Count > 0) return;
+        if (_resolving || !_batchOpen || _building.Count > 0) return;
         var (hits, misses) = cacheLookups();
         hits -= _batchLookups.Hits;
         misses -= _batchLookups.Misses;
