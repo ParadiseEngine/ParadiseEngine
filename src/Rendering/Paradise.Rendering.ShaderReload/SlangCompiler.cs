@@ -9,7 +9,7 @@ namespace Paradise.Rendering.ShaderReload;
 /// <remarks>For the same inputs the files it writes are byte for byte the ones <c>Slang.targets</c> embeds. It runs
 /// the compiler synchronously on the calling thread; <see cref="ShaderWatcher"/> calls it off the render
 /// thread.</remarks>
-public sealed class SlangCompiler
+public sealed partial class SlangCompiler
 {
     public SlangCompiler(SlangShaderManifest manifest)
     {

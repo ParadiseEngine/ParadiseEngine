@@ -13,7 +13,7 @@ namespace Paradise.Rendering.Pbr.Test;
 /// <summary>Shader hot reload end to end (#557): a custom program edited on disk while it draws is compiled again by
 /// Paradise.Rendering.ShaderReload with this project's shader manifest and replaces the registered one between
 /// frames; what fails to compile or is refused leaves the old program drawing.</summary>
-public class ShaderReloadTests
+public partial class ShaderReloadTests
 {
     private const uint Size = 64;
     private const string Fixture = "reloadFixture";

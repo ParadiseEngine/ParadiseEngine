@@ -280,7 +280,7 @@ Preserve these contracts:
 `Paradise.Rendering.ShaderReload` is a development tool that no other package references
 (`no_package_reaches_shader_hot_reload`); it is off until a host creates a
 `MaterialProgramReloader` (see its [README](../../src/Rendering/Paradise.Rendering.ShaderReload/README.md)).
-Stage one (#557) reloads custom material programs; the engine's own programs still load once.
+It reloads custom material programs and surface shaders; the engine's own programs still load once.
 
 - One compile, two callers. `Slang.targets` writes `obj/…/shaders/slang-shaders.json` (compiler,
   `SlangEmitSpirv`, the `-I` directories in order, each shader's source and `SpirvOnly`) from
@@ -303,8 +303,24 @@ Stage one (#557) reloads custom material programs; the engine's own programs sti
   buffers (a binding can keep its size and move its fields), before it changes anything; then it replaces the
   program under its ID and destroys only that program's cached pipelines, which rebuild on their
   next use. Materials, their IDs and bind groups are untouched. A refusal names the group and
-  binding, and the old program keeps drawing. A surface shader's program is refused: its passes'
-  programs have to be replaced together, which this does not do yet.
+  binding, and the old program keeps drawing. A surface shader is refused here: its passes'
+  programs are replaced together.
+- Surface shaders. The manifest lists each `SlangSurfaceShader` (`surfaces`: name and file), and
+  `MaterialProgramReloader.Watch(programId, name)` watches a surface by its name.
+  `SlangCompiler.GenerateSurface` writes what `SlangSurfaceShaders.targets` writes, the probe, the
+  three wrappers and `<name>.surface.json`, byte for byte the build's (`SlangSurfaceCompilerTests`
+  holds the files and the compiled programs to the build's); a change to the targets' wrappers or
+  probe lands there too. `CompileSurface` runs the probe again, so an edit can add or remove
+  `displace`, then compiles the three programs at once. The watcher keeps the surface's file and
+  what the programs include as dependencies, not the generated wrappers.
+  `PbrRenderer.ReloadSurfaceShader(programId, surface)` validates the three as `RegisterSurfaceShader`
+  does and as a whole program's reload does, then replaces `CustomProgram.Surface` and destroys every
+  pass's pipelines of the program (`_surfacePipelines` included), and invalidates the shadow views
+  the cache kept, which a masked material of a surface cuts out by its own opacity. An edit that adds
+  or removes `displace` is refused by the surface's name: `MaterialResourceCache` fixed each
+  material's `Displaces`, `SurfaceDepth` and occluder flag when it was made, and the program's
+  options (`PreservesMeshBounds`, `OpaqueCoverage`) follow the hook, as do the culling, shadow-cache
+  and GPU-driven decisions read from them, so that edit needs a restart.
 - The backends' refcounted shader-module and pipeline caches release a replaced program's natives
   with its pipelines: `repeated_reloads_leave_the_backend_holding_what_the_first_did` holds the
   counts on Dawn and on the Vulkan backend.

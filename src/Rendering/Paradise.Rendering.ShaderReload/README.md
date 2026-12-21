@@ -1,8 +1,8 @@
 # Paradise.Rendering.ShaderReload
 
-Shader hot reload for development builds. Edit a custom material program's Slang source, or a
-header it includes, save, and the next frames draw with it: no rebuild, no restart, the scene and
-its materials stay loaded.
+Shader hot reload for development builds. Edit a custom material program's Slang source, a surface
+shader's file, or a header either includes, save, and the next frames draw with it: no rebuild, no
+restart, the scene and its materials stay loaded.
 
 It is a development tool. No other Paradise package references it, it runs `slangc` (the build's
 pinned copy, found through the build's shader manifest), and Release builds do not copy the
@@ -27,6 +27,13 @@ reload.ApplyPending();
 pbr.RenderFrame(scene);
 ```
 
+A surface shader (`SlangSurfaceShader`) is watched the same way, by its file name:
+
+```csharp
+var burn = pbr.RegisterSurfaceShader(PbrSurfaceShader.Load(typeof(Game).Assembly, "Shaders.burn"));
+reload.Watch(burn, "burn");             // a surface's name: its three programs are generated again
+```
+
 `Unwatch` a program before releasing it. A host that wants it behind a switch reads its own
 configuration (a command-line flag or a `[[features]]` entry of its own) and creates the reloader
 or not; nothing in the engine turns it on.
@@ -38,20 +45,28 @@ or not; nothing in the engine turns it on.
    and only those.
 2. After the files are left alone for the debounce (150 ms by default), the program compiles on a
    worker thread with the build's arguments and WGSL patch. The frame never waits for it.
-3. `ApplyPending` hands the program to `PbrRenderer.ReloadMaterialProgram`, which validates it as
-   registration does and requires the group-2 layout the program's materials were built with,
-   then drops the program's cached pipelines so they rebuild.
+   A surface shader is generated first, as `SlangSurfaceShaders.targets` generates it: the probe
+   compiles again to learn whether the file defines `displace`, and the main, depth and motion
+   programs' sources are written (byte for byte the build's) and compiled at once. The generated
+   sources are not watched; the surface's file and what its programs include are.
+3. `ApplyPending` hands the program to `PbrRenderer.ReloadMaterialProgram`, or a surface's three to
+   `PbrRenderer.ReloadSurfaceShader`, which validates it as registration does and requires the
+   group-2 layout the program's materials were built with, then drops the program's cached
+   pipelines, every pass's, so they rebuild.
 
 A compile error is logged with the compiler's diagnostics, file and line included; a refused
 program (a changed group-2 layout, or groups 0, 1 and 3 that no longer fit the frame) is logged
-with the binding at fault. Either way the old program keeps drawing, and saving a fixed file
-recovers. To change a program's own parameters, register it again.
+with the binding at fault. A surface edit that adds or removes `displace` is refused by the
+surface's name: its materials were made for a surface that does or does not move its vertices, in
+every pass, so that edit needs a restart. Either way the old program keeps drawing, and saving a
+fixed file recovers. To change a program's own parameters, register it again.
 
 ## Pieces
 
 - `SlangShaderManifest`: what the build compiled with, from the manifest `Slang.targets` writes.
 - `SlangCompiler`: one shader compiled exactly as the build compiles it, into files and a
-  `ShaderProgramDesc`, or the compiler's diagnostics.
+  `ShaderProgramDesc`, or the compiler's diagnostics; `GenerateSurface` and `CompileSurface` do
+  the same for a surface shader's generated programs.
 - `ShaderWatcher`: dependency tracking, debouncing and background compiles for programs watched
-  under integer keys, each made of one shader or several replaced together.
+  under integer keys, each made of one shader, several replaced together, or a surface shader.
 - `MaterialProgramReloader`: a `ShaderWatcher` whose keys are the PBR renderer's program IDs.
