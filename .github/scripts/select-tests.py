@@ -72,7 +72,7 @@ READERS = [
 ]
 
 # Workflow checks outside the solution, keyed by output, with the paths they exercise.
-SLANG_INPUTS = ["tools/slang/*", "src/Slang.targets"]
+SLANG_INPUTS = ["tools/slang/*", "src/Slang.targets", "src/SlangMaterialParameters.targets"]
 AOT_SMOKE = "tools/ecs-managed-aot/ManagedAotSmoke.csproj"
 
 THIS_FILE_DIRECTORY = "$(MSBuildThisFileDirectory)"

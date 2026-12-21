@@ -29,6 +29,8 @@
     <SlangEmitSpirv Condition="'$(SlangEmitSpirv)' == ''">true</SlangEmitSpirv>
   </PropertyGroup>
 
+  <Import Project="$(MSBuildThisFileDirectory)SlangMaterialParameters.targets" />
+
   <!-- All three restore-phase targets are gated on the consumer actually owning
        .slang sources: the NuGet shim imports this file into EVERY package consumer, and one
        without shaders must not pay the bootstrap build + slangc download. (The gate must sit on

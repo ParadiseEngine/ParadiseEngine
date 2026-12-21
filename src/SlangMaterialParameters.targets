@@ -1,0 +1,32 @@
+<Project>
+
+  <!--
+    Typed material parameters (#556). A SlangShader item with MaterialParameters="true" hands its
+    reflection JSON to the Paradise.Rendering.Pbr source generator, which emits a parameters class for
+    the program's own group-2 bindings (7 and up). Slang.targets imports this file, so it is packed
+    beside it under build/ by every package that packs Slang.targets.
+
+      <SlangShader Include="Shaders/lava.slang" MaterialParameters="true" />
+
+    The reflection is compiled before the generator runs, in design-time builds too, so an IDE sees the
+    generated type without a full build first.
+  -->
+
+  <ItemGroup>
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="ParadiseMaterialParameters" />
+    <CompilerVisibleProperty Include="RootNamespace" />
+  </ItemGroup>
+
+  <!-- Before the analyzer config is written: it carries each AdditionalFiles item's metadata to the generator. -->
+  <Target Name="_AddSlangMaterialParameterFiles"
+          DependsOnTargets="CompileSlangShaders"
+          BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;CoreCompile"
+          Condition="'@(SlangShader-&gt;WithMetadataValue(&quot;MaterialParameters&quot;, &quot;true&quot;))' != ''">
+    <ItemGroup>
+      <_SlangMaterialParameterShader Include="@(SlangShader-&gt;WithMetadataValue('MaterialParameters', 'true'))" />
+      <AdditionalFiles Include="@(_SlangMaterialParameterShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).reflection.json')"
+                       ParadiseMaterialParameters="true" />
+    </ItemGroup>
+  </Target>
+
+</Project>
