@@ -52,7 +52,7 @@ public sealed class MaterialResourceCache : IDisposable
 
     /// <param name="DepthGroup">The standard entries alone, in the stock layout the depth passes' cutout pipelines
     /// bind: valid for a cutout material of a custom program, whose own group holds its extras too.</param>
-    /// <param name="ParameterBuffers">One a block of <paramref name="Parameters"/>, which the material owns.</param>
+    /// <param name="ParameterBuffers">One for each block of <paramref name="Parameters"/>, which the material owns.</param>
     private sealed record MaterialEntry(BufferHandle Ubo, BindGroupHandle Group, bool Blend, int ProgramId,
         BindGroupEntryDesc[] Entries, BindGroupLayoutDesc Layout, TextureKey[] Textures,
         TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull, bool Cutout,
