@@ -59,6 +59,10 @@ windMetresPerSecond = 3.5
 - Use `IRenderFeature.OnEnabledChanged` when persistent render state needs invalidation on a
   switch transition, including a feature already disabled at `Add`. Per-frame results disappear
   automatically when their producer stops publishing; consumers must handle their absence.
+- Development tools that must not ship are not feature switches. Shader hot reload
+  (`Paradise.Rendering.ShaderReload`, see [rendering](rendering.md#shader-hot-reload)) is a package
+  no engine package references; a host turns it on by creating a `MaterialProgramReloader` and
+  calling its `ApplyPending` between frames, behind whatever flag of its own it chooses.
 - Register engine features only in `PbrBuiltInFeatures`; games add features at spaced
   `PbrFeatureOrder` slots. Keep feature APIs on their features, without renderer forwarding or
   `…ForTest` accessors. The renderer exposes frame/output state and uploads.

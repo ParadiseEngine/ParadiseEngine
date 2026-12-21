@@ -38,6 +38,8 @@
     <!-- GPU tests run on Dawn, or on the Vulkan backend with PARADISE_RENDER_BACKEND=vulkan (TestBackend). -->
     <ProjectReference Include="..\Paradise.Rendering.WebGPU\Paradise.Rendering.WebGPU.csproj" />
     <ProjectReference Include="..\Paradise.Rendering.Vulkan\Paradise.Rendering.Vulkan.csproj" />
+    <!-- Shader hot reload replaces programs this suite draws (ShaderReloadTests). -->
+    <ProjectReference Include="..\Paradise.Rendering.ShaderReload\Paradise.Rendering.ShaderReload.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- Fails GPU tests instead of skipping them when PARADISE_REQUIRE_GPU=1 (the CI GPU lane). -->

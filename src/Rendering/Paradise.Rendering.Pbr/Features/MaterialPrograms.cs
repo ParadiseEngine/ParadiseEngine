@@ -57,8 +57,10 @@ internal sealed class MaterialPrograms : IDisposable
 
     /// <summary>Register a game-supplied program. See <see cref="PbrRenderer.RegisterMaterialProgram(ShaderProgramDesc, MaterialProgramOptions, string, string)"/>
     /// for the contract; this is its body.</summary>
+    /// <param name="replacedProgramId">A registered program that <paramref name="program"/> replaces under its ID, or 0 to
+    /// register a new one (see <see cref="Reload"/>).</param>
     public int Register(MaterialResourceCache materials, ShaderProgramDesc program, string vertexEntryPoint,
-        string fragmentEntryPoint, MaterialProgramOptions options = default)
+        string fragmentEntryPoint, MaterialProgramOptions options = default, int replacedProgramId = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         UniformLayoutValidator.Validate(program);
@@ -165,6 +167,13 @@ internal sealed class MaterialPrograms : IDisposable
         }
         var custom = new CustomProgram(merged, vertexEntryPoint, fragmentEntryPoint,
             instanced, instancedVertex, instancedFragment);
+        if (replacedProgramId != 0)
+        {
+            materials.RequireProgramLayout(replacedProgramId, ShaderPrograms.FindGroup(merged, 2));
+            _customPrograms[replacedProgramId - 1] = custom;
+            DestroyPipelines(replacedProgramId);
+            return replacedProgramId;
+        }
         var programId = _customPrograms.Count + 1;
         materials.RegisterProgramLayout(programId, ShaderPrograms.FindGroup(merged, 2), options);
         try
@@ -189,6 +198,23 @@ internal sealed class MaterialPrograms : IDisposable
             throw new InvalidOperationException($"Material program {programId} has no registered layout in this material cache.");
         _customPrograms[programId - 1] = null;
         _customProgramCount--;
+        DestroyPipelines(programId);
+        return true;
+    }
+
+    /// <summary>Replaces a registered program's shaders under its ID. See <see cref="PbrRenderer.ReloadMaterialProgram"/>
+    /// for the contract.</summary>
+    /// <remarks>The replacement is validated with the entry points and options the program was registered with,
+    /// before anything changes: a refused one leaves the registered program and its pipelines as they were.</remarks>
+    public void Reload(MaterialResourceCache materials, int programId, ShaderProgramDesc program)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var current = GetCustom(programId);
+        Register(materials, program, current.VertexEntry, current.FragmentEntry, materials.ProgramOptions(programId), programId);
+    }
+
+    private void DestroyPipelines(int programId)
+    {
         foreach (var key in _pipelines.Keys.Where(key => key.ProgramId == programId).ToArray())
         {
             _pipelines.Remove(key, out var pipeline);
@@ -199,7 +225,6 @@ internal sealed class MaterialPrograms : IDisposable
             _instancedPipelines.Remove(key, out var pipeline);
             _renderer.DestroyPipeline(pipeline);
         }
-        return true;
     }
 
     private static void ValidateEntry(ShaderProgramDesc program, string entryPoint, ShaderStage stage)

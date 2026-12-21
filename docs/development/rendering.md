@@ -229,6 +229,38 @@ record, while an opaque instance batch draws through one record at its first slo
 that slot on. This needs `IRenderer.SupportsIndirectFirstInstance`; without it batches fall back
 to individual records.
 
+### Shader hot reload
+
+`Paradise.Rendering.ShaderReload` is a development tool that no other package references
+(`no_package_reaches_shader_hot_reload`); it is off until a host creates a
+`MaterialProgramReloader` (see its [README](../../src/Rendering/Paradise.Rendering.ShaderReload/README.md)).
+Stage one (#557) reloads custom material programs; the engine's own programs still load once.
+
+- One compile, two callers. `Slang.targets` writes `obj/…/shaders/slang-shaders.json` (compiler,
+  `SlangEmitSpirv`, the `-I` directories in order, each shader's source and `SpirvOnly`) from
+  `SlangShaderManifest.targets`, and outside Release copies it beside the assembly as
+  `<assembly>.slang-shaders.json`. `SlangCompiler` runs slangc with `CompileSlangShaders`' arguments
+  from it (plus `-depfile`) and applies the WGSL patch from `src/SlangWgslPatch.cs`, the one source
+  the build's `PatchShadowDepthTextureWgsl` task is compiled from. A change to the build's arguments
+  or post-processing lands in `SlangCompiler.Arguments` too; `SlangCompilerTests` compiles every
+  shader of `Paradise.Rendering.Pbr` and of its own project and compares the files with the
+  embedded resources byte for byte.
+- `ShaderWatcher` learns each watched program's dependencies from slangc's dependency file (one
+  compile at `Watch`, which hands nothing over), watches their directories, debounces, and compiles
+  on its own workers through `ShaderReloadQueue`, whose hand-over the
+  `Paradise.Rendering.ShaderReload.CoyoteTest` runner explores. The frame thread takes results with
+  `TakeCompiled`/`ApplyPending`, which never wait.
+- `PbrRenderer.ReloadMaterialProgram(programId, program)` runs between frames. It validates as
+  registration does, with the entry points and `MaterialProgramOptions` the program was registered
+  with, then requires the group-2 layout its materials were built with
+  (`MaterialResourceCache.RequireProgramLayout`), before it changes anything; then it replaces the
+  program under its ID and destroys only that program's cached pipelines, which rebuild on their
+  next use. Materials, their IDs and bind groups are untouched. A refusal names the group and
+  binding, and the old program keeps drawing.
+- The backends' refcounted shader-module and pipeline caches release a replaced program's natives
+  with its pipelines: `repeated_reloads_leave_the_backend_holding_what_the_first_did` holds the
+  counts on Dawn and on the Vulkan backend.
+
 ### GPU-driven instances
 
 `scene.Visibility.GpuDriven` (default false; the `rendering.gpuDriven` switch defaults on) moves

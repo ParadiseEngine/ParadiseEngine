@@ -1,0 +1,310 @@
+using System.Diagnostics;
+using System.Globalization;
+using Microsoft.Extensions.Logging;
+
+namespace Paradise.Rendering.ShaderReload;
+
+/// <summary>How a <see cref="ShaderWatcher"/> waits, compiles and where it writes.</summary>
+public sealed record ShaderWatcherOptions
+{
+    /// <summary>How long the files a program depends on must be left alone before it compiles: an editor's save is
+    /// several file events.</summary>
+    public TimeSpan Debounce { get; init; } = TimeSpan.FromMilliseconds(150);
+
+    /// <summary>How many programs compile at once.</summary>
+    public int MaxConcurrentCompiles { get; init; } = 2;
+
+    /// <summary>Where compiles write their outputs; a directory of the process's own under the temporary directory
+    /// when null, deleted when the watcher is.</summary>
+    public string? OutputDirectory { get; init; }
+}
+
+/// <summary>A watched program compiled again after a change to one of the files it depends on.</summary>
+public sealed class ShaderReloadResult
+{
+    internal ShaderReloadResult(int key, IReadOnlyList<SlangCompilation> compilations, long changeTimestamp)
+    {
+        Key = key;
+        Compilations = compilations;
+        ChangeTimestamp = changeTimestamp;
+    }
+
+    /// <summary>The key it was watched under.</summary>
+    public int Key { get; }
+
+    /// <summary>One compile per shader it was watched with, in that order.</summary>
+    public IReadOnlyList<SlangCompilation> Compilations { get; }
+
+    /// <summary>Whether every shader compiled: a program is replaced with all of them or none.</summary>
+    public bool Succeeded => Compilations.All(static compilation => compilation.Succeeded);
+
+    /// <summary>The <see cref="Stopwatch.GetTimestamp"/> of the first file event that led to this compile.</summary>
+    public long ChangeTimestamp { get; }
+}
+
+/// <summary>Watches shader sources and everything they include, and compiles a program again, off the calling
+/// thread, once the files it depends on have been left alone for <see cref="ShaderWatcherOptions.Debounce"/>.</summary>
+/// <remarks>A program is watched under a key with one shader or several that are replaced together. What it depends
+/// on is slangc's own dependency output: on <see cref="Watch"/> each program compiles once to learn it, and every
+/// compile after updates it, so an edit to a shared header recompiles exactly the programs that include it.
+/// A failed compile is logged with the compiler's diagnostics and keeps the files it depended on before. Results wait
+/// for <see cref="TakeCompiled"/>, which never blocks: call it from the frame thread between frames.</remarks>
+public sealed partial class ShaderWatcher : IDisposable
+{
+    private static readonly StringComparer s_paths = OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
+    private readonly object _gate = new();
+    private readonly SlangCompiler _compiler;
+    private readonly ILogger _logger;
+    private readonly TimeSpan _debounce;
+    private readonly string _outputRoot;
+    private readonly bool _ownsOutput;
+    private readonly ShaderReloadQueue<ShaderReloadResult> _queue;
+    private readonly Timer _timer;
+    private readonly Dictionary<int, Watched> _watched = [];
+    private readonly Dictionary<string, FileSystemWatcher> _directories = new(s_paths);
+    private readonly HashSet<string> _changed = new(s_paths);
+    private long _firstChange;
+    private bool _disposed;
+
+    private sealed class Watched(IReadOnlyList<SlangShaderSource> shaders)
+    {
+        public IReadOnlyList<SlangShaderSource> Shaders { get; } = shaders;
+        public HashSet<string> Dependencies { get; set; } = new(shaders.Select(static shader => Path.GetFullPath(shader.Path)), s_paths);
+        public bool Scanned { get; set; }
+        public long ChangeTimestamp { get; set; }
+    }
+
+    public ShaderWatcher(SlangCompiler compiler, ILogger logger, ShaderWatcherOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(compiler);
+        ArgumentNullException.ThrowIfNull(logger);
+        options ??= new ShaderWatcherOptions();
+        _compiler = compiler;
+        _logger = logger;
+        _debounce = options.Debounce;
+        _ownsOutput = options.OutputDirectory is null;
+        _outputRoot = Path.GetFullPath(options.OutputDirectory ?? Path.Combine(Path.GetTempPath(), "paradise-shader-reload",
+            Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N")));
+        _queue = new ShaderReloadQueue<ShaderReloadResult>(Compile, options.MaxConcurrentCompiles);
+        _timer = new Timer(static state => ((ShaderWatcher)state!).Flush(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>Programs queued or compiling.</summary>
+    public int Outstanding => _queue.Outstanding;
+
+    /// <summary>Watches the program <paramref name="shaders"/> make up under <paramref name="key"/>, replacing what
+    /// it watched before, and compiles it once in the background to learn what it includes.</summary>
+    /// <remarks>That first compile hands nothing over: the program it gives is the one the build gave.</remarks>
+    public void Watch(int key, IReadOnlyList<SlangShaderSource> shaders)
+    {
+        ArgumentNullException.ThrowIfNull(shaders);
+        if (shaders.Count == 0) throw new ArgumentException("A watched program needs at least one shader.", nameof(shaders));
+        FileSystemWatcher[] retired;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _watched[key] = new Watched([.. shaders]);
+            retired = RefreshDirectories();
+            _queue.Enqueue(key);
+        }
+
+        Retire(retired);
+    }
+
+    /// <summary>Stops watching <paramref name="key"/>; a compile of it already running hands nothing over.</summary>
+    public bool Unwatch(int key)
+    {
+        FileSystemWatcher[] retired;
+        lock (_gate)
+        {
+            if (_disposed || !_watched.Remove(key)) return false;
+            retired = RefreshDirectories();
+        }
+
+        Retire(retired);
+        return true;
+    }
+
+    /// <summary>Moves the programs compiled since the last take into <paramref name="results"/>, failed ones included;
+    /// never waits for a compile.</summary>
+    public void TakeCompiled(List<ShaderReloadResult> results)
+    {
+        ArgumentNullException.ThrowIfNull(results);
+        _queue.TakeFinished(results);
+    }
+
+    /// <summary>Records a change to <paramref name="path"/>, as a file event does, and restarts the debounce.</summary>
+    internal void NotifyChanged(string path)
+    {
+        var full = Path.GetFullPath(path);
+        lock (_gate)
+        {
+            if (_disposed || !_watched.Values.Any(watched => watched.Dependencies.Contains(full))) return;
+            if (_changed.Count == 0) _firstChange = Stopwatch.GetTimestamp();
+            _changed.Add(full);
+            _timer.Change(_debounce, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void Flush()
+    {
+        lock (_gate)
+        {
+            if (_disposed || _changed.Count == 0) return;
+            foreach (var (key, watched) in _watched)
+            {
+                if (!watched.Dependencies.Overlaps(_changed)) continue;
+                watched.ChangeTimestamp = _firstChange;
+                _queue.Enqueue(key);
+            }
+
+            _changed.Clear();
+        }
+    }
+
+    private ShaderReloadResult? Compile(int key, CancellationToken cancellationToken)
+    {
+        Watched? watched;
+        lock (_gate)
+        {
+            if (!_watched.TryGetValue(key, out watched)) return null;
+        }
+
+        var directory = Path.Combine(_outputRoot, key.ToString(CultureInfo.InvariantCulture));
+        var compilations = new SlangCompilation[watched.Shaders.Count];
+        for (var i = 0; i < compilations.Length; i++)
+            compilations[i] = CompileOne(watched.Shaders[i], directory, cancellationToken);
+
+        bool scan;
+        long changed;
+        FileSystemWatcher[] retired;
+        lock (_gate)
+        {
+            if (!_watched.TryGetValue(key, out var current) || current != watched) return null;
+            scan = !watched.Scanned;
+            changed = watched.ChangeTimestamp;
+            var dependencies = new HashSet<string>(s_paths);
+            foreach (var compilation in compilations)
+            {
+                dependencies.UnionWith(compilation.Dependencies);
+                // A failed compile names only its source; what it included before may be what is broken.
+                if (!compilation.Succeeded) dependencies.UnionWith(watched.Dependencies);
+            }
+
+            watched.Dependencies = dependencies;
+            watched.Scanned = true;
+            retired = RefreshDirectories();
+        }
+
+        Retire(retired);
+
+        foreach (var compilation in compilations)
+        {
+            if (compilation.Succeeded)
+                LogCompiled(_logger, compilation.Shader.Name, (long)compilation.Duration.TotalMilliseconds);
+            else
+                LogCompileFailed(_logger, compilation.Shader.Name, compilation.Diagnostics);
+        }
+
+        return scan ? null : new ShaderReloadResult(key, compilations, changed);
+    }
+
+    private SlangCompilation CompileOne(SlangShaderSource shader, string directory, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return _compiler.Compile(shader, directory, cancellationToken);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception
+            or InvalidOperationException)
+        {
+            return SlangCompilation.Failed(shader, [Path.GetFullPath(shader.Path)], error.Message, TimeSpan.Zero);
+        }
+    }
+
+    /// <summary>Keeps one file-system watcher on each directory that holds a file a watched program depends on, and
+    /// returns those no longer needed, to dispose outside the lock their events take.</summary>
+    private FileSystemWatcher[] RefreshDirectories()
+    {
+        var needed = new HashSet<string>(s_paths);
+        foreach (var watched in _watched.Values)
+        {
+            foreach (var file in watched.Dependencies)
+            {
+                if (Path.GetDirectoryName(file) is { } directory && Directory.Exists(directory)) needed.Add(directory);
+            }
+        }
+
+        var unneeded = _directories.Keys.Where(directory => !needed.Contains(directory)).ToArray();
+        var retired = new FileSystemWatcher[unneeded.Length];
+        for (var i = 0; i < unneeded.Length; i++) _directories.Remove(unneeded[i], out retired[i]!);
+
+        foreach (var directory in needed)
+        {
+            if (_directories.ContainsKey(directory)) continue;
+            var watcher = new FileSystemWatcher(directory)
+            {
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime,
+            };
+            // Editors save in place, or write a temporary file and rename it over the source.
+            watcher.Changed += OnFileEvent;
+            watcher.Created += OnFileEvent;
+            watcher.Renamed += OnFileEvent;
+            watcher.Error += OnWatcherError;
+            watcher.EnableRaisingEvents = true;
+            _directories.Add(directory, watcher);
+        }
+
+        return retired;
+    }
+
+    private static void Retire(FileSystemWatcher[] watchers)
+    {
+        foreach (var watcher in watchers) watcher.Dispose();
+    }
+
+    private void OnFileEvent(object sender, FileSystemEventArgs change) => NotifyChanged(change.FullPath);
+
+    private void OnWatcherError(object sender, ErrorEventArgs error) =>
+        LogWatcherError(_logger, ((FileSystemWatcher)sender).Path, error.GetException().Message);
+
+    public void Dispose()
+    {
+        FileSystemWatcher[] watchers;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _watched.Clear();
+            _changed.Clear();
+            watchers = [.. _directories.Values];
+            _directories.Clear();
+        }
+
+        Retire(watchers);
+        _timer.Dispose();
+        _queue.Dispose();
+        if (_ownsOutput && Directory.Exists(_outputRoot))
+        {
+            try
+            {
+                Directory.Delete(_outputRoot, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A compile's files still open on Windows; the temporary directory is the system's to clean.
+            }
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Shader {Shader} compiled in {Milliseconds} ms.")]
+    private static partial void LogCompiled(ILogger logger, string shader, long milliseconds);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Shader {Shader} failed to compile; its program keeps drawing with the shaders it had:\n{Diagnostics}")]
+    private static partial void LogCompileFailed(ILogger logger, string shader, string diagnostics);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Watching {Directory} for shader changes failed: {Reason}. Edits made meanwhile may be missed.")]
+    private static partial void LogWatcherError(ILogger logger, string directory, string reason);
+}

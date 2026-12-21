@@ -370,6 +370,28 @@ public sealed class MaterialResourceCache : IDisposable
         _programOptions.Add(programId, options);
     }
 
+    internal MaterialProgramOptions ProgramOptions(int programId) => _programOptions[programId];
+
+    /// <summary>Throws unless <paramref name="group2Layout"/> is the group-2 layout <paramref name="programId"/>'s
+    /// materials and their bind groups were built with, naming the first binding that differs.</summary>
+    internal void RequireProgramLayout(int programId, BindGroupLayoutDesc group2Layout)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var registered = _programGroup2Layouts[programId].Entries;
+        var bindings = registered.Concat(group2Layout.Entries).Select(static entry => entry.Binding).Distinct().Order();
+        foreach (var binding in bindings)
+        {
+            var expected = registered.FirstOrDefault(entry => entry.Binding == binding);
+            var actual = group2Layout.Entries.FirstOrDefault(entry => entry.Binding == binding);
+            if (expected == actual) continue;
+            throw new InvalidOperationException(
+                $"Material program {programId} cannot be replaced: group 2 binding {binding} reflects " +
+                $"[{actual?.ToString() ?? "no such binding"}] but its materials were built with " +
+                $"[{expected?.ToString() ?? "no such binding"}]. A replacement keeps the program's group-2 layout; " +
+                "register a new program to change it.");
+        }
+    }
+
     internal bool ReleaseProgramLayout(int programId)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

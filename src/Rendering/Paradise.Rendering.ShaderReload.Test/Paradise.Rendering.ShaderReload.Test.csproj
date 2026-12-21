@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Paradise.Rendering.ShaderReload.Test</AssemblyName>
+    <RootNamespace>Paradise.Rendering.ShaderReload.Test</RootNamespace>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <Import Project="$(MSBuildThisFileDirectory)../../Slang.targets" />
+
+  <ItemGroup>
+    <!-- Compiled the way a game compiles its shaders, so its manifest has an include directory. -->
+    <SlangShader Include="Shaders/*.slang" />
+    <SlangIncludeDir Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/" />
+    <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/Common/**/*.slang" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Paradise.Rendering.Pbr's shader manifest comes with it into this output directory. -->
+    <ProjectReference Include="..\Paradise.Rendering.ShaderReload\Paradise.Rendering.ShaderReload.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -38,8 +38,11 @@ internal static class ShadowDepthTextureWgslPatch
                 end++;
             } while (end < patched.Length && nesting > 0);
             var comma = patched.IndexOf(',', start);
+            // Substring, not a span: the build's task factory may compile this against netstandard2.0.
+#pragma warning disable CA1846
             if (comma > start && comma < end &&
                 Regex.IsMatch(patched.Substring(start, comma - start), @"\bshadowTexture(?:_\d+)?\b") &&
+#pragma warning restore CA1846
                 end + 1 < patched.Length && patched[end] == '.' && patched[end + 1] == 'x')
                 patched = patched.Remove(end, 2);
         }

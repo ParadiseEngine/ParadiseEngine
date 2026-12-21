@@ -52,15 +52,45 @@ public static class ShaderProgramLoader
 
         var wgsl = ReadResourceString(assembly, logicalNamePrefix + ".wgsl");
         var reflectionJson = ReadResourceString(assembly, logicalNamePrefix + ".reflection.json");
-
-        var reflection = JsonSerializer.Deserialize(reflectionJson, SlangReflectionJsonContext.Default.SlangReflection)
-            ?? throw new InvalidOperationException($"Reflection JSON for '{logicalNamePrefix}' deserialized to null.");
-
         var spirvName = logicalNamePrefix + ".spv";
         var spirv = assembly.GetManifestResourceInfo(spirvName) is null
             ? null
             : new ShaderBinary(() => ReadResourceBytes(assembly, spirvName));
-        return BuildProgramDesc(wgsl, reflection, spirv) with { Name = logicalNamePrefix };
+        return Build(logicalNamePrefix, wgsl, reflectionJson, spirv);
+    }
+
+    /// <summary>Builds a program from compiled WGSL, Slang reflection JSON and, when the program was compiled for it,
+    /// SPIR-V that did not come from an assembly, as <see cref="Load(Assembly, string)"/> builds one from resources.</summary>
+    /// <param name="name">The program's <see cref="ShaderProgramDesc.Name"/>.</param>
+    /// <param name="wgsl">The patched WGSL; empty for a program compiled to SPIR-V alone.</param>
+    /// <param name="reflectionJson">slangc's <c>-reflection-json</c> output.</param>
+    /// <param name="spirv">The SPIR-V module, or null when the program was compiled for WGSL only.</param>
+    public static ShaderProgramDesc FromCompiled(string name, string wgsl, string reflectionJson, byte[]? spirv = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(wgsl);
+        ArgumentNullException.ThrowIfNull(reflectionJson);
+        return Build(name, wgsl, reflectionJson, spirv is null ? null : new ShaderBinary(spirv));
+    }
+
+    /// <summary>Loads <paramref name="name"/>.wgsl, .reflection.json and, when present and not empty, .spv from
+    /// <paramref name="directory"/>, the files Slang.targets writes before it embeds them.</summary>
+    public static ShaderProgramDesc LoadFiles(string directory, string name)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(directory);
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        var stem = Path.Combine(directory, name);
+        var spirvPath = stem + ".spv";
+        // A build with SPIR-V off leaves an empty .spv to keep its outputs up to date.
+        var spirv = File.Exists(spirvPath) && new FileInfo(spirvPath).Length > 0 ? File.ReadAllBytes(spirvPath) : null;
+        return FromCompiled(name, File.ReadAllText(stem + ".wgsl"), File.ReadAllText(stem + ".reflection.json"), spirv);
+    }
+
+    private static ShaderProgramDesc Build(string name, string wgsl, string reflectionJson, ShaderBinary? spirv)
+    {
+        var reflection = JsonSerializer.Deserialize(reflectionJson, SlangReflectionJsonContext.Default.SlangReflection)
+            ?? throw new InvalidOperationException($"Reflection JSON for '{name}' deserialized to null.");
+        return BuildProgramDesc(wgsl, reflection, spirv) with { Name = name };
     }
 
     private static byte[] ReadResourceBytes(Assembly assembly, string logicalName)
