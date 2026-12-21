@@ -162,7 +162,7 @@ public sealed partial class PbrRenderer : IDisposable
         _programs.Register(Materials, program, vertexEntryPoint, fragmentEntryPoint, options);
 
     /// <summary>Registers a surface shader's generated programs and returns its positive program ID, which
-    /// <see cref="MaterialResourceCache.AddMaterial"/> takes as a whole program's.</summary>
+    /// every <see cref="MaterialResourceCache"/> <c>AddMaterial</c> overload takes as a whole program's.</summary>
     /// <remarks>Build the surface with a <c>SlangSurfaceShader</c> item and load it with
     /// <see cref="PbrSurfaceShader.Load"/>. Its materials draw rigid and skinned, single and instanced, and on the
     /// GPU-driven path where the stock material would. A surface without a vertex hook leaves the depth, shadow and
