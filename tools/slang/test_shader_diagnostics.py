@@ -13,22 +13,19 @@ import xml.etree.ElementTree as ET
 root = pathlib.Path(__file__).resolve().parents[2]
 fixture = root / "src" / "Rendering" / "Paradise.Rendering.Pbr.Test" / "Shaders" / "deprecatedNameFixture.slang"
 replacements = {
-    "sceneLights": "sceneLight(i)",
-    "sceneLightShadowMatrices": "shadowViewClip(v, p)",
-    "shadowViewRects": "shadowViewRect(v)",
-    "shadowViewData": "shadowViewData(v)",
-    "shadowViewDepth": "shadowViewDepth(v)",
+    "uvOffsetScale": "transformBaseColorUv(uv)",
+    "uvRotation": "material.alphaCutoff",
 }
 
 
 def uses(path, names):
-    """(line, column, name) of every frame.<name> in the file, 1-based as Slang reports them."""
+    """(line, column, name) of every material.<name> in the file, 1-based as Slang reports them."""
     found = []
     for number, text in enumerate(path.read_text().splitlines(), start=1):
         for name in names:
-            start = text.find(f"frame.{name}[")
+            start = text.find(f"material.{name};")
             if start >= 0:
-                found.append((number, start + len("frame.") + 1, name))
+                found.append((number, start + len("material.") + 1, name))
     return found
 
 

@@ -107,61 +107,6 @@ float4 shadowViewData(int view) { return frameLights[shadowViewElement(view)].wo
 /// xy light near/far, z perspective flag, w viewport resolution.
 float4 shadowViewDepth(int view) { return frameLights[shadowViewElement(view)].words[6]; }
 
-// Shader API 2 shims (SHADER_API.md): the frame arrays #547 moved into frameLights, kept as
-// properties of FrameUniforms that read through the accessors above, so a game shader that still
-// names them compiles with a warning that names the replacement. They hold no data, so the
-// uniform block's layout is unchanged. Shader API 3 removes them.
-struct DeprecatedSceneLights
-{
-    __subscript(int i) -> SceneLight { get { return sceneLight(i); } }
-}
-
-struct DeprecatedShadowViewMatrices
-{
-    // The old uniform held the CPU's row-vector matrix read column-major, for mul(matrix, vector).
-    __subscript(int view) -> float4x4
-    {
-        get
-        {
-            int e = shadowViewElement(view);
-            return transpose(float4x4(frameLights[e].words[0], frameLights[e].words[1], frameLights[e].words[2], frameLights[e].words[3]));
-        }
-    }
-}
-
-struct DeprecatedShadowViewRects
-{
-    __subscript(int view) -> float4 { get { return shadowViewRect(view); } }
-}
-
-struct DeprecatedShadowViewData
-{
-    __subscript(int view) -> float4 { get { return shadowViewData(view); } }
-}
-
-struct DeprecatedShadowViewDepth
-{
-    __subscript(int view) -> float4 { get { return shadowViewDepth(view); } }
-}
-
-extension FrameUniforms
-{
-    [deprecated("shader API 2: frame.sceneLights[i] is sceneLight(i)")]
-    property DeprecatedSceneLights sceneLights { get { DeprecatedSceneLights shim; return shim; } }
-
-    [deprecated("shader API 2: mul(frame.sceneLightShadowMatrices[v], float4(p, 1)) is shadowViewClip(v, p)")]
-    property DeprecatedShadowViewMatrices sceneLightShadowMatrices { get { DeprecatedShadowViewMatrices shim; return shim; } }
-
-    [deprecated("shader API 2: frame.shadowViewRects[v] is shadowViewRect(v)")]
-    property DeprecatedShadowViewRects shadowViewRects { get { DeprecatedShadowViewRects shim; return shim; } }
-
-    [deprecated("shader API 2: frame.shadowViewData[v] is shadowViewData(v)")]
-    property DeprecatedShadowViewData shadowViewData { get { DeprecatedShadowViewData shim; return shim; } }
-
-    [deprecated("shader API 2: frame.shadowViewDepth[v] is shadowViewDepth(v)")]
-    property DeprecatedShadowViewDepth shadowViewDepth { get { DeprecatedShadowViewDepth shim; return shim; } }
-}
-
 // Shadow atlas (a single Depth32Float 2D array with one physical layer) + comparison
 // sampler occupy group-1 bindings 1 and 2. The generated WGSL
 // declares shadowTexture as texture_2d_array<f32>; a build-time patch (Slang.targets) rewrites it
