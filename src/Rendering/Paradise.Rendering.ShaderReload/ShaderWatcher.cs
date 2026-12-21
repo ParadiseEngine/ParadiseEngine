@@ -44,6 +44,10 @@ public sealed class ShaderReloadResult
 
     /// <summary>The <see cref="Stopwatch.GetTimestamp"/> of the first file event that led to this compile.</summary>
     public long ChangeTimestamp { get; }
+
+    /// <summary>The watch it came from, and the changes it had seen when it started: what its hand-over meets.</summary>
+    internal object? Origin { get; init; }
+    internal int Requested { get; init; }
 }
 
 /// <summary>Watches shader sources and everything they include, and compiles a program again, off the calling
@@ -88,10 +92,11 @@ public sealed partial class ShaderWatcher : IDisposable
         /// tick of a coarse clock that keeps the length is still an edit.</remarks>
         public Dictionary<string, FileStamp> Stamps { get; set; } = new(s_paths);
 
-        /// <summary>Changes flushed for compiling, counted, and the count the last result handed over had seen.</summary>
+        /// <summary>Changes flushed for compiling, counted, and the count the last result taken had seen.</summary>
         /// <remarks>A run hands over only what a change asked for: the first compile, or a run again of a program watched anew
-        /// while its compile ran, asked for nothing. A run superseded by a change that came while it ran is dropped by the
-        /// queue, and the run after it still sees that change unmet.</remarks>
+        /// while its compile ran, asked for nothing. <see cref="Delivered"/> moves only when a result is taken: a run the
+        /// queue dropped, superseded by a change that came while it ran, met nothing, and the run after it still sees the
+        /// changes unmet.</remarks>
         public int Requested { get; set; }
         public int Delivered { get; set; }
         public long ChangeTimestamp { get; set; }
@@ -196,8 +201,19 @@ public sealed partial class ShaderWatcher : IDisposable
     public void TakeCompiled(List<ShaderReloadResult> results)
     {
         ArgumentNullException.ThrowIfNull(results);
+        var first = results.Count;
         _queue.TakeFinished(results);
+        lock (_gate)
+        {
+            for (var i = first; i < results.Count; i++)
+            {
+                if (results[i].Origin is Watched watched) watched.Delivered = Math.Max(watched.Delivered, results[i].Requested);
+            }
+        }
     }
+
+    /// <summary>Runs as a compile of a key starts, before it reads anything: where a test lands an event.</summary>
+    internal Action<int>? CompileStartingForTest { get; set; }
 
     /// <summary>Records a change to <paramref name="path"/>, as a file event does, and restarts the debounce.</summary>
     internal void NotifyChanged(string path)
@@ -228,7 +244,7 @@ public sealed partial class ShaderWatcher : IDisposable
         if (_changed.Add(key)) _timer.Change(_debounce, Timeout.InfiniteTimeSpan);
     }
 
-    private void Flush()
+    internal void Flush()
     {
         lock (_gate)
         {
@@ -247,6 +263,7 @@ public sealed partial class ShaderWatcher : IDisposable
 
     private ShaderReloadResult? Compile(int key, CancellationToken cancellationToken)
     {
+        CompileStartingForTest?.Invoke(key);
         Watched? watched;
         string[] known;
         int requested;
@@ -302,8 +319,7 @@ public sealed partial class ShaderWatcher : IDisposable
         lock (_gate)
         {
             if (!_watched.TryGetValue(key, out var current) || current != watched) return null;
-            deliver = requested != watched.Delivered;
-            watched.Delivered = requested;
+            deliver = requested > watched.Delivered;
             changed = watched.ChangeTimestamp;
             var dependencies = new HashSet<string>(compiledDependencies, s_paths);
             // A failed compile names only its source; what it included before may be what is broken.
@@ -326,7 +342,9 @@ public sealed partial class ShaderWatcher : IDisposable
                 LogCompileFailed(_logger, compilation.Shader.Name, compilation.Diagnostics);
         }
 
-        return deliver ? new ShaderReloadResult(key, compilations, changed) { Surface = surface } : null;
+        return deliver
+            ? new ShaderReloadResult(key, compilations, changed) { Surface = surface, Origin = watched, Requested = requested }
+            : null;
     }
 
     private SlangSurfaceCompilation CompileSurface(SlangSurfaceSource surface, string directory, CancellationToken cancellationToken)
