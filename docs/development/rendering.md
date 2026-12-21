@@ -253,7 +253,8 @@ Stage one (#557) reloads custom material programs; the engine's own programs sti
 - `PbrRenderer.ReloadMaterialProgram(programId, program)` runs between frames. It validates as
   registration does, with the entry points and `MaterialProgramOptions` the program was registered
   with, then requires the group-2 layout its materials were built with
-  (`MaterialResourceCache.RequireProgramLayout`), before it changes anything; then it replaces the
+  (`MaterialResourceCache.RequireProgramLayout`) and the same fields in the program's own group-2
+  buffers (a binding can keep its size and move its fields), before it changes anything; then it replaces the
   program under its ID and destroys only that program's cached pipelines, which rebuild on their
   next use. Materials, their IDs and bind groups are untouched. A refusal names the group and
   binding, and the old program keeps drawing.

@@ -49,6 +49,29 @@ public class SlangCompilerTests
     }
 
     [Test]
+    [Arguments("pbr")]
+    [Arguments("rtaoRayQuery")]
+    public async Task a_program_loaded_from_the_compiled_files_is_the_one_loaded_from_the_assembly(string shaderName)
+    {
+        var assembly = typeof(PbrRenderer).Assembly;
+        var manifest = SlangShaderManifest.ForAssembly(assembly);
+        using var output = new TemporaryDirectory();
+        var compilation = new SlangCompiler(manifest).Compile(manifest.Find(shaderName), output.Path);
+        var embedded = ShaderProgramLoader.Load(assembly, "Shaders." + shaderName);
+
+        foreach (var loaded in new[] { ShaderProgramLoader.LoadFiles(output.Path, shaderName), compilation.Program! })
+        {
+            await Assert.That(loaded.Modules.Select(static module => (module.EntryPoint, module.Stage, module.Wgsl)))
+                .IsEquivalentTo(embedded.Modules.Select(static module => (module.EntryPoint, module.Stage, module.Wgsl)));
+            await Assert.That(loaded.Modules[0].Spirv!.Bytes.Span.SequenceEqual(embedded.Modules[0].Spirv!.Bytes.Span)).IsTrue();
+            await Assert.That(loaded.Layout.Groups.SelectMany(static group => group.Entries.Select(entry => (group.GroupIndex, entry))))
+                .IsEquivalentTo(embedded.Layout.Groups.SelectMany(static group => group.Entries.Select(entry => (group.GroupIndex, entry))));
+            await Assert.That(loaded.UniformBlocks.Select(static block => (block.Name, block.SizeBytes)))
+                .IsEquivalentTo(embedded.UniformBlocks.Select(static block => (block.Name, block.SizeBytes)));
+        }
+    }
+
+    [Test]
     public async Task the_engine_manifest_names_its_spirv_only_shader_and_a_game_manifest_its_include_directory()
     {
         var engine = SlangShaderManifest.ForAssembly(typeof(PbrRenderer).Assembly);

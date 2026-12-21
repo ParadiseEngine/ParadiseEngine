@@ -346,6 +346,34 @@ public class ShaderReloadTests
         _ => renderer.GetType().Name,
     };
 
+    [Test]
+    public async Task a_replacement_whose_own_buffer_lays_its_fields_out_otherwise_is_refused()
+    {
+        var renderer = Backend();
+        if (renderer is null) return;
+        try
+        {
+            using var pbr = new PbrRenderer(renderer, new FeatureSwitches(), Size, Size);
+            var program = ShaderProgramLoader.Load(typeof(ShaderReloadTests).Assembly, "Shaders.cutoutFixture");
+            var programId = pbr.RegisterMaterialProgram(program, new MaterialProgramOptions { InstancedVertexEntryPoint = "vertexMainInstanced" });
+            // Same binding, same size: only the field moved, which the layout alone cannot tell.
+            var moved = program with
+            {
+                UniformBlocks = [.. program.UniformBlocks.Select(static block => block.Group == 2 && block.Binding == 7
+                    ? block with { Fields = [.. block.Fields.Select(static field => field with { Name = "shade" })] }
+                    : block)],
+            };
+
+            await Assert.That(() => pbr.ReloadMaterialProgram(programId, moved)).Throws<InvalidOperationException>()
+                .WithMessageContaining("group 2 binding 7");
+            pbr.ReloadMaterialProgram(programId, program);
+        }
+        finally
+        {
+            renderer.Dispose();
+        }
+    }
+
     /// <summary>The native pipelines and shader modules the backend holds, from its residency counters for tests.</summary>
     private static (int Pipelines, int ShaderModules) Residency(IReadbackRenderer renderer) => renderer switch
     {
