@@ -43,6 +43,7 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
     private readonly List<DeferredPipeline> _building = [];
     private readonly List<DeferredPipeline> _built = [];
     private bool _primed;
+    private TimeSpan _requesting;
     private bool _batchOpen;
     private int _batchMembers;
     private (long Hits, long Misses) _batchLookups;
@@ -91,7 +92,9 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
     public void Resolve(DeferredPipeline pipeline)
     {
         var started = Stopwatch.GetTimestamp();
+        // Time this thread spent building or requesting pipelines meanwhile, which each of those counts as its own.
         var elsewhere = TimeSpan.Zero;
+        var requesting = _requesting;
         if (pipeline.State == DeferredPipeline.Stage.Building) WaitsForBuilding++;
         Need(pipeline);
         Pump();
@@ -123,7 +126,7 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
             }
             Pump();
         }
-        pipeline.Spent += Stopwatch.GetElapsedTime(started) - elsewhere;
+        pipeline.Spent += Stopwatch.GetElapsedTime(started) - elsewhere - (_requesting - requesting);
         ReportIfIdle();
     }
 
@@ -158,7 +161,9 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
         }
         finally
         {
-            pipeline.Spent += Stopwatch.GetElapsedTime(started);
+            var took = Stopwatch.GetElapsedTime(started);
+            pipeline.Spent += took;
+            _requesting += took;
         }
         _building.Add(pipeline);
     }
