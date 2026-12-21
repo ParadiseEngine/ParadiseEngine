@@ -458,8 +458,10 @@ Preserve these contracts:
 - Both rendering packages ship their shaders under `shaders/` with a `build/` targets file that
   adds the include path and imports the packaged `Slang.targets` once. Whichever imports it sets
   `ParadisePackagedSlang`, so the other still adds its include path; a source override that
-  imported `Slang.targets` itself supplies its own. `verify_staged_packages.py` compiles a shader
-  that includes both packages' headers. `SdfField` packs the bytes the shader reads, so a change to a
+  imported `Slang.targets` itself supplies its own. `Slang.targets` imports
+  `SlangMaterialParameters.targets` from beside it, so both packages pack that file too.
+  `verify_staged_packages.py` compiles a shader that includes both packages' headers, and a custom
+  program with `MaterialParameters="true"` whose generated type the consumer's C# sets. `SdfField` packs the bytes the shader reads, so a change to a
   formula, the fold or `SdfShapeGpu` lands in both languages; the GPU parity tests compare them
   per pixel. `sdfApplyFog` and `SdfMath.FogOpacity`, and `sdfGiRayDirection` and
   `SdfGiMath.RayDirection`, are twins in the same way.

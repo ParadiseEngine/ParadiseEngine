@@ -15,7 +15,9 @@ The packages that also ship lib/net10.0 (all of them, built for NativeAOT-LLVM b
 second, net10.0 consumer: one of them depending on a package without a net10.0 build fails there.
 
 The consumer also compiles a game shader that includes the PBR and SDF packages' shader headers,
-so both packages must bring their include paths and the Slang toolchain whichever imports first.
+so both packages must bring their include paths and the Slang toolchain whichever imports first,
+and a custom material program marked MaterialParameters="true", whose generated parameters type
+(from the PBR package's analyzer) the consumer's C# sets.
 """
 
 from __future__ import annotations
@@ -108,9 +110,43 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     results[id.x] = float4(sdfFieldNormal(p, 1, 1e-3), fbm(p) + sdfFieldDistance(p, 1));
 }
 """, encoding="utf-8")
+    (work / "lava.slang").write_text("""#include "Common/pbrCore.slang"
+#include "Common/materialParameters.slang"
+
+struct Lava
+{
+    [Default3(1.0, 0.3, 0.1)] float3 tint;
+    [Range(0.0, 1.0)] float flow;
+};
+[[vk::binding(7, 2)]] ConstantBuffer<Lava> lava;
+[[vk::binding(8, 2)]] Texture2D noise;
+
+[shader("vertex")]
+VertexOutput vertexMain(VertexInput input)
+{
+    return pbrTransformVertex(input, float3(0.0, 0.0, 0.0));
+}
+
+[shader("fragment")]
+float4 fragmentMain(FragmentInput input) : SV_Target
+{
+    PbrSurface surface = resolvePbrSurface(input);
+    surface.emissive += lava.tint * lava.flow * noise.Sample(baseColorSampler, input.texcoord).rgb;
+    return shadeSurface(input, surface);
+}
+""", encoding="utf-8")
+    # Compiles only if the package's targets passed the reflection to its generator.
+    (work / "Lava.cs").write_text("""namespace StagedConsumer;
+
+public static class LavaUse
+{
+    public static LavaParameters Make() => new() { Tint = new System.Numerics.Vector3(1, 0, 0), Flow = 0.5f };
+}
+""", encoding="utf-8")
     project = work / "StagedConsumer.csproj"
     project.write_text(project.read_text(encoding="utf-8").replace(
-        "</Project>", "  <ItemGroup>\n    <SlangShader Include=\"consumer.slang\" />\n  </ItemGroup>\n</Project>"), encoding="utf-8")
+        "</Project>", "  <ItemGroup>\n    <SlangShader Include=\"consumer.slang\" />\n"
+        "    <SlangShader Include=\"lava.slang\" MaterialParameters=\"true\" />\n  </ItemGroup>\n</Project>"), encoding="utf-8")
 
 
 def run(arguments: list[str], work: Path, environment: dict[str, str]) -> int:

@@ -190,6 +190,8 @@ upload, texture inputs and downstream migration guidance.
   and releases each uploaded texture after its final material user retires. Extra binding resources
   remain caller-owned; release their materials before destroying those buffers, textures or views.
   Default textures and the shared sampler remain cache-owned. Unknown or released IDs return false.
+  A material made from generated `MaterialParameters` owns their uniform buffers and releases them
+  too; the parameters are then free for another material. The textures they name stay caller-owned.
 - `renderer.ReleaseMaterialProgram(id)` releases a custom program's ordinary and instanced
   pipelines. Release its materials first; a live material prevents program release. Program zero
   is built in and cannot be released. Unknown or released custom IDs return false.
@@ -205,6 +207,26 @@ src/Rendering/Paradise.Rendering.Browser.Test/Paradise.Rendering.Browser.Test.cs
 `node --test src/Rendering/Paradise.Rendering.Browser.Test/ResourceLifetime.test.mjs` from the repository root.
 The Node tests exercise the shipped JavaScript shim with a mock WebGPU device; the Linux CI lane
 runs them. One `BrowserRenderer` is live per page: dispose it before creating another.
+
+## Typed material parameters
+
+A custom program's own bindings (group 2, from binding 7) can be set through a type the build
+generates from the shader's reflection, instead of a hand-written struct and buffer. Mark the
+shader, and include `Common/materialParameters.slang` for `[Range]` and `[Default]`:
+
+```xml
+<SlangShader Include="Shaders/lava.slang" MaterialParameters="true" />
+```
+
+```csharp
+var program = pbr.RegisterMaterialProgram(LavaParameters.LoadProgram());
+var lava = new LavaParameters { Tint = new Vector3(1, 0.3f, 0.1f), Flow = 0.4f, Noise = MaterialTexture.Of(noise, in noiseDesc) };
+var id = pbr.Materials.AddMaterial(desc, textures, program, lava);
+lava.Flow = 0.8f; // reaches the GPU before the next frame, allocating nothing
+```
+
+See [runtime render assets](../../../docs/development/runtime-render-assets.md#typed-material-parameters)
+for what is generated, what is checked and what is refused.
 
 ## DDGI debugging
 

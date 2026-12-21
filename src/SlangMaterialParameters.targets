@@ -12,9 +12,9 @@
     generated type without a full build first.
   -->
 
+  <!-- The SDK already shows the generator RootNamespace, which names the generated type's namespace. -->
   <ItemGroup>
     <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="ParadiseMaterialParameters" />
-    <CompilerVisibleProperty Include="RootNamespace" />
   </ItemGroup>
 
   <!-- Before the analyzer config is written: it carries each AdditionalFiles item's metadata to the generator. -->
