@@ -229,7 +229,7 @@ public sealed partial class SceneFeature : IRenderFeature
             GraphBinding.TrackedBuffer(0, _lighting.Uniforms, 0, _lighting.BufferBytes),
             GraphBinding.TextureArray(1, shadows),
             GraphBinding.Sampler(2, _shadows.Sampler),
-            GraphBinding.TrackedBuffer(3, _lightCulling.Masks, 0, _lightCulling.BufferBytes),
+            GraphBinding.TrackedBuffer(3, _lightCulling.Lists, 0, _lightCulling.BufferBytes),
             GraphBinding.Buffer(4, _ctx.JointBuffer, 0, _ctx.JointBufferBytes),
             GraphBinding.Buffer(5, _decals.UniformBuffer, 0, 16),
             GraphBinding.Buffer(6, _decals.DecalBuffer, 0, _decals.DecalBufferBytes),

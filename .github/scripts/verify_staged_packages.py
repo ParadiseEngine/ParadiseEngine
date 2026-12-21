@@ -114,7 +114,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 }
 """, encoding="utf-8")
     (work / "consumerPbr.slang").write_text("""#include "Common/pbrCore.slang"
-#if !defined(PARADISE_PBR_SHADER_API) || PARADISE_PBR_SHADER_API < 2
+#if !defined(PARADISE_PBR_SHADER_API) || PARADISE_PBR_SHADER_API < 3
 #error "The packaged PBR headers define no shader API version"
 #endif
 
@@ -128,7 +128,7 @@ VertexOutput vertexMain(VertexInput input)
 float4 fragmentMain(FragmentInput input) : SV_Target
 {
     PbrSurface surface = resolvePbrSurface(input);
-    surface.emissive += frame.sceneLights[0].colorAndIntensity.rgb;
+    surface.emissive += float3(float2(frame.lightMasks.zw), 0.0) * 0.001;
     return shadeSurface(input, surface);
 }
 """, encoding="utf-8")
@@ -174,7 +174,7 @@ public static class LavaUse
 def check_consumer_shader(work: Path, framework: str, output: str) -> bool:
     """The packaged PBR headers' deprecated shim warned at its use, and the program recorded their version."""
     warnings = [line for line in output.splitlines()
-                if "consumerPbr.slang(16," in line and "warning SLANG31200:" in line and "sceneLight(i)" in line]
+                if "consumerPbr.slang(16," in line and "warning SLANG31200:" in line and "directionalLight(n)" in line]
     if not warnings:
         print("::error::Building a shader that names a deprecated PBR shader API name gave no SLANG31200 warning at "
               "its line naming the replacement.")

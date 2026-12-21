@@ -5,8 +5,8 @@
 #define PARADISE_LIGHTING_SLANG
 
 static const float PI = 3.14159265359;
-// The froxel masks' width (two words a froxel, lightMasks) and the CPU tables' size: no buffer
-// layout depends on it. Mirrored by FrameUniformsGpu.MaxSceneLights.
+// The lights a frame shades, the size of the CPU tables: no buffer layout or shader loop depends on
+// it. Mirrored by FrameUniformsGpu.MaxSceneLights.
 static const int MaxSceneLights = 64;
 
 // Shadow views a frame may plan, independent of the light count and the physical atlas extent.
@@ -36,9 +36,8 @@ struct FrameUniforms
     // 3-zone hemisphere blend. ambientSh[0].w > 0.5 enables the SH path (zones are the fallback).
     float4   ambientSh[9];
     // Forward+ clustering (Godot's froxel model, binned in compute by lightCull.slang): the screen
-    // is tiled 32x32 px and view depth is split into logarithmic slices; clusterMasks holds TWO
-    // uint bitmask words per froxel (word i>>5, bit i&31 = sceneLight(i) overlaps it).
-    // Directional lights are never clustered.
+    // is tiled 32x32 px and view depth is split into logarithmic slices; froxelLights.slang lists
+    // the point and spot lights that reach each froxel. Directional lights are never clustered.
     float4   cameraForward;  // xyz: world-space camera forward (unit), w: cluster near
     float4   clusterParams;  // x: tilesX, y: tilesY, z: zSlices, w: cluster far (x<1 disables)
     float4   shadowSettings; // x: 1/atlasSize, y: tonemap mode, z: exposure, w: white
@@ -49,9 +48,9 @@ struct FrameUniforms
     float4x4 invViewProj;
     float4x4 viewProj;
     float4 contactShadowSettings; // x length, y thickness, z steps, w strength (zero disables)
-    // Slot bitmasks, word i>>5 and bit i&31 for sceneLight(i): xy the lights no froxel mask
-    // holds (directional), zw every live slot (i < scene light count).
-    uint4 lightMasks;
+    // x: the sun, the lowest directional slot, whose direction the sky's reflection takes
+    // (0xffffffff without a directional light); yzw unused.
+    uint4 sunLight;
 };
 
 [[vk::binding(0, 1)]]
@@ -71,7 +70,13 @@ struct FrameLight
 [[vk::binding(9, 1)]]
 StructuredBuffer<FrameLight> frameLights;
 
-/// Scene light slot i, for i below the scene light count (frame.ambientEquator.w).
+/// The frame's live light slots: sceneLight(i) is a light for i from 0 to this count - 1.
+int sceneLightCount()
+{
+    return (int)frame.ambientEquator.w;
+}
+
+/// Scene light slot i, for i below sceneLightCount().
 SceneLight sceneLight(int i)
 {
     SceneLight light;
@@ -107,59 +112,37 @@ float4 shadowViewData(int view) { return frameLights[shadowViewElement(view)].wo
 /// xy light near/far, z perspective flag, w viewport resolution.
 float4 shadowViewDepth(int view) { return frameLights[shadowViewElement(view)].words[6]; }
 
-// Shader API 2 shims (SHADER_API.md): the frame arrays #547 moved into frameLights, kept as
-// properties of FrameUniforms that read through the accessors above, so a game shader that still
-// names them compiles with a warning that names the replacement. They hold no data, so the
-// uniform block's layout is unchanged. Shader API 3 removes them.
-struct DeprecatedSceneLights
+// Shader API 3 shim (SHADER_API.md): the slot masks #553 removed from the frame uniforms, kept as a
+// property of FrameUniforms that builds them from the lights, so a game shader that still names
+// them compiles with a warning that names the replacement. It holds no data. Shader API 4 removes it.
+extension FrameUniforms
 {
-    __subscript(int i) -> SceneLight { get { return sceneLight(i); } }
-}
-
-struct DeprecatedShadowViewMatrices
-{
-    // The old uniform held the CPU's row-vector matrix read column-major, for mul(matrix, vector).
-    __subscript(int view) -> float4x4
+    // xy: the directional slots, zw: every live slot; word i >> 5, bit i & 31 for slot i, below 64.
+    [deprecated("shader API 3: frame.lightMasks is directionalLight(n) for n below directionalLightCount(), and the slots below sceneLightCount()")]
+    property uint4 lightMasks
     {
         get
         {
-            int e = shadowViewElement(view);
-            return transpose(float4x4(frameLights[e].words[0], frameLights[e].words[1], frameLights[e].words[2], frameLights[e].words[3]));
+            uint4 masks = uint4(0u, 0u, 0u, 0u);
+            int count = min((int)this.ambientEquator.w, 64);
+            for (int i = 0; i < count; i++)
+            {
+                uint bit = 1u << ((uint)i & 31u);
+                bool directional = sceneLight(i).positionAndType.w < 0.5;
+                if (i < 32)
+                {
+                    masks.z |= bit;
+                    if (directional) masks.x |= bit;
+                }
+                else
+                {
+                    masks.w |= bit;
+                    if (directional) masks.y |= bit;
+                }
+            }
+            return masks;
         }
     }
-}
-
-struct DeprecatedShadowViewRects
-{
-    __subscript(int view) -> float4 { get { return shadowViewRect(view); } }
-}
-
-struct DeprecatedShadowViewData
-{
-    __subscript(int view) -> float4 { get { return shadowViewData(view); } }
-}
-
-struct DeprecatedShadowViewDepth
-{
-    __subscript(int view) -> float4 { get { return shadowViewDepth(view); } }
-}
-
-extension FrameUniforms
-{
-    [deprecated("shader API 2: frame.sceneLights[i] is sceneLight(i)")]
-    property DeprecatedSceneLights sceneLights { get { DeprecatedSceneLights shim; return shim; } }
-
-    [deprecated("shader API 2: mul(frame.sceneLightShadowMatrices[v], float4(p, 1)) is shadowViewClip(v, p)")]
-    property DeprecatedShadowViewMatrices sceneLightShadowMatrices { get { DeprecatedShadowViewMatrices shim; return shim; } }
-
-    [deprecated("shader API 2: frame.shadowViewRects[v] is shadowViewRect(v)")]
-    property DeprecatedShadowViewRects shadowViewRects { get { DeprecatedShadowViewRects shim; return shim; } }
-
-    [deprecated("shader API 2: frame.shadowViewData[v] is shadowViewData(v)")]
-    property DeprecatedShadowViewData shadowViewData { get { DeprecatedShadowViewData shim; return shim; } }
-
-    [deprecated("shader API 2: frame.shadowViewDepth[v] is shadowViewDepth(v)")]
-    property DeprecatedShadowViewDepth shadowViewDepth { get { DeprecatedShadowViewDepth shim; return shim; } }
 }
 
 // Shadow atlas (a single Depth32Float 2D array with one physical layer) + comparison

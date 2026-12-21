@@ -141,9 +141,9 @@ public partial class ShaderApiTests
         await Assert.That(layoutRefusal!.Message).Contains("not layout-compatible");
     }
 
-    /// <summary>deprecatedNameFixture.slang reads the lights and shadow views through the names #547 replaced
-    /// (fragmentMain) and through their replacements (fragmentReplacement): the two draw the same image, and the
-    /// values they read show in it.</summary>
+    /// <summary>deprecatedNameFixture.slang reads the light sets through the masks #553 replaced (fragmentMain) and
+    /// through the lists that replaced them (fragmentReplacement): the two draw the same image, and the sets they
+    /// read show in it.</summary>
     [Test]
     public async Task a_deprecated_name_draws_what_its_replacement_draws()
     {
@@ -186,6 +186,14 @@ public partial class ShaderApiTests
                     Color = new Vector3(1f, 0.8f, 0.6f),
                     Intensity = 1.2f,
                     CastsShadows = true,
+                });
+                scene.Lights.Add(new PbrLight
+                {
+                    Type = PbrLightType.Point,
+                    Position = new Vector3(0.6f, 0.9f, 0.8f),
+                    Color = new Vector3(0.5f, 0.7f, 1f),
+                    Intensity = 0.8f,
+                    Range = 2.5f,
                 });
                 scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]) });
                 scene.Instances.Add(new PbrInstance

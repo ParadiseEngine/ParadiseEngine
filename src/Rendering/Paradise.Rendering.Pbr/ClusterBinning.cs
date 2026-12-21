@@ -11,7 +11,7 @@ internal struct CullLightGpu
     /// <summary>xyz: the light's centre in VIEW space, w: its range.</summary>
     public Vector4 ViewPositionRange;
 
-    /// <summary>Scene light slot (element of <c>frameLights</c>) — the bit this light owns in a froxel's mask.
+    /// <summary>Scene light slot (element of <c>frameLights</c>): what a froxel's list names this light by.
     /// Carried rather than implied by position, because directional lights are left out of the
     /// array entirely and the remaining indices are therefore not contiguous.</summary>
     public uint Slot;
@@ -49,9 +49,6 @@ internal static class ClusterBinning
 
     /// <summary>Logarithmic depth slices per froxel column.</summary>
     public const int ZSlices = 32;
-
-    /// <summary>Mask words per froxel: 64 lights at one bit each.</summary>
-    public const int MaskWordsPerFroxel = 2;
 
     public static int TilesFor(uint pixels) => (int)Math.Max(1u, (pixels + TileSize - 1) / TileSize);
 
@@ -129,8 +126,8 @@ internal static class ClusterBinning
         return Vector3.Dot(delta, delta) <= range * range;
     }
 
-    /// <summary>How many of <paramref name="lights"/> reach one froxel: <see cref="Bin"/>'s test, counted where
-    /// <see cref="Bin"/> sets a bit, so it holds for any number of lights.</summary>
+    /// <summary>How many of <paramref name="lights"/> reach one froxel: the length of its list from <see cref="Bin"/>,
+    /// by the same test.</summary>
     /// <param name="froxel">In the shader's froxel order, <c>((slice · tilesY + tileY) · tilesX + tileX)</c>.</param>
     public static int CountFroxel(
         in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, ReadOnlySpan<CullLightGpu> lights, int froxel)
@@ -145,29 +142,144 @@ internal static class ClusterBinning
         return count;
     }
 
-    /// <summary>Fills every froxel's mask words, exactly as the compute pass does. <paramref name="masks"/>
-    /// holds <see cref="MaskWordsPerFroxel"/> words per froxel in the shader's froxel order,
-    /// <c>((slice · tilesY + tileY) · tilesX + tileX)</c>.</summary>
+    /// <summary>Every froxel's light list, exactly as the compute pass writes it: froxel f's slots are
+    /// <c>slots[starts[f]..starts[f + 1]]</c>, in the order of <paramref name="lights"/> (ascending slots).</summary>
+    /// <param name="starts">The froxel count + 1 starts, in the shader's froxel order,
+    /// <c>((slice · tilesY + tileY) · tilesX + tileX)</c>.</param>
     public static void Bin(
-        in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, ReadOnlySpan<CullLightGpu> lights, Span<uint> masks)
+        in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, ReadOnlySpan<CullLightGpu> lights,
+        Span<int> starts, List<ushort> slots)
     {
+        slots.Clear();
         for (var froxel = 0; froxel < grid.FroxelCount; froxel++)
         {
+            starts[froxel] = slots.Count;
             var tileX = froxel % grid.TilesX;
             var tileY = froxel / grid.TilesX % grid.TilesY;
             var slice = froxel / (grid.TilesX * grid.TilesY);
             FroxelBounds(grid, sliceDepths, tileX, tileY, slice, out var min, out var max);
-
-            var mask0 = 0u;
-            var mask1 = 0u;
             foreach (ref readonly var light in lights)
-            {
-                if (!Reaches(light, min, max)) continue;
-                if (light.Slot < 32) mask0 |= 1u << (int)light.Slot;
-                else mask1 |= 1u << (int)(light.Slot - 32);
-            }
-            masks[froxel * MaskWordsPerFroxel] = mask0;
-            masks[froxel * MaskWordsPerFroxel + 1] = mask1;
+                if (Reaches(light, min, max)) slots.Add((ushort)light.Slot);
         }
+        starts[grid.FroxelCount] = slots.Count;
+    }
+
+    /// <summary>At least as many froxel-light pairs as <see cref="Bin"/> (and the compute pass's count, which takes a
+    /// range a hair wider) finds, from each light's extent in froxels: never fewer, so the words
+    /// <see cref="FroxelLightLayout.SlotWordsBound"/> makes of it hold every list.</summary>
+    /// <remarks>A froxel's box can meet a light's sphere only where it meets the sphere's box, axis by axis. For each
+    /// slice whose depths meet the sphere's, the tiles a box can meet it in are those whose NDC range meets the NDC
+    /// the sphere's box spans between that slice's near and far depth: the mapping from NDC and depth to view space
+    /// is linear in NDC and its inverse monotonic in depth, so the four corners bound that span. A tile and a slice
+    /// more on every side absorb the rounding the GPU's float arithmetic adds. A count of the froxels in that extent,
+    /// not a test of each: the work is the slices a light spans, not the froxels.</remarks>
+    public static long SlotBound(in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, ReadOnlySpan<CullLightGpu> lights)
+    {
+        var bound = 0L;
+        foreach (ref readonly var light in lights)
+            bound += FroxelExtent(grid, sliceDepths, light);
+        return bound;
+    }
+
+    private static long FroxelExtent(in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, in CullLightGpu light)
+    {
+        var radius = (double)light.ViewPositionRange.W * 1.001 + 1e-4;
+        var centre = new Vector3(light.ViewPositionRange.X, light.ViewPositionRange.Y, light.ViewPositionRange.Z);
+        if (!double.IsFinite(radius) || !float.IsFinite(centre.X) || !float.IsFinite(centre.Y) || !float.IsFinite(centre.Z))
+            return (long)grid.FroxelCount;
+
+        // View space looks down -Z: the sphere spans depths -z - r to -z + r.
+        var nearest = -centre.Z - radius;
+        var farthest = -centre.Z + radius;
+        var firstSlice = 0;
+        while (firstSlice < ZSlices && sliceDepths[firstSlice + 1] < nearest) firstSlice++;
+        var lastSlice = ZSlices - 1;
+        while (lastSlice >= 0 && sliceDepths[lastSlice] > farthest) lastSlice--;
+        firstSlice = Math.Max(firstSlice - 1, 0);
+        lastSlice = Math.Min(lastSlice + 1, ZSlices - 1);
+
+        var froxels = 0L;
+        for (var slice = firstSlice; slice <= lastSlice; slice++)
+        {
+            var columns = TileSpan(grid.Mapping.OriginScale.X, grid.Mapping.OriginOffset.X, grid.Mapping.DepthScale.X,
+                grid.Mapping.DepthOffset.X, centre.X, radius, sliceDepths[slice], sliceDepths[slice + 1], grid.Width, grid.TilesX, flip: false);
+            var rows = TileSpan(grid.Mapping.OriginScale.Y, grid.Mapping.OriginOffset.Y, grid.Mapping.DepthScale.Y,
+                grid.Mapping.DepthOffset.Y, centre.Y, radius, sliceDepths[slice], sliceDepths[slice + 1], grid.Height, grid.TilesY, flip: true);
+            froxels += (long)columns * rows;
+        }
+        return froxels;
+    }
+
+    /// <summary>How many tiles along one axis a froxel box of a slice can meet a sphere's extent along it in, a
+    /// tile more on each side; every tile where the arithmetic is not finite.</summary>
+    /// <param name="flip">Whether pixels run against NDC on this axis, as Y does.</param>
+    private static int TileSpan(
+        float originScale, float originOffset, float depthScale, float depthOffset,
+        float centre, double radius, float near, float far, uint pixels, int tiles, bool flip)
+    {
+        var lowest = double.PositiveInfinity;
+        var highest = double.NegativeInfinity;
+        foreach (var position in (ReadOnlySpan<double>)[centre - radius, centre + radius])
+        {
+            foreach (var depth in (ReadOnlySpan<double>)[near, far])
+            {
+                // position = ndc · (originScale + depth · depthScale) + originOffset + depth · depthOffset
+                var ndc = (position - originOffset - depth * depthOffset) / (originScale + depth * depthScale);
+                lowest = Math.Min(lowest, ndc);
+                highest = Math.Max(highest, ndc);
+            }
+        }
+        if (!double.IsFinite(lowest) || !double.IsFinite(highest)) return tiles;
+
+        var low = (flip ? 1 - highest : lowest + 1) * 0.5 * pixels / TileSize;
+        var high = (flip ? 1 - lowest : highest + 1) * 0.5 * pixels / TileSize;
+        var first = (int)Math.Clamp(Math.Floor(low) - 1, 0, tiles - 1);
+        var last = (int)Math.Clamp(Math.Floor(high) + 1, 0, tiles - 1);
+        return Math.Max(last - first + 1, 0);
+    }
+}
+
+/// <summary>The layout of <c>froxelLights</c> (Common/froxelLights.slang), which <c>lightCull.slang</c> writes and
+/// the scene and fog programs read: records, then 16-bit slots, two a word, each list on words of its own.</summary>
+internal static class FroxelLightLayout
+{
+    /// <summary>The frame's directional lights.</summary>
+    public const int DirectionalRecord = 0;
+
+    /// <summary>The lights the fog shades wherever it is: directional ones, and point and spot lights of no range.</summary>
+    public const int UnboundedRecord = 1;
+
+    /// <summary>Froxel f's record is this + f.</summary>
+    public const int FirstFroxelRecord = 2;
+
+    /// <summary>Words of one record: the list's first slot word, then its count.</summary>
+    public const int RecordWords = 2;
+
+    /// <summary>The words every record takes, before the first slot word.</summary>
+    public static int RecordsWords(int froxels) => (FirstFroxelRecord + froxels) * RecordWords;
+
+    /// <summary>Words a list of <paramref name="slots"/> slots takes.</summary>
+    public static int SlotWords(int slots) => (slots + 1) / 2;
+
+    /// <summary>The slot words that hold every froxel's list when their lists hold <paramref name="slots"/> slots
+    /// together at most: a list of an odd count leaves half a word, and at most one froxel a slot has one.</summary>
+    public static long SlotWordsBound(long slots, int froxels) => (slots + Math.Min(slots, froxels) + 1) / 2;
+
+    /// <summary>Packs slots two a word, the lower first, into the first <see cref="SlotWords"/> words.</summary>
+    public static void PackSlots(Span<uint> words, ReadOnlySpan<ushort> slots)
+    {
+        for (var n = 0; n < slots.Length; n += 2)
+            words[n / 2] = slots[n] | (n + 1 < slots.Length ? (uint)slots[n + 1] << 16 : 0u);
+    }
+
+    /// <summary>The slots of one record's list, as a reader of the buffer finds them.</summary>
+    public static ushort[] ReadList(ReadOnlySpan<uint> words, int record)
+    {
+        var first = (int)words[record * RecordWords];
+        var count = (int)words[record * RecordWords + 1];
+        var slots = new ushort[count];
+        for (var n = 0; n < count; n++)
+            slots[n] = (ushort)(words[first + n / 2] >> (n % 2 * 16));
+        return slots;
     }
 }

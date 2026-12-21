@@ -22,9 +22,9 @@ public readonly record struct ShadowFrameData(
     public float TexelWorld(int light) => (uint)light < (uint)TexelWorlds.Length ? TexelWorlds.Span[light] : 0f;
 }
 
-/// <summary>The current frame's Forward+ froxel masks and projection range.</summary>
+/// <summary>The current frame's Forward+ froxel light lists (<c>froxelLights</c>) and projection range.</summary>
 public readonly record struct LightGridFrameData(
-    GraphBuffer Masks,
+    GraphBuffer Lists,
     ulong BufferBytes,
     int TilesX,
     int TilesY,

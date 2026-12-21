@@ -47,7 +47,7 @@ public static class UniformLayoutValidator
             .Field("invViewProj", ref frame.InvViewProj)
             .Field("viewProj", ref frame.ViewProj)
             .Field("contactShadowSettings", ref frame.ContactShadowSettings)
-            .Field("lightMasks", ref frame.LightMasks)
+            .Field("sunLight", ref frame.SunLight, trailingPadding: 3 * sizeof(uint))
             .End();
 
         var light = default(FrameLightGpu);

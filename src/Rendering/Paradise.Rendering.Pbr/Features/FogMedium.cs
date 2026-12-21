@@ -106,7 +106,7 @@ internal sealed class FogMedium(PbrContext ctx) : IDisposable
         _lightingBindings[0] = GraphBinding.TrackedBuffer(0, inputs.Lighting.Uniforms, 0, inputs.Lighting.BufferBytes);
         _lightingBindings[1] = GraphBinding.TextureArray(1, inputs.Shadows.Atlas);
         _lightingBindings[2] = GraphBinding.Sampler(2, inputs.Shadows.Sampler);
-        _lightingBindings[3] = GraphBinding.TrackedBuffer(3, inputs.LightGrid.Masks, 0, inputs.LightGrid.BufferBytes);
+        _lightingBindings[3] = GraphBinding.TrackedBuffer(3, inputs.LightGrid.Lists, 0, inputs.LightGrid.BufferBytes);
         _lightingBindings[4] = GraphBinding.TrackedBuffer(9, inputs.Lighting.Lights, 0, inputs.Lighting.LightBytes);
         return _lightingBindings;
     }

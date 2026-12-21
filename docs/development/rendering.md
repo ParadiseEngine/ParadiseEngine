@@ -478,12 +478,31 @@ Preserve these contracts:
 - The depth/normal prepass declares the **whole vertex stream**; reflection derives stride from
   the struct even when the shader reads only position and normal.
 - Forward+ `lightCull.slang` stays independent of `lighting.slang`: one thread per froxel tests
-  view-space light spheres without atomics. Upload slice boundaries because WGSL `pow` and
-  `MathF.Pow` may differ by an ULP and change boundary masks.
-- The scene pass visits only the set bits of a fragment's light set, lowest first with `firstbitlow`
-  (as `probeTrace.slang` does): the froxel mask, ANDed with the live slots and ORed with the
-  directional ones (`frame.lightMasks`, filled by `FrameLightingFeature`). Ascending order keeps
-  the floating-point sum of the loop over every slot it replaced, so the image does not change.
+  view-space light spheres and writes that froxel's light list. Upload slice boundaries because WGSL
+  `pow` and `MathF.Pow` may differ by an ULP and change a boundary froxel's list.
+- The lists (#553) share group 1, binding 3 (`froxelLights`, `Common/froxelLights.slang`), the one storage
+  buffer the two mask words a froxel took: records first (two words each, a list's first slot word and its
+  count: record 0 the frame's directional lights, record 1 the lights the fog shades wherever it is,
+  record 2 + f froxel f's point and spot lights), then the lists, 16-bit slots two a word, each list on
+  words of its own. Shaders read them through `froxelAt`, `froxelLightCount`/`froxelLight` and
+  `directionalLightCount`/`directionalLight`, never the words.
+- Binning is one dispatch: a thread counts its froxel's lights, its workgroup adds up its words in
+  shared memory and reserves them with one atomic add on a cursor (`listCursor`), and the thread fills
+  its own words, in slot order, so no two threads write a word and each list is sorted. The CPU writes
+  the two frame lists and starts the cursor past them each frame. The count tests a squared range
+  1.0001 times wider than the fill, so arithmetic the compiler contracts differently in the two loops
+  can only reserve a slot too many, never find one more to fill. Chosen over count, prefix sum, fill
+  by measurement (see the benchmark README's #553 section).
+- No list is cut short: `LightCullingFeature` sizes the buffer between frames from
+  `ClusterBinning.SlotBound`, a count of the froxels each light's sphere can reach (the slices its
+  depths meet, and in each the tiles its view-space box meets, a tile and a slice more on each side),
+  which is never below what binning lists. A test holds it light by light; the shader still stops at
+  its reservation and the buffer's end, so a wrong bound cannot write past either.
+- The scene pass walks the froxel's list and the directional list as one sequence, lowest slot first
+  (`LightWalk`); the fog walks its list with record 1's. Without clustering both walk every slot below
+  `sceneLightCount()`. Ascending order keeps the floating-point sum of the loop over every slot the
+  walk replaced, so the image does not change. `frame.sunLight.x` names the lowest directional slot
+  for the sky's reflection.
 - Lights and shadow views are one storage buffer, `frameLights` (group 1, binding 9, `FrameLightGpu`),
   so they cost one storage buffer a stage: the frame's lights first, slot i at element i, then its
   shadow views from element `frame.shadowFilter.z` (the light count) on. An element is seven
@@ -510,8 +529,9 @@ Preserve these contracts:
   slice and falls back outside the grid, retaining directional and unbounded lights; froxel fog
   looks up each cell's sample point by its screen tile and view depth the same way.
 - Keep CPU oracles (`ClusterBinning`, `BvhTraversal.ClosestHit`). Test binning against brute-force
-  inclusion and ensure masks are not all full. Attenuation is zero at/beyond range, so correct
-  binned/unbinned frames are bit-identical; pass-matrix pixel goldens check this.
+  inclusion and ensure lists do not hold every light; the GPU's lists are read back and compared with
+  `ClusterBinning.Bin` list for list. Attenuation is zero at/beyond range, so correct binned/unbinned
+  frames are bit-identical; pass-matrix pixel goldens check this.
 
 ### Signed distance field path
 

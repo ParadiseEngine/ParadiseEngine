@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace Paradise.Rendering.Pbr.Test;
 
-/// <summary><see cref="LightGridOccupancy"/> counts what light binning sets bits for, and keeps counting past the
+/// <summary><see cref="LightGridOccupancy"/> counts what light binning's lists hold, and keeps counting past the
 /// lights a frame shades (#553).</summary>
 public class LightGridOccupancyTests
 {
@@ -38,8 +38,8 @@ public class LightGridOccupancyTests
         return scene;
     }
 
-    /// <summary>The masks light binning fills for the scene, and its grid.</summary>
-    private static (uint[] Masks, ClusterGrid Grid) Bin(PbrScene scene)
+    /// <summary>Where each froxel's list starts in the lists light binning makes for the scene, and its grid.</summary>
+    private static (int[] Starts, ClusterGrid Grid) Bin(PbrScene scene)
     {
         // The near and far the frame's binning takes from the projection, not the ones the projection was made from.
         ViewDepthMapping.TryCreate(scene.Camera.Projection, out _, out var near, out var far);
@@ -50,22 +50,22 @@ public class LightGridOccupancyTests
         for (var slot = 0; slot < scene.Lights.Count; slot++)
             if (scene.Lights[slot].Type != PbrLightType.Directional)
                 lights.Add(ClusterBinning.CullLight(scene.Lights[slot], scene.Camera.View, slot));
-        var masks = new uint[grid.FroxelCount * ClusterBinning.MaskWordsPerFroxel];
-        ClusterBinning.Bin(grid, depths, lights.ToArray(), masks);
-        return (masks, grid);
+        var starts = new int[grid.FroxelCount + 1];
+        ClusterBinning.Bin(grid, depths, lights.ToArray(), starts, []);
+        return (starts, grid);
     }
 
     [Test]
     [Arguments(1)]
     [Arguments(40)]
     [Arguments(63)]
-    public async Task a_froxel_holds_as_many_lights_as_its_mask_has_bits(int lights)
+    public async Task a_froxel_holds_as_many_lights_as_its_list(int lights)
     {
         var scene = Scene(lights, seed: lights);
-        var (masks, grid) = Bin(scene);
+        var (starts, grid) = Bin(scene);
         var expected = new int[lights + 1];
         for (var froxel = 0; froxel < grid.FroxelCount; froxel++)
-            expected[BitOperations.PopCount(masks[froxel * 2]) + BitOperations.PopCount(masks[froxel * 2 + 1])]++;
+            expected[starts[froxel + 1] - starts[froxel]]++;
 
         var occupancy = LightGridOccupancy.Measure(scene, Width, Height);
 

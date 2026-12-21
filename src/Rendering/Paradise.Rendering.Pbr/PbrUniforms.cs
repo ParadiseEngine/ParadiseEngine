@@ -56,33 +56,17 @@ public struct AmbientShArray
     private Vector4 _element0;
 }
 
-/// <summary>Mirror of lighting.slang <c>FrameUniforms.lightMasks</c>: which scene light slots the scene pass
-/// visits. Bit i of the pair (low word first) is <c>sceneLight(i)</c>.</summary>
-[StructLayout(LayoutKind.Sequential, Size = 16)]
-public struct LightSlotMasksGpu
-{
-    /// <summary>Directional lights, which no froxel mask holds and every fragment shades (bits 0..31).</summary>
-    public uint Directional0;
-
-    /// <summary>Directional lights, bits 32..63.</summary>
-    public uint Directional1;
-
-    /// <summary>Every live slot, below the scene light count (bits 0..31).</summary>
-    public uint Live0;
-
-    /// <summary>Every live slot, bits 32..63.</summary>
-    public uint Live1;
-}
-
 /// <summary>Mirror of lighting.slang <c>FrameUniforms</c> (464 B): the camera and frame constants.</summary>
 /// <remarks>The lights and shadow views travel in the <c>frameLights</c> storage buffer
 /// (<see cref="FrameLightGpu"/>); <see cref="ShadowFilter"/>.z says where the views start.</remarks>
 [StructLayout(LayoutKind.Explicit, Size = 464)]
 public struct FrameUniformsGpu
 {
-    /// <summary>Scene light slots a frame shades: the width of the froxel masks (two words) and the
-    /// size of the CPU tables, not of any buffer layout.</summary>
+    /// <summary>Scene light slots a frame shades: the size of the CPU tables, not of any buffer layout.</summary>
     public const int MaxSceneLights = 64;
+
+    /// <summary><see cref="SunLight"/> of a frame without a directional light.</summary>
+    public const uint NoSunLight = uint.MaxValue;
 
     /// <summary>Shadow views a frame may plan: up to four views per directional light, one per spot,
     /// and six per point light, all packed into one independently sized depth atlas.</summary>
@@ -103,7 +87,9 @@ public struct FrameUniformsGpu
     [FieldOffset(304)] public Matrix4x4 InvViewProj;   // depth → world for screen-space effects
     [FieldOffset(368)] public Matrix4x4 ViewProj;
     [FieldOffset(432)] public Vector4 ContactShadowSettings;
-    [FieldOffset(448)] public LightSlotMasksGpu LightMasks;
+    /// <summary>The lowest directional slot, whose direction the sky's reflection takes for the sun, or
+    /// <see cref="NoSunLight"/>; the shader's <c>uint4</c> leaves three words unused.</summary>
+    [FieldOffset(448)] public uint SunLight;
 }
 
 /// <summary>Mirror of pbr.slang <c>DrawUniforms</c> (208 B; ring slots stride to the device's

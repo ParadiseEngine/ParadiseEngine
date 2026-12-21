@@ -219,41 +219,21 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     float2 envAb = envBrdfAb(roughness, clamp(dot(N, V), 0.0001, 1.0));
     float3 energyComp = energyCompensation(F0, envAb.x + envAb.y);
 
-    // Direct lighting. Forward+: point/spot lights shade only where their bit is set in this
-    // fragment's froxel mask; directional lights (lightMasks.xy) always shade. Without clustering
-    // (clusterParams.x < 1) every live slot (lightMasks.zw) shades.
-    uint2 lightMask = frame.lightMasks.zw;
+    // Direct lighting. Forward+: the point and spot lights of this fragment's froxel, and the
+    // directional lights, which shade everywhere. Without clustering (clusterParams.x < 1) every
+    // live slot shades. Lowest slot first either way: the sum keeps scene order, so the image is
+    // the one a loop over every slot draws, without that loop's cost per absent light.
+    LightWalk lights = lightWalk(everySceneLightList(), emptyLightList());
     if (frame.clusterParams.x >= 1.0)
     {
-        int tilesX = (int)frame.clusterParams.x;
-        int tilesY = (int)frame.clusterParams.y;
-        int zSlices = (int)frame.clusterParams.z;
-        int tileX = clamp((int)(input.position.x / 32.0), 0, tilesX - 1);
-        int tileY = clamp((int)(input.position.y / 32.0), 0, tilesY - 1);
-        float nearZ = frame.cameraForward.w;
-        float farZ = frame.clusterParams.w;
-        float viewZ = max(dot(input.worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), nearZ);
-        int slice = clamp((int)(log(viewZ / nearZ) / log(farZ / nearZ) * (float)zSlices), 0, zSlices - 1);
-        int froxel = ((slice * tilesY + tileY) * tilesX + tileX) * 2;
-        uint2 clustered = uint2(clusterMasks[froxel], clusterMasks[froxel + 1]);
-        lightMask = (clustered & frame.lightMasks.zw) | frame.lightMasks.xy;
+        float viewZ = max(dot(input.worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), frame.cameraForward.w);
+        lights = lightWalk(froxelLightList(froxelAt(input.position.xy, viewZ)), directionalLightList());
     }
-    // Visit only the set bits, lowest first: the sum keeps scene order, so the image is the one a
-    // loop over every slot that tests its bit draws, without that loop's cost per absent light.
     float3 Lo = float3(0.0, 0.0, 0.0);
-    while (any(lightMask != uint2(0u, 0u)))
+    uint slot;
+    while (lights.next(slot))
     {
-        int i;
-        if (lightMask.x != 0u)
-        {
-            i = (int)firstbitlow(lightMask.x);
-            lightMask.x &= lightMask.x - 1u;
-        }
-        else
-        {
-            i = 32 + (int)firstbitlow(lightMask.y);
-            lightMask.y &= lightMask.y - 1u;
-        }
+        int i = (int)slot;
         Lo += evaluateDirectLight(
             sceneLight(i),
             i,
@@ -361,11 +341,9 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         // one mip, so the explicit level costs nothing.
         float3 prefiltered = skySpecularLut.SampleLevel(skySpecularSampler, float2(R.y * 0.5 + 0.5, vHalf), 0.0).rgb;
         // The sun is the lowest directional slot.
-        uint2 directional = frame.lightMasks.xy;
-        if (any(directional != uint2(0u, 0u)))
+        if (frame.sunLight.x != 0xffffffffu)
         {
-            int li = directional.x != 0u ? (int)firstbitlow(directional.x) : 32 + (int)firstbitlow(directional.y);
-            float cosToSun = dot(R, normalize(sceneLight(li).directionAndRange.xyz));
+            float cosToSun = dot(R, normalize(sceneLight((int)frame.sunLight.x).directionAndRange.xyz));
             prefiltered += skySpecularLut.SampleLevel(skySpecularSampler,
                 float2(cosToSun * 0.5 + 0.5, 0.5 + vHalf), 0.0).rgb * 4.0;
         }

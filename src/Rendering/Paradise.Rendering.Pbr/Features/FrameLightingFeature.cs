@@ -20,7 +20,7 @@ public sealed class FrameLightingFeature : IRenderFeature
     private FrameLightGpu[] _lights = new FrameLightGpu[InitialLightCapacity];
     private BufferHandle _lightBuffer;
     private int _lightCount;
-    private LightSlotMasksGpu _lightMasks;
+    private uint _sunLight = FrameUniformsGpu.NoSunLight;
 
     internal FrameLightingFeature(PbrContext ctx)
     {
@@ -122,7 +122,7 @@ public sealed class FrameLightingFeature : IRenderFeature
                 frame.AmbientSh[i] = new Vector4(sh[i], 0f);
             }
         }
-        frame.LightMasks = _lightMasks;
+        frame.SunLight = _sunLight;
         frame.ViewProj = _ctx.ViewProjection;
         var contact = scene.ContactShadows;
         frame.ContactShadowSettings = new Vector4(Math.Clamp(contact.Length, 0.001f, 10f),
@@ -143,18 +143,15 @@ public sealed class FrameLightingFeature : IRenderFeature
         var records = _lights.AsSpan(0, _lightCount);
         // A light leaves its element's last word unused; cleared so the upload is the frame's alone.
         records.Clear();
-        // The shader visits the set bits of these masks, not every slot: a directional light is in
-        // every fragment's set, a point or spot light only where its froxel bit is set.
-        ulong directional = 0, live = 0;
+        _sunLight = FrameUniformsGpu.NoSunLight;
         for (var i = 0; i < lights; i++)
         {
             var source = scene.Lights[i];
             ref var light = ref records[i].Light;
             light = source.ToGpu();
             light.SpotAngles.W = source.CastsShadows ? Math.Clamp(source.ShadowStrength, 0, 1) : 0;
-            live |= 1ul << i;
             // The shader's own test for a directional light, so the two cannot disagree.
-            if (light.PositionAndType.W < 0.5f) directional |= 1ul << i;
+            if (light.PositionAndType.W < 0.5f && _sunLight == FrameUniformsGpu.NoSunLight) _sunLight = (uint)i;
             // Per-light shadow params: base view index (spotAngles.z), strength (spotAngles.w),
             // face count (shadowAtlas.y), soft-shadow flag (shadowAtlas.w) and shadow texel world
             // size (sizeParams.y — the bias scale, see ShadowFeature). shadowAtlas.x carries
@@ -169,11 +166,6 @@ public sealed class FrameLightingFeature : IRenderFeature
                 ? MathF.Tan(Math.Clamp(source.ShadowAngularDiameter, 0, 45) * MathF.PI / 360f)
                 : Math.Clamp(source.ShadowSourceRadius, 0, 100f);
         }
-        _lightMasks = new LightSlotMasksGpu
-        {
-            Directional0 = (uint)directional, Directional1 = (uint)(directional >> 32),
-            Live0 = (uint)live, Live1 = (uint)(live >> 32),
-        };
 
         // Compact view indices address matrices and tile metadata together; physical atlas
         // allocation can move without changing a light's identity or its cube-face order.
