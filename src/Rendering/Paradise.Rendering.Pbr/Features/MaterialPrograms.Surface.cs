@@ -85,7 +85,7 @@ internal sealed partial class MaterialPrograms
             var custom = _customPrograms[programId - 1]!;
             var material = ShaderPrograms.FindGroup(custom.Program, 2);
             _customPrograms[programId - 1] = custom with { Surface = SurfaceProgramsOf(surface, material) };
-            materials.RegisterSurfaceProgram(programId, surface.Displaces);
+            materials.RegisterSurfaceProgram(programId, surface.Displaces, [surface.Depth, surface.Motion]);
         }
         catch
         {

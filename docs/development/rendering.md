@@ -248,7 +248,13 @@ vertex hook is found by compiling it before `Surface/surfaceProbe.slang`, never 
 every program is compiled with `PARADISE_SURFACE_DISPLACES`, and without it the templates call the
 stock transforms verbatim. `PbrRenderer.RegisterSurfaceShader(PbrSurfaceShader.Load(assembly,
 "Shaders.<Name>"))` returns a program ID that `AddMaterial` takes as a whole program's; its own
-bindings are group-2 bindings from `StandardMaterialEntryCount` (7) up.
+bindings are group-2 bindings from `StandardMaterialEntryCount` (7) up. A surface that declares any
+gets the generated parameters type of a `MaterialParameters="true"` program (#570): the main
+program's item is marked `MaterialParameters="surface"`, so `waveSurface.slang` yields
+`WaveSurfaceParameters` from `Shaders.waveSurface`'s reflection, whose `LoadSurfaceShader()` loads
+the three programs. A surface without bindings of its own generates nothing, and
+`MaterialParameters="false"` on its `SlangSurfaceShader` item opts one out, for bindings the
+generator cannot mirror (see [typed material parameters](runtime-render-assets.md#typed-material-parameters)).
 
 Preserve these contracts:
 
@@ -271,6 +277,12 @@ Preserve these contracts:
   hook may read the material, `frame` and their inputs, not the lighting bindings, which they do not
   bind. The shadow pass binds the draw uniforms with the light's transform as `mvp`, so the prepass
   and the shadow casters share one vertex path.
+- One parameters type serves the three programs: registration requires their group 2 to be the main
+  program's, and `AddMaterial` checks the type against the depth and motion programs' uniform blocks
+  as well as the main one's (`MaterialParameterLayout.Verify(PbrSurfaceShader)` does the three), so a
+  material's buffers and textures bind in every pass under the one bind group
+  (`SurfaceShaderTests.a_surface_material_binds_its_parameters_in_every_pass_and_is_checked_against_each`;
+  `waveSurface`'s hook reads its `wave.rise` in the prepass, the shadow casters and the motion vectors).
 - `SurfaceVertex.time` is `frame.time.x`, except in the motion pass's previous position, which is
   placed at the seconds of the frame that became the previous one (`params.w` of its draw record), so
   a time-animated hook has motion vectors.
@@ -583,8 +595,9 @@ Preserve these contracts:
   `ParadisePackagedSlang`, so the other still adds its include path; a source override that
   imported `Slang.targets` itself supplies its own. `Slang.targets` imports
   `SlangMaterialParameters.targets` from beside it, so both packages pack that file too.
-  `verify_staged_packages.py` compiles a shader that includes both packages' headers, and a custom
-  program with `MaterialParameters="true"` whose generated type the consumer's C# sets. `SdfField` packs the bytes the shader reads, so a change to a
+  `verify_staged_packages.py` compiles a shader that includes both packages' headers, a custom
+  program with `MaterialParameters="true"` whose generated type the consumer's C# sets, and a surface
+  shader with a binding of its own, whose generated type it sets and loads. `SdfField` packs the bytes the shader reads, so a change to a
   formula, the fold or `SdfShapeGpu` lands in both languages; the GPU parity tests compare them
   per pixel. `sdfApplyFog` and `SdfMath.FogOpacity`, and `sdfGiRayDirection` and
   `SdfGiMath.RayDirection`, are twins in the same way.

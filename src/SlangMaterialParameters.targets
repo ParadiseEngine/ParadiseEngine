@@ -9,8 +9,10 @@
       <SlangShader Include="Shaders/lava.slang" MaterialParameters="true" />
 
     Items are read when the target runs, so a target that adds SlangShader items before compilation can
-    mark them too. The shaders are compiled first, in an IDE's design-time build as well (which does not
-    run BeforeBuild), but only when one opts in: a design-time build of any other project compiles none.
+    mark them too: SlangSurfaceShaders.targets marks a surface's main program MaterialParameters="surface",
+    whose type loads the surface's programs and which generates nothing without bindings of its own. The
+    shaders are compiled first, in an IDE's design-time build as well (which does not run BeforeBuild), but
+    only when one is marked: a design-time build of any other project compiles none.
   -->
 
   <!-- The SDK already shows the generator RootNamespace, which names the generated type's namespace. -->
@@ -22,12 +24,13 @@
   <Target Name="_AddSlangMaterialParameterFiles" BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;CoreCompile">
     <ItemGroup>
       <_SlangMaterialParameterShader Include="@(SlangShader-&gt;WithMetadataValue('MaterialParameters', 'true'))" />
+      <_SlangMaterialParameterShader Include="@(SlangShader-&gt;WithMetadataValue('MaterialParameters', 'surface'))" />
     </ItemGroup>
     <!-- Runs at most once a build, like any target: a no-op where BeforeBuild already compiled them. -->
     <CallTarget Targets="CompileSlangShaders" Condition="'@(_SlangMaterialParameterShader)' != ''" />
     <ItemGroup>
       <AdditionalFiles Include="@(_SlangMaterialParameterShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).reflection.json')"
-                       ParadiseMaterialParameters="true" />
+                       ParadiseMaterialParameters="%(_SlangMaterialParameterShader.MaterialParameters)" />
     </ItemGroup>
   </Target>
 

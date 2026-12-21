@@ -197,10 +197,15 @@ void displace(inout SurfaceVertex v)                 // optional; object space, 
 ```
 
 ```csharp
-var programId = renderer.RegisterSurfaceShader(PbrSurfaceShader.Load(typeof(Game).Assembly, "Shaders.burn"));
-var material = renderer.Materials.AddMaterial(desc, textures, programId, [BindGroupEntryDesc.ForTextureView(7, maskView)]);
+var programId = renderer.RegisterSurfaceShader(BurnParameters.LoadSurfaceShader());
+var burn = new BurnParameters { BurnMask = MaterialTexture.Of(maskTexture, in maskDesc) };
+var material = renderer.Materials.AddMaterial(desc, textures, programId, burn);
 ```
 
+A surface with bindings of its own gets a generated parameters type, `<Name>Parameters`, as a
+`MaterialParameters="true"` program does (see [typed material parameters](../../../docs/development/runtime-render-assets.md#typed-material-parameters));
+its `LoadSurfaceShader()` loads the surface's programs, and every pass binds what it sets. A surface
+without any gets none and loads with `PbrSurfaceShader.Load(assembly, "Shaders.<Name>")`.
 Its materials draw single, instanced, skinned and on the GPU-driven path, with no entry point or
 instancing code. A surface without `displace` leaves the depth, shadow and motion passes to the stock
 programs (an alpha-masked material is cut out there by the surface's opacity); one with it is placed by
