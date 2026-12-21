@@ -263,4 +263,8 @@
     </ItemGroup>
   </Target>
 
+  <!-- PBR surface shaders (SlangSurfaceShader items), where this copy ships beside them. -->
+  <Import Project="$(MSBuildThisFileDirectory)SlangSurfaceShaders.targets"
+          Condition="'$(SlangSurfaceShadersImported)' != 'true' And Exists('$(MSBuildThisFileDirectory)SlangSurfaceShaders.targets')" />
+
 </Project>

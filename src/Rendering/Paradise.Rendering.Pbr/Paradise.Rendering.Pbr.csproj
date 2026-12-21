@@ -49,6 +49,7 @@
     <None Include="Shaders/**/*.slang" Pack="true" PackagePath="shaders" />
     <None Include="build/Paradise.Rendering.Pbr.targets" Pack="true" PackagePath="build/" />
     <None Include="$(MSBuildThisFileDirectory)../../Slang.targets" Pack="true" PackagePath="build/Slang.targets" />
+    <None Include="$(MSBuildThisFileDirectory)../../SlangSurfaceShaders.targets" Pack="true" PackagePath="build/SlangSurfaceShaders.targets" />
     <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/slang.manifest.json" Pack="true" PackagePath="tools/slang/" />
     <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/SlangBootstrap.cs" Pack="true" PackagePath="tools/slang/" />
     <None Include="$(MSBuildThisFileDirectory)../../../tools/slang/SlangBootstrap.csproj" Pack="true" PackagePath="tools/slang/" />

@@ -24,5 +24,7 @@
   </ItemGroup>
 
   <Import Project="$(MSBuildThisFileDirectory)Slang.targets" Condition="'$(SlangTargetsImported)' != 'true'" />
+  <!-- Surface shaders, also where another package's copy of Slang.targets came first. -->
+  <Import Project="$(MSBuildThisFileDirectory)SlangSurfaceShaders.targets" Condition="'$(SlangSurfaceShadersImported)' != 'true'" />
 
 </Project>

@@ -17,6 +17,9 @@
     <SlangIncludeDir Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/" />
     <!-- Track shared includes so changes rebuild fixtures against the current layout. -->
     <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/Common/**/*.slang" />
+    <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/Surface/**/*.slang" />
+    <!-- Surface shaders: every pass's program is generated from each at build time. -->
+    <SlangSurfaceShader Include="Shaders/Surfaces/*.slang" />
   </ItemGroup>
 
   <ItemGroup>
