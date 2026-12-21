@@ -111,6 +111,40 @@ internal static class ClusterBinning
         max = Vector3.Max(Vector3.Max(near00, near11), Vector3.Max(far00, far11));
     }
 
+    /// <summary>A point or spot light as binning sees it: its centre in view space and its range, with the scene
+    /// slot it owns. The frame's upload and <see cref="LightGridOccupancy"/> both make it here, so they bin the same
+    /// sphere.</summary>
+    public static CullLightGpu CullLight(PbrLight light, in Matrix4x4 view, int slot) => new()
+    {
+        ViewPositionRange = new Vector4(Vector3.Transform(light.Position, view), MathF.Max(light.Range, 0.01f)),
+        Slot = (uint)slot,
+    };
+
+    /// <summary>Whether a light's sphere reaches a froxel's bounding box: the one test binning makes.</summary>
+    private static bool Reaches(in CullLightGpu light, Vector3 min, Vector3 max)
+    {
+        var centre = new Vector3(light.ViewPositionRange.X, light.ViewPositionRange.Y, light.ViewPositionRange.Z);
+        var delta = centre - Vector3.Clamp(centre, min, max);
+        var range = light.ViewPositionRange.W;
+        return Vector3.Dot(delta, delta) <= range * range;
+    }
+
+    /// <summary>How many of <paramref name="lights"/> reach one froxel: <see cref="Bin"/>'s test, counted where
+    /// <see cref="Bin"/> sets a bit, so it holds for any number of lights.</summary>
+    /// <param name="froxel">In the shader's froxel order, <c>((slice · tilesY + tileY) · tilesX + tileX)</c>.</param>
+    public static int CountFroxel(
+        in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, ReadOnlySpan<CullLightGpu> lights, int froxel)
+    {
+        var tileX = froxel % grid.TilesX;
+        var tileY = froxel / grid.TilesX % grid.TilesY;
+        var slice = froxel / (grid.TilesX * grid.TilesY);
+        FroxelBounds(grid, sliceDepths, tileX, tileY, slice, out var min, out var max);
+        var count = 0;
+        foreach (ref readonly var light in lights)
+            if (Reaches(light, min, max)) count++;
+        return count;
+    }
+
     /// <summary>Fills every froxel's mask words, exactly as the compute pass does. <paramref name="masks"/>
     /// holds <see cref="MaskWordsPerFroxel"/> words per froxel in the shader's froxel order,
     /// <c>((slice · tilesY + tileY) · tilesX + tileX)</c>.</summary>
@@ -126,12 +160,9 @@ internal static class ClusterBinning
 
             var mask0 = 0u;
             var mask1 = 0u;
-            foreach (var light in lights)
+            foreach (ref readonly var light in lights)
             {
-                var centre = new Vector3(light.ViewPositionRange.X, light.ViewPositionRange.Y, light.ViewPositionRange.Z);
-                var delta = centre - Vector3.Clamp(centre, min, max);
-                var range = light.ViewPositionRange.W;
-                if (Vector3.Dot(delta, delta) > range * range) continue;
+                if (!Reaches(light, min, max)) continue;
                 if (light.Slot < 32) mask0 |= 1u << (int)light.Slot;
                 else mask1 |= 1u << (int)(light.Slot - 32);
             }

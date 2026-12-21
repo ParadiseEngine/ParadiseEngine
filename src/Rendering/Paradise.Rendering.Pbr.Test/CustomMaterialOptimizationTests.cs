@@ -64,63 +64,55 @@ public class CustomMaterialOptimizationTests
         TestBackend.PushValidationScope(backend);
         var recording = new RecordingRenderer(backend);
         using var pbr = new PbrRenderer(recording, new FeatureSwitches(), Size, Size);
-        var program = pbr.RegisterMaterialProgram(ShaderProgramLoader.Load(
-            typeof(CustomMaterialOptimizationTests).Assembly, "Shaders.instancedMaterialFixture"), options: new()
+        var program = pbr.RegisterMaterialProgram(InstancedMaterialFixtureParameters.LoadProgram(), options: new()
             {
                 PreservesMeshBounds = true,
                 AllowsOpaqueReordering = true,
                 InstancedVertexEntryPoint = "vertexMainInstanced",
                 InstancedFragmentEntryPoint = "fragmentMainInstanced",
             });
-        var tintA = backend.CreateBufferWithData<Vector4>(new BufferDesc("TintA", 0, BufferUsage.Uniform), [new(0.6f, 0, 0, 0)]);
-        var tintB = backend.CreateBufferWithData<Vector4>(new BufferDesc("TintB", 0, BufferUsage.Uniform), [new(0, 0.5f, 0, 0)]);
-        try
+        // The fixture's own parameters through its generated type: each material owns its tint's buffer.
+        var first = pbr.Materials.AddMaterial(Material(), default, program,
+            new InstancedMaterialFixtureParameters { Tint = new Vector4(0.6f, 0, 0, 0) });
+        var second = pbr.Materials.AddMaterial(Material(), default, program,
+            new InstancedMaterialFixtureParameters { Tint = new Vector4(0, 0.5f, 0, 0) });
+        var (vertices, indices) = Procedural.UnitCube();
+        var primitive = pbr.UploadPrimitive(vertices, indices, first);
+        var meshes = new[] { new PbrMesh([primitive]), new PbrMesh([primitive with { MaterialId = second }]) };
+        var scene = Scene();
+        // A distinct first draw ensures custom SV_InstanceID values do not start at zero.
+        scene.Instances.Add(new PbrInstance
         {
-            var first = pbr.Materials.AddMaterial(Material(), default, program, [BindGroupEntryDesc.ForBuffer(7, tintA, 0, 16)]);
-            var second = pbr.Materials.AddMaterial(Material(), default, program, [BindGroupEntryDesc.ForBuffer(7, tintB, 0, 16)]);
-            var (vertices, indices) = Procedural.UnitCube();
-            var primitive = pbr.UploadPrimitive(vertices, indices, first);
-            var meshes = new[] { new PbrMesh([primitive]), new PbrMesh([primitive with { MaterialId = second }]) };
-            var scene = Scene();
-            // A distinct first draw ensures custom SV_InstanceID values do not start at zero.
+            Mesh = new PbrMesh([primitive with { MaterialId = pbr.Materials.AddDefaultMaterial(new Vector4(0.1f, 0.9f, 0.1f, 1)) }]),
+            Model = Matrix4x4.CreateScale(0.3f) * Matrix4x4.CreateTranslation(0, 1.5f, 0),
+        });
+        for (var i = 0; i < 6; i++)
             scene.Instances.Add(new PbrInstance
             {
-                Mesh = new PbrMesh([primitive with { MaterialId = pbr.Materials.AddDefaultMaterial(new Vector4(0.1f, 0.9f, 0.1f, 1)) }]),
-                Model = Matrix4x4.CreateScale(0.3f) * Matrix4x4.CreateTranslation(0, 1.5f, 0),
+                Mesh = meshes[reorder ? i % 2 : i / 3],
+                Model = Matrix4x4.CreateScale(0.6f, 0.8f + i * 0.03f, 0.5f)
+                    * Matrix4x4.CreateTranslation((i % 3 - 1) * 1.4f, 0, i / 3 * -1.5f),
+                Highlight = i * 0.08f,
+                GiMode = i % 2 == 0 ? PbrGiMode.Disabled : PbrGiMode.Dynamic,
             });
-            for (var i = 0; i < 6; i++)
-                scene.Instances.Add(new PbrInstance
-                {
-                    Mesh = meshes[reorder ? i % 2 : i / 3],
-                    Model = Matrix4x4.CreateScale(0.6f, 0.8f + i * 0.03f, 0.5f)
-                        * Matrix4x4.CreateTranslation((i % 3 - 1) * 1.4f, 0, i / 3 * -1.5f),
-                    Highlight = i * 0.08f,
-                    GiMode = i % 2 == 0 ? PbrGiMode.Disabled : PbrGiMode.Dynamic,
-                });
-            scene.Instancing = new PbrInstancing { PackAndRegroup = reorder };
-            pbr.RenderFrame(scene);
-            var batched = backend.ReadbackColor(out _, out _).ToArray();
-            var scope = TestBackend.PopValidationScope(backend);
-            await Assert.That(scope).IsEqualTo(string.Empty);
-            await Assert.That(string.Join("\n", errors.Errors)).IsEqualTo(string.Empty);
-            var instancing = pbr.Pipeline.Find<InstancingFeature>()!;
-            await Assert.That(instancing.DrawCalls).IsEqualTo(3);
-            await Assert.That(instancing.SavedDrawCalls).IsEqualTo(4);
-            await Assert.That(pbr.Materials.IsOccluder(first)).IsFalse();
-            await Assert.That(recording.LastPresentedFrame.Commands.Any(command => command.Kind == RenderCommandKind.DrawIndexed
-                && command.DrawIndexed.InstanceCount == 3 && command.DrawIndexed.FirstInstance > 0)).IsTrue();
+        scene.Instancing = new PbrInstancing { PackAndRegroup = reorder };
+        pbr.RenderFrame(scene);
+        var batched = backend.ReadbackColor(out _, out _).ToArray();
+        var scope = TestBackend.PopValidationScope(backend);
+        await Assert.That(scope).IsEqualTo(string.Empty);
+        await Assert.That(string.Join("\n", errors.Errors)).IsEqualTo(string.Empty);
+        var instancing = pbr.Pipeline.Find<InstancingFeature>()!;
+        await Assert.That(instancing.DrawCalls).IsEqualTo(3);
+        await Assert.That(instancing.SavedDrawCalls).IsEqualTo(4);
+        await Assert.That(pbr.Materials.IsOccluder(first)).IsFalse();
+        await Assert.That(recording.LastPresentedFrame.Commands.Any(command => command.Kind == RenderCommandKind.DrawIndexed
+            && command.DrawIndexed.InstanceCount == 3 && command.DrawIndexed.FirstInstance > 0)).IsTrue();
 
-            scene.Instancing = new PbrInstancing { Enabled = false };
-            pbr.RenderFrame(scene);
-            await Assert.That(instancing.DrawCalls).IsEqualTo(7);
-            await Assert.That(batched.AsSpan().SequenceEqual(backend.ReadbackColor(out _, out _))).IsTrue();
-            await Assert.That(batched.Where((_, index) => index % 4 != 3).Count(value => value > 20)).IsGreaterThan(100);
-        }
-        finally
-        {
-            backend.DestroyBuffer(tintA);
-            backend.DestroyBuffer(tintB);
-        }
+        scene.Instancing = new PbrInstancing { Enabled = false };
+        pbr.RenderFrame(scene);
+        await Assert.That(instancing.DrawCalls).IsEqualTo(7);
+        await Assert.That(batched.AsSpan().SequenceEqual(backend.ReadbackColor(out _, out _))).IsTrue();
+        await Assert.That(batched.Where((_, index) => index % 4 != 3).Count(value => value > 20)).IsGreaterThan(100);
     }
 
     [Test]

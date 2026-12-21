@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(ParadiseTargetFrameworks)</TargetFrameworks>
+    <AssemblyName>Paradise.Rendering.ShaderReload</AssemblyName>
+    <RootNamespace>Paradise.Rendering.ShaderReload</RootNamespace>
+    <PackageId>Paradise.Rendering.ShaderReload</PackageId>
+    <Title>Paradise.Rendering.ShaderReload</Title>
+    <Description>Shader hot reload for development builds: recompiles a changed Slang file, and every program that includes a changed header, off the render thread with the build's own slangc arguments and WGSL patch, then replaces the PBR renderer's custom material programs between frames. A development tool: the shipped renderer packages do not reference it.</Description>
+    <PackageTags>slang;shaders;hot-reload;rendering;game-dev</PackageTags>
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <!-- The shared WGSL patch (src/SlangWgslPatch.cs) without the MSBuild task it also holds for Slang.targets. -->
+    <DefineConstants>$(DefineConstants);PARADISE_SHADER_RELOAD</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../../SlangWgslPatch.cs" Link="Slang/SlangWgslPatch.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Paradise.Rendering.Pbr\Paradise.Rendering.Pbr.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Paradise.Rendering.ShaderReload.Test" />
+    <InternalsVisibleTo Include="Paradise.Rendering.ShaderReload.CoyoteTest" />
+  </ItemGroup>
+
+  <!-- The .NET 11 shared framework includes the logging abstractions; .NET 10 needs the package. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
+</Project>

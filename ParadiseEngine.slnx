@@ -90,15 +90,21 @@
     <Project Path="src/Rendering/Paradise.Rendering.Browser/Paradise.Rendering.Browser.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.Pbr/Paradise.Rendering.Pbr.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.Sdf/Paradise.Rendering.Sdf.csproj" />
+    <Project Path="src/Rendering/Paradise.Rendering.ShaderReload/Paradise.Rendering.ShaderReload.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.Vulkan/Paradise.Rendering.Vulkan.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.WebGPU/Paradise.Rendering.WebGPU.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering/Paradise.Rendering.csproj" />
+  </Folder>
+  <Folder Name="/Rendering/Generators/">
+    <Project Path="src/Rendering/Paradise.Rendering.Pbr.Generators/Paradise.Rendering.Pbr.Generators.csproj" />
   </Folder>
   <Folder Name="/Rendering/Tests/">
     <Project Path="src/Rendering/Paradise.Rendering.Browser.Test/Paradise.Rendering.Browser.Test.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.Pbr.CoyoteTest/Paradise.Rendering.Pbr.CoyoteTest.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.Pbr.Test/Paradise.Rendering.Pbr.Test.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.Sdf.Test/Paradise.Rendering.Sdf.Test.csproj" />
+    <Project Path="src/Rendering/Paradise.Rendering.ShaderReload.CoyoteTest/Paradise.Rendering.ShaderReload.CoyoteTest.csproj" />
+    <Project Path="src/Rendering/Paradise.Rendering.ShaderReload.Test/Paradise.Rendering.ShaderReload.Test.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.Test/Paradise.Rendering.Test.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.Vulkan.Test/Paradise.Rendering.Vulkan.Test.csproj" />
     <Project Path="src/Rendering/Paradise.Rendering.WebGPU.CoyoteTest/Paradise.Rendering.WebGPU.CoyoteTest.csproj" />

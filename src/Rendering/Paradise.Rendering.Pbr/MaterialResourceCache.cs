@@ -38,6 +38,10 @@ public sealed class MaterialResourceCache : IDisposable
     private readonly Dictionary<int, MaterialProgramOptions> _programOptions = new();
     // Surface shaders among them (PbrRenderer.RegisterSurfaceShader), and whether each has a vertex hook.
     private readonly Dictionary<int, bool> _surfaceDisplaces = new();
+    // Each registered program's reflected uniform blocks, which material parameters are checked against.
+    private readonly Dictionary<int, UniformBlockDesc[]> _programUniformBlocks = new();
+    // Parameters of live materials changed since the last UploadParameters.
+    private readonly List<MaterialParameters> _changedParameters = [];
     private bool _disposed;
 
     private readonly record struct TextureKey(TextureFormat Format, string ContentHash);
@@ -53,10 +57,12 @@ public sealed class MaterialResourceCache : IDisposable
     /// <param name="SurfaceDepth">Whether the depth passes draw it with its surface shader's own depth program: it is
     /// cut out by the surface's opacity, or placed by its vertex hook.</param>
     /// <param name="Displaces">Whether its surface shader moves its vertices, in every pass.</param>
+    /// <param name="ParameterBuffers">One for each block of <paramref name="Parameters"/>, which the material owns.</param>
     private sealed record MaterialEntry(BufferHandle Ubo, BindGroupHandle Group, bool Blend, int ProgramId,
         BindGroupEntryDesc[] Entries, BindGroupLayoutDesc Layout, TextureKey[] Textures,
         TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull, bool Cutout,
-        BindGroupHandle DepthGroup = default, bool SurfaceDepth = false, bool Displaces = false);
+        BindGroupHandle DepthGroup = default, bool SurfaceDepth = false, bool Displaces = false,
+        MaterialParameters? Parameters = null, BufferHandle[]? ParameterBuffers = null);
 
     /// <summary>The built-in group-2 entries every material carries: the material UBO, five
     /// textures and the shared sampler (bindings 0..6). Custom programs add theirs from 7 up.</summary>
@@ -110,7 +116,111 @@ public sealed class MaterialResourceCache : IDisposable
     /// named frame textures automatically. Asset I/O and texture decoding belong to loaders.</remarks>
     public int AddMaterial(in PbrMaterialDesc material, PbrMaterialTextures textures = default,
         int programId = 0, ReadOnlySpan<BindGroupEntryDesc> extraEntries = default,
-        ReadOnlySpan<MaterialTarget> targets = default)
+        ReadOnlySpan<MaterialTarget> targets = default) =>
+        CreateMaterial(in material, textures, programId, default, extraEntries, targets, parameters: null, parameterBuffers: []);
+
+    /// <summary>Creates a material of a custom program whose own bindings <paramref name="parameters"/> supplies: the type the build
+    /// generated for the program.</summary>
+    /// <remarks>The parameters are checked against the program's reflection first, so a type generated from an older shader is
+    /// refused, naming the field that differs. The material owns a uniform buffer for each of their blocks, written with their
+    /// values now and with each change before a later frame, and released with it, which also frees the parameters for
+    /// another material. A sampler left unset binds the material sampler. A texture left unset binds white, unless
+    /// <paramref name="targets"/> or <paramref name="extraEntries"/> names its binding: the material then binds that instead
+    /// (a frame target, say), and the property refuses a texture while it lives. Bindings the type does not hold (storage
+    /// buffers, say) come from those too; they must not name a block, a sampler or a texture that is set.</remarks>
+    /// <exception cref="InvalidOperationException">The parameters do not match the program, or already belong to a material.</exception>
+    public int AddMaterial(in PbrMaterialDesc material, PbrMaterialTextures textures, int programId, MaterialParameters parameters,
+        ReadOnlySpan<BindGroupEntryDesc> extraEntries = default, ReadOnlySpan<MaterialTarget> targets = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(parameters);
+        if (programId == 0 || !_programGroup2Layouts.TryGetValue(programId, out var layout))
+            throw new ArgumentException(
+                $"{parameters.Layout.TypeName} need a custom material program; register it via PbrRenderer.RegisterMaterialProgram first.",
+                nameof(programId));
+        parameters.CheckAttachable();
+        var declared = parameters.Layout;
+        declared.Verify(layout, _programUniformBlocks[programId]);
+        var external = new bool[declared.Textures.Count];
+        foreach (var entry in extraEntries)
+            ClaimExternal(parameters, external, entry.Binding, $"Extra entry at binding {entry.Binding}", nameof(extraEntries));
+        foreach (var target in targets)
+            ClaimExternal(parameters, external, target.Binding, $"Target '{target.Target}' at slot {target.Binding}", nameof(targets));
+
+        var buffers = new BufferHandle[declared.Blocks.Count];
+        var entries = new List<BindGroupEntryDesc>(buffers.Length + declared.Textures.Count + declared.Samplers.Count);
+        try
+        {
+            for (var block = 0; block < buffers.Length; block++)
+            {
+                var desc = new BufferDesc($"{declared.TypeName}[{_materials.Count}].{declared.Blocks[block].Name}", 0, BufferUsage.Uniform);
+                buffers[block] = _renderer.CreateBufferWithData(in desc, parameters.Block(block));
+                entries.Add(BindGroupEntryDesc.ForBuffer(declared.Blocks[block].Binding, buffers[block], 0, declared.Blocks[block].Size));
+            }
+
+            for (var slot = 0; slot < declared.Textures.Count; slot++)
+                if (!external[slot]) entries.Add(ParameterTextureEntry(parameters, slot));
+            for (var slot = 0; slot < declared.Samplers.Count; slot++)
+                entries.Add(ParameterSamplerEntry(parameters, slot));
+            var materialId = CreateMaterial(in material, textures, programId, CollectionsMarshal.AsSpan(entries), extraEntries, targets,
+                parameters, buffers);
+            parameters.Attach(this, materialId, external);
+            return materialId;
+        }
+        catch (Exception error)
+        {
+            var cleanup = new ResourceCleanup();
+            foreach (var buffer in buffers)
+                if (buffer.IsValid) cleanup.Release(buffer, _renderer.DestroyBuffer);
+            cleanup.ThrowIfFailed(error);
+            throw;
+        }
+    }
+
+    /// <summary>Lets an extra entry or a target bind an unset texture of <paramref name="parameters"/>, and refuses one that names
+    /// anything else they set.</summary>
+    private static void ClaimExternal(MaterialParameters parameters, bool[] external, uint binding, string what, string argument)
+    {
+        var declared = parameters.Layout;
+        for (var slot = 0; slot < declared.Textures.Count; slot++)
+        {
+            if (declared.Textures[slot].Binding != binding) continue;
+            if (parameters.Texture(slot).IsSet)
+                throw new ArgumentException(
+                    $"{what} names {declared.TypeName}.{declared.Textures[slot].Property} ('{declared.Textures[slot].Name}'), which is set; " +
+                    "leave it unset to bind it this way.", argument);
+            external[slot] = true;
+            return;
+        }
+
+        if (declared.Owns(binding))
+            throw new ArgumentException($"{what} names a binding {declared.TypeName} sets.", argument);
+    }
+
+    private BindGroupEntryDesc ParameterTextureEntry(MaterialParameters parameters, int slot)
+    {
+        var declared = parameters.Layout.Textures[slot];
+        var texture = parameters.Texture(slot);
+        if (texture.IsSet) return texture.Entry(declared.Binding);
+        if (declared.Type == BindingResourceType.SampledTexture) return BindGroupEntryDesc.ForTexture(declared.Binding, _defaultWhite);
+        throw new InvalidOperationException(
+            $"{parameters.Layout.TypeName}.{declared.Property} ('{declared.Name}', a {declared.Type}) is not set; only a 2D texture defaults to white.");
+    }
+
+    private BindGroupEntryDesc ParameterSamplerEntry(MaterialParameters parameters, int slot)
+    {
+        var declared = parameters.Layout.Samplers[slot];
+        var sampler = parameters.Sampler(slot);
+        if (sampler.IsValid) return BindGroupEntryDesc.ForSampler(declared.Binding, sampler);
+        if (declared.Type == BindingResourceType.Sampler) return BindGroupEntryDesc.ForSampler(declared.Binding, _sampler);
+        throw new InvalidOperationException(
+            $"{parameters.Layout.TypeName}.{declared.Property} ('{declared.Name}', a {declared.Type}) is not set; only a plain sampler defaults.");
+    }
+
+    /// <param name="parameterEntries">The entries of <paramref name="parameters"/>, whose buffers the material takes on success.</param>
+    private int CreateMaterial(in PbrMaterialDesc material, PbrMaterialTextures textures, int programId,
+        ReadOnlySpan<BindGroupEntryDesc> parameterEntries, ReadOnlySpan<BindGroupEntryDesc> extraEntries,
+        ReadOnlySpan<MaterialTarget> targets, MaterialParameters? parameters, BufferHandle[] parameterBuffers)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(material);
@@ -125,7 +235,7 @@ public sealed class MaterialResourceCache : IDisposable
                     $"Unknown material program {programId}; register it via PbrRenderer.RegisterMaterialProgram first.",
                     nameof(programId));
         }
-        var extraCount = extraEntries.Length + targets.Length;
+        var extraCount = parameterEntries.Length + extraEntries.Length + targets.Length;
         if (layout.Entries.Length != StandardMaterialEntryCount + extraCount)
             throw new ArgumentException(
                 $"Material program {programId} declares {layout.Entries.Length - StandardMaterialEntryCount} extra " +
@@ -139,9 +249,16 @@ public sealed class MaterialResourceCache : IDisposable
         {
             var expected = layout.Entries[StandardMaterialEntryCount + i];
             var found = false;
-            foreach (var entry in extraEntries)
+            foreach (var entry in parameterEntries)
             {
                 if (entry.Binding != expected.Binding) continue;
+                extras[i] = entry;
+                found = true;
+                break;
+            }
+            foreach (var entry in extraEntries)
+            {
+                if (found || entry.Binding != expected.Binding) continue;
                 // Kind-vs-type check here turns what would be a native CreateBindGroup validation
                 // error (e.g. a sampler supplied where the shader declares a texture) into the
                 // same clear ArgumentException the slot checks raise.
@@ -232,7 +349,7 @@ public sealed class MaterialResourceCache : IDisposable
                 opaque && (programId == 0 || _programOptions[programId].OpaqueCoverage),
                 opaque && (programId == 0 || _programOptions[programId].AllowsOpaqueReordering),
                 material.DoubleSided ? CullMode.None : CullMode.Back,
-                cutout, depthGroup, surface && (cutout || displaces), displaces);
+                cutout, depthGroup, surface && (cutout || displaces), displaces, parameters, parameterBuffers);
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
             _materialCount++;
@@ -276,6 +393,8 @@ public sealed class MaterialResourceCache : IDisposable
         if (material.DepthGroup.IsValid) cleanup.Release(material.DepthGroup, _renderer.DestroyBindGroup);
         cleanup.Release(material.Group, _renderer.DestroyBindGroup);
         cleanup.Release(material.Ubo, _renderer.DestroyBuffer);
+        foreach (var buffer in material.ParameterBuffers ?? []) cleanup.Release(buffer, _renderer.DestroyBuffer);
+        material.Parameters?.Detach();
         ReleaseTextures(material.Textures, ref cleanup);
     }
 
@@ -340,6 +459,9 @@ public sealed class MaterialResourceCache : IDisposable
             throw new ArgumentException(
                 $"Binding {entry.Binding} is a standard material entry (0..{StandardMaterialEntryCount - 1}) — " +
                 "only extra entries can be updated.", nameof(entry));
+        if (material.Parameters?.Sets(entry.Binding) == true)
+            throw new ArgumentException(
+                $"Binding {entry.Binding} of material {materialId} belongs to its {material.Parameters.Layout.TypeName}; set it there.", nameof(entry));
         var index = -1;
         for (var i = StandardMaterialEntryCount; i < entries.Length; i++)
         {
@@ -359,6 +481,53 @@ public sealed class MaterialResourceCache : IDisposable
         ReplaceGroup(materialId, material, updated);
     }
 
+    /// <summary>Writes every change to live materials' parameters since the last call to their storage: a changed block to its
+    /// buffer, a changed texture or sampler into a rebuilt bind group.</summary>
+    /// <remarks><see cref="PbrRenderer"/> calls it once a frame before recording; a cache used on its own calls it between frames.
+    /// A block's upload allocates nothing. Parameters whose rebuild throws stay pending for the next call.</remarks>
+    public void UploadParameters()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var done = 0;
+        try
+        {
+            for (; done < _changedParameters.Count; done++)
+            {
+                var parameters = _changedParameters[done];
+                if (!parameters.IsOwnedBy(this)) continue;
+                var material = GetMaterial(parameters.MaterialId);
+                var buffers = material.ParameterBuffers!;
+                for (var block = 0; block < buffers.Length; block++)
+                    if ((parameters.ChangedBlocks & (1u << block)) != 0)
+                        _renderer.UpdateBuffer(buffers[block], 0, parameters.Block(block));
+                if (parameters.ResourcesChanged) RebindParameterResources(parameters.MaterialId, material, parameters);
+                parameters.Uploaded();
+            }
+        }
+        finally
+        {
+            _changedParameters.RemoveRange(0, done);
+        }
+    }
+
+    internal void ParametersChanged(MaterialParameters parameters) => _changedParameters.Add(parameters);
+
+    private void RebindParameterResources(int materialId, MaterialEntry material, MaterialParameters parameters)
+    {
+        var entries = (BindGroupEntryDesc[])material.Entries.Clone();
+        var layout = parameters.Layout;
+        for (var i = StandardMaterialEntryCount; i < entries.Length; i++)
+        {
+            for (var slot = 0; slot < layout.Textures.Count; slot++)
+                if (layout.Textures[slot].Binding == entries[i].Binding && !parameters.IsExternal(slot))
+                    entries[i] = ParameterTextureEntry(parameters, slot);
+            for (var slot = 0; slot < layout.Samplers.Count; slot++)
+                if (layout.Samplers[slot].Binding == entries[i].Binding) entries[i] = ParameterSamplerEntry(parameters, slot);
+        }
+
+        ReplaceGroup(materialId, material, entries);
+    }
+
     private void ReplaceGroup(int materialId, MaterialEntry material, BindGroupEntryDesc[] entries)
     {
         var rebuilt = _renderer.CreateBindGroup(new BindGroupDesc($"PbrMaterialGroup[{materialId}]", material.Layout, entries));
@@ -369,12 +538,36 @@ public sealed class MaterialResourceCache : IDisposable
     /// <summary>The shader program a material draws with — 0 for the built-in PBR program.</summary>
     public int GetProgramId(int materialId) => GetMaterial(materialId).ProgramId;
 
+    /// <param name="uniformBlocks">The program's reflected uniform blocks, which material parameters are checked against.</param>
     internal void RegisterProgramLayout(int programId, in BindGroupLayoutDesc group2Layout,
-        MaterialProgramOptions options = default)
+        MaterialProgramOptions options = default, UniformBlockDesc[]? uniformBlocks = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _programGroup2Layouts.Add(programId, group2Layout);
         _programOptions.Add(programId, options);
+        _programUniformBlocks.Add(programId, uniformBlocks ?? []);
+    }
+
+    internal MaterialProgramOptions ProgramOptions(int programId) => _programOptions[programId];
+
+    /// <summary>Throws unless <paramref name="group2Layout"/> is the group-2 layout <paramref name="programId"/>'s
+    /// materials and their bind groups were built with, naming the first binding that differs.</summary>
+    internal void RequireProgramLayout(int programId, BindGroupLayoutDesc group2Layout)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var registered = _programGroup2Layouts[programId].Entries;
+        var bindings = registered.Concat(group2Layout.Entries).Select(static entry => entry.Binding).Distinct().Order();
+        foreach (var binding in bindings)
+        {
+            var expected = registered.FirstOrDefault(entry => entry.Binding == binding);
+            var actual = group2Layout.Entries.FirstOrDefault(entry => entry.Binding == binding);
+            if (expected == actual) continue;
+            throw new InvalidOperationException(
+                $"Material program {programId} cannot be replaced: group 2 binding {binding} reflects " +
+                $"[{actual?.ToString() ?? "no such binding"}] but its materials were built with " +
+                $"[{expected?.ToString() ?? "no such binding"}]. A replacement keeps the program's group-2 layout; " +
+                "register a new program to change it.");
+        }
     }
 
     internal bool ReleaseProgramLayout(int programId)
@@ -387,6 +580,7 @@ public sealed class MaterialResourceCache : IDisposable
         _programGroup2Layouts.Remove(programId);
         _programOptions.Remove(programId);
         _surfaceDisplaces.Remove(programId);
+        _programUniformBlocks.Remove(programId);
         return true;
     }
 
@@ -596,6 +790,8 @@ public sealed class MaterialResourceCache : IDisposable
         _programGroup2Layouts.Clear();
         _programOptions.Clear();
         _surfaceDisplaces.Clear();
+        _programUniformBlocks.Clear();
+        _changedParameters.Clear();
         cleanup.Release(_defaultNormal, _renderer.DestroyTexture);
         cleanup.Release(_defaultWhite, _renderer.DestroyTexture);
         cleanup.Release(_sampler, _renderer.DestroySampler);

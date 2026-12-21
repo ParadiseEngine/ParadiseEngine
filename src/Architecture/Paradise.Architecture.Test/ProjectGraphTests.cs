@@ -66,6 +66,19 @@ public class ProjectGraphTests
         await Assert.That(offenders).IsEmpty();
     }
 
+    /// <summary>Shader hot reload is a development tool: no other package reaches it, so a game that ships the
+    /// renderers ships neither it nor a dependency on slangc (#557).</summary>
+    [Test]
+    public async Task no_package_reaches_shader_hot_reload()
+    {
+        const string tool = "Paradise.Rendering.ShaderReload";
+        var offenders = Repository.Projects.Values
+            .Where(project => project.IsPackable && project.Name != tool && Repository.Closure(project.Name).Contains(tool))
+            .Select(project => project.Name)
+            .ToArray();
+        await Assert.That(offenders).IsEmpty();
+    }
+
     /// <summary>Recast builds navmeshes; a game only reads them, which Detour does.</summary>
     [Test]
     public async Task runtime_packages_never_reach_the_navmesh_baker()

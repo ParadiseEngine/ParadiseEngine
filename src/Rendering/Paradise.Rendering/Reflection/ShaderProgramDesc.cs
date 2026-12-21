@@ -111,8 +111,9 @@ public sealed record ShaderProgramDesc(
     PipelineLayoutDesc Layout,
     VertexBufferLayoutDesc[] VertexBuffers)
 {
-    /// <summary>The name it was loaded by (<see cref="ShaderProgramLoader.Load"/>'s prefix), which reports of the
-    /// pipelines built from it carry; null for a program built by hand.</summary>
+    /// <summary>The name it was loaded by (<see cref="ShaderProgramLoader.Load"/>'s prefix, or the name given to
+    /// <see cref="ShaderProgramLoader.FromCompiled"/>), which reports of the pipelines built from it carry; null for a
+    /// program built by hand.</summary>
     public string? Name { get; init; }
 
     /// <summary>Reflected constant-buffer layouts, one per uniform-buffer binding in

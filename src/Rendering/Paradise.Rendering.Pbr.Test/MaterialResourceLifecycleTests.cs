@@ -325,6 +325,41 @@ public class MaterialResourceLifecycleTests
     }
 
     [Test]
+    public async Task generated_parameters_buffers_live_and_die_with_their_material()
+    {
+        var renderer = new ResourceTrackingRenderer();
+        var programs = new MaterialPrograms(renderer);
+        var materials = new MaterialResourceCache(renderer, programs.BuiltIn);
+        var program = programs.Register(materials, InstancedMaterialFixtureParameters.LoadProgram(), "vertexMain", "fragmentMain",
+            new MaterialProgramOptions
+            {
+                InstancedVertexEntryPoint = "vertexMainInstanced",
+                InstancedFragmentEntryPoint = "fragmentMainInstanced",
+            });
+        var baseline = renderer.ResourceCount;
+        var tint = new InstancedMaterialFixtureParameters { Tint = Vector4.One };
+        var id = materials.AddMaterial(Material(), default, program, tint);
+        var buffer = renderer.BindGroups[materials.GetBindGroup(id)].Entries.ToArray()[7].Buffer;
+        // The parameters buffer and the material's own uniforms, plus its group.
+        await Assert.That(renderer.ResourceCount).IsEqualTo(baseline + 3);
+        await Assert.That(() => programs.Release(materials, program)).Throws<InvalidOperationException>();
+
+        materials.ReleaseMaterial(id);
+        await Assert.That(renderer.ResourceCount).IsEqualTo(baseline);
+        await Assert.That(renderer.DestroyedBuffers[buffer]).IsEqualTo(1);
+        tint.Tint = Vector4.Zero;
+        materials.UploadParameters();
+        await Assert.That(renderer.Buffers.ContainsKey(buffer)).IsFalse();
+
+        materials.AddMaterial(Material(), default, program, tint);
+        materials.Dispose();
+        programs.Dispose();
+        await Assert.That(renderer.ResourceCount).IsEqualTo(0);
+        await Assert.That(tint.IsAttached).IsFalse();
+        await Assert.That(() => materials.UploadParameters()).Throws<ObjectDisposedException>();
+    }
+
+    [Test]
     public async Task an_instanced_pipeline_is_compiled_with_the_single_draw_twin_a_batch_of_one_falls_back_to()
     {
         var renderer = new ResourceTrackingRenderer();

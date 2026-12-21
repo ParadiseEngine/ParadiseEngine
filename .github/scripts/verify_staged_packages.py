@@ -20,6 +20,8 @@ and a PBR material shader that tests the packaged headers' shader API version an
 shim: its build must warn at that name with the replacement, and its reflection record the version.
 It also builds a PBR surface shader, which the PBR package's build targets generate every pass's
 program from.
+A custom material program marked MaterialParameters="true" must get its generated parameters type
+(from the PBR package's analyzer), which the consumer's C# sets.
 """
 
 from __future__ import annotations
@@ -145,10 +147,44 @@ void displace(inout SurfaceVertex v)
     v.position.y += sin(v.time + v.position.x) * 0.05;
 }
 """, encoding="utf-8")
+    (work / "lava.slang").write_text("""#include "Common/pbrCore.slang"
+#include "Common/materialParameters.slang"
+
+struct Lava
+{
+    [Default3(1.0, 0.3, 0.1)] float3 tint;
+    [Range(0.0, 1.0)] float flow;
+};
+[[vk::binding(7, 2)]] ConstantBuffer<Lava> lava;
+[[vk::binding(8, 2)]] Texture2D noise;
+
+[shader("vertex")]
+VertexOutput vertexMain(VertexInput input)
+{
+    return pbrTransformVertex(input, float3(0.0, 0.0, 0.0));
+}
+
+[shader("fragment")]
+float4 fragmentMain(FragmentInput input) : SV_Target
+{
+    PbrSurface surface = resolvePbrSurface(input);
+    surface.emissive += lava.tint * lava.flow * noise.Sample(baseColorSampler, input.texcoord).rgb;
+    return shadeSurface(input, surface);
+}
+""", encoding="utf-8")
+    # Compiles only if the package's targets passed the reflection to its generator.
+    (work / "Lava.cs").write_text("""namespace StagedConsumer;
+
+public static class LavaUse
+{
+    public static LavaParameters Make() => new() { Tint = new System.Numerics.Vector3(1, 0, 0), Flow = 0.5f };
+}
+""", encoding="utf-8")
     project = work / "StagedConsumer.csproj"
     project.write_text(project.read_text(encoding="utf-8").replace(
         "</Project>", "  <ItemGroup>\n    <SlangShader Include=\"consumer.slang\" />\n    <SlangShader Include=\"consumerPbr.slang\" />\n"
-        "    <SlangSurfaceShader Include=\"consumerSurface.slang\" />\n  </ItemGroup>\n</Project>"), encoding="utf-8")
+        "    <SlangSurfaceShader Include=\"consumerSurface.slang\" />\n"
+        "    <SlangShader Include=\"lava.slang\" MaterialParameters=\"true\" />\n  </ItemGroup>\n</Project>"), encoding="utf-8")
 
 
 def check_consumer_shader(work: Path, framework: str, output: str) -> bool:
