@@ -135,15 +135,12 @@ public sealed class SlangCompiler
     {
         var files = new List<string> { Path.GetFullPath(source) };
         if (!File.Exists(dependencyPath)) return files;
-        // One rule per output, each "<output>: <inputs>"; a backslash before a space escapes it, and one at a
-        // line's end continues the line.
-        var text = File.ReadAllText(dependencyPath).Replace("\\\r\n", " ", StringComparison.Ordinal)
-            .Replace("\\\n", " ", StringComparison.Ordinal);
-        foreach (var line in text.Split('\n'))
+        // One rule per output, "<output>: <input> <input>…", each path escaped for make as slangc escapes it
+        // (slang-emit-dependency-file.cpp): a backslash before a space, ':', '#', '[', ']' or a backslash, and '$'
+        // doubled. The first word of a rule is its output, with the rule's ':'.
+        foreach (var line in File.ReadAllLines(dependencyPath))
         {
-            var separator = line.IndexOf(": ", StringComparison.Ordinal);
-            if (separator < 0) continue;
-            foreach (var path in SplitEscaped(line[(separator + 2)..]))
+            foreach (var path in Unescape(line).Skip(1))
             {
                 var full = Path.GetFullPath(path);
                 if (!files.Contains(full)) files.Add(full);
@@ -153,20 +150,26 @@ public sealed class SlangCompiler
         return files;
     }
 
-    private static IEnumerable<string> SplitEscaped(string inputs)
+    /// <summary>The words of one dependency rule, unescaped.</summary>
+    private static List<string> Unescape(string rule)
     {
+        var words = new List<string>();
         var current = new StringBuilder();
-        for (var i = 0; i < inputs.Length; i++)
+        for (var i = 0; i < rule.Length; i++)
         {
-            var c = inputs[i];
-            if (c == '\\' && i + 1 < inputs.Length && inputs[i + 1] == ' ')
+            var c = rule[i];
+            if (c == '\\' && i + 1 < rule.Length && rule[i + 1] is ' ' or ':' or '#' or '[' or ']' or '\\')
             {
-                current.Append(' ');
+                current.Append(rule[++i]);
+            }
+            else if (c == '$' && i + 1 < rule.Length && rule[i + 1] == '$')
+            {
+                current.Append('$');
                 i++;
             }
             else if (char.IsWhiteSpace(c))
             {
-                if (current.Length > 0) yield return current.ToString();
+                if (current.Length > 0) words.Add(current.ToString());
                 current.Clear();
             }
             else
@@ -175,7 +178,8 @@ public sealed class SlangCompiler
             }
         }
 
-        if (current.Length > 0) yield return current.ToString();
+        if (current.Length > 0) words.Add(current.ToString());
+        return words;
     }
 }
 

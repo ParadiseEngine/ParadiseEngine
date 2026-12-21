@@ -117,15 +117,15 @@ public class SlangCompilerTests
     }
 
     [Test]
-    public async Task a_dependency_file_reads_as_its_inputs_with_escaped_spaces()
+    public async Task a_dependency_file_reads_as_its_inputs_unescaped()
     {
         using var directory = new TemporaryDirectory();
         var dependencies = Path.Combine(directory.Path, "a.d");
         var source = Path.Combine(directory.Path, "a b", "s.slang");
-        var header = Path.Combine(directory.Path, "a b", "x y.slang");
+        var header = Path.Combine(directory.Path, "a b", "x [y] #1 $2.slang");
         File.WriteAllText(dependencies,
-            $"{directory.Path}/o.wgsl: {source.Replace(" ", "\\ ", StringComparison.Ordinal)} \\\n {header.Replace(" ", "\\ ", StringComparison.Ordinal)}\n" +
-            $"{directory.Path}/o.spv: {source.Replace(" ", "\\ ", StringComparison.Ordinal)}\n");
+            $"{Escape(Path.Combine(directory.Path, "o.wgsl"))}: {Escape(source)} {Escape(header)}\n" +
+            $"{Escape(Path.Combine(directory.Path, "o.spv"))}: {Escape(source)}\n");
 
         await Assert.That(SlangCompiler.ReadDependencies(dependencies, source)).IsEquivalentTo([source, header]);
         await Assert.That(SlangCompiler.ReadDependencies(Path.Combine(directory.Path, "none.d"), source)).IsEquivalentTo([source]);
@@ -143,6 +143,21 @@ public class SlangCompilerTests
         await Assert.That(patched).Contains("textureLoad(other, vec2<i32>(0), 0).x");
         await Assert.That(() => ShadowDepthTextureWgslPatch.Apply("fn f() { textureSampleCompareLevel(a, b, c, 0, 1.0); }", "bad.wgsl"))
             .Throws<InvalidOperationException>();
+    }
+
+    /// <summary>A path escaped for make as slangc's <c>-depfile</c> escapes it (slang-emit-dependency-file.cpp), Windows
+    /// drive colons and backslashes included.</summary>
+    private static string Escape(string path)
+    {
+        var escaped = new System.Text.StringBuilder();
+        foreach (var c in path)
+        {
+            if (c is ' ' or ':' or '#' or '[' or ']' or '\\') escaped.Append('\\');
+            else if (c == '$') escaped.Append('$');
+            escaped.Append(c);
+        }
+
+        return escaped.ToString();
     }
 
     private static SlangCompiler Compiler() => new(SlangShaderManifest.ForAssembly(typeof(SlangCompilerTests).Assembly) with

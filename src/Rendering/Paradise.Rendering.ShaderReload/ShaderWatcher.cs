@@ -63,7 +63,7 @@ public sealed partial class ShaderWatcher : IDisposable
     private readonly Timer _timer;
     private readonly Dictionary<int, Watched> _watched = [];
     private readonly Dictionary<string, FileSystemWatcher> _directories = new(s_paths);
-    private readonly HashSet<string> _changed = new(s_paths);
+    private readonly HashSet<int> _changed = [];
     private long _firstChange;
     private bool _disposed;
 
@@ -71,8 +71,24 @@ public sealed partial class ShaderWatcher : IDisposable
     {
         public IReadOnlyList<SlangShaderSource> Shaders { get; } = shaders;
         public HashSet<string> Dependencies { get; set; } = new(shaders.Select(static shader => Path.GetFullPath(shader.Path)), s_paths);
+
+        /// <summary>Each dependency as the last compile read it, or as it was before; an event for a file that still
+        /// looks so changes nothing.</summary>
+        /// <remarks>File events arrive late and repeat (macOS delivers some for writes made before the watch), and
+        /// a compile already read whatever they announce.</remarks>
+        public Dictionary<string, FileStamp> Stamps { get; set; } = new(s_paths);
+
         public bool Scanned { get; set; }
         public long ChangeTimestamp { get; set; }
+    }
+
+    private readonly record struct FileStamp(DateTime WriteTime, long Length)
+    {
+        public static FileStamp Of(string path)
+        {
+            var file = new FileInfo(path);
+            return file.Exists ? new FileStamp(file.LastWriteTimeUtc, file.Length) : default;
+        }
     }
 
     public ShaderWatcher(SlangCompiler compiler, ILogger logger, ShaderWatcherOptions? options = null)
@@ -100,11 +116,13 @@ public sealed partial class ShaderWatcher : IDisposable
     {
         ArgumentNullException.ThrowIfNull(shaders);
         if (shaders.Count == 0) throw new ArgumentException("A watched program needs at least one shader.", nameof(shaders));
+        var watched = new Watched([.. shaders]);
+        foreach (var source in watched.Dependencies) watched.Stamps[source] = FileStamp.Of(source);
         FileSystemWatcher[] retired;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _watched[key] = new Watched([.. shaders]);
+            _watched[key] = watched;
             retired = RefreshDirectories();
             _queue.Enqueue(key);
         }
@@ -138,12 +156,20 @@ public sealed partial class ShaderWatcher : IDisposable
     internal void NotifyChanged(string path)
     {
         var full = Path.GetFullPath(path);
+        var stamp = FileStamp.Of(full);
         lock (_gate)
         {
-            if (_disposed || !_watched.Values.Any(watched => watched.Dependencies.Contains(full))) return;
-            if (_changed.Count == 0) _firstChange = Stopwatch.GetTimestamp();
-            _changed.Add(full);
-            _timer.Change(_debounce, Timeout.InfiniteTimeSpan);
+            if (_disposed) return;
+            var changed = false;
+            foreach (var (key, watched) in _watched)
+            {
+                if (!watched.Dependencies.Contains(full)
+                    || (watched.Stamps.TryGetValue(full, out var known) && known == stamp)) continue;
+                if (_changed.Count == 0) _firstChange = Stopwatch.GetTimestamp();
+                changed |= _changed.Add(key);
+            }
+
+            if (changed) _timer.Change(_debounce, Timeout.InfiniteTimeSpan);
         }
     }
 
@@ -152,9 +178,9 @@ public sealed partial class ShaderWatcher : IDisposable
         lock (_gate)
         {
             if (_disposed || _changed.Count == 0) return;
-            foreach (var (key, watched) in _watched)
+            foreach (var key in _changed)
             {
-                if (!watched.Dependencies.Overlaps(_changed)) continue;
+                if (!_watched.TryGetValue(key, out var watched)) continue;
                 watched.ChangeTimestamp = _firstChange;
                 _queue.Enqueue(key);
             }
@@ -166,15 +192,36 @@ public sealed partial class ShaderWatcher : IDisposable
     private ShaderReloadResult? Compile(int key, CancellationToken cancellationToken)
     {
         Watched? watched;
+        string[] known;
         lock (_gate)
         {
             if (!_watched.TryGetValue(key, out watched)) return null;
+            known = [.. watched.Dependencies];
+        }
+
+        // What the compile is about to read: an event for a write before this is already compiled.
+        var started = DateTime.UtcNow;
+        var stamps = new Dictionary<string, FileStamp>(s_paths);
+        foreach (var file in known) stamps[file] = FileStamp.Of(file);
+        lock (_gate)
+        {
+            if (_watched.TryGetValue(key, out var current) && current == watched) watched.Stamps = stamps;
         }
 
         var directory = Path.Combine(_outputRoot, key.ToString(CultureInfo.InvariantCulture));
         var compilations = new SlangCompilation[watched.Shaders.Count];
         for (var i = 0; i < compilations.Length; i++)
             compilations[i] = CompileOne(watched.Shaders[i], directory, cancellationToken);
+
+        // Files the compile found it includes, stamped unless they changed while it ran, so a late event for a write
+        // before it is not taken for an edit.
+        var discovered = new Dictionary<string, FileStamp>(s_paths);
+        foreach (var file in compilations.SelectMany(static compilation => compilation.Dependencies))
+        {
+            if (stamps.ContainsKey(file)) continue;
+            var stamp = FileStamp.Of(file);
+            if (stamp.WriteTime < started) discovered[file] = stamp;
+        }
 
         bool scan;
         long changed;
@@ -193,6 +240,7 @@ public sealed partial class ShaderWatcher : IDisposable
             }
 
             watched.Dependencies = dependencies;
+            foreach (var (file, stamp) in discovered) watched.Stamps.TryAdd(file, stamp);
             watched.Scanned = true;
             retired = RefreshDirectories();
         }
