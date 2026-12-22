@@ -68,9 +68,10 @@ float3 incidentLight(float3 position, float3 rayDirection, float2 pixel)
     // of it. Fog may extend past the camera's far plane or start before its near plane, where
     // every light shades. Inside the grid, the froxel's lights and the point and spot lights no
     // range bounds, lowest slot first, as a loop over every slot would sum them.
-    LightWalk lights = lightWalk(everySceneLightPositions(), uint2(0u, 0u));
+    LightSet none = { uint2(0u, 0u), 0u, uint2(0u, 0u) };
+    LightWalk lights = lightWalk(everySceneLight(), none);
     if (frame.clusterParams.x >= 1 && viewZ >= frame.cameraForward.w && viewZ <= frame.clusterParams.w)
-        lights = lightWalk(sceneLightPositions(pixel, viewZ), unboundedLightPositions());
+        lights = lightWalk(froxelLightSet(froxelAt(pixel, viewZ)), unboundedLightSet());
     uint slot;
     while (lights.next(slot))
     {

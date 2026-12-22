@@ -172,7 +172,8 @@ internal static class ClusterBinning
 
     /// <summary>At least as many froxel-light pairs as <see cref="Bin"/> (and the compute pass's count, which takes a
     /// range a hair wider) finds, from each light's extent in froxels: never fewer, so the words
-    /// <see cref="FroxelLightLayout.SlotWordsBound"/> makes of it hold every list.</summary>
+    /// <see cref="FroxelLightLayout.SlotWordsBound"/> makes of it hold every list. Given the lights the lists hold,
+    /// those past the masks.</summary>
     /// <remarks>A froxel's box can meet a light's sphere only where it meets the sphere's box, axis by axis. For each
     /// slice whose depths meet the sphere's, the tiles a box can meet it in are those whose NDC range meets the NDC
     /// the sphere's box spans between that slice's near and far depth: the mapping from NDC and depth to view space
@@ -247,7 +248,9 @@ internal static class ClusterBinning
 }
 
 /// <summary>The layout of <c>froxelLights</c> (Common/froxelLights.slang), which <c>lightCull.slang</c> writes and
-/// the scene and fog programs read: records, then 16-bit slots, two a word, each list on words of its own.</summary>
+/// the scene and fog programs read: records, then lists of 16-bit slots, two a word, each list on words of its own.
+/// A record holds its set's slots below a limit (<see cref="MaskedSlots"/> at most) as two mask words and the rest
+/// in a list.</summary>
 internal static class FroxelLightLayout
 {
     /// <summary>The point and spot lights of no range, which the fog shades wherever it is.</summary>
@@ -256,8 +259,27 @@ internal static class FroxelLightLayout
     /// <summary>Froxel f's record is this + f.</summary>
     public const int FirstFroxelRecord = 1;
 
-    /// <summary>Words of one record: the list's first slot word, then its count.</summary>
-    public const int RecordWords = 2;
+    /// <summary>Words of one record: two mask words, the list's first slot word, then its count.</summary>
+    public const int RecordWords = 4;
+
+    /// <summary>The slots a record's mask words can hold: a frame of no more lights than this makes no list.</summary>
+    public const int MaskedSlots = 64;
+
+    /// <summary>A record's words for a set: the slots below <paramref name="maskedSlots"/> as mask bits, the rest as a
+    /// list of <paramref name="listed"/> slots from word <paramref name="firstWord"/>.</summary>
+    public static void WriteRecord(Span<uint> record, ReadOnlySpan<ushort> slots, int maskedSlots, int firstWord, out int listed)
+    {
+        record[0] = 0;
+        record[1] = 0;
+        listed = 0;
+        foreach (var slot in slots)
+        {
+            if (slot < maskedSlots) record[slot >> 5] |= 1u << (slot & 31);
+            else listed++;
+        }
+        record[2] = listed > 0 ? (uint)firstWord : 0u;
+        record[3] = (uint)listed;
+    }
 
     /// <summary>The words every record takes, before the first slot word.</summary>
     public static int RecordsWords(int froxels) => (FirstFroxelRecord + froxels) * RecordWords;
@@ -276,14 +298,24 @@ internal static class FroxelLightLayout
             words[n / 2] = slots[n] | (n + 1 < slots.Length ? (uint)slots[n + 1] << 16 : 0u);
     }
 
-    /// <summary>The slots of one record's list, as a reader of the buffer finds them.</summary>
+    /// <summary>The first word of one record's list, and how many slots it holds.</summary>
+    public static (int FirstWord, int Count) ListOf(ReadOnlySpan<uint> words, int record) =>
+        ((int)words[record * RecordWords + 2], (int)words[record * RecordWords + 3]);
+
+    /// <summary>The slots of one record's set in the order a reader walks them, as a reader of the buffer finds them:
+    /// the mask's bits, lowest first, then the list.</summary>
     public static ushort[] ReadList(ReadOnlySpan<uint> words, int record)
     {
-        var first = (int)words[record * RecordWords];
-        var count = (int)words[record * RecordWords + 1];
-        var slots = new ushort[count];
+        var slots = new List<ushort>();
+        for (var word = 0; word < 2; word++)
+        {
+            var mask = words[record * RecordWords + word];
+            for (; mask != 0; mask &= mask - 1)
+                slots.Add((ushort)(word * 32 + BitOperations.TrailingZeroCount(mask)));
+        }
+        var (first, count) = ListOf(words, record);
         for (var n = 0; n < count; n++)
-            slots[n] = (ushort)(words[first + n / 2] >> (n % 2 * 16));
-        return slots;
+            slots.Add((ushort)(words[first + n / 2] >> (n % 2 * 16)));
+        return [.. slots];
     }
 }

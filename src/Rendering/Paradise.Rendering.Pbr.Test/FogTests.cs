@@ -188,6 +188,16 @@ public class FogTests
         switches.Set(PbrFeatures.LightCulling.Id, true);
         pbr.RenderFrame(scene);
         await Assert.That(Pixels(backend).SequenceEqual(clustered)).IsTrue();
+        // Sets split between masks and lists, the no-range light on either side of the split, merge to the same sum.
+        var culling = pbr.Pipeline.Find<LightCullingFeature>()!;
+        foreach (var maskedSlots in (int[])[0, 2, 3, 33])
+        {
+            culling.MaskedSlots = maskedSlots;
+            pbr.RenderFrame(scene);
+            await Assert.That(culling.HasLists).IsTrue();
+            await Assert.That(Pixels(backend).SequenceEqual(clustered)).IsTrue().Because($"lists from slot {maskedSlots}");
+        }
+        culling.MaskedSlots = FroxelLightLayout.MaskedSlots;
         scene.Fog = scene.Fog with { LightScattering = false };
         pbr.RenderFrame(scene);
         var unlit = Pixels(backend);

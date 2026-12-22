@@ -46,7 +46,7 @@ lighting.slang: static const float PI
 lighting.slang: static const int MaxSceneLights
 lighting.slang: static const int MaxShadowViews
 lighting.slang: struct SceneLight { float4 positionAndType; float4 directionAndRange; float4 colorAndIntensity; float4 spotAngles; float4 shadowAtlas; float4 sizeParams; }
-lighting.slang: struct FrameUniforms { float4 cameraPos; float4 ambient; float4 ambientEquator; float4 ambientGround; float4 aaSettings; float4 ambientSh[9]; float4 cameraForward; float4 clusterParams; float4 shadowSettings; float4 time; float4 shadowFilter; float4x4 invViewProj; float4x4 viewProj; float4 contactShadowSettings; uint4 sunLight; }
+lighting.slang: struct FrameUniforms { float4 cameraPos; float4 ambient; float4 ambientEquator; float4 ambientGround; float4 aaSettings; float4 ambientSh[9]; float4 cameraForward; float4 clusterParams; float4 shadowSettings; float4 time; float4 shadowFilter; float4x4 invViewProj; float4x4 viewProj; float4 contactShadowSettings; uint4 lightSets; }
 lighting.slang: binding(0, 1) ConstantBuffer<FrameUniforms> frame
 lighting.slang: int sceneLightCount()
 lighting.slang: SceneLight sceneLight(int)

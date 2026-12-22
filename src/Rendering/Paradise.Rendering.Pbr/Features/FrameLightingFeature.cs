@@ -122,7 +122,7 @@ public sealed class FrameLightingFeature : IRenderFeature
                 frame.AmbientSh[i] = new Vector4(sh[i], 0f);
             }
         }
-        frame.SunLight = _sunLight;
+        frame.LightSets = FrameLightSetsGpu.For(_sunLight, _lightCulling.HasLists, (int)frame.AmbientEquator.W);
         frame.ViewProj = _ctx.ViewProjection;
         var contact = scene.ContactShadows;
         frame.ContactShadowSettings = new Vector4(Math.Clamp(contact.Length, 0.001f, 10f),

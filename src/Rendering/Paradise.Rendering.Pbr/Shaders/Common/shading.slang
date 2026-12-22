@@ -223,25 +223,44 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // them. Without clustering (clusterParams.x < 1) every live slot shades. Lowest slot first
     // either way: the sum keeps scene order, so the image is the one a loop over every slot draws,
     // without that loop's cost per absent light.
-    float viewZ = max(dot(input.worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), frame.cameraForward.w);
-    uint2 lights = sceneLightPositions(input.position.xy, viewZ);
-    float3 Lo = float3(0.0, 0.0, 0.0);
-    for (uint position = lights.x; position < lights.y; position++)
+    LightSet lights = everySceneLight();
+    if (frame.clusterParams.x >= 1.0)
     {
-        int i = (int)sceneLightAt(position);
-        Lo += evaluateDirectLight(
-            sceneLight(i),
-            i,
-            input.worldPos,
-            N,
-            geoN,
-            V,
-            F0,
-            baseColor.rgb,
-            metallic,
-            roughness,
-            energyComp,
-            input.position.xy);
+        float viewZ = max(dot(input.worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), frame.cameraForward.w);
+        lights = froxelLightSet(froxelAt(input.position.xy, viewZ));
+    }
+    float3 Lo = float3(0.0, 0.0, 0.0);
+    for (;;)
+    {
+        while (any(lights.mask != uint2(0u, 0u)))
+        {
+            int i;
+            if (lights.mask.x != 0u)
+            {
+                i = (int)firstbitlow(lights.mask.x);
+                lights.mask.x &= lights.mask.x - 1u;
+            }
+            else
+            {
+                i = 32 + (int)firstbitlow(lights.mask.y);
+                lights.mask.y &= lights.mask.y - 1u;
+            }
+            i += (int)lights.base;
+            Lo += evaluateDirectLight(
+                sceneLight(i),
+                i,
+                input.worldPos,
+                N,
+                geoN,
+                V,
+                F0,
+                baseColor.rgb,
+                metallic,
+                roughness,
+                energyComp,
+                input.position.xy);
+        }
+        if (!lights.nextWindow()) break;
     }
 
     // Ambient: L2 SH sky irradiance per-normal (Godot's sky-SH ambient) when provided; the
@@ -336,9 +355,9 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         // one mip, so the explicit level costs nothing.
         float3 prefiltered = skySpecularLut.SampleLevel(skySpecularSampler, float2(R.y * 0.5 + 0.5, vHalf), 0.0).rgb;
         // The sun is the lowest directional slot.
-        if (frame.sunLight.x != 0xffffffffu)
+        if (frame.lightSets.x != 0xffffffffu)
         {
-            float cosToSun = dot(R, normalize(sceneLight((int)frame.sunLight.x).directionAndRange.xyz));
+            float cosToSun = dot(R, normalize(sceneLight((int)frame.lightSets.x).directionAndRange.xyz));
             prefiltered += skySpecularLut.SampleLevel(skySpecularSampler,
                 float2(cosToSun * 0.5 + 0.5, 0.5 + vHalf), 0.0).rgb * 4.0;
         }

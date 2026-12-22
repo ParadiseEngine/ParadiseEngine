@@ -1,24 +1,29 @@
-// Forward+ light lists: the scene light slots that shade each froxel of the camera's light grid (a 32x32-pixel tile
-// in one of frame.clusterParams.z logarithmic depth slices), in ascending slot order, rebuilt every frame by
-// lightCull.slang. Shared by the scene programs (through uniforms.slang) and the fog's; the probe tracer, which has
-// no room for another storage buffer, never includes it. Read the lists through the functions below, never the words:
-// their layout is the engine's, and changes with the light limit (#553).
+// Forward+ light sets: the scene light slots that shade each froxel of the camera's light grid (a 32x32-pixel tile
+// in one of frame.clusterParams.z logarithmic depth slices), rebuilt every frame by lightCull.slang. Shared by the
+// scene programs (through uniforms.slang) and the fog's; the probe tracer, which has no room for another storage
+// buffer, never includes it. Read the sets through the functions below, never the words: their layout is the
+// engine's, and changes with the light limit (#553).
 #ifndef PARADISE_PBR_FROXEL_LIGHTS_SLANG
 #define PARADISE_PBR_FROXEL_LIGHTS_SLANG
 
 #include "lighting.slang"
 
-// Records, then slots. Record r is words 2r (the first word of its slots) and 2r + 1 (how many): record 0 lists the
-// point and spot lights of no range, which the fog shades wherever it is, and record 1 + f every light that reaches
-// froxel f, directional ones included. A slot is 16 bits, two a word, the lower first, and each list starts on a word
-// of its own. Binned conservatively (a light's sphere against the froxel's bounding box), so a list may hold a light
-// that adds nothing there (its attenuation is zero), never miss one that adds something: the lists cull and must not
-// change a pixel. Valid while clustering is on (frame.clusterParams.x >= 1).
+// Records, then lists. Record r is the four words from 4r: two mask words (bit s & 31 of word s >> 5 for each slot s
+// the set holds below binning's mask limit, MaskedSlots at most), the first word of its list and how many slots the
+// list holds: the set's slots from that limit up, 16 bits each, two a word, the lower first, in ascending order. Every
+// masked slot is below every listed one, so the mask's bits, lowest first, then the list are the set in ascending
+// order. A frame of no more lights than the limit lists none (frame.lightSets.y is zero). Record 0 holds the point and
+// spot lights of no range, which the fog shades wherever it is, and record 1 + f every light that reaches froxel f,
+// directional ones included. Binned conservatively (a light's sphere against the froxel's bounding box), so a set may
+// hold a light that adds nothing there (its attenuation is zero), never miss one that adds something: the sets cull
+// and must not change a pixel. Valid while clustering is on (frame.clusterParams.x >= 1).
 [[vk::binding(3, 1)]]
 StructuredBuffer<uint> froxelLights;
 
 static const uint UnboundedLightRecord = 0;
 static const uint FirstFroxelRecord = 1;
+static const uint LightRecordWords = 4;
+static const uint MaskedSlots = 64;
 // Positions from this one on name slots themselves (slot = position - EverySlotPosition), not 16-bit halves of
 // froxelLights, which a buffer binding's 32-bit size keeps below it.
 static const uint EverySlotPosition = 0x80000000u;
@@ -39,48 +44,159 @@ uint froxelAt(float2 pixel, float viewDepth)
     return (uint)((slice * tilesY + tileY) * tilesX + tileX);
 }
 
-/// A list's slots as a run of positions: x the first, y one past the last.
-uint2 lightListPositions(uint record)
+/// The scene light slot at a position of a list in froxelLights: a 16-bit half of a word.
+uint listedSlotAt(uint position)
 {
-    uint first = froxelLights[record * 2] * 2;
-    return uint2(first, first + froxelLights[record * 2 + 1]);
-}
-
-/// Every live slot as a run of positions: what shades without clustering.
-uint2 everySceneLightPositions()
-{
-    return uint2(EverySlotPosition, EverySlotPosition + (uint)sceneLightCount());
-}
-
-/// The scene light slot at a position of a run.
-uint sceneLightAt(uint position)
-{
-    if (position >= EverySlotPosition) return position - EverySlotPosition;
     return (froxelLights[position >> 1] >> ((position & 1u) << 4)) & 0xffffu;
 }
 
-/// How many lights reach froxel f: its point and spot lights, and every directional light.
-uint froxelLightCount(uint froxel) { return froxelLights[(FirstFroxelRecord + froxel) * 2 + 1]; }
-
-/// The scene light slot of the n-th light (in ascending slot order) that reaches froxel f.
-uint froxelLight(uint froxel, uint n) { return sceneLightAt(lightListPositions(FirstFroxelRecord + froxel).x + n); }
-
-/// The lights a point shades, as a run of positions for sceneLightAt, in ascending slot order: its froxel's list
-/// while clustering is on, every live slot while it is off. Two words a fragment carries through its light loop, as
-/// the masks this replaced did.
-uint2 sceneLightPositions(float2 pixel, float viewDepth)
+/// The scene light slot at a position of a list: listedSlotAt's, or a slot itself from EverySlotPosition on.
+uint sceneLightAt(uint position)
 {
-    if (frame.clusterParams.x < 1.0) return everySceneLightPositions();
-    return lightListPositions(FirstFroxelRecord + froxelAt(pixel, viewDepth));
+    if (position >= EverySlotPosition) return position - EverySlotPosition;
+    return listedSlotAt(position);
 }
 
-/// The point and spot lights of no range, while clustering is on.
-uint2 unboundedLightPositions() { return lightListPositions(UnboundedLightRecord); }
+/// The n-th lowest set bit of a word with more than n set.
+uint nthSetBit(uint word, uint n)
+{
+    for (uint k = 0; k < n; k++) word &= word - 1u;
+    return firstbitlow(word);
+}
 
-/// Two runs of positions walked as one, in ascending slot order, a slot both hold once: the lights one point of the
-/// fog shades, summed in the order a loop over every slot would sum them.
+/// A set of scene light slots, lowest first: the bits of a mask over 64 slots from a base, then a list's slots.
+///
+/// The scene program walks it as windows: the mask's slots, then the list's next ones within 64 of the lowest moved
+/// into the mask (nextWindow), and so on. Its light loop then picks a slot as the masks it replaced did, and holds
+/// the list outside it, which a loop that took a slot from either one in every iteration did not: on AMD's compilers
+/// that loop cost the scene pass 2-3% on Vulkan, and on D3D12 registers enough to lose a quarter of its waves.
+struct LightSet
+{
+    uint2 mask; // bit k & 31 of word k >> 5 for slot base + k
+    uint base;
+    uint2 list; // the list's positions for sceneLightAt: x the next, y one past the last
+
+    /// Takes the mask's lowest slot.
+    [mutating]
+    bool nextMasked(out uint slot)
+    {
+        if (mask.x != 0u)
+        {
+            slot = base + firstbitlow(mask.x);
+            mask.x &= mask.x - 1u;
+            return true;
+        }
+        if (mask.y != 0u)
+        {
+            slot = base + 32u + firstbitlow(mask.y);
+            mask.y &= mask.y - 1u;
+            return true;
+        }
+        slot = NoLightSlot;
+        return false;
+    }
+
+    /// Moves the list's next slots, those within 64 of the lowest of them, into the empty mask; false once the list
+    /// is empty.
+    [mutating]
+    bool nextWindow()
+    {
+        if (list.x >= list.y) return false;
+        if (list.x >= EverySlotPosition)
+        {
+            // Every live slot from list.x on: the next 64 of them, without reading a word.
+            base = list.x - EverySlotPosition;
+            uint left = list.y - list.x;
+            mask.x = left >= 32u ? 0xffffffffu : (1u << left) - 1u;
+            mask.y = left >= 64u ? 0xffffffffu : left > 32u ? (1u << (left - 32u)) - 1u : 0u;
+            list.x += min(left, 64u);
+            return true;
+        }
+        base = listedSlotAt(list.x);
+        while (list.x < list.y)
+        {
+            uint offset = listedSlotAt(list.x) - base;
+            if (offset >= 64u) break;
+            if (offset < 32u) mask.x |= 1u << offset;
+            else mask.y |= 1u << (offset - 32u);
+            list.x++;
+        }
+        return true;
+    }
+
+    /// Takes the set's lowest slot: for loops that are not the scene pass's.
+    [mutating]
+    bool next(out uint slot)
+    {
+        return nextMasked(slot) || (nextWindow() && nextMasked(slot));
+    }
+};
+
+/// A record's set. Its list is read only where frame.lightSets.y says the frame lists any slot, so that a frame of no
+/// more lights than the masks hold costs a fragment the two words the masks did.
+LightSet lightRecord(uint record)
+{
+    uint at = record * LightRecordWords;
+    LightSet set;
+    set.mask = uint2(froxelLights[at], froxelLights[at + 1u]);
+    set.base = 0u;
+    set.list = uint2(0u, 0u);
+    if (frame.lightSets.y != 0u)
+    {
+        uint first = froxelLights[at + 2u] * 2u;
+        set.list = uint2(first, first + froxelLights[at + 3u]);
+    }
+    return set;
+}
+
+/// Every live slot: what shades without clustering. The slots past the masks come as list positions from
+/// EverySlotPosition on, which the frame uniforms carry: computed here, they too cost the scene program registers on
+/// AMD's D3D12 compiler.
+LightSet everySceneLight()
+{
+    uint count = (uint)sceneLightCount();
+    LightSet set;
+    set.mask.x = count >= 32u ? 0xffffffffu : (1u << count) - 1u;
+    set.mask.y = count >= MaskedSlots ? 0xffffffffu : count > 32u ? (1u << (count - 32u)) - 1u : 0u;
+    set.base = 0u;
+    set.list = frame.lightSets.zw;
+    return set;
+}
+
+/// The lights that reach froxel f, lowest slot first, while clustering is on: the lights a point there shades.
+/// Without clustering every live slot shades (everySceneLight). A caller that finds the froxel from a view depth it
+/// needs for nothing else computes the depth under its test of frame.clusterParams.x: computed before it, the scene
+/// program held enough more registers on AMD's D3D12 compiler to lose a quarter of its waves.
+LightSet froxelLightSet(uint froxel) { return lightRecord(FirstFroxelRecord + froxel); }
+
+/// The point and spot lights of no range, while clustering is on.
+LightSet unboundedLightSet() { return lightRecord(UnboundedLightRecord); }
+
+/// How many lights reach froxel f: its point and spot lights, and every directional light.
+uint froxelLightCount(uint froxel)
+{
+    uint at = (FirstFroxelRecord + froxel) * LightRecordWords;
+    return countbits(froxelLights[at]) + countbits(froxelLights[at + 1u]) + froxelLights[at + 3u];
+}
+
+/// The scene light slot of the n-th light (in ascending slot order, n below froxelLightCount(f)) that reaches froxel f.
+uint froxelLight(uint froxel, uint n)
+{
+    uint at = (FirstFroxelRecord + froxel) * LightRecordWords;
+    uint low = froxelLights[at];
+    uint high = froxelLights[at + 1u];
+    if (n < countbits(low)) return nthSetBit(low, n);
+    n -= countbits(low);
+    if (n < countbits(high)) return 32u + nthSetBit(high, n);
+    return sceneLightAt(froxelLights[at + 2u] * 2u + n - countbits(high));
+}
+
+/// Two sets walked as one, in ascending slot order, a slot both hold once: the lights one point of the fog shades,
+/// summed in the order a loop over every slot would sum them. The masks are joined; the lists, past every masked
+/// slot of either, are merged.
 struct LightWalk
 {
+    LightSet masks;
     uint2 a;
     uint2 b;
     uint headA;
@@ -89,6 +205,7 @@ struct LightWalk
     [mutating]
     bool next(out uint slot)
     {
+        if (masks.nextMasked(slot)) return true;
         slot = min(headA, headB);
         if (slot == NoLightSlot) return false;
         if (headA == slot) headA = ++a.x < a.y ? sceneLightAt(a.x) : NoLightSlot;
@@ -97,13 +214,16 @@ struct LightWalk
     }
 };
 
-LightWalk lightWalk(uint2 a, uint2 b)
+LightWalk lightWalk(LightSet first, LightSet second)
 {
     LightWalk walk;
-    walk.a = a;
-    walk.b = b;
-    walk.headA = a.x < a.y ? sceneLightAt(a.x) : NoLightSlot;
-    walk.headB = b.x < b.y ? sceneLightAt(b.x) : NoLightSlot;
+    walk.masks.mask = first.mask | second.mask;
+    walk.masks.base = 0u;
+    walk.masks.list = uint2(0u, 0u);
+    walk.a = first.list;
+    walk.b = second.list;
+    walk.headA = first.list.x < first.list.y ? sceneLightAt(first.list.x) : NoLightSlot;
+    walk.headB = second.list.x < second.list.y ? sceneLightAt(second.list.x) : NoLightSlot;
     return walk;
 }
 

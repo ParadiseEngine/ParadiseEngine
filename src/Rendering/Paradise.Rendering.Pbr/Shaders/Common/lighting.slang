@@ -36,8 +36,8 @@ struct FrameUniforms
     // 3-zone hemisphere blend. ambientSh[0].w > 0.5 enables the SH path (zones are the fallback).
     float4   ambientSh[9];
     // Forward+ clustering (Godot's froxel model, binned in compute by lightCull.slang): the screen
-    // is tiled 32x32 px and view depth is split into logarithmic slices; froxelLights.slang lists
-    // the point and spot lights that reach each froxel. Directional lights are never clustered.
+    // is tiled 32x32 px and view depth is split into logarithmic slices; froxelLights.slang holds
+    // the lights that reach each froxel, every directional light among them.
     float4   cameraForward;  // xyz: world-space camera forward (unit), w: cluster near
     float4   clusterParams;  // x: tilesX, y: tilesY, z: zSlices, w: cluster far (x<1 disables)
     float4   shadowSettings; // x: 1/atlasSize, y: tonemap mode, z: exposure, w: white
@@ -49,8 +49,10 @@ struct FrameUniforms
     float4x4 viewProj;
     float4 contactShadowSettings; // x length, y thickness, z steps, w strength (zero disables)
     // x: the sun, the lowest directional slot, whose direction the sky's reflection takes
-    // (0xffffffff without a directional light); yzw unused.
-    uint4 sunLight;
+    // (0xffffffff without a directional light); y: nonzero where a froxel's set may hold a list
+    // (froxelLights.slang), zero where every set is its masks; zw: the list positions of the live
+    // slots past the masks, which shade without clustering (zero for 64 lights or fewer).
+    uint4 lightSets;
 };
 
 [[vk::binding(0, 1)]]

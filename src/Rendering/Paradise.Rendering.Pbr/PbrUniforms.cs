@@ -65,7 +65,7 @@ public struct FrameUniformsGpu
     /// <summary>Scene light slots a frame shades: the size of the CPU tables, not of any buffer layout.</summary>
     public const int MaxSceneLights = 64;
 
-    /// <summary><see cref="SunLight"/> of a frame without a directional light.</summary>
+    /// <summary><see cref="FrameLightSetsGpu.Sun"/> of a frame without a directional light.</summary>
     public const uint NoSunLight = uint.MaxValue;
 
     /// <summary>Shadow views a frame may plan: up to four views per directional light, one per spot,
@@ -87,9 +87,40 @@ public struct FrameUniformsGpu
     [FieldOffset(304)] public Matrix4x4 InvViewProj;   // depth → world for screen-space effects
     [FieldOffset(368)] public Matrix4x4 ViewProj;
     [FieldOffset(432)] public Vector4 ContactShadowSettings;
+    [FieldOffset(448)] public FrameLightSetsGpu LightSets;
+}
+
+/// <summary>Mirror of lighting.slang <c>FrameUniforms.lightSets</c>: what the frame's light sets hold beyond the lights.</summary>
+[StructLayout(LayoutKind.Sequential, Size = 16)]
+public struct FrameLightSetsGpu
+{
     /// <summary>The lowest directional slot, whose direction the sky's reflection takes for the sun, or
-    /// <see cref="NoSunLight"/>; the shader's <c>uint4</c> leaves three words unused.</summary>
-    [FieldOffset(448)] public uint SunLight;
+    /// <see cref="FrameUniformsGpu.NoSunLight"/>.</summary>
+    public uint Sun;
+
+    /// <summary>Nonzero where a froxel's set may hold a list: the frame has lights past binning's mask limit
+    /// (<c>froxelLights.slang</c>). Zero spares every fragment the list's two words.</summary>
+    public uint Lists;
+
+    /// <summary>The live slots past the masks, which shade without clustering: list positions from
+    /// <see cref="EverySlotPosition"/> + <see cref="FroxelLightLayout.MaskedSlots"/> to just past the last live
+    /// slot, both zero for a frame of no more lights than the masks hold.</summary>
+    public uint EveryFirst;
+
+    /// <inheritdoc cref="EveryFirst"/>
+    public uint EveryEnd;
+
+    /// <summary>Where list positions stop naming 16-bit halves of <c>froxelLights</c> and name slots themselves.</summary>
+    public const uint EverySlotPosition = 0x80000000u;
+
+    /// <summary>The sets of a frame of <paramref name="lights"/> live slots.</summary>
+    internal static FrameLightSetsGpu For(uint sun, bool lists, int lights) => new()
+    {
+        Sun = sun,
+        Lists = lists ? 1u : 0u,
+        EveryFirst = lights > FroxelLightLayout.MaskedSlots ? EverySlotPosition + FroxelLightLayout.MaskedSlots : 0u,
+        EveryEnd = lights > FroxelLightLayout.MaskedSlots ? EverySlotPosition + (uint)lights : 0u,
+    };
 }
 
 /// <summary>Mirror of pbr.slang <c>DrawUniforms</c> (208 B; ring slots stride to the device's
