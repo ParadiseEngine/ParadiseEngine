@@ -67,9 +67,9 @@ uint nthSetBit(uint word, uint n)
 /// A set of scene light slots, lowest first: the bits of a mask over 64 slots from a base, then a list's slots.
 ///
 /// The scene program walks it as windows: the mask's slots, then the list's next ones within 64 of the lowest moved
-/// into the mask (nextWindow), and so on. Its light loop then picks a slot as the masks it replaced did, and holds
-/// the list outside it, which a loop that took a slot from either one in every iteration did not: on AMD's compilers
-/// that loop cost the scene pass 2-3% on Vulkan, and on D3D12 registers enough to lose a quarter of its waves.
+/// into the mask (nextWindow), and so on. Its light loop then picks a slot as the masks it replaced did, and keeps
+/// the list out of it: a loop that took each slot from the mask or the list cost the scene pass 2-3% on AMD's Vulkan
+/// compiler and, on its D3D12 one, registers enough to lose a quarter of its waves (docs/development/rendering.md).
 struct LightSet
 {
     uint2 mask; // bit k & 31 of word k >> 5 for slot base + k

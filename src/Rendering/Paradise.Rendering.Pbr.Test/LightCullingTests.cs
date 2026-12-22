@@ -855,8 +855,8 @@ public class LightCullingTests
         await Assert.That(on.AsSpan().SequenceEqual(dimLast)).IsFalse();
     }
 
-    /// <summary>Directional lights are in no froxel mask: binned, the scene pass adds them to the set
-    /// it visits, in either mask word and between binned lights, and draws what unbinned shading does.</summary>
+    /// <summary>Directional lights are in every froxel's set, in either mask word or in its list, between binned
+    /// lights: the scene pass draws what unbinned shading does.</summary>
     [Test]
     public async Task directional_lights_between_binned_ones_shade_the_same_with_culling_on_and_off()
     {

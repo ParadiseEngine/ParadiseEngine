@@ -3,7 +3,7 @@ using System.Numerics;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>How many lights reach each froxel of the Forward+ light grid, for a scene seen at a frame size: what every
-/// froxel's light list holds, nothing cut short.</summary>
+/// froxel's light set holds, nothing cut short.</summary>
 /// <remarks>A diagnostic for choosing a light budget (#553), not a part of any frame. It counts every light of the
 /// scene, those past <see cref="FrameUniformsGpu.MaxSceneLights"/> too, with the CPU reference <c>lightCull.slang</c>
 /// is tested against: one sphere-box test for every froxel and light, so thousands of lights at a large frame take
@@ -45,7 +45,7 @@ public sealed class LightGridOccupancy
     /// <summary>Froxels at least one light reaches.</summary>
     public int OccupiedFroxels { get; }
 
-    /// <summary>Lights over all froxels: the slots their lists would hold together.</summary>
+    /// <summary>Lights over all froxels: the slots their sets would hold together.</summary>
     public long References { get; }
 
     /// <summary>The most lights that reach one froxel.</summary>

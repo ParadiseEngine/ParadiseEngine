@@ -9,7 +9,7 @@ namespace Paradise.Rendering.Pbr;
 
 /// <summary>Bins point and spot lights into Forward+ froxels before opaque rendering.</summary>
 /// <remarks>One compute thread handles each 32x32-pixel tile and logarithmic depth slice and writes that froxel's
-/// light list. Conservative inclusion prevents missing lights; disabling culling shades all lights with the
+/// light set: its slots below <see cref="MaskedSlots"/> as mask bits, the rest as a list. Conservative inclusion prevents missing lights; disabling culling shades all lights with the
 /// same output.</remarks>
 public sealed partial class LightCullingFeature : IRenderFeature
 {

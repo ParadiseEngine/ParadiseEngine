@@ -196,12 +196,13 @@ rejects stale layouts. The buffer is a storage buffer more in `pbr` and `pbrInst
 leaves a custom instanced material room for one storage buffer of its own, not two, within
 WebGPU's default of eight a stage (see `docs/development/rendering.md`).
 
-Which lights shade a fragment comes from the Forward+ light lists (#553), in the binding the froxel
+Which lights shade a fragment comes from the Forward+ light sets (#553), in the binding the froxel
 masks had (group 1, binding 3, `froxelLights`), so no program's storage buffers grow: every light that
-reaches a froxel, directional ones included, as 16-bit slots in ascending order, read through
-`froxelAt(pixel, viewDepth)`, `froxelLightCount(f)` and `froxelLight(f, n)`
-(`Shaders/Common/froxelLights.slang`). The scene pass walks its froxel's list lowest slot first, so it sums
-in the order the masks' bits gave, and finds the sun (the lowest directional slot) in `frame.sunLight.x`. A
+reaches a froxel, directional ones included, its slots below 64 as two mask words and the rest as a list of
+16-bit slots in ascending order, read through `froxelAt(pixel, viewDepth)`, `froxelLightCount(f)` and
+`froxelLight(f, n)` (`Shaders/Common/froxelLights.slang`). The scene pass walks its froxel's set lowest slot
+first, so it sums in the order the masks' bits gave, and finds the sun (the lowest directional slot) in
+`frame.lightSets.x`. A
 custom shader that calls `shadePbrCore` is unaffected; one that read `clusterMasks` or `frame.lightMasks`
 itself builds with shader API 3's deprecation warnings, and should move to those accessors
 (`Shaders/SHADER_API.md`).
