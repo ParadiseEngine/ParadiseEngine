@@ -69,7 +69,7 @@ uint nthSetBit(uint word, uint n)
 /// The scene program walks it as windows: the mask's slots, then the list's next ones within 64 of the lowest moved
 /// into the mask (nextWindow), and so on. Its light loop then picks a slot as the masks it replaced did, and keeps
 /// the list out of it: a loop that took each slot from the mask or the list cost the scene pass 2-3% on AMD's Vulkan
-/// compiler and, on its D3D12 one, registers enough to lose a quarter of its waves (docs/development/rendering.md).
+/// compiler, and its variants up to 25% on D3D12 (docs/development/rendering.md).
 struct LightSet
 {
     uint2 mask; // bit k & 31 of word k >> 5 for slot base + k
@@ -166,7 +166,7 @@ LightSet everySceneLight()
 /// The lights that reach froxel f, lowest slot first, while clustering is on: the lights a point there shades.
 /// Without clustering every live slot shades (everySceneLight). A caller that finds the froxel from a view depth it
 /// needs for nothing else computes the depth under its test of frame.clusterParams.x: computed before it, the scene
-/// program held enough more registers on AMD's D3D12 compiler to lose a quarter of its waves.
+/// pass was 18% slower on D3D12 on an RX 6900 XT, its program holding more registers.
 LightSet froxelLightSet(uint froxel) { return lightRecord(FirstFroxelRecord + froxel); }
 
 /// The point and spot lights of no range, while clustering is on.

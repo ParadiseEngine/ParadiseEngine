@@ -537,16 +537,17 @@ Preserve these contracts:
   them through `froxelAt` and `froxelLightCount`/`froxelLight`, never the words.
 - Why masks below 64 and not one list (as the first cut of #553 had): on the RX 6900 XT a fragment that
   took each light's slot from a list in the light loop cost `Main` 14% (1280x720) to 21% (3840x2160) on
-  Dawn (D3D12) and 1-3% on the Vulkan backend. AMD's D3D12 compiler gave the scene program 148 VGPRs where
-  the masks had 128, so a SIMD held three of its waves instead of four (RGA on the DXBC Dawn cached); on
-  Vulkan the loop's three-way choice of where the next slot comes from cost instructions every light.
+  Dawn (D3D12) and 1-3% on the Vulkan backend. In the variants timed, D3D12's `Main` was
+  slow wherever Radeon GPU Analyzer found more than 128 VGPRs live in the scene program (the masks had 125,
+  the list 139), the most that lets four wave64 waves share a SIMD; on Vulkan, a loop choosing between masks
+  and a list every light cost up to 3%. The benchmark README's #553 section has every timed variant.
   The scene pass now walks a set as base-and-mask windows: the masks' bits (as before), then the list's
   next slots within 64 of the lowest moved into the mask (`LightSet.nextWindow`), outside the light
-  loop, which picks a slot as the masks did. The same compiler is sensitive to where values are
-  computed: the fragment's view depth for the froxel lookup is computed under the clustering test, and
-  the slots past the masks that shade without clustering come from `frame.lightSets.zw`; computed
-  elsewhere, either one took the scene program past 128 VGPRs again. Check a change to this loop with
-  the benchmark's `--scenario lights --passes true` on Dawn (D3D12): its `Main` time steps with the waves.
+  loop, which picks a slot as the masks did. The count is sensitive to where values are computed: the
+  fragment's view depth for the froxel lookup is computed under the clustering test (before it, `Main` is
+  18% slower), and the slots past the masks that shade without clustering come from `frame.lightSets.zw`;
+  computed elsewhere, either one took the scene program past 128 live VGPRs again. Check a change to this loop with
+  the benchmark's `--scenario lights --passes true` on Dawn (D3D12): small rearrangements move `Main` by 14% and more.
 - A froxel's set holds the directional lights too, binned with `ClusterBinning.UnboundedRange` (a
   range past every froxel that stays finite squared, for compilers that assume finite arithmetic), so
   it is the whole set a fragment there shades, what the masks ORed with `frame.lightMasks` gave:

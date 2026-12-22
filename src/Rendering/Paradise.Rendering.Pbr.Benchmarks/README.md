@@ -1323,39 +1323,46 @@ On the AMD RX 6900 XT of the native Windows tables (Adrenalin 32.0.21045.29003, 
 of `--scenario lights --passes true` 14% slower on Dawn (D3D12) at 1280x720 (0.918 to 1.049 ms) and 21% at 3840x2160
 (1.835 to 2.228 ms), and 1-3% on the Vulkan backend.
 
-**Where the time went.** Not into the loads: reading the next slot a light ahead, or a word for two lights, left
-D3D12's `Main` where it was. With no light shaded at all the first cut's scene program was still 0.13 ms slower at
-3840x2160, so the cost was in the program, not the work. Its registers: Dawn caches the DXBC it compiles (FXC,
-`ps_5_1`) in the pipeline cache, and Radeon GPU Analyzer 2.15.1 compiles that DXBC with the installed driver for
-gfx1030. `main`'s scene program takes 128 VGPRs (125 live at most); the first cut's took 148 (152 allocated), so a
-SIMD held three of its wave64 waves instead of four. The Vulkan backend's programs (their counts read from the
-metadata of AMD's pipeline cache, wave32) went from 141 to 143, the same occupancy; there the cost was instructions:
-where the light loop chose, every light, between a mask and a list, it compiled to three nested branches.
+**Where the time went.** The evidence points at the registers the scene program holds. Dawn caches the DXBC it
+compiles (FXC, `ps_5_1`) in the pipeline cache, and Radeon GPU Analyzer 2.15.1 compiles that DXBC for gfx1030
+(wave64), with a stand-in vertex shader and root signature. It finds at most 125 VGPRs live in `main`'s scene program
+and 139 in the first cut's. In every variant below that was both analysed and timed, `Main` is within a timer step of
+`main`'s where at most 128 are live, and four to eight steps slower where more are. 128 is what lets four wave64 waves
+share a SIMD's registers, so fewer waves in flight would explain it, but that was not observed directly, and the count
+RGA says the driver requests does not predict the time (128 live and 231 requested ran within a step of `main`). Loads are a
+part at most: reading a slot ahead changed nothing, reading one word for two lights won back 0.13 of the 0.39 ms. The
+Vulkan backend's programs (counts from AMD's pipeline cache, wave32) hold 141 to 144 VGPRs in every variant; there, a
+loop that chose between a mask and a list every light compiled to three nested branches.
 
-**What was tried.** VGPRs the D3D12 scene program asks for (RGA), and `Main` at 3840x2160, CPU path, ms, on D3D12
-(`main`: 1.835) and on the Vulkan backend against `main` in the same sitting (`main` read 1.594-1.605 through the
-day, 1.627-1.629 in the verification's sitting):
+**What was tried.** Peak live and requested VGPRs of the D3D12 scene program (RGA), and `Main` at 3840x2160, CPU
+path, ms. Vulkan figures are against `main` in the same sitting, as they drift between sittings (`main` read
+1.627-1.630 early in the day). A few more rearrangements were only analysed, not timed, and are not listed.
 
-| Variant | D3D12 VGPRs | D3D12 `Main` | Vulkan `Main`, against `main` |
+| Variant | VGPRs live / requested | D3D12 `Main` | Vulkan `Main`, against `main` |
 |---|---:|---:|---|
-| The first cut: one list, a slot read every light | 148 | 2.228 | 1.642 against 1.602; 1.677-1.679 against 1.627-1.629 |
-| The same, the next slot read a light ahead | 148 | 2.228 | 1.709, where the first cut read 1.678 |
-| The same, one word read for two lights | 151 | 2.097 | 1.610 against 1.602 |
-| Masks below 64 and a list, one loop taking each slot from either | 128 | 1.835 | 1.640 against 1.602 |
-| The same through `LightSet.next()` | 154 | 2.228 | 1.627 against 1.599 |
-| The same, a loop over the masks and a second one over the list | 151 | 2.228-2.294 | 1.639 against 1.600 |
-| Masks and a list walked as windows of the mask, the view depth computed before the clustering test | 151 | 2.228 | 1.627 against 1.599 |
-| The same, the slots past the masks without clustering computed in the shader | 140-141 | | |
-| The same, every record's masks apart from the list records, as densely as `main`'s | 140 | 2.097 | 1.610-1.613 against 1.600-1.602 |
-| **Masks and a list walked as windows of the mask (kept)** | **128** | **1.835** | **1.603-1.615 against 1.597-1.605** |
-| For scale: the masks alone, no list path (not exact past 64) | 128 | 1.835 | 1.586-1.587 against 1.601 |
+| `main`: two mask words | 125 / 128 | 1.835 | 1.590-1.605 |
+| The first cut: one list, a slot read every light | 139 / 148 | 2.163-2.228 | 1.642 against 1.602 |
+| The same, the next slot read a light ahead | not read | 2.228 | 1.709 (first cut that sitting: 1.678) |
+| The same, one word read for two lights | 142 / 151 | 2.097 | 1.610-1.613 (`main` not run beside it) |
+| Masks below 64 and a list, one loop taking each slot from either by branches | 128 / 128 | 1.835 | 1.640 against 1.602-1.604 |
+| The same, chosen with selects | 128 / 128 | 1.901 | 1.640-1.642 against 1.601 |
+| The same by branches, the list emptied where a uniform says the frame has none | 128 / 231 | 1.835-1.901 | 1.650 against 1.601 |
+| A loop over the masks, then one over the list | 140 / 151 | 2.294 | 1.639-1.642 against 1.600 |
+| One of two loops picked by whether the fragment has a list | 143 / 167 | 2.228 | 1.627-1.629 against 1.602-1.604 |
+| The list stored as windows (a base and two mask words) | 143 / 156 | 2.359 | 1.628 against 1.601 |
+| List slots moved into the masks a window at a time, list words read in every frame | 132-133 / 141 | 2.097 | 1.616-1.620 against 1.602-1.605 |
+| **The same, list words read only in a frame that lists (kept)** | **128 / 128** | **1.835** | **1.601-1.615 against 1.590-1.605** |
+| Kept, the view depth computed before the clustering test | 144 / 152 | 2.163 | 1.591-1.594 against 1.596-1.598 |
+| Kept, the next window behind a test of the uniform | 130 / 231 | 2.097 | 1.609 against 1.598 |
+| Kept, all records' masks stored apart from their list words | 131 / 140 | 2.097-2.163 | 1.610-1.613 against 1.600-1.602 |
+| For scale: the masks alone, no list (not exact past 64) | 125 / 128 | 1.835 | 1.580-1.587 against 1.597-1.601 |
 
 The kept walk reads the masks as `main` did, takes each slot from them in a loop that differs from `main`'s by one add,
 and, only once the masks are spent, moves the list's next slots within 64 of the lowest into the mask and goes round
-again. Its list words are read only in a frame that lists anything (`frame.lightSets.y`). AMD's D3D12 compiler is
-sensitive to where values are computed: the fragment's view depth for the froxel lookup is computed under the test
-for clustering, and the slots past the masks that shade without clustering come from the frame uniforms; computed
-elsewhere, either takes the program past 128 VGPRs again.
+again. Its list words are read only in a frame that lists anything (`frame.lightSets.y`). The register count is
+sensitive to where values are computed: the fragment's view depth is computed under the test for clustering, and the
+slots past the masks that shade without clustering come from the frame uniforms (computed in the shader they took
+131-132 live VGPRs, which was not timed).
 
 **Before and after**, `main` at db44284 against this branch, in the order before, after, after, before, two sets
 (`--scenario lights --passes true --backend dawn-d3d12,vulkan`), `CPU path` / `CPU path, occlusion`, ms:
@@ -1374,14 +1381,14 @@ elsewhere, either takes the program past 128 VGPRs again.
   0.39 ms are gone. Its pass sum moves by one step at 3840x2160 between runs of either side (`Shadow.Atlas` reads
   0.721 or 0.786, `LightCull.Bin` 0.000 or 0.066), not with the change.
 - **Vulkan:** at 1280x720 `Main` is within the spread of `main`'s runs. At 3840x2160 it is 0.01 ms (0.6%) above them
-  in every interleaved run (six more pairs: 1.608-1.615 against 1.597-1.602). It is code generation, not work: the
-  loop's instructions are `main`'s and one add, and the variants above that differ from it only in code no frame of
-  64 lights runs span -1% to +3%; every one that keeps a list path costs at least 0.4%. `LightCull.Bin` is
+  in every interleaved run (six more pairs: 1.608-1.615 against 1.597-1.602): small, but repeatable. The light loop's
+  slot selection compiles to `main`'s instructions and one add, and variants that differ only in code no frame of 64
+  lights runs span -1% to +3%, so it looks like code generation rather than work done. `LightCull.Bin` is
   `main`'s at 1280x720 and 0.001 ms more at 3840x2160 (four record words a froxel written, where two were). The first
   cut's `LightCull.Bin` was 0.012 and 0.031 ms.
 - **CPU:** `cpu.Setup`, Engine and Frame move by up to 10% from run to run on both sides, and show nothing of the
-  change. Other load during the runs was sampled every few seconds: no other process used the GPU's 3D engine, and the
-  busiest others (a WSL VM, Pikibun, Defender) took at most one thread now and then; the GPU columns repeated.
+  change. Other load was sampled during the runs: a web view used 1-2% of the GPU's 3D engine throughout, and Pikibun
+  (up to 126% of a thread) and a WSL VM (69%) were busy in single samples; the D3D12 figures repeated to the digit.
 - **Images:** `--out`, then `--diff`, against `main` at db44284, `--backend dawn-d3d12,vulkan`: no pixel differs (the
   largest difference is 0) in `--scenario lights`, `--scenario shadows`, the fog and `--with all` rows above, and
   `--instances 50000 --only "GPU-driven, multi-draw" --frames 5 --point-lights 40 --spot-lights 8 --shadowed-lights 4

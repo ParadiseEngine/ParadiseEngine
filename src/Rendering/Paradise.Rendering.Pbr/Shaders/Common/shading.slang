@@ -230,8 +230,8 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         lights = froxelLightSet(froxelAt(input.position.xy, viewZ));
     }
     // The mask walked inline, not through LightSet.nextMasked, and the view depth computed under the test above:
-    // written otherwise, AMD's D3D12 compiler gives this program 140-151 VGPRs where this takes 128, and the scene
-    // pass loses a quarter of its waves (docs/development/rendering.md).
+    // written otherwise, this program holds more than 128 live VGPRs on AMD's D3D12 compiler, where the scene pass
+    // measured 14% slower and more (docs/development/rendering.md).
     float3 Lo = float3(0.0, 0.0, 0.0);
     for (;;)
     {
