@@ -1245,12 +1245,17 @@ What they say:
   test still costs what it did there, 1,024 lights at 1920x1080 would bin in about 0.5 ms and 4,096 at 3840x2160
   in about 8 ms; that is arithmetic, not a measurement.
 
-#### Step 2: exact lists at 64 lights
+#### Step 2: exact sets at 64 lights
 
-The masks are lists now, at the same limit of 64 lights: each froxel has a record (where its list starts, and how
-many it holds) and its lights as 16-bit slots in ascending order, every directional light among them, in the binding
-the masks had (`froxelLights`, [rendering contracts](../../../docs/development/rendering.md#compute-ray-tracing-and-probe-gi)).
-`--light-grid` prints what it did before: its scenes have no sun, and the lists hold what it counts.
+A froxel's lights are exact at any number of lights now, at the same limit of 64: each froxel has a record of two
+mask words for its slots below 64 and, for the slots from 64 up, where a list of them starts and how many it holds,
+16-bit slots in ascending order; every directional light is among them. They live in the binding the masks had
+(`froxelLights`, [rendering contracts](../../../docs/development/rendering.md#compute-ray-tracing-and-probe-gi)).
+A frame of up to 64 lights lists nothing. `--light-grid` prints what it did before: its scenes have no sun, and the
+sets hold what it counts.
+
+The first cut held every slot in the list, no masks. The Apple figures below are of that cut; the RX 6900 XT's, which
+made the masks come back for the slots below 64, follow them.
 
 Measured on an Apple M3 Max (Dawn on Metal) that other sessions were using at the same time, so the figures are
 rough. Before is `main` at 4416523. Dawn's timestamps step by 0.066 ms on this machine, so `LightCull.Bin` and `Main`
@@ -1311,6 +1316,76 @@ whose list also takes the point and spot lights of no range.
   48 --spot-lights 8 --shadowed-lights 4 --shadowed-spot-lights 2 --off-screen-lights 7`, and `--instances 12500
   --only "CPU path" --with all --point-lights 48 --shadowed-lights 6 --spot-lights 8 --shadowed-spot-lights 4
   --warmup 300 --trace-geometry load`.
+
+#### Step 2 on the RX 6900 XT: masks below 64, lists past them
+
+On the AMD RX 6900 XT of the native Windows tables (Adrenalin 32.0.21045.29003, i5-12400), the first cut made `Main`
+of `--scenario lights --passes true` 14% slower on Dawn (D3D12) at 1280x720 (0.918 to 1.049 ms) and 21% at 3840x2160
+(1.835 to 2.228 ms), and 1-3% on the Vulkan backend.
+
+**Where the time went.** Not into the loads: reading the next slot a light ahead, or a word for two lights, left
+D3D12's `Main` where it was. With no light shaded at all the first cut's scene program was still 0.13 ms slower at
+3840x2160, so the cost was in the program, not the work. Its registers: Dawn caches the DXBC it compiles (FXC,
+`ps_5_1`) in the pipeline cache, and Radeon GPU Analyzer 2.15.1 compiles that DXBC with the installed driver for
+gfx1030. `main`'s scene program takes 128 VGPRs (125 live at most); the first cut's took 148 (152 allocated), so a
+SIMD held three of its wave64 waves instead of four. The Vulkan backend's programs (their counts read from the
+metadata of AMD's pipeline cache, wave32) went from 141 to 143, the same occupancy; there the cost was instructions:
+where the light loop chose, every light, between a mask and a list, it compiled to three nested branches.
+
+**What was tried.** VGPRs the D3D12 scene program asks for (RGA), and `Main` at 3840x2160, CPU path, ms, on D3D12
+(`main`: 1.835) and on the Vulkan backend against `main` in the same sitting (`main` read 1.594-1.605 through the
+day, 1.627-1.629 in the verification's sitting):
+
+| Variant | D3D12 VGPRs | D3D12 `Main` | Vulkan `Main`, against `main` |
+|---|---:|---:|---|
+| The first cut: one list, a slot read every light | 148 | 2.228 | 1.642 against 1.602; 1.677-1.679 against 1.627-1.629 |
+| The same, the next slot read a light ahead | 148 | 2.228 | 1.709, where the first cut read 1.678 |
+| The same, one word read for two lights | 151 | 2.097 | 1.610 against 1.602 |
+| Masks below 64 and a list, one loop taking each slot from either | 128 | 1.835 | 1.640 against 1.602 |
+| The same through `LightSet.next()` | 154 | 2.228 | 1.627 against 1.599 |
+| The same, a loop over the masks and a second one over the list | 151 | 2.228-2.294 | 1.639 against 1.600 |
+| Masks and a list walked as windows of the mask, the view depth computed before the clustering test | 151 | 2.228 | 1.627 against 1.599 |
+| The same, the slots past the masks without clustering computed in the shader | 140-141 | | |
+| The same, every record's masks apart from the list records, as densely as `main`'s | 140 | 2.097 | 1.610-1.613 against 1.600-1.602 |
+| **Masks and a list walked as windows of the mask (kept)** | **128** | **1.835** | **1.603-1.615 against 1.597-1.605** |
+| For scale: the masks alone, no list path (not exact past 64) | 128 | 1.835 | 1.586-1.587 against 1.601 |
+
+The kept walk reads the masks as `main` did, takes each slot from them in a loop that differs from `main`'s by one add,
+and, only once the masks are spent, moves the list's next slots within 64 of the lowest into the mask and goes round
+again. Its list words are read only in a frame that lists anything (`frame.lightSets.y`). AMD's D3D12 compiler is
+sensitive to where values are computed: the fragment's view depth for the froxel lookup is computed under the test
+for clustering, and the slots past the masks that shade without clustering come from the frame uniforms; computed
+elsewhere, either takes the program past 128 VGPRs again.
+
+**Before and after**, `main` at db44284 against this branch, in the order before, after, after, before, two sets
+(`--scenario lights --passes true --backend dawn-d3d12,vulkan`), `CPU path` / `CPU path, occlusion`, ms:
+
+| Frame | Figure | Before | After |
+|---|---|---|---|
+| 1280x720 | D3D12 `Main` | 0.918/0.918 in all four | 0.918/0.918 in all four |
+| | Vulkan `Main` | 0.796/0.784, 0.789/0.787, 0.797/0.785, 0.791/0.790 | 0.794/0.794, 0.792/0.790, 0.799/0.797, 0.795/0.794 |
+| | Vulkan `LightCull.Bin` | 0.007 | 0.007 |
+| | Pass sum, D3D12 / Vulkan | 2.23/2.88, 2.12-2.13/2.73-2.74 | 2.23/2.88, 2.13-2.14/2.74-2.75 |
+| 3840x2160 | D3D12 `Main` | 1.835/1.835 in all four | 1.835/1.835 in all four |
+| | Vulkan `Main` | 1.599/1.588, 1.603/1.588, 1.597/1.590, 1.600/1.590 | 1.609/1.596, 1.613/1.596, 1.610/1.600, 1.610/1.598 |
+| | Vulkan `LightCull.Bin` | 0.022 | 0.023 |
+
+- **D3D12:** `Main` is `main`'s to the timer's step (0.0655 ms) at both sizes, in every run. The first cut's 0.13 and
+  0.39 ms are gone. Its pass sum moves by one step at 3840x2160 between runs of either side (`Shadow.Atlas` reads
+  0.721 or 0.786, `LightCull.Bin` 0.000 or 0.066), not with the change.
+- **Vulkan:** at 1280x720 `Main` is within the spread of `main`'s runs. At 3840x2160 it is 0.01 ms (0.6%) above them
+  in every interleaved run (six more pairs: 1.608-1.615 against 1.597-1.602). It is code generation, not work: the
+  loop's instructions are `main`'s and one add, and the variants above that differ from it only in code no frame of
+  64 lights runs span -1% to +3%; every one that keeps a list path costs at least 0.4%. `LightCull.Bin` is
+  `main`'s at 1280x720 and 0.001 ms more at 3840x2160 (four record words a froxel written, where two were). The first
+  cut's `LightCull.Bin` was 0.012 and 0.031 ms.
+- **CPU:** `cpu.Setup`, Engine and Frame move by up to 10% from run to run on both sides, and show nothing of the
+  change. Other load during the runs was sampled every few seconds: no other process used the GPU's 3D engine, and the
+  busiest others (a WSL VM, Pikibun, Defender) took at most one thread now and then; the GPU columns repeated.
+- **Images:** `--out`, then `--diff`, against `main` at db44284, `--backend dawn-d3d12,vulkan`: no pixel differs (the
+  largest difference is 0) in `--scenario lights`, `--scenario shadows`, the fog and `--with all` rows above, and
+  `--instances 50000 --only "GPU-driven, multi-draw" --frames 5 --point-lights 40 --spot-lights 8 --shadowed-lights 4
+  --shadowed-spot-lights 4`.
 
 ## Results
 
