@@ -6,13 +6,16 @@ using Microsoft.CodeAnalysis.Text;
 namespace Paradise.Rendering.Pbr.Generators;
 
 /// <summary>Emits a parameters class for each program whose reflection JSON the build marks with
-/// <c>ParadiseMaterialParameters</c> (SlangShader <c>MaterialParameters="true"</c>).</summary>
+/// <c>ParadiseMaterialParameters</c> (SlangShader <c>MaterialParameters="true"</c>, or <c>"surface"</c> for a surface
+/// shader's main program).</summary>
 /// <remarks>The class is named after the shader file (<c>lava.slang</c> gives <c>LavaParameters</c>) in the project's root
-/// namespace. A field, texture or sampler it cannot mirror fails the build with an error that names it.</remarks>
+/// namespace. A field, texture or sampler it cannot mirror fails the build with an error that names it. A surface shader
+/// without bindings of its own gets no class.</remarks>
 [Generator(LanguageNames.CSharp)]
 public sealed class MaterialParametersGenerator : IIncrementalGenerator
 {
     internal const string MetadataKey = "build_metadata.AdditionalFiles.ParadiseMaterialParameters";
+    internal const string SurfaceValue = "surface";
     private const string ReflectionSuffix = ".reflection.json";
 
     private static readonly DiagnosticDescriptor s_unsupported = new(
@@ -37,15 +40,27 @@ public sealed class MaterialParametersGenerator : IIncrementalGenerator
             .Select(static (pair, _) => NamespaceFor(pair.Left.GlobalOptions, pair.Right.AssemblyName));
         var reflections = context.AdditionalTextsProvider
             .Combine(context.AnalyzerConfigOptionsProvider)
-            .Where(static pair => pair.Left.Path.EndsWith(ReflectionSuffix, StringComparison.OrdinalIgnoreCase)
-                && pair.Right.GetOptions(pair.Left).TryGetValue(MetadataKey, out var value)
-                && string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
-            .Select(static (pair, token) => (pair.Left.Path, Text: pair.Left.GetText(token)?.ToString()));
+            .Select(static (pair, _) => (Text: pair.Left, Kind: KindOf(pair.Left, pair.Right)))
+            .Where(static marked => marked.Kind is not null)
+            .Select(static (marked, token) => (marked.Text.Path, Text: marked.Text.GetText(token)?.ToString(), Kind: marked.Kind!.Value));
         context.RegisterSourceOutput(reflections.Combine(@namespace), static (output, pair) =>
-            Generate(output, pair.Left.Path, pair.Left.Text, pair.Right));
+            Generate(output, pair.Left.Path, pair.Left.Text, pair.Left.Kind, pair.Right));
     }
 
-    private static void Generate(SourceProductionContext output, string path, string? json, string @namespace)
+    private static ProgramKind? KindOf(AdditionalText text, AnalyzerConfigOptionsProvider options)
+    {
+        if (!text.Path.EndsWith(ReflectionSuffix, StringComparison.OrdinalIgnoreCase)
+            || !options.GetOptions(text).TryGetValue(MetadataKey, out var value))
+        {
+            return null;
+        }
+
+        if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)) return ProgramKind.Program;
+        if (string.Equals(value, SurfaceValue, StringComparison.OrdinalIgnoreCase)) return ProgramKind.Surface;
+        return null;
+    }
+
+    private static void Generate(SourceProductionContext output, string path, string? json, ProgramKind kind, string @namespace)
     {
         var fileName = Path.GetFileName(path);
         var shaderName = fileName.Substring(0, fileName.Length - ReflectionSuffix.Length);
@@ -63,9 +78,13 @@ public sealed class MaterialParametersGenerator : IIncrementalGenerator
             return;
         }
 
-        var source = ParametersEmitter.Emit(parameters, shaderName, @namespace, out var problems);
+        if (kind == ProgramKind.Surface && parameters.IsEmpty) return;
+        var source = ParametersEmitter.Emit(parameters, shaderName, @namespace, kind, out var problems);
+        var remedy = kind == ProgramKind.Surface
+            ? " (or set MaterialParameters=\"false\" on its SlangSurfaceShader item and bind its own bindings through extraEntries)"
+            : "";
         foreach (var problem in problems)
-            output.ReportDiagnostic(Diagnostic.Create(s_unsupported, LocationOf(path), shaderName, problem));
+            output.ReportDiagnostic(Diagnostic.Create(s_unsupported, LocationOf(path), shaderName, problem + remedy));
         if (source is not null)
             output.AddSource(ParametersEmitter.TypeNameFor(shaderName) + ".g.cs", SourceText.From(source, Encoding.UTF8));
     }

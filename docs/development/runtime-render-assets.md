@@ -194,6 +194,38 @@ trimming and NativeAOT safe. The values live in the type, not in the buffer, so 
 `UpdateExtraEntry` keep working, for bindings the type does not hold or textures it leaves unset;
 they cannot name a block, a sampler or a texture it sets.
 
+A surface shader needs no marking: a `SlangSurfaceShader` whose file declares bindings of its own
+(group 2, from 7) gets its type from its main program's reflection, named after the file, and the
+type's `LoadSurfaceShader()` takes the place of `LoadProgram()`:
+
+```slang
+#include "Common/surfaceShader.slang"
+#include "Common/materialParameters.slang"
+
+struct Wave
+{
+    [Range(-10.0, 10.0)] float rise;
+};
+[[vk::binding(7, 2)]] ConstantBuffer<Wave> wave;
+
+void surface(SurfaceInput input, inout PbrSurface s) { }
+void displace(inout SurfaceVertex v) { v.position.y += wave.rise * v.time; }
+```
+
+```csharp
+var program = pbr.RegisterSurfaceShader(WaveParameters.LoadSurfaceShader()); // wave.slang
+var id = pbr.Materials.AddMaterial(desc, textures, program, new WaveParameters { Rise = 0.2f });
+```
+
+The surface's depth and motion programs declare the same group 2 (registration requires it), so the
+one type serves all three: `AddMaterial` checks it against each program's reflection, and the
+material's one bind group carries its buffers and textures into the prepass, the shadow casters and
+the motion vectors. A surface without bindings of its own generates nothing and builds as before. One
+whose bindings the generator cannot mirror fails the build with `PMP001`, as a marked program does;
+`<SlangSurfaceShader Include="..." MaterialParameters="false" />` leaves its bindings to
+`extraEntries` instead. A project with surface shaders compiles them in an IDE's design-time build
+too, so the types are there before the first build.
+
 ## Cooked geometry
 
 `UploadPrimitive` accepts `ReadOnlySpan<float>` and `ReadOnlySpan<uint>`. The rigid stream is
