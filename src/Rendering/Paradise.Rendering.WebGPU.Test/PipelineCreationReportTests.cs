@@ -10,17 +10,24 @@ public class PipelineCreationReportTests
         ShaderProgramLoader.Load(typeof(PipelineCreationReportTests).Assembly, "Shaders.resourceRetirement");
 
     [Test]
-    public async Task a_built_pipeline_is_reported_once_with_its_time()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task a_built_pipeline_is_reported_once_with_its_time(bool parallel)
     {
-        using var renderer = TryCreateHeadlessOrSkip(new WebGpuRendererOptions { PipelineCache = null });
+        using var renderer = TryCreateHeadlessOrSkip(new WebGpuRendererOptions { PipelineCache = null, ParallelPipelineCreation = parallel });
         if (renderer is null) return;
         var log = renderer.PipelineCreations;
         log.Recording = true;
         var triangle = Triangle();
 
-        renderer.CreatePipeline(triangle, renderer.ColorFormat);
-        renderer.CreatePipeline(triangle, renderer.ColorFormat);
-        renderer.CreateComputePipeline(Compute());
+        var first = renderer.CreatePipeline(triangle, renderer.ColorFormat);
+        var second = renderer.CreatePipeline(triangle, renderer.ColorFormat);
+        var compute = renderer.CreateComputePipeline(Compute());
+        // Built in parallel, a pipeline is built, and reported, where a stream first binds it.
+        await Assert.That(log.Count).IsEqualTo(parallel ? 0L : 2L);
+        renderer.Build(first);
+        renderer.Build(second);
+        renderer.Build(compute);
 
         await Assert.That(log.Count).IsEqualTo(2L);
         var render = log.Records[0];
@@ -31,18 +38,20 @@ public class PipelineCreationReportTests
         await Assert.That(render.FragmentEntryPoint).IsEqualTo(triangle.Modules.First(m => m.Stage == ShaderStage.Fragment).EntryPoint);
         await Assert.That(render.Duration).IsGreaterThan(TimeSpan.Zero);
         await Assert.That(render.Cache).IsEqualTo(PipelineCacheOutcome.Unknown);
-        var compute = log.Records[1];
-        await Assert.That(compute.Kind).IsEqualTo(PipelineKind.Compute);
-        await Assert.That(compute.Program).IsEqualTo("Shaders.resourceRetirement");
-        await Assert.That(compute.FragmentEntryPoint).IsNull();
-        await Assert.That(compute.Duration).IsGreaterThan(TimeSpan.Zero);
-        await Assert.That(log.Duration).IsEqualTo(render.Duration + compute.Duration);
+        var built = log.Records[1];
+        await Assert.That(built.Kind).IsEqualTo(PipelineKind.Compute);
+        await Assert.That(built.Program).IsEqualTo("Shaders.resourceRetirement");
+        await Assert.That(built.FragmentEntryPoint).IsNull();
+        await Assert.That(built.Duration).IsGreaterThan(TimeSpan.Zero);
+        await Assert.That(log.Duration).IsEqualTo(render.Duration + built.Duration);
     }
 
     [Test]
-    public async Task a_second_renderer_over_a_filled_cache_reports_the_hit()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task a_second_renderer_over_a_filled_cache_reports_the_hit(bool parallel)
     {
-        var options = new WebGpuRendererOptions { PipelineCache = new WebGpuPipelineCache() };
+        var options = new WebGpuRendererOptions { PipelineCache = new WebGpuPipelineCache(), ParallelPipelineCreation = parallel };
         PipelineCacheOutcome[] first;
         using (var renderer = TryCreateHeadlessOrSkip(options))
         {
@@ -57,8 +66,8 @@ public class PipelineCreationReportTests
         static PipelineCacheOutcome[] Build(WebGpuRenderer renderer)
         {
             renderer.PipelineCreations.Recording = true;
-            renderer.CreatePipeline(Triangle(), renderer.ColorFormat);
-            renderer.CreateComputePipeline(Compute());
+            renderer.Build(renderer.CreatePipeline(Triangle(), renderer.ColorFormat));
+            renderer.Build(renderer.CreateComputePipeline(Compute()));
             return [.. renderer.PipelineCreations.Records.ToArray().Select(r => r.Cache)];
         }
     }

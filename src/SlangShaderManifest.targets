@@ -5,8 +5,9 @@
     CompileSlangShaders does, for Paradise.Rendering.ShaderReload (shader hot reload in development
     builds). It names the compiler, whether SPIR-V is emitted, the -I directories in the build's
     order and each SlangShader's source, program name (its file name, the Shaders.<name>
-    resource prefix) and SpirvOnly flag. Slang.targets imports this file; both packages that ship
-    Slang.targets ship it beside it.
+    resource prefix) and SpirvOnly flag, and each SlangSurfaceShader's name and source, whose
+    generated programs (SlangSurfaceShaders.targets) are among the shaders. Slang.targets imports
+    this file; both packages that ship Slang.targets ship it beside it.
 
     Written to $(SlangShaderManifestFile) on every build with shaders, and copied to the output
     directory, where projects that reference this one also find it, as
@@ -41,9 +42,13 @@
       <_SlangManifestShader>
         <Json>{"name": "%(Filename)", "source": "$([System.String]::Copy('%(FullPath)').Replace('\', '\\').Replace('"', '\"'))", "spirvOnly": %(SpirvOnlyJson)}</Json>
       </_SlangManifestShader>
+      <_SlangManifestSurface Include="@(SlangSurfaceShader)" />
+      <_SlangManifestSurface>
+        <Json>{"name": "%(Filename)", "source": "$([System.String]::Copy('%(FullPath)').Replace('\', '\\').Replace('"', '\"'))"}</Json>
+      </_SlangManifestSurface>
     </ItemGroup>
     <PropertyGroup>
-      <_SlangManifestJson>{"compiler": "$(_SlangManifestCompiler)", "emitSpirv": $(_SlangManifestEmitSpirv), "outputDirectory": "$(_SlangManifestOutput)", "includeDirectories": [@(_SlangManifestInclude->'%(Json)', ', ')], "shaders": [@(_SlangManifestShader->'%(Json)', ', ')]}</_SlangManifestJson>
+      <_SlangManifestJson>{"compiler": "$(_SlangManifestCompiler)", "emitSpirv": $(_SlangManifestEmitSpirv), "outputDirectory": "$(_SlangManifestOutput)", "includeDirectories": [@(_SlangManifestInclude->'%(Json)', ', ')], "shaders": [@(_SlangManifestShader->'%(Json)', ', ')], "surfaces": [@(_SlangManifestSurface->'%(Json)', ', ')]}</_SlangManifestJson>
     </PropertyGroup>
     <MakeDir Directories="$(IntermediateOutputPath)shaders" />
     <WriteLinesToFile File="$(SlangShaderManifestFile)" Lines="$(_SlangManifestJson)" Overwrite="true" WriteOnlyWhenDifferent="true" />
