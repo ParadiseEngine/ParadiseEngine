@@ -165,8 +165,22 @@ public struct CompositeUniformsGpu
     [FieldOffset(0)] public Vector4 Tone; // x mode, y exposure, z white, w bloom intensity
 }
 
-/// <summary>Mirror of pbr.slang <c>MaterialUniforms</c> (128 B).</summary>
-[StructLayout(LayoutKind.Explicit, Size = 128)]
+/// <summary>Mirror of material.slang <c>UvTransform</c>: a texture transform's 2x3 matrix, one row in the xyz of each.</summary>
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+public struct UvTransformGpu
+{
+    [FieldOffset(0)] public Vector4 U;
+    [FieldOffset(16)] public Vector4 V;
+
+    public static UvTransformGpu From(in PbrUvTransform transform)
+    {
+        var m = transform.ToMatrix();
+        return new UvTransformGpu { U = new Vector4(m.M11, m.M21, m.M31, 0f), V = new Vector4(m.M12, m.M22, m.M32, 0f) };
+    }
+}
+
+/// <summary>Mirror of material.slang <c>MaterialUniforms</c> (352 B).</summary>
+[StructLayout(LayoutKind.Explicit, Size = 352)]
 public struct MaterialUniformsGpu
 {
     [FieldOffset(0)] public Vector4 BaseColorFactor;
@@ -174,10 +188,31 @@ public struct MaterialUniformsGpu
     [FieldOffset(20)] public float RoughnessFactor;
     [FieldOffset(24)] public float NormalScale;
     [FieldOffset(28)] public float OcclusionStrength;
-    [FieldOffset(32)] public Vector4 EmissiveFactor; // rgb emissive, w transmission
-    [FieldOffset(48)] public Vector4 UvOffsetScale;  // xy offset, zw scale (baseColor KHR_texture_transform)
-    [FieldOffset(64)] public Vector4 UvRotation;     // x radians, yzw unused
-    [FieldOffset(80)] public Vector4 ProcColorA;     // procedural recipe color A
-    [FieldOffset(96)] public Vector4 ProcColorB;     // procedural recipe color B
-    [FieldOffset(112)] public Vector4 ProcParams;    // x kind, y noiseScale, z flowSpeed, w emissiveStrength
+    [FieldOffset(32)] public Vector3 EmissiveFactor;
+    [FieldOffset(44)] public float TransmissionFactor;
+    [FieldOffset(48)] public float AlphaCutoff;
+    [FieldOffset(52)] public uint AlphaMasked;
+    [FieldOffset(56)] public uint Extensions; // PbrMaterialExtensions
+    [FieldOffset(60)] public float Ior;
+    [FieldOffset(64)] public UvTransformGpu BaseColorUv;
+    [FieldOffset(96)] public UvTransformGpu MetallicRoughnessUv;
+    [FieldOffset(128)] public UvTransformGpu NormalUv;
+    [FieldOffset(160)] public UvTransformGpu OcclusionUv;
+    [FieldOffset(192)] public UvTransformGpu EmissiveUv;
+    [FieldOffset(224)] public Vector4 ProcColorA;     // procedural recipe color A
+    [FieldOffset(240)] public Vector4 ProcColorB;     // procedural recipe color B
+    [FieldOffset(256)] public Vector4 ProcParams;     // x kind, y noiseScale, z flowSpeed, w emissiveStrength
+    [FieldOffset(272)] public Vector3 SheenColorFactor;
+    [FieldOffset(284)] public float SheenRoughnessFactor;
+    [FieldOffset(288)] public Vector3 SpecularColorFactor;
+    [FieldOffset(300)] public float SpecularFactor;
+    [FieldOffset(304)] public float ClearcoatFactor;
+    [FieldOffset(308)] public float ClearcoatRoughnessFactor;
+    [FieldOffset(312)] public float ClearcoatNormalScale;
+    [FieldOffset(316)] public float AnisotropyStrength;
+    [FieldOffset(320)] public float AnisotropyRotation;
+    [FieldOffset(324)] public float IridescenceFactor;
+    [FieldOffset(328)] public float IridescenceIor;
+    [FieldOffset(332)] public float IridescenceThicknessMinimum;
+    [FieldOffset(336)] public float IridescenceThicknessMaximum;
 }

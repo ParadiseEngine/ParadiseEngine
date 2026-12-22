@@ -10,11 +10,12 @@
 #include "procedural.slang"
 #include "shading.slang"
 
+/// The material's normal map at <c>texcoord</c>, through its transform, in world space.
 float3 sampleNormal(float2 texcoord, float3 worldNormal, float4 worldTangent)
 {
     // Normal maps are two-channel (BC5, or the RGBA fallback's swizzled equivalent): only R/G
     // carry data. Reconstruct Z from the scaled XY: z = sqrt(1 - x*x - y*y).
-    float2 nxy = normalTexture.Sample(baseColorSampler, texcoord).xy * 2.0 - 1.0;
+    float2 nxy = normalTexture.Sample(baseColorSampler, transformNormalUv(texcoord)).xy * 2.0 - 1.0;
     nxy *= material.normalScale;
     float nz = sqrt(saturate(1.0 - dot(nxy, nxy)));
     float3 normalSample = float3(nxy, nz);
@@ -58,7 +59,7 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
     float4 baseColorSample = baseColorTexture.Sample(baseColorSampler, baseUv);
     surface.baseColor = baseColorSample * material.baseColorFactor;
 
-    float4 metallicRoughnessSample = metallicRoughnessTexture.Sample(baseColorSampler, input.texcoord);
+    float4 metallicRoughnessSample = metallicRoughnessTexture.Sample(baseColorSampler, transformMetallicRoughnessUv(input.texcoord));
     surface.metallic = saturate(material.metallicFactor * metallicRoughnessSample.b);
     surface.roughness = max(material.roughnessFactor * metallicRoughnessSample.g, 0.04); // clamp to avoid division by zero
 
@@ -82,10 +83,10 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
     float3 geometricNormal = input.isFrontFace ? input.worldNormal : -input.worldNormal;
     surface.N = sampleNormal(input.texcoord, geometricNormal, input.worldTangent);
 
-    float occlusionSample = occlusionTexture.Sample(baseColorSampler, input.texcoord).r;
+    float occlusionSample = occlusionTexture.Sample(baseColorSampler, transformOcclusionUv(input.texcoord)).r;
     surface.occlusion = lerp(1.0, occlusionSample, material.occlusionStrength);
 
-    surface.emissive = emissiveTexture.Sample(baseColorSampler, input.texcoord).rgb * material.emissiveFactor.rgb
+    surface.emissive = emissiveTexture.Sample(baseColorSampler, transformEmissiveUv(input.texcoord)).rgb * material.emissiveFactor
                      + procEmissive;
 
     return surface;

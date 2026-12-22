@@ -15,13 +15,17 @@ internal static class ParametersEmitter
     /// <summary>Members of the generated class and its base that a parameter must not be named after.</summary>
     private static readonly string[] s_reserved =
     [
-        "ProgramName", "ParameterLayout", "LoadProgram", "Layout", "MaterialId", "IsAttached", "BlockBytes",
+        "ProgramName", "ParameterLayout", "LoadProgram", "LoadSurfaceShader", "Layout", "MaterialId", "IsAttached", "BlockBytes",
         "BlockChanged", "GetTexture", "SetTexture", "GetSampler", "SetSampler", "ThrowOutOfRange",
         "Equals", "GetHashCode", "GetType", "ToString", "MemberwiseClone", "Finalize",
     ];
 
+    /// <summary>The source of a whole program's type, or null with the problems that name what could not be mirrored.</summary>
+    public static string? Emit(ShaderParameters parameters, string shaderName, string @namespace, out List<string> problems) =>
+        Emit(parameters, shaderName, @namespace, ProgramKind.Program, out problems);
+
     /// <summary>The source, or null with the problems that name what could not be mirrored.</summary>
-    public static string? Emit(ShaderParameters parameters, string shaderName, string @namespace, out List<string> problems)
+    public static string? Emit(ShaderParameters parameters, string shaderName, string @namespace, ProgramKind kind, out List<string> problems)
     {
         problems = [.. parameters.Problems];
         var typeName = TypeNameFor(shaderName);
@@ -62,13 +66,27 @@ internal static class ParametersEmitter
         source.AppendLine();
         source.AppendLine($"namespace {@namespace};");
         source.AppendLine();
-        source.AppendLine($"/// <summary>The material parameters of the shader program '{shaderName}': its group-2 bindings from 7 up.</summary>");
-        source.AppendLine("/// <remarks>Pass an instance to <c>MaterialResourceCache.AddMaterial</c>; a property set afterwards reaches the GPU");
-        source.AppendLine("/// before the next frame.</remarks>");
+        if (kind == ProgramKind.Surface)
+        {
+            source.AppendLine($"/// <summary>The material parameters of the surface shader '{shaderName}': its group-2 bindings from 7 up, which");
+            source.AppendLine("/// every pass of the surface binds.</summary>");
+            source.AppendLine("/// <remarks>Pass an instance to <c>MaterialResourceCache.AddMaterial</c> with the program ID that");
+            source.AppendLine("/// <c>PbrRenderer.RegisterSurfaceShader(LoadSurfaceShader())</c> returned; a property set afterwards reaches the GPU");
+            source.AppendLine("/// before the next frame.</remarks>");
+        }
+        else
+        {
+            source.AppendLine($"/// <summary>The material parameters of the shader program '{shaderName}': its group-2 bindings from 7 up.</summary>");
+            source.AppendLine("/// <remarks>Pass an instance to <c>MaterialResourceCache.AddMaterial</c>; a property set afterwards reaches the GPU");
+            source.AppendLine("/// before the next frame.</remarks>");
+        }
+
         source.AppendLine($"[global::System.CodeDom.Compiler.GeneratedCode(\"Paradise.Rendering.Pbr.Generators\", \"1.0\")]");
         source.AppendLine($"public sealed partial class {typeName} : {Pbr}MaterialParameters");
         source.AppendLine("{");
-        source.AppendLine("    /// <summary>The name the program's compiled shaders are embedded under.</summary>");
+        source.AppendLine(kind == ProgramKind.Surface
+            ? "    /// <summary>The name the surface's main program is embedded under, and the prefix of its other passes'.</summary>"
+            : "    /// <summary>The name the program's compiled shaders are embedded under.</summary>");
         source.AppendLine($"    public const string ProgramName = \"Shaders.{shaderName}\";");
         source.AppendLine();
         EmitLayout(source, typeName, parameters);
@@ -76,9 +94,19 @@ internal static class ParametersEmitter
             source.AppendLine($"    private {StructName(block.Type)} {BlockField(block)};");
         source.AppendLine();
         EmitConstructor(source, typeName, parameters);
-        source.AppendLine("    /// <summary>The program, from the assembly this type was generated in.</summary>");
-        source.AppendLine($"    public static {Rendering}ShaderProgramDesc LoadProgram() =>");
-        source.AppendLine($"        {Rendering}ShaderProgramLoader.Load(typeof({typeName}).Assembly, ProgramName);");
+        if (kind == ProgramKind.Surface)
+        {
+            source.AppendLine("    /// <summary>The surface shader's programs, from the assembly this type was generated in, for");
+            source.AppendLine("    /// <c>PbrRenderer.RegisterSurfaceShader</c>.</summary>");
+            source.AppendLine($"    public static {Pbr}PbrSurfaceShader LoadSurfaceShader() =>");
+            source.AppendLine($"        {Pbr}PbrSurfaceShader.Load(typeof({typeName}).Assembly, ProgramName);");
+        }
+        else
+        {
+            source.AppendLine("    /// <summary>The program, from the assembly this type was generated in.</summary>");
+            source.AppendLine($"    public static {Rendering}ShaderProgramDesc LoadProgram() =>");
+            source.AppendLine($"        {Rendering}ShaderProgramLoader.Load(typeof({typeName}).Assembly, ProgramName);");
+        }
         for (var block = 0; block < parameters.Blocks.Count; block++)
             foreach (var field in parameters.Blocks[block].Type.Fields)
                 EmitProperty(source, typeName, parameters.Blocks[block], block, field);

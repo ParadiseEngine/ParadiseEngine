@@ -13,10 +13,84 @@ public enum PbrAlphaMode : byte
     Blend,
 }
 
-/// <summary>Offset, scale and rotation of the material's base-color texture coordinates.</summary>
+/// <summary>Offset, scale and rotation of one of a material's texture coordinates: glTF's <c>KHR_texture_transform</c>.</summary>
+/// <remarks>The coordinate is scaled, then rotated by <see cref="Rotation"/> radians, then offset. The rotation's sign
+/// matches Khronos's glTF Sample Renderer and three.js, not the extension README's GLSL sample, which read column-major
+/// turns the other way.</remarks>
 public readonly record struct PbrUvTransform(Vector2 Offset, Vector2 Scale, float Rotation)
 {
     public static readonly PbrUvTransform Identity = new(Vector2.Zero, Vector2.One, 0f);
+
+    /// <summary>The transform as the matrix the shaders apply: <c>uv' = Vector2.Transform(uv, ToMatrix())</c>.</summary>
+    /// <remarks>The identity's matrix is exactly the identity, so it moves no coordinate by a rounding step.</remarks>
+    public Matrix3x2 ToMatrix()
+    {
+        var (sin, cos) = MathF.SinCos(Rotation);
+        return new Matrix3x2(
+            cos * Scale.X, -sin * Scale.X,
+            sin * Scale.Y, cos * Scale.Y,
+            Offset.X, Offset.Y);
+    }
+}
+
+/// <summary>The glTF material extensions a material uses: which of <see cref="PbrMaterialDesc"/>'s extension
+/// members are set.</summary>
+/// <remarks>The same bits as <c>MaterialUniforms.extensions</c> (<c>MaterialClearcoat</c> and so on in
+/// <c>Common/material.slang</c>).</remarks>
+[Flags]
+public enum PbrMaterialExtensions : uint
+{
+    None = 0,
+    Clearcoat = 1,
+    Sheen = 2,
+    Anisotropy = 4,
+    Specular = 8,
+    Ior = 16,
+    Iridescence = 32,
+}
+
+/// <summary><c>KHR_materials_clearcoat</c>'s factors; the defaults are glTF's.</summary>
+public sealed record PbrClearcoat
+{
+    public float Factor { get; init; }
+    public float RoughnessFactor { get; init; }
+    /// <summary><c>clearcoatNormalTexture.scale</c>.</summary>
+    public float NormalScale { get; init; } = 1f;
+}
+
+/// <summary><c>KHR_materials_sheen</c>'s factors; the defaults are glTF's.</summary>
+public sealed record PbrSheen
+{
+    /// <summary>Linear RGB.</summary>
+    public Vector3 ColorFactor { get; init; }
+    public float RoughnessFactor { get; init; }
+}
+
+/// <summary><c>KHR_materials_anisotropy</c>'s factors; the defaults are glTF's.</summary>
+public sealed record PbrAnisotropy
+{
+    public float Strength { get; init; }
+    /// <summary>Radians, counter-clockwise from the tangent.</summary>
+    public float Rotation { get; init; }
+}
+
+/// <summary><c>KHR_materials_specular</c>'s factors; the defaults are glTF's.</summary>
+public sealed record PbrSpecular
+{
+    public float Factor { get; init; } = 1f;
+    /// <summary>Linear RGB.</summary>
+    public Vector3 ColorFactor { get; init; } = Vector3.One;
+}
+
+/// <summary><c>KHR_materials_iridescence</c>'s factors; the defaults are glTF's.</summary>
+public sealed record PbrIridescence
+{
+    public float Factor { get; init; }
+    public float Ior { get; init; } = 1.3f;
+    /// <summary>Nanometres.</summary>
+    public float ThicknessMinimum { get; init; } = 100f;
+    /// <summary>Nanometres.</summary>
+    public float ThicknessMaximum { get; init; } = 400f;
 }
 
 /// <summary>Renderer-owned material parameters, independent of source containers and asset documents.</summary>
@@ -49,6 +123,32 @@ public sealed record PbrMaterialDesc
     /// draw the full triangle, since they bind only the stock material layout.</remarks>
     public float AlphaCutoff { get; init; } = 0.5f;
     public PbrUvTransform BaseColorUvTransform { get; init; } = PbrUvTransform.Identity;
+    public PbrUvTransform MetallicRoughnessUvTransform { get; init; } = PbrUvTransform.Identity;
+    public PbrUvTransform NormalUvTransform { get; init; } = PbrUvTransform.Identity;
+    public PbrUvTransform OcclusionUvTransform { get; init; } = PbrUvTransform.Identity;
+    public PbrUvTransform EmissiveUvTransform { get; init; } = PbrUvTransform.Identity;
+
+    // The glTF material extensions: null where the material does not use one. They reach the shaders
+    // (MaterialUniforms), and no stock shading reads them yet.
+    public PbrClearcoat? Clearcoat { get; init; }
+    public PbrSheen? Sheen { get; init; }
+    public PbrAnisotropy? Anisotropy { get; init; }
+    public PbrSpecular? Specular { get; init; }
+
+    /// <summary><c>KHR_materials_ior</c>'s index of refraction; null is glTF's 1.5 without the extension.</summary>
+    public float? Ior { get; init; }
+
+    public PbrIridescence? Iridescence { get; init; }
+
+    /// <summary>The extensions whose members are set.</summary>
+    public PbrMaterialExtensions Extensions =>
+        (Clearcoat is null ? 0 : PbrMaterialExtensions.Clearcoat)
+        | (Sheen is null ? 0 : PbrMaterialExtensions.Sheen)
+        | (Anisotropy is null ? 0 : PbrMaterialExtensions.Anisotropy)
+        | (Specular is null ? 0 : PbrMaterialExtensions.Specular)
+        | (Ior is null ? 0 : PbrMaterialExtensions.Ior)
+        | (Iridescence is null ? 0 : PbrMaterialExtensions.Iridescence);
+
     public int ProcKind { get; init; }
     public float ProcNoiseScale { get; init; } = 1f;
     public float ProcFlowSpeed { get; init; } = 1f;

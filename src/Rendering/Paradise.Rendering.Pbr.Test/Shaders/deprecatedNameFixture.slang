@@ -1,16 +1,17 @@
-// deprecatedNameFixture.slang: a game shader written against shader API 1, which still reads the
-// frame arrays #547 replaced. API 2 keeps them as deprecated shims (SHADER_API.md), so it compiles
-// with a warning naming each replacement; fragmentReplacement reads the same values through the
-// replacements. ShaderApiTests.cs checks that the two draw the same image, and
-// tools/slang/test_shader_diagnostics.py that the build warns at each old name.
+// deprecatedNameFixture.slang: a game shader written against shader API 2, which still reads the
+// base-color transform and the alpha cutoff from the material lanes API 3 named. API 3 keeps them as
+// deprecated shims (SHADER_API.md), so it compiles with a warning naming each replacement;
+// fragmentReplacement reads the same values through the replacements. ShaderApiTests.cs checks that
+// the two draw the same image, and tools/slang/test_shader_diagnostics.py that the build warns at each
+// old name.
 #include "Common/pbrCore.slang"
 
-// Lights and shadow-view values made visible in the emissive. The clip position counts only by
-// its signs, so that a matrix product the two paths may round differently cannot change a texel.
-float3 lightTint(SceneLight light, float4 clip, float4 rect, float4 data, float4 depth)
+// The base-color transform and the alpha values made visible in the emissive. Each counts only by a
+// threshold, so that the shim's arithmetic and the replacement's cannot round a texel apart.
+float3 materialTint(float2 offset, float2 scale, float rotation, float cutoff, float masked)
 {
-    float3 sides = float3(clip.x > 0.0 ? 1.0 : 0.0, clip.y > 0.0 ? 1.0 : 0.0, clip.w > 0.0 ? 1.0 : 0.0);
-    return light.colorAndIntensity.rgb * 0.25 + sides * 0.05 + saturate(rect.xyz + data.xyz + depth.xyz) * 0.05;
+    float3 transform = float3(offset.x > 0.2 ? 1.0 : 0.0, scale.y > 2.5 ? 1.0 : 0.0, abs(rotation) < 0.01 ? 1.0 : 0.0);
+    return transform * 0.1 + float3(cutoff > 0.3 ? 1.0 : 0.0, masked > 0.5 ? 1.0 : 0.0, 0.0) * 0.05;
 }
 
 [shader("vertex")]
@@ -22,21 +23,20 @@ VertexOutput vertexMain(VertexInput input)
 [shader("fragment")]
 float4 fragmentMain(FragmentInput input) : SV_Target
 {
-    SceneLight light = frame.sceneLights[0];
-    int view = max(int(light.spotAngles.z), 0);
-    float4 clip = mul(frame.sceneLightShadowMatrices[view], float4(input.worldPos, 1.0));
+    float4 offsetScale = material.uvOffsetScale;
+    float4 rotation = material.uvRotation;
     PbrSurface surface = resolvePbrSurface(input);
-    surface.emissive += lightTint(light, clip, frame.shadowViewRects[view], frame.shadowViewData[view], frame.shadowViewDepth[view]);
+    surface.emissive += materialTint(offsetScale.xy, offsetScale.zw, rotation.x, rotation.y, rotation.z);
     return shadeSurface(input, surface);
 }
 
 [shader("fragment")]
 float4 fragmentReplacement(FragmentInput input) : SV_Target
 {
-    SceneLight light = sceneLight(0);
-    int view = max(int(light.spotAngles.z), 0);
-    float4 clip = shadowViewClip(view, input.worldPos);
+    float2 offset = transformBaseColorUv(float2(0.0, 0.0));
+    float2 v = transformBaseColorUv(float2(0.0, 1.0)) - offset;
     PbrSurface surface = resolvePbrSurface(input);
-    surface.emissive += lightTint(light, clip, shadowViewRect(view), shadowViewData(view), shadowViewDepth(view));
+    surface.emissive += materialTint(offset, float2(1.0, length(v)), atan2(v.x, v.y), material.alphaCutoff,
+        material.alphaMasked != 0u ? 1.0 : 0.0);
     return shadeSurface(input, surface);
 }

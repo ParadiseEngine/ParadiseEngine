@@ -218,12 +218,45 @@ namespace Paradise.Export.Data
         public float[] BaseColorUvOffset { get; set; } = [0f, 0f];
         public float[] BaseColorUvScale { get; set; } = [1f, 1f];
         public float BaseColorUvRotation { get; set; }
+        // KHR_texture_transform on the other four textures (#571), which extraction writes only where the
+        // source has one: absent is the identity.
+        public float[] MetallicRoughnessUvOffset { get; set; } = [0f, 0f];
+        public float[] MetallicRoughnessUvScale { get; set; } = [1f, 1f];
+        public float MetallicRoughnessUvRotation { get; set; }
+        public float[] NormalUvOffset { get; set; } = [0f, 0f];
+        public float[] NormalUvScale { get; set; } = [1f, 1f];
+        public float NormalUvRotation { get; set; }
+        public float[] OcclusionUvOffset { get; set; } = [0f, 0f];
+        public float[] OcclusionUvScale { get; set; } = [1f, 1f];
+        public float OcclusionUvRotation { get; set; }
+        public float[] EmissiveUvOffset { get; set; } = [0f, 0f];
+        public float[] EmissiveUvScale { get; set; } = [1f, 1f];
+        public float EmissiveUvRotation { get; set; }
         public string AlphaMode { get; set; } = "Opaque";
+        // glTF alphaCutoff, which extraction writes into every material document.
+        public float AlphaCutoff { get; set; } = 0.5f;
         // glTF doubleSided, which extraction writes into every material document. Absent reads as
         // true, how every material rendered before the field was read, rather than glTF's false.
         public bool DoubleSided { get; set; } = true;
         public int RenderQueue { get; set; } = -1;
         public float TransmissionFactor { get; set; }
+        // The glTF material extensions' factors (#571), which extraction writes only where the source carries
+        // the extension: an extension none of whose keys is present is one the material does not use, and a
+        // key absent beside one that is present takes glTF's default. Colours are linear RGB.
+        public float? ClearcoatFactor { get; set; }
+        public float? ClearcoatRoughnessFactor { get; set; }
+        public float? ClearcoatNormalScale { get; set; }
+        public float[]? SheenColorFactor { get; set; }
+        public float? SheenRoughnessFactor { get; set; }
+        public float? AnisotropyStrength { get; set; }
+        public float? AnisotropyRotation { get; set; }
+        public float? SpecularFactor { get; set; }
+        public float[]? SpecularColorFactor { get; set; }
+        public float? Ior { get; set; }
+        public float? IridescenceFactor { get; set; }
+        public float? IridescenceIor { get; set; }
+        public float? IridescenceThicknessMinimum { get; set; }
+        public float? IridescenceThicknessMaximum { get; set; }
         // Procedural animated material (noise recipe in the runtime shader). MaterialKind names the
         // recipe ("lava", "marble", "jade", "ice", "gem", "molten_metal", "obsidian", "amber",
         // "nebula"); "" = a normal PBR material. EmissiveStrength is an UNCLAMPED HDR multiplier on

@@ -158,15 +158,7 @@ public static class GltfSceneReader
                 ? new Vector3(em[0], em[1], em[2])
                 : Vector3.Zero;
 
-            var uvTransform = GltfUvTransform.Identity;
-            if (pbr?.BaseColorTexture?.Extensions?.Transform is { } t)
-            {
-                uvTransform = new GltfUvTransform(
-                    t.Offset is { Length: 2 } o ? new Vector2(o[0], o[1]) : Vector2.Zero,
-                    t.Scale is { Length: 2 } s ? new Vector2(s[0], s[1]) : Vector2.One,
-                    t.Rotation ?? 0f);
-            }
-
+            var extensions = src.Extensions;
             materials[i] = new GltfMaterialData(
                 Name: src.Name,
                 BaseColorFactor: baseColor,
@@ -190,10 +182,45 @@ public static class GltfSceneReader
                 NormalImage: ResolveImage(root, src.NormalTexture?.Index),
                 OcclusionImage: ResolveImage(root, src.OcclusionTexture?.Index),
                 EmissiveImage: ResolveImage(root, src.EmissiveTexture?.Index),
-                BaseColorUvTransform: uvTransform);
+                BaseColorUvTransform: UvTransform(pbr?.BaseColorTexture?.Extensions))
+            {
+                MetallicRoughnessUvTransform = UvTransform(pbr?.MetallicRoughnessTexture?.Extensions),
+                NormalUvTransform = UvTransform(src.NormalTexture?.Extensions),
+                OcclusionUvTransform = UvTransform(src.OcclusionTexture?.Extensions),
+                EmissiveUvTransform = UvTransform(src.EmissiveTexture?.Extensions),
+                Clearcoat = extensions?.Clearcoat is { } clearcoat
+                    ? new GltfClearcoat(clearcoat.ClearcoatFactor ?? 0f, clearcoat.ClearcoatRoughnessFactor ?? 0f,
+                        clearcoat.ClearcoatNormalTexture?.Scale ?? 1f)
+                    : null,
+                Sheen = extensions?.Sheen is { } sheen
+                    ? new GltfSheen(Vector3Or(sheen.SheenColorFactor, Vector3.Zero), sheen.SheenRoughnessFactor ?? 0f)
+                    : null,
+                Anisotropy = extensions?.Anisotropy is { } anisotropy
+                    ? new GltfAnisotropy(anisotropy.AnisotropyStrength ?? 0f, anisotropy.AnisotropyRotation ?? 0f)
+                    : null,
+                Specular = extensions?.Specular is { } specular
+                    ? new GltfSpecular(specular.SpecularFactor ?? 1f, Vector3Or(specular.SpecularColorFactor, Vector3.One))
+                    : null,
+                Ior = extensions?.Ior is { } ior ? ior.Ior ?? 1.5f : null,
+                Iridescence = extensions?.Iridescence is { } iridescence
+                    ? new GltfIridescence(iridescence.IridescenceFactor ?? 0f, iridescence.IridescenceIor ?? 1.3f,
+                        iridescence.IridescenceThicknessMinimum ?? 100f, iridescence.IridescenceThicknessMaximum ?? 400f)
+                    : null,
+            };
         }
         return materials;
     }
+
+    private static GltfUvTransform UvTransform(GltfTextureRefExtensions? extensions) =>
+        extensions?.Transform is { } t
+            ? new GltfUvTransform(
+                t.Offset is { Length: 2 } o ? new Vector2(o[0], o[1]) : Vector2.Zero,
+                t.Scale is { Length: 2 } s ? new Vector2(s[0], s[1]) : Vector2.One,
+                t.Rotation ?? 0f)
+            : GltfUvTransform.Identity;
+
+    private static Vector3 Vector3Or(float[]? values, Vector3 fallback) =>
+        values is { Length: 3 } v ? new Vector3(v[0], v[1], v[2]) : fallback;
 
     /// <summary>Texture index → image index, preferring the KHR_texture_basisu source (where
     /// the pipeline declares every KTX2 it writes) over the base source. −1 when absent.</summary>

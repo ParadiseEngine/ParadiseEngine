@@ -20,6 +20,8 @@
     <ProjectReference Include="..\Paradise.Assets.Pipeline\Paradise.Assets.Pipeline.csproj" />
     <!-- Cross-check the pipeline and standalone GLB container readers. -->
     <ProjectReference Include="..\Paradise.Assets.Gltf\Paradise.Assets.Gltf.csproj" />
+    <!-- A glTF material reaches the renderer's description through the built document (MaterialExtensionsTests). -->
+    <ProjectReference Include="..\..\Runtime\Paradise.Runtime.Pbr\Paradise.Runtime.Pbr.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\Paradise.Assets.Gltf.Test\GlbTestBuilder.cs" Link="GlbTestBuilder.cs" />

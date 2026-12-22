@@ -14,7 +14,7 @@ public readonly record struct MaterialTarget(uint Binding, string Target);
 public readonly record struct TraceSurface(Vector4 BaseColor, Vector3 Emissive, float Metallic);
 
 /// <summary>Owns material uniform buffers, bind groups, default textures and shared texture uploads.</summary>
-/// <remarks>Each material uses a 128-byte uniform block and the standard group-2 bindings.
+/// <remarks>Each material uses a 352-byte uniform block (<see cref="MaterialUniformsGpu"/>) and the standard group-2 bindings.
 /// Texture format and content form the sharing key: color, data and normal slots arrive in
 /// different formats, and two payloads that agree on both are one GPU texture.</remarks>
 public sealed class MaterialResourceCache : IDisposable
@@ -38,6 +38,8 @@ public sealed class MaterialResourceCache : IDisposable
     private readonly Dictionary<int, MaterialProgramOptions> _programOptions = new();
     // Surface shaders among them (PbrRenderer.RegisterSurfaceShader), and whether each has a vertex hook.
     private readonly Dictionary<int, bool> _surfaceDisplaces = new();
+    // Each surface shader's depth and motion programs, which bind its materials' group too and so check their parameters.
+    private readonly Dictionary<int, ShaderProgramDesc[]> _surfacePasses = new();
     // Each registered program's reflected uniform blocks, which material parameters are checked against.
     private readonly Dictionary<int, UniformBlockDesc[]> _programUniformBlocks = new();
     // Parameters of live materials changed since the last UploadParameters.
@@ -121,8 +123,9 @@ public sealed class MaterialResourceCache : IDisposable
 
     /// <summary>Creates a material of a custom program whose own bindings <paramref name="parameters"/> supplies: the type the build
     /// generated for the program.</summary>
-    /// <remarks>The parameters are checked against the program's reflection first, so a type generated from an older shader is
-    /// refused, naming the field that differs. The material owns a uniform buffer for each of their blocks, written with their
+    /// <remarks>The parameters are checked against the program's reflection first (a surface shader's depth and motion programs'
+    /// too, which bind the material's group as well), so a type generated from an older shader is refused, naming the field
+    /// that differs. The material owns a uniform buffer for each of their blocks, written with their
     /// values now and with each change before a later frame, and released with it, which also frees the parameters for
     /// another material. A sampler left unset binds the material sampler. A texture left unset binds white, unless
     /// <paramref name="targets"/> or <paramref name="extraEntries"/> names its binding: the material then binds that instead
@@ -141,6 +144,8 @@ public sealed class MaterialResourceCache : IDisposable
         parameters.CheckAttachable();
         var declared = parameters.Layout;
         declared.Verify(layout, _programUniformBlocks[programId]);
+        if (_surfacePasses.TryGetValue(programId, out var passes))
+            foreach (var pass in passes) declared.Verify(pass, pass.Name ?? declared.ProgramName);
         var external = new bool[declared.Textures.Count];
         foreach (var entry in extraEntries)
             ClaimExternal(parameters, external, entry.Binding, $"Extra entry at binding {entry.Binding}", nameof(extraEntries));
@@ -289,25 +294,7 @@ public sealed class MaterialResourceCache : IDisposable
                     "or target supplies it.", nameof(extraEntries));
         }
 
-        var uniforms = new MaterialUniformsGpu
-        {
-            BaseColorFactor = material.BaseColorFactor,
-            MetallicFactor = material.MetallicFactor,
-            RoughnessFactor = material.RoughnessFactor,
-            NormalScale = material.NormalScale,
-            OcclusionStrength = material.OcclusionStrength,
-            EmissiveFactor = new Vector4(material.EmissiveFactor, material.TransmissionFactor),
-            UvOffsetScale = new Vector4(
-                material.BaseColorUvTransform.Offset.X, material.BaseColorUvTransform.Offset.Y,
-                material.BaseColorUvTransform.Scale.X, material.BaseColorUvTransform.Scale.Y),
-            UvRotation = new Vector4(material.BaseColorUvTransform.Rotation,
-                float.IsFinite(material.AlphaCutoff) ? material.AlphaCutoff : 0.5f,
-                material.AlphaMode == PbrAlphaMode.Mask ? 1f : 0f, 0f),
-            ProcColorA = new Vector4(material.ProcColorA, 0f),
-            ProcColorB = new Vector4(material.ProcColorB, 0f),
-            ProcParams = new Vector4(material.ProcKind, material.ProcNoiseScale, material.ProcFlowSpeed, material.ProcEmissiveStrength),
-        };
-
+        var uniforms = Uniforms(material);
         var uboDesc = new BufferDesc($"PbrMaterial[{_materials.Count}]", 0, BufferUsage.Uniform);
         var ubo = _renderer.CreateBufferWithData(in uboDesc, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
         var references = new List<TextureKey>(5);
@@ -367,6 +354,58 @@ public sealed class MaterialResourceCache : IDisposable
             throw;
         }
     }
+
+    /// <summary>The material block a description fills: every member, with glTF's defaults for an extension it does not use.</summary>
+    internal static MaterialUniformsGpu Uniforms(PbrMaterialDesc material)
+    {
+        var clearcoat = material.Clearcoat ?? s_noClearcoat;
+        var sheen = material.Sheen ?? s_noSheen;
+        var anisotropy = material.Anisotropy ?? s_noAnisotropy;
+        var specular = material.Specular ?? s_noSpecular;
+        var iridescence = material.Iridescence ?? s_noIridescence;
+        return new MaterialUniformsGpu
+        {
+            BaseColorFactor = material.BaseColorFactor,
+            MetallicFactor = material.MetallicFactor,
+            RoughnessFactor = material.RoughnessFactor,
+            NormalScale = material.NormalScale,
+            OcclusionStrength = material.OcclusionStrength,
+            EmissiveFactor = material.EmissiveFactor,
+            TransmissionFactor = material.TransmissionFactor,
+            AlphaCutoff = float.IsFinite(material.AlphaCutoff) ? material.AlphaCutoff : 0.5f,
+            AlphaMasked = material.AlphaMode == PbrAlphaMode.Mask ? 1u : 0u,
+            Extensions = (uint)material.Extensions,
+            Ior = material.Ior ?? DefaultIor,
+            BaseColorUv = UvTransformGpu.From(material.BaseColorUvTransform),
+            MetallicRoughnessUv = UvTransformGpu.From(material.MetallicRoughnessUvTransform),
+            NormalUv = UvTransformGpu.From(material.NormalUvTransform),
+            OcclusionUv = UvTransformGpu.From(material.OcclusionUvTransform),
+            EmissiveUv = UvTransformGpu.From(material.EmissiveUvTransform),
+            ProcColorA = new Vector4(material.ProcColorA, 0f),
+            ProcColorB = new Vector4(material.ProcColorB, 0f),
+            ProcParams = new Vector4(material.ProcKind, material.ProcNoiseScale, material.ProcFlowSpeed, material.ProcEmissiveStrength),
+            SheenColorFactor = sheen.ColorFactor,
+            SheenRoughnessFactor = sheen.RoughnessFactor,
+            SpecularColorFactor = specular.ColorFactor,
+            SpecularFactor = specular.Factor,
+            ClearcoatFactor = clearcoat.Factor,
+            ClearcoatRoughnessFactor = clearcoat.RoughnessFactor,
+            ClearcoatNormalScale = clearcoat.NormalScale,
+            AnisotropyStrength = anisotropy.Strength,
+            AnisotropyRotation = anisotropy.Rotation,
+            IridescenceFactor = iridescence.Factor,
+            IridescenceIor = iridescence.Ior,
+            IridescenceThicknessMinimum = iridescence.ThicknessMinimum,
+            IridescenceThicknessMaximum = iridescence.ThicknessMaximum,
+        };
+    }
+
+    private const float DefaultIor = 1.5f;
+    private static readonly PbrClearcoat s_noClearcoat = new();
+    private static readonly PbrSheen s_noSheen = new();
+    private static readonly PbrAnisotropy s_noAnisotropy = new();
+    private static readonly PbrSpecular s_noSpecular = new();
+    private static readonly PbrIridescence s_noIridescence = new();
 
     /// <summary>Releases a material and its owned resources, returning false for an unknown or released ID.</summary>
     /// <remarks>Remove instances using the material before releasing it; IDs are never reused.
@@ -580,6 +619,7 @@ public sealed class MaterialResourceCache : IDisposable
         _programGroup2Layouts.Remove(programId);
         _programOptions.Remove(programId);
         _surfaceDisplaces.Remove(programId);
+        _surfacePasses.Remove(programId);
         _programUniformBlocks.Remove(programId);
         return true;
     }
@@ -589,12 +629,14 @@ public sealed class MaterialResourceCache : IDisposable
 
     /// <summary>Marks a registered program as a surface shader, whose materials the depth passes draw with its own
     /// programs where it displaces or cuts them out.</summary>
-    internal void RegisterSurfaceProgram(int programId, bool displaces)
+    /// <param name="passes">Its depth and motion programs, which material parameters are checked against as well.</param>
+    internal void RegisterSurfaceProgram(int programId, bool displaces, ShaderProgramDesc[] passes)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_programGroup2Layouts.ContainsKey(programId))
             throw new ArgumentException($"Material program {programId} has no registered layout.", nameof(programId));
         _surfaceDisplaces.Add(programId, displaces);
+        _surfacePasses.Add(programId, passes);
     }
 
     /// <summary>The surface shader whose own depth program draws the material in the prepass and the shadow
@@ -790,6 +832,7 @@ public sealed class MaterialResourceCache : IDisposable
         _programGroup2Layouts.Clear();
         _programOptions.Clear();
         _surfaceDisplaces.Clear();
+        _surfacePasses.Clear();
         _programUniformBlocks.Clear();
         _changedParameters.Clear();
         cleanup.Release(_defaultNormal, _renderer.DestroyTexture);

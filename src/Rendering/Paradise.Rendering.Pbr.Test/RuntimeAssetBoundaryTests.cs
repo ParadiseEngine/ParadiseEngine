@@ -104,7 +104,8 @@ public class RuntimeAssetBoundaryTests
         var uniforms = MemoryMarshal.Read<MaterialUniformsGpu>(backend.BufferData[buffer]);
 
         await Assert.That(uniforms.BaseColorFactor).IsEqualTo(Vector4.One);
-        await Assert.That(uniforms.UvOffsetScale).IsEqualTo(new Vector4(0, 0, 1, 1));
+        await Assert.That(uniforms.BaseColorUv.U).IsEqualTo(new Vector4(1, 0, 0, 0));
+        await Assert.That(uniforms.BaseColorUv.V).IsEqualTo(new Vector4(0, 1, 0, 0));
         await Assert.That(uniforms.NormalScale).IsEqualTo(1f);
         await Assert.That(uniforms.OcclusionStrength).IsEqualTo(1f);
         await Assert.That(uniforms.ProcParams).IsEqualTo(new Vector4(0, 1, 1, 1));
