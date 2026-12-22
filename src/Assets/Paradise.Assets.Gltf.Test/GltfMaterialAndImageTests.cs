@@ -107,6 +107,107 @@ public class GltfMaterialAndImageTests
         await Assert.That(asset.Meshes[0].Primitives[0].MaterialIndex).IsEqualTo(materialIndex);
     }
 
+    private static JsonObject Transformed(int texture, double offset, JsonObject? extra = null)
+    {
+        var info = extra ?? new JsonObject();
+        info["index"] = texture;
+        info["extensions"] = new JsonObject
+        {
+            ["KHR_texture_transform"] = new JsonObject
+            {
+                ["offset"] = new JsonArray { offset, offset + 0.5 },
+                ["scale"] = new JsonArray { 2.0, 4.0 },
+                ["rotation"] = offset * 2,
+            },
+        };
+        return info;
+    }
+
+    /// <summary>KHR_texture_transform on every texture and the six material extensions' factors (#571).</summary>
+    [Test]
+    public async Task every_texture_transform_and_the_material_extensions_factors_are_read()
+    {
+        var b = new GlbTestBuilder();
+        var position = b.AddFloatAccessor([0, 0, 0, 1, 0, 0, 0, 1, 0], "VEC3");
+        var texture = b.AddTexture(source: b.AddImage(Ktx2Payload(1)));
+        var material = new JsonObject
+        {
+            ["pbrMetallicRoughness"] = new JsonObject
+            {
+                ["baseColorTexture"] = Transformed(texture, 0.125),
+                ["metallicRoughnessTexture"] = Transformed(texture, 0.25),
+            },
+            ["normalTexture"] = Transformed(texture, 0.375, new JsonObject { ["scale"] = 0.5 }),
+            ["occlusionTexture"] = Transformed(texture, 0.5, new JsonObject { ["strength"] = 0.75 }),
+            ["emissiveTexture"] = Transformed(texture, 0.625),
+            ["extensions"] = new JsonObject
+            {
+                ["KHR_materials_clearcoat"] = new JsonObject
+                {
+                    ["clearcoatFactor"] = 0.7,
+                    ["clearcoatRoughnessFactor"] = 0.15,
+                    ["clearcoatNormalTexture"] = new JsonObject { ["index"] = texture, ["scale"] = 0.65 },
+                },
+                ["KHR_materials_sheen"] = new JsonObject { ["sheenColorFactor"] = new JsonArray { 0.2, 0.3, 0.4 }, ["sheenRoughnessFactor"] = 0.45 },
+                ["KHR_materials_anisotropy"] = new JsonObject { ["anisotropyStrength"] = 0.55, ["anisotropyRotation"] = 1.1 },
+                ["KHR_materials_specular"] = new JsonObject { ["specularFactor"] = 0.35, ["specularColorFactor"] = new JsonArray { 0.9, 0.85, 0.8 } },
+                ["KHR_materials_ior"] = new JsonObject { ["ior"] = 1.45 },
+                ["KHR_materials_iridescence"] = new JsonObject
+                {
+                    ["iridescenceFactor"] = 0.25,
+                    ["iridescenceIor"] = 1.6,
+                    ["iridescenceThicknessMinimum"] = 150.0,
+                    ["iridescenceThicknessMaximum"] = 450.0,
+                },
+            },
+        };
+        var materialIndex = b.AddMaterial(material);
+        b.SetSceneRoots(b.AddNode(mesh: b.AddMesh(GlbTestBuilder.Primitive(position, material: materialIndex))));
+
+        var m = GltfSceneReader.Read(b.Build()).Materials[materialIndex];
+
+        static GltfUvTransform Expected(float offset) => new(new Vector2(offset, offset + 0.5f), new Vector2(2f, 4f), offset * 2);
+        await Assert.That(m.BaseColorUvTransform).IsEqualTo(Expected(0.125f));
+        await Assert.That(m.MetallicRoughnessUvTransform).IsEqualTo(Expected(0.25f));
+        await Assert.That(m.NormalUvTransform).IsEqualTo(Expected(0.375f));
+        await Assert.That(m.OcclusionUvTransform).IsEqualTo(Expected(0.5f));
+        await Assert.That(m.EmissiveUvTransform).IsEqualTo(Expected(0.625f));
+        await Assert.That(m.NormalScale).IsEqualTo(0.5f);
+        await Assert.That(m.OcclusionStrength).IsEqualTo(0.75f);
+
+        await Assert.That(m.Clearcoat).IsEqualTo(new GltfClearcoat(0.7f, 0.15f, 0.65f));
+        await Assert.That(m.Sheen).IsEqualTo(new GltfSheen(new Vector3(0.2f, 0.3f, 0.4f), 0.45f));
+        await Assert.That(m.Anisotropy).IsEqualTo(new GltfAnisotropy(0.55f, 1.1f));
+        await Assert.That(m.Specular).IsEqualTo(new GltfSpecular(0.35f, new Vector3(0.9f, 0.85f, 0.8f)));
+        await Assert.That(m.Ior).IsEqualTo(1.45f);
+        await Assert.That(m.Iridescence).IsEqualTo(new GltfIridescence(0.25f, 1.6f, 150f, 450f));
+    }
+
+    /// <summary>An extension present with none of its properties takes glTF's defaults; one absent stays absent.</summary>
+    [Test]
+    public async Task an_empty_extension_takes_gltf_defaults_and_an_absent_one_is_null()
+    {
+        var b = AssetWithMaterial(new JsonObject
+        {
+            ["extensions"] = new JsonObject
+            {
+                ["KHR_materials_clearcoat"] = new JsonObject(),
+                ["KHR_materials_specular"] = new JsonObject(),
+                ["KHR_materials_ior"] = new JsonObject(),
+                ["KHR_materials_iridescence"] = new JsonObject(),
+            },
+        }, out var materialIndex);
+        var m = GltfSceneReader.Read(b.Build()).Materials[materialIndex];
+
+        await Assert.That(m.Clearcoat).IsEqualTo(new GltfClearcoat(0f, 0f, 1f));
+        await Assert.That(m.Specular).IsEqualTo(new GltfSpecular(1f, Vector3.One));
+        await Assert.That(m.Ior).IsEqualTo(1.5f);
+        await Assert.That(m.Iridescence).IsEqualTo(new GltfIridescence(0f, 1.3f, 100f, 400f));
+        await Assert.That(m.Sheen).IsNull();
+        await Assert.That(m.Anisotropy).IsNull();
+        await Assert.That(m.NormalUvTransform).IsEqualTo(GltfUvTransform.Identity);
+    }
+
     [Test]
     public async Task defaulted_material_uses_gltf_spec_defaults()
     {
@@ -123,6 +224,10 @@ public class GltfMaterialAndImageTests
         await Assert.That(m.BaseColorImage).IsEqualTo(-1);
         await Assert.That(m.NormalImage).IsEqualTo(-1);
         await Assert.That(m.BaseColorUvTransform).IsEqualTo(GltfUvTransform.Identity);
+        await Assert.That(m.EmissiveUvTransform).IsEqualTo(GltfUvTransform.Identity);
+        await Assert.That(m.Clearcoat).IsNull();
+        await Assert.That(m.Ior).IsNull();
+        await Assert.That(m.Iridescence).IsNull();
     }
 
     [Test]

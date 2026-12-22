@@ -377,7 +377,7 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     ambient += ssrColor * ssrWeight * energyComp * (F0 * envAb.x + f90i * envAb.y) * occlusion;
 
     float3 color = ambient + Lo;
-    float transmission = saturate(material.emissiveFactor.w);
+    float transmission = saturate(material.transmissionFactor);
     if (transmission > 0.0)
     {
         float fresnel = glassFresnel(N, V);
