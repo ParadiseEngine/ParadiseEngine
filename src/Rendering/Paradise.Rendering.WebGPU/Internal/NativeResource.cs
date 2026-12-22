@@ -7,6 +7,8 @@ internal sealed class NativeResource<T>(T native, List<IDisposable> dependencies
 
     public void Dispose()
     {
+        // A pipeline not built yet must never be built from the modules and layout released below.
+        if (Native is DeferredPipeline pipeline) pipeline.Abandon();
         foreach (var dependency in dependencies) dependency.Dispose();
         dependencies.Clear();
     }
