@@ -76,10 +76,14 @@ internal sealed partial class WebGpuDevice : IDisposable
 
     public SlotTable<WgShaderModule> Shaders { get; } = new();
     public SlotTable<WgBuffer> Buffers { get; } = new();
-    public SlotTable<WgRenderPipeline> Pipelines { get; } = new();
+    public SlotTable<DeferredRenderPipeline> Pipelines { get; } = new();
     // Compute pipelines live in their own slot space (and their own public handle type) so the
     // render-pipeline side tables — depth flags, content cache — never see them.
-    public SlotTable<WgComputePipeline> ComputePipelines { get; } = new();
+    public SlotTable<DeferredComputePipeline> ComputePipelines { get; } = new();
+
+    /// <summary>The queue that builds pipelines through Dawn's asynchronous creation once a stream binds them; null
+    /// where every pipeline is built in the call that creates it.</summary>
+    public PipelineBuilder? Builder { get; private set; }
     // One default view per texture covers the common sampled-2D + depth-attachment cases; explicit
     // TextureViews (below) provide per-layer / D2-array views for the shadow-map array.
     public SlotTable<TextureEntry> Textures { get; } = new();
@@ -109,7 +113,7 @@ internal sealed partial class WebGpuDevice : IDisposable
     private readonly Dictionary<BindGroupHandle, RefCountedCache<string, WgBindGroupLayout>.Lease> _bindGroupLayouts = [];
     private readonly RefCountedCache<ShaderModuleCacheKey, WgShaderModule> _shaderModuleCache = new();
     private readonly Dictionary<ShaderHandle, RefCountedCache<ShaderModuleCacheKey, WgShaderModule>.Lease> _shaderModuleLeases = [];
-    private readonly Dictionary<ComputePipelineHandle, NativeResource<WgComputePipeline>> _computePipelineResources = [];
+    private readonly Dictionary<ComputePipelineHandle, NativeResource<DeferredComputePipeline>> _computePipelineResources = [];
 
     private readonly record struct ShaderModuleCacheKey(string Wgsl, string EntryPoint, ShaderStage Stage);
 
@@ -146,7 +150,7 @@ internal sealed partial class WebGpuDevice : IDisposable
 
     public static WebGpuDevice Create(WgInstance instance, WgSurface? compatibleSurface, ILogger? logger = null,
         WebGpuSharp.BackendType backendType = WebGpuSharp.BackendType.Undefined, bool allowUnsafeApis = false,
-        IWebGpuPipelineCache? pipelineCache = null)
+        IWebGpuPipelineCache? pipelineCache = null, bool skipShaderOptimizations = false)
     {
         const ulong AdapterTimeoutNs = 10_000_000_000UL; // 10s — generous for cold first-run on CI
 
@@ -204,7 +208,8 @@ internal sealed partial class WebGpuDevice : IDisposable
         // Dawn may invoke the device's callbacks on foreign threads; the logger's sinks must be
         // thread-safe. Each device logs to its own, so each host routes device diagnostics itself.
         var sink = new DawnDevice.Sink(logger ?? NullLogger.Instance, pipelineCache);
-        var (device, sinkId) = DawnDevice.Request(instance, adapter, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(features), sink, AdapterTimeoutNs);
+        var (device, sinkId) = DawnDevice.Request(instance, adapter, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(features), sink,
+            AdapterTimeoutNs, skipShaderOptimizations);
 
         var queue = device.GetQueue();
         var result = new WebGpuDevice(instance, adapter, device, queue, sinkId)
@@ -627,12 +632,12 @@ internal sealed partial class WebGpuDevice : IDisposable
         }
     }
 
-    /// <summary>Build a native WebGPU pipeline from <paramref name="desc"/> without allocating a
-    /// slot-table entry. Used by <c>WebGpuRenderer.CreatePipeline</c> in conjunction with
+    /// <summary>A native WebGPU pipeline for <paramref name="desc"/>, built now, or queued for <see cref="Builder"/>,
+    /// without allocating a slot-table entry. Used by <c>WebGpuRenderer.CreatePipeline</c> in conjunction with
     /// the cache + <see cref="RegisterPipeline"/>: the cache compares full structural keys,
     /// and every CreatePipeline call mints its own public handle pointing at the
     /// shared native pipeline.</summary>
-    public NativeResource<WgRenderPipeline> BuildNativePipeline(in PipelineDesc desc)
+    public NativeResource<DeferredRenderPipeline> BuildNativePipeline(in PipelineDesc desc)
     {
         var dependencies = new List<IDisposable>();
         try
@@ -645,7 +650,7 @@ internal sealed partial class WebGpuDevice : IDisposable
                 layout = BuildPipelineLayout(explicitLayout);
                 dependencies.Add(layout);
             }
-            return new NativeResource<WgRenderPipeline>(BuildNativePipelineCore(desc, layout?.Native), dependencies);
+            return new NativeResource<DeferredRenderPipeline>(BuildNativePipelineCore(desc, layout?.Native), dependencies);
         }
         catch
         {
@@ -660,7 +665,7 @@ internal sealed partial class WebGpuDevice : IDisposable
         if (_shaderModuleLeases.TryGetValue(handle, out var lease)) dependencies.Add(lease.Retain());
     }
 
-    private WgRenderPipeline BuildNativePipelineCore(in PipelineDesc desc, WgPipelineLayout? pipelineLayout)
+    private DeferredRenderPipeline BuildNativePipelineCore(in PipelineDesc desc, WgPipelineLayout? pipelineLayout)
     {
         var vertex = ResolveShader(desc.VertexShader);
         // Depth-only pipelines (e.g. the shadow caster) carry no fragment shader → no color target.
@@ -743,17 +748,17 @@ internal sealed partial class WebGpuDevice : IDisposable
             };
         }
 
-        var pipelineDesc = new WgRenderPipelineDescriptor
-        {
-            Label = desc.Name ?? string.Empty,
-            Layout = pipelineLayout!,
-            Vertex = new WgVertexState
+        var recipe = new RenderPipelineRecipe(
+            Device,
+            desc.Name ?? string.Empty,
+            pipelineLayout,
+            new WgVertexState
             {
                 Module = vertex,
                 EntryPoint = string.IsNullOrEmpty(desc.VertexEntryPoint) ? "vs_main" : desc.VertexEntryPoint,
                 Buffers = new WebGpuSharp.WebGpuManagedSpan<WgVertexBufferLayout>(vertexLayouts),
             },
-            Primitive = new WgPrimitiveState
+            new WgPrimitiveState
             {
                 Topology = FormatConversions.ToWgpu(desc.Topology),
                 StripIndexFormat = desc.Topology == PrimitiveTopology.LineStrip || desc.Topology == PrimitiveTopology.TriangleStrip
@@ -762,33 +767,26 @@ internal sealed partial class WebGpuDevice : IDisposable
                 FrontFace = FormatConversions.ToWgpu(desc.FrontFace),
                 CullMode = FormatConversions.ToWgpu(desc.Cull),
             },
-            Multisample = new WgMultisampleState { Count = 1, Mask = uint.MaxValue },
-        };
-        if (hasFragment)
-        {
-            pipelineDesc.Fragment = new WgFragmentState
-            {
-                Module = fragment!, // non-null when hasFragment
-                EntryPoint = string.IsNullOrEmpty(desc.FragmentEntryPoint) ? "fs_main" : desc.FragmentEntryPoint,
-                // A depth-only fragment stage (an alpha-tested caster) discards and writes no color.
-                Targets = new WebGpuSharp.WebGpuManagedSpan<WgColorTargetState>(desc.WritesColor ? colorTargets : []),
-            };
-        }
-        // else: depth-only pipeline (no fragment stage, no color targets) — valid in WebGPU when a
-        // depth-stencil state is present (set below).
-
-        if (desc.DepthStencilFormat is { } depthFormat)
-        {
-            pipelineDesc.DepthStencil = new WgDepthStencilState
-            {
-                Format = FormatConversions.ToWgpu(depthFormat),
-                DepthWriteEnabled = desc.DepthWriteEnabled ? WgOptionalBool.True : WgOptionalBool.False,
-                DepthCompare = FormatConversions.ToWgpu(desc.DepthCompare),
-            };
-        }
-
-        return Device.CreateRenderPipelineSync(in pipelineDesc)
-            ?? throw new InvalidOperationException("RenderPipeline creation returned null.");
+            desc.DepthStencilFormat is { } depthFormat
+                ? new WgDepthStencilState
+                {
+                    Format = FormatConversions.ToWgpu(depthFormat),
+                    DepthWriteEnabled = desc.DepthWriteEnabled ? WgOptionalBool.True : WgOptionalBool.False,
+                    DepthCompare = FormatConversions.ToWgpu(desc.DepthCompare),
+                }
+                : null,
+            new WgMultisampleState { Count = 1, Mask = uint.MaxValue },
+            // Without a fragment stage the pipeline is depth-only, which WebGPU allows with a depth-stencil state.
+            hasFragment
+                ? new WgFragmentState
+                {
+                    Module = fragment!,
+                    EntryPoint = string.IsNullOrEmpty(desc.FragmentEntryPoint) ? "fs_main" : desc.FragmentEntryPoint,
+                    // A depth-only fragment stage (an alpha-tested caster) discards and writes no color.
+                    Targets = new WebGpuSharp.WebGpuManagedSpan<WgColorTargetState>(desc.WritesColor ? colorTargets : []),
+                }
+                : null);
+        return Defer(new DeferredRenderPipeline(recipe));
     }
 
     /// <summary>Maps a storage-texture access mode to the backend enum.</summary>
@@ -800,9 +798,9 @@ internal sealed partial class WebGpuDevice : IDisposable
         _ => throw new NotSupportedException($"Storage texture access '{access}' has no WebGPU mapping."),
     };
 
-    /// <summary>Build a native compute pipeline. Layout follows the render path's rule: explicit
-    /// when the program reflects groups, otherwise Dawn's implicit/auto layout.</summary>
-    public NativeResource<WgComputePipeline> BuildNativeComputePipeline(ShaderHandle shader, string entryPoint, PipelineLayoutDesc? layout)
+    /// <summary>A native compute pipeline, built now or queued for <see cref="Builder"/>. Layout follows the render
+    /// path's rule: explicit when the program reflects groups, otherwise Dawn's implicit/auto layout.</summary>
+    public NativeResource<DeferredComputePipeline> BuildNativeComputePipeline(ShaderHandle shader, string entryPoint, PipelineLayoutDesc? layout)
     {
         var dependencies = new List<IDisposable>();
         try
@@ -814,14 +812,8 @@ internal sealed partial class WebGpuDevice : IDisposable
                 pipelineLayout = BuildPipelineLayout(layout);
                 dependencies.Add(pipelineLayout);
             }
-            var desc = new WgComputePipelineDescriptor
-            {
-                Layout = pipelineLayout?.Native!,
-                Compute = new WgComputeState { Module = ResolveShader(shader), EntryPoint = entryPoint },
-            };
-            var native = Device.CreateComputePipelineSync(in desc)
-                ?? throw new InvalidOperationException("ComputePipeline creation returned null.");
-            return new NativeResource<WgComputePipeline>(native, dependencies);
+            var recipe = new ComputePipelineRecipe(Device, string.Empty, pipelineLayout?.Native, ResolveShader(shader), entryPoint);
+            return new NativeResource<DeferredComputePipeline>(Defer(new DeferredComputePipeline(recipe)), dependencies);
         }
         catch
         {
@@ -830,7 +822,7 @@ internal sealed partial class WebGpuDevice : IDisposable
         }
     }
 
-    public ComputePipelineHandle RegisterComputePipeline(NativeResource<WgComputePipeline> resource)
+    public ComputePipelineHandle RegisterComputePipeline(NativeResource<DeferredComputePipeline> resource)
     {
         var (index, generation) = ComputePipelines.Add(resource.Native);
         var handle = new ComputePipelineHandle(index, generation);
@@ -838,11 +830,12 @@ internal sealed partial class WebGpuDevice : IDisposable
         return handle;
     }
 
+    /// <summary>The native compute pipeline, waiting for it or building it when it is not built yet.</summary>
     public WgComputePipeline ResolveComputePipeline(ComputePipelineHandle h)
     {
         if (!ComputePipelines.TryGet(h.Index, h.Generation, out var pipeline))
             throw new StaleHandleException($"Compute pipeline handle ({h.Index},{h.Generation}) is stale or invalid.");
-        return pipeline;
+        return pipeline.Native ?? Resolve(pipeline);
     }
 
     /// <summary>Invalidate the slot. Compute pipelines have no content cache, so detaching drops
@@ -855,17 +848,48 @@ internal sealed partial class WebGpuDevice : IDisposable
         return true;
     }
 
-    public PipelineHandle RegisterPipeline(WgRenderPipeline native)
+    public PipelineHandle RegisterPipeline(DeferredRenderPipeline pipeline)
     {
-        var (index, generation) = Pipelines.Add(native);
+        var (index, generation) = Pipelines.Add(pipeline);
         return new PipelineHandle(index, generation);
     }
 
+    /// <summary>The native render pipeline, waiting for it or building it when it is not built yet.</summary>
     public WgRenderPipeline ResolvePipeline(PipelineHandle h)
     {
         if (!Pipelines.TryGet(h.Index, h.Generation, out var pipeline))
             throw new StaleHandleException($"Pipeline handle ({h.Index},{h.Generation}) is stale or invalid.");
+        return pipeline.Native ?? Resolve(pipeline);
+    }
+
+    /// <summary>A stream about to be executed binds the pipeline: <see cref="Builder"/> builds it before those no stream
+    /// has bound.</summary>
+    /// <returns>Whether the builder had it queued and no stream had bound it before.</returns>
+    public bool Need(PipelineHandle h) =>
+        Builder is { } builder && Pipelines.TryGet(h.Index, h.Generation, out var pipeline) && builder.Need(pipeline);
+
+    /// <inheritdoc cref="Need(PipelineHandle)"/>
+    public bool Need(ComputePipelineHandle h) =>
+        Builder is { } builder && ComputePipelines.TryGet(h.Index, h.Generation, out var pipeline) && builder.Need(pipeline);
+
+    /// <summary>From now on pipelines are built through Dawn's asynchronous creation once a stream binds them
+    /// (<see cref="PipelineBuilder"/>), and <paramref name="report"/> hears of each one built.</summary>
+    public void BuildInParallel(Action<DeferredPipeline, PipelineCacheOutcome> report) =>
+        Builder ??= new PipelineBuilder(Instance, () => CacheLookups, report);
+
+    private T Defer<T>(T pipeline) where T : DeferredPipeline
+    {
+        if (Builder is { } builder) builder.Add(pipeline);
+        else pipeline.Build();
         return pipeline;
+    }
+
+    private TNative Resolve<TNative>(DeferredPipeline<TNative> pipeline) where TNative : class
+    {
+        // Without a builder every pipeline is built when it is created; one that is not was destroyed meanwhile.
+        var builder = Builder ?? throw new InvalidOperationException("The pipeline was destroyed before it was built.");
+        builder.Resolve(pipeline);
+        return pipeline.Native!;
     }
 
     /// <summary>Invalidates a pipeline slot; the renderer also releases its corresponding cache lease.</summary>
@@ -905,6 +929,7 @@ internal sealed partial class WebGpuDevice : IDisposable
         if (_disposed) return;
         _disposed = true;
         foreach (var resource in _computePipelineResources.Values) resource.Dispose();
+        Builder?.Shutdown();
         foreach (var layout in _bindGroupLayouts.Values) layout.Dispose();
         foreach (var shader in _shaderModuleLeases.Values) shader.Dispose();
         _computePipelineResources.Clear();

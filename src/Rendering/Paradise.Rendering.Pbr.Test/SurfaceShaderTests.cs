@@ -38,14 +38,15 @@ public class SurfaceShaderTests
 
     /// <summary>What every pass of a frame left: the color target, the prepass's normal and depth, the shadow
     /// atlas and the motion vectors, each as its bytes; and the validation errors of the renderer's whole life.</summary>
-    private sealed record Passes(byte[] Color, byte[] Prepass, byte[] Atlas, byte[] Motion, string Errors);
+    internal sealed record Passes(byte[] Color, byte[] Prepass, byte[] Atlas, byte[] Motion, string Errors);
 
     /// <summary>A renderer with a capture of every pass, over a scene whose materials one of two ways makes: the stock
     /// program, or a surface shader.</summary>
-    private sealed class Rig : IDisposable
+    internal sealed class Rig : IDisposable
     {
         private readonly IReadbackRenderer _backend;
         private readonly PassCapture _capture;
+        private bool _scoped = true;
 
         public Rig(IReadbackRenderer backend, PbrSurfaceShader? surface)
         {
@@ -67,14 +68,19 @@ public class SurfaceShaderTests
         public int Material(PbrMaterialDesc desc, PbrMaterialTextures textures = default, params BindGroupEntryDesc[] extras) =>
             Pbr.Materials.AddMaterial(in desc, textures, ProgramId, extras);
 
-        public Passes Render(PbrScene scene, int frames, Action<int>? beforeFrame = null)
+        /// <summary>Renders frames <paramref name="firstFrame"/> on; the errors are those of the render, and of the
+        /// rig's construction for its first.</summary>
+        /// <remarks>Dawn keeps error scopes per thread: a render pushes and pops its own on the thread it runs on.</remarks>
+        public Passes Render(PbrScene scene, int frames, Action<int>? beforeFrame = null, int firstFrame = 0)
         {
-            for (var frame = 0; frame < frames; frame++)
+            if (!_scoped) TestBackend.PushValidationScope(_backend);
+            for (var frame = firstFrame; frame < firstFrame + frames; frame++)
             {
                 beforeFrame?.Invoke(frame);
                 Pbr.RenderFrame(scene);
             }
             var color = _backend.ReadbackColor(out _, out _).ToArray();
+            _scoped = false;
             return new Passes(color, _capture.Prepass(), _capture.Atlas(), _capture.Motion(), TestBackend.PopValidationScope(_backend));
         }
 
@@ -387,7 +393,7 @@ public class SurfaceShaderTests
         }
     }
 
-    private static (TextureHandle Texture, TextureViewHandle View) Heightfield(IRenderer renderer, float height)
+    internal static (TextureHandle Texture, TextureViewHandle View) Heightfield(IRenderer renderer, float height)
     {
         var texture = renderer.CreateTexture(new TextureDesc("SurfaceHeightfield", 4, 4, 1, 1, 1, TextureDimension.D2,
             TextureFormat.Rgba16Float, TextureUsage.TextureBinding | TextureUsage.CopyDst));

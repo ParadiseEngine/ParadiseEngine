@@ -201,6 +201,30 @@ public sealed partial class PbrRenderer : IDisposable
         _programs.Reload(Materials, programId, program);
     }
 
+    /// <summary>Replaces a registered surface shader's programs, every pass's, under its ID, keeping its materials and
+    /// their bind groups; the next frame draws with them in the main pass, the prepass, the shadow casters and the
+    /// motion vectors.</summary>
+    /// <remarks>Call between frames. The three programs are validated as <see cref="RegisterSurfaceShader"/> validates
+    /// them, the main program's group-2 layout must be the one the surface's materials were built with, and the surface
+    /// must keep or lack the vertex hook as the registered one does: whether it displaces decided how every pass draws
+    /// the materials made with it. A surface that fails any of these is refused before anything changes, so the
+    /// registered programs keep drawing. Otherwise the surface's cached pipelines are destroyed and rebuild on their
+    /// next use, and the shadow views kept from earlier frames are drawn again. Shader hot reload
+    /// (<c>Paradise.Rendering.ShaderReload</c>) calls this.</remarks>
+    /// <exception cref="ArgumentException">No custom program is registered as <paramref name="programId"/>.</exception>
+    /// <exception cref="InvalidOperationException">The program is not a surface shader; or the surface is invalid, not
+    /// layout-compatible with the frame, changes the group-2 layout (the message names the binding), or adds or removes
+    /// the vertex hook (the message names the surface).</exception>
+    public void ReloadSurfaceShader(int programId, PbrSurfaceShader surface)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(surface);
+        if (_rendering) throw new InvalidOperationException("Reload material programs between frames.");
+        _programs.ReloadSurface(Materials, programId, surface);
+        // The shadow cache compares casters, not what draws them: a surface's opacity cuts its masked materials' shadows.
+        Pipeline.Find<ShadowFeature>()?.InvalidateKeptViews();
+    }
+
     /// <summary>Stage one instance's joint matrices at <paramref name="offset"/> in the palette
     /// buffer. Call for every skinned instance each frame before <see cref="RenderFrame"/>, which
     /// uploads the whole staged range in one write.

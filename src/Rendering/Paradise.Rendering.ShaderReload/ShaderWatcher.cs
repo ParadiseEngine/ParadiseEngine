@@ -32,20 +32,29 @@ public sealed class ShaderReloadResult
     /// <summary>The key it was watched under.</summary>
     public int Key { get; }
 
-    /// <summary>One compile per shader it was watched with, in that order.</summary>
+    /// <summary>One compile per shader it was watched with, in that order; a surface shader's three programs, as
+    /// <see cref="SlangSurfaceCompilation.Programs"/> lists them.</summary>
     public IReadOnlyList<SlangCompilation> Compilations { get; }
+
+    /// <summary>The surface shader's generation and compile, for a key watched with one; null otherwise.</summary>
+    public SlangSurfaceCompilation? Surface { get; init; }
 
     /// <summary>Whether every shader compiled: a program is replaced with all of them or none.</summary>
     public bool Succeeded => Compilations.All(static compilation => compilation.Succeeded);
 
     /// <summary>The <see cref="Stopwatch.GetTimestamp"/> of the first file event that led to this compile.</summary>
     public long ChangeTimestamp { get; }
+
+    /// <summary>The watch it came from, and the changes it had seen when it started: what its hand-over meets.</summary>
+    internal object? Origin { get; init; }
+    internal int Requested { get; init; }
 }
 
 /// <summary>Watches shader sources and everything they include, and compiles a program again, off the calling
 /// thread, once the files it depends on have been left alone for <see cref="ShaderWatcherOptions.Debounce"/>.</summary>
-/// <remarks>A program is watched under a key with one shader or several that are replaced together. What it depends
-/// on is slangc's own dependency output: on <see cref="Watch"/> each program compiles once to learn it, and every
+/// <remarks>A program is watched under a key with one shader or several that are replaced together, or with a surface
+/// shader, whose programs are generated again before each compile (<see cref="SlangCompiler.CompileSurface"/>). What it
+/// depends on is slangc's own dependency output: on <c>Watch</c> each program compiles once to learn it, and every
 /// compile after updates it, so an edit to a shared header recompiles exactly the programs that include it.
 /// A failed compile is logged with the compiler's diagnostics and keeps the files it depended on before. Results wait
 /// for <see cref="TakeCompiled"/>, which never blocks: call it from the frame thread between frames.</remarks>
@@ -67,10 +76,14 @@ public sealed partial class ShaderWatcher : IDisposable
     private long _firstChange;
     private bool _disposed;
 
-    private sealed class Watched(IReadOnlyList<SlangShaderSource> shaders)
+    private sealed class Watched(IReadOnlyList<SlangShaderSource> shaders, SlangSurfaceSource? surface = null)
     {
         public IReadOnlyList<SlangShaderSource> Shaders { get; } = shaders;
-        public HashSet<string> Dependencies { get; set; } = new(shaders.Select(static shader => Path.GetFullPath(shader.Path)), s_paths);
+        public SlangSurfaceSource? Surface { get; } = surface;
+
+        public HashSet<string> Dependencies { get; set; } = new(surface is null
+            ? shaders.Select(static shader => Path.GetFullPath(shader.Path))
+            : [Path.GetFullPath(surface.Path)], s_paths);
 
         /// <summary>The content of each dependency as the last compile read it; an event for a file that still holds
         /// it changes nothing.</summary>
@@ -79,7 +92,13 @@ public sealed partial class ShaderWatcher : IDisposable
         /// tick of a coarse clock that keeps the length is still an edit.</remarks>
         public Dictionary<string, FileStamp> Stamps { get; set; } = new(s_paths);
 
-        public bool Scanned { get; set; }
+        /// <summary>Changes flushed for compiling, counted, and the count the last result taken had seen.</summary>
+        /// <remarks>A run hands over only what a change asked for: the first compile, or a run again of a program watched anew
+        /// while its compile ran, asked for nothing. <see cref="Delivered"/> moves only when a result is taken: a run the
+        /// queue dropped, superseded by a change that came while it ran, met nothing, and the run after it still sees the
+        /// changes unmet.</remarks>
+        public int Requested { get; set; }
+        public int Delivered { get; set; }
         public long ChangeTimestamp { get; set; }
     }
 
@@ -127,12 +146,27 @@ public sealed partial class ShaderWatcher : IDisposable
 
     /// <summary>Watches the program <paramref name="shaders"/> make up under <paramref name="key"/>, replacing what
     /// it watched before, and compiles it once in the background to learn what it includes.</summary>
-    /// <remarks>That first compile hands nothing over: the program it gives is the one the build gave.</remarks>
+    /// <remarks>That first compile hands nothing over: the program it gives is the one the build gave. Nor does a compile
+    /// a change did not ask for, such as the one a key watched again while its first compile ran gets.</remarks>
     public void Watch(int key, IReadOnlyList<SlangShaderSource> shaders)
     {
         ArgumentNullException.ThrowIfNull(shaders);
         if (shaders.Count == 0) throw new ArgumentException("A watched program needs at least one shader.", nameof(shaders));
-        var watched = new Watched([.. shaders]);
+        Watch(key, new Watched([.. shaders]));
+    }
+
+    /// <summary>Watches the programs <paramref name="surface"/> generates under <paramref name="key"/>, replacing what
+    /// it watched before: an edit to its file, or to a file its programs include, generates and compiles all three
+    /// again. Like <see cref="Watch(int, IReadOnlyList{SlangShaderSource})"/>, it compiles once in the background to
+    /// learn what they include, and that compile hands nothing over.</summary>
+    public void Watch(int key, SlangSurfaceSource surface)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        Watch(key, new Watched([], surface));
+    }
+
+    private void Watch(int key, Watched watched)
+    {
         foreach (var source in watched.Dependencies) watched.Stamps[source] = FileStamp.Of(source);
         FileSystemWatcher[] retired;
         lock (_gate)
@@ -167,8 +201,19 @@ public sealed partial class ShaderWatcher : IDisposable
     public void TakeCompiled(List<ShaderReloadResult> results)
     {
         ArgumentNullException.ThrowIfNull(results);
+        var first = results.Count;
         _queue.TakeFinished(results);
+        lock (_gate)
+        {
+            for (var i = first; i < results.Count; i++)
+            {
+                if (results[i].Origin is Watched watched) watched.Delivered = Math.Max(watched.Delivered, results[i].Requested);
+            }
+        }
     }
+
+    /// <summary>Runs as a compile of a key starts, before it reads anything: where a test lands an event.</summary>
+    internal Action<int>? CompileStartingForTest { get; set; }
 
     /// <summary>Records a change to <paramref name="path"/>, as a file event does, and restarts the debounce.</summary>
     internal void NotifyChanged(string path)
@@ -199,7 +244,7 @@ public sealed partial class ShaderWatcher : IDisposable
         if (_changed.Add(key)) _timer.Change(_debounce, Timeout.InfiniteTimeSpan);
     }
 
-    private void Flush()
+    internal void Flush()
     {
         lock (_gate)
         {
@@ -208,6 +253,7 @@ public sealed partial class ShaderWatcher : IDisposable
             {
                 if (!_watched.TryGetValue(key, out var watched)) continue;
                 watched.ChangeTimestamp = _firstChange;
+                watched.Requested++;
                 _queue.Enqueue(key);
             }
 
@@ -217,12 +263,15 @@ public sealed partial class ShaderWatcher : IDisposable
 
     private ShaderReloadResult? Compile(int key, CancellationToken cancellationToken)
     {
+        CompileStartingForTest?.Invoke(key);
         Watched? watched;
         string[] known;
+        int requested;
         lock (_gate)
         {
             if (!_watched.TryGetValue(key, out watched)) return null;
             known = [.. watched.Dependencies];
+            requested = watched.Requested;
         }
 
         // What the compile is about to read: an event for a write before this is already compiled.
@@ -235,40 +284,49 @@ public sealed partial class ShaderWatcher : IDisposable
         }
 
         var directory = Path.Combine(_outputRoot, key.ToString(CultureInfo.InvariantCulture));
-        var compilations = new SlangCompilation[watched.Shaders.Count];
-        for (var i = 0; i < compilations.Length; i++)
-            compilations[i] = CompileOne(watched.Shaders[i], directory, cancellationToken);
+        SlangSurfaceCompilation? surface = null;
+        IReadOnlyList<SlangCompilation> compilations;
+        IEnumerable<string> compiledDependencies;
+        if (watched.Surface is { } surfaceSource)
+        {
+            surface = CompileSurface(surfaceSource, directory, cancellationToken);
+            compilations = surface.Programs;
+            compiledDependencies = surface.Dependencies;
+        }
+        else
+        {
+            var each = new SlangCompilation[watched.Shaders.Count];
+            for (var i = 0; i < each.Length; i++)
+                each[i] = CompileOne(watched.Shaders[i], directory, cancellationToken);
+            compilations = each;
+            compiledDependencies = each.SelectMany(static compilation => compilation.Dependencies);
+        }
 
         // Files the compile found it includes, stamped unless they changed while it ran, so a late event for a write
         // before it is not taken for an edit.
         var discovered = new Dictionary<string, FileStamp>(s_paths);
         var changedWhileCompiling = false;
-        foreach (var file in compilations.SelectMany(static compilation => compilation.Dependencies))
+        foreach (var file in compiledDependencies)
         {
             if (stamps.ContainsKey(file)) continue;
             if (File.GetLastWriteTimeUtc(file) < started) discovered[file] = FileStamp.Of(file);
             else changedWhileCompiling = true;
         }
 
-        bool scan;
+        bool deliver;
         long changed;
         FileSystemWatcher[] retired;
         lock (_gate)
         {
             if (!_watched.TryGetValue(key, out var current) || current != watched) return null;
-            scan = !watched.Scanned;
+            deliver = requested > watched.Delivered;
             changed = watched.ChangeTimestamp;
-            var dependencies = new HashSet<string>(s_paths);
-            foreach (var compilation in compilations)
-            {
-                dependencies.UnionWith(compilation.Dependencies);
-                // A failed compile names only its source; what it included before may be what is broken.
-                if (!compilation.Succeeded) dependencies.UnionWith(watched.Dependencies);
-            }
+            var dependencies = new HashSet<string>(compiledDependencies, s_paths);
+            // A failed compile names only its source; what it included before may be what is broken.
+            if (compilations.Any(static compilation => !compilation.Succeeded)) dependencies.UnionWith(watched.Dependencies);
 
             watched.Dependencies = dependencies;
             foreach (var (file, stamp) in discovered) watched.Stamps.TryAdd(file, stamp);
-            watched.Scanned = true;
             retired = RefreshDirectories();
             // A file it found it includes was written while it ran, before anything watched it: compile again.
             if (changedWhileCompiling) MarkChanged(key);
@@ -284,7 +342,22 @@ public sealed partial class ShaderWatcher : IDisposable
                 LogCompileFailed(_logger, compilation.Shader.Name, compilation.Diagnostics);
         }
 
-        return scan ? null : new ShaderReloadResult(key, compilations, changed);
+        return deliver
+            ? new ShaderReloadResult(key, compilations, changed) { Surface = surface, Origin = watched, Requested = requested }
+            : null;
+    }
+
+    private SlangSurfaceCompilation CompileSurface(SlangSurfaceSource surface, string directory, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return _compiler.CompileSurface(surface, directory, cancellationToken);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception
+            or InvalidOperationException)
+        {
+            return SlangSurfaceCompilation.Failed(surface, error.Message);
+        }
     }
 
     private SlangCompilation CompileOne(SlangShaderSource shader, string directory, CancellationToken cancellationToken)

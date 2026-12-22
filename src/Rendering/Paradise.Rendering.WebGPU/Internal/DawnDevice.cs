@@ -31,8 +31,8 @@ internal static unsafe class DawnDevice
         public int CacheFailures;
 
         // Lookups the cache answered and lookups it could not, which pipeline reports tell apart. Dawn looks
-        // up on the thread that builds the pipeline, which for the synchronous calls the backend makes is the
-        // render thread; the counts are interlocked all the same.
+        // up on the thread that builds the pipeline: the render thread, or one of Dawn's workers for an
+        // asynchronous build (PipelineBuilder).
         public long CacheHits;
         public long CacheMisses;
     }
@@ -78,8 +78,10 @@ internal static unsafe class DawnDevice
     private static long s_nextId;
 
     /// <summary>Requests the device; returns it with the id of its sink, which <see cref="Release"/> frees.</summary>
+    /// <param name="skipShaderOptimizations">Enables Dawn's <c>d3d_skip_shader_optimizations</c> device toggle, which has
+    /// FXC compile with <c>D3DCOMPILE_SKIP_OPTIMIZATION</c>.</param>
     public static (Device Device, nint SinkId) Request(Instance instance, Adapter adapter, ReadOnlySpan<FeatureName> features,
-        Sink sink, ulong timeoutNs)
+        Sink sink, ulong timeoutNs, bool skipShaderOptimizations = false)
     {
         var id = (nint)Interlocked.Increment(ref s_nextId);
         s_sinks[id] = sink;
@@ -88,8 +90,10 @@ internal static unsafe class DawnDevice
         try
         {
             var label = "Paradise.Rendering.WebGPU"u8;
+            var skipOptimizations = "d3d_skip_shader_optimizations\0"u8;
             fixed (byte* labelPtr = label)
             fixed (FeatureName* featurePtr = features)
+            fixed (byte* skipOptimizationsPtr = skipOptimizations)
             {
                 var descriptor = new DeviceDescriptorFFI
                 {
@@ -111,6 +115,16 @@ internal static unsafe class DawnDevice
                     Store = new StoreCallbackInfo { Callback = &OnStore, Userdata1 = (void*)id },
                 };
                 if (sink.Cache is not null) descriptor.NextInChain = &cache.Chain;
+
+                var enabledToggles = stackalloc byte*[1];
+                enabledToggles[0] = skipOptimizationsPtr;
+                var toggles = new DawnNative.DawnTogglesDescriptor
+                {
+                    Chain = new ChainedStruct { SType = SType.DawnTogglesDescriptor, Next = descriptor.NextInChain },
+                    EnabledToggleCount = 1,
+                    EnabledToggles = enabledToggles,
+                };
+                if (skipShaderOptimizations) descriptor.NextInChain = &toggles.Chain;
 
                 var future = WebGPU_FFI.AdapterRequestDevice(WgMarshal.GetHandle(adapter), &descriptor, new RequestDeviceCallbackInfoFFI
                 {

@@ -1,5 +1,4 @@
 using Paradise.Rendering.Internal;
-using WgRenderPipeline = WebGpuSharp.RenderPipeline;
 using WgShaderModule = WebGpuSharp.ShaderModule;
 
 namespace Paradise.Rendering.WebGPU.Internal;
@@ -54,11 +53,11 @@ internal sealed class PipelineCache
         }
     }
 
-    private readonly RefCountedCache<Key, NativeResource<WgRenderPipeline>> _entries = new(static resource => resource.Dispose());
+    private readonly RefCountedCache<Key, NativeResource<DeferredRenderPipeline>> _entries = new(static resource => resource.Dispose());
 
-    public RefCountedCache<Key, NativeResource<WgRenderPipeline>>.Lease Acquire(
+    public RefCountedCache<Key, NativeResource<DeferredRenderPipeline>>.Lease Acquire(
         in PipelineDesc desc, WgShaderModule vertex, WgShaderModule? fragment,
-        Func<NativeResource<WgRenderPipeline>> factory)
+        Func<NativeResource<DeferredRenderPipeline>> factory)
     {
         var key = new Key(desc, vertex, fragment);
         return _entries.Acquire(key, factory);

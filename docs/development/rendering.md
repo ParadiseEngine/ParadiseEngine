@@ -280,7 +280,7 @@ Preserve these contracts:
 `Paradise.Rendering.ShaderReload` is a development tool that no other package references
 (`no_package_reaches_shader_hot_reload`); it is off until a host creates a
 `MaterialProgramReloader` (see its [README](../../src/Rendering/Paradise.Rendering.ShaderReload/README.md)).
-Stage one (#557) reloads custom material programs; the engine's own programs still load once.
+It reloads custom material programs and surface shaders; the engine's own programs still load once.
 
 - One compile, two callers. `Slang.targets` writes `obj/…/shaders/slang-shaders.json` (compiler,
   `SlangEmitSpirv`, the `-I` directories in order, each shader's source and `SpirvOnly`) from
@@ -303,8 +303,24 @@ Stage one (#557) reloads custom material programs; the engine's own programs sti
   buffers (a binding can keep its size and move its fields), before it changes anything; then it replaces the
   program under its ID and destroys only that program's cached pipelines, which rebuild on their
   next use. Materials, their IDs and bind groups are untouched. A refusal names the group and
-  binding, and the old program keeps drawing. A surface shader's program is refused: its passes'
-  programs have to be replaced together, which this does not do yet.
+  binding, and the old program keeps drawing. A surface shader is refused here: its passes'
+  programs are replaced together.
+- Surface shaders. The manifest lists each `SlangSurfaceShader` (`surfaces`: name and file), and
+  `MaterialProgramReloader.Watch(programId, name)` watches a surface by its name.
+  `SlangCompiler.GenerateSurface` writes what `SlangSurfaceShaders.targets` writes, the probe, the
+  three wrappers and `<name>.surface.json`, byte for byte the build's (`SlangSurfaceCompilerTests`
+  holds the files and the compiled programs to the build's); a change to the targets' wrappers or
+  probe lands there too. `CompileSurface` runs the probe again, so an edit can add or remove
+  `displace`, then compiles the three programs at once. The watcher keeps the surface's file and
+  what the programs include as dependencies, not the generated wrappers.
+  `PbrRenderer.ReloadSurfaceShader(programId, surface)` validates the three as `RegisterSurfaceShader`
+  does and as a whole program's reload does, then replaces `CustomProgram.Surface` and destroys every
+  pass's pipelines of the program (`_surfacePipelines` included), and invalidates the shadow views
+  the cache kept, which a masked material of a surface cuts out by its own opacity. An edit that adds
+  or removes `displace` is refused by the surface's name: `MaterialResourceCache` fixed each
+  material's `Displaces`, `SurfaceDepth` and occluder flag when it was made, and the program's
+  options (`PreservesMeshBounds`, `OpaqueCoverage`) follow the hook, as do the culling, shadow-cache
+  and GPU-driven decisions read from them, so that edit needs a restart.
 - The backends' refcounted shader-module and pipeline caches release a replaced program's natives
   with its pipelines: `repeated_reloads_leave_the_backend_holding_what_the_first_did` holds the
   counts on Dawn and on the Vulkan backend.
@@ -842,6 +858,26 @@ Preserve these contracts:
   its programs up front: a cold start on D3D12 takes minutes, and the PBR renderer's about 48 s. It defaults
   to `WebGpuDiskPipelineCache.Default`, a per-user directory; `null` turns it off. `TestBackend` shares one
   in-memory `WebGpuPipelineCache` across a test process.
+- The WebGPU backend builds a pipeline when a submitted stream first binds it, through Dawn's asynchronous creation
+  (`WebGpuRendererOptions.ParallelPipelineCreation`, on by default, #566). `Create*Pipeline` returns a handle at once
+  and queues the pipeline (`Internal/PipelineBuilder.cs`); a stream about to run hands Dawn the pipelines it binds,
+  in the order it binds them, at most two at a time, and waits where it first binds one not yet built, so a frame
+  draws what it drew before and only when FXC runs changes. Dawn compiles on two worker threads, first come first
+  served, and nothing handed to it can be reordered or cancelled; its second thread starts only when a task is posted
+  while another waits, so the first three bound pipelines go to it at once. The render thread compiles a third,
+  synchronously, when its wait lasts while another bound pipeline waits for a lane. Requests are `WaitAnyOnly` and
+  completed in waits on the render thread, as `FrameFences` does, never on WebGPUSharp's event task: Dawn's device
+  is not thread-safe without `implicit_device_synchronization`. A pipeline no stream binds is never built, so a
+  feature turned on in play waits for its pipelines then, and disposal waits only for builds a stream started; one
+  destroyed while Dawn builds it is dropped when Dawn ends it. A failed asynchronous build is created again
+  synchronously where it is bound, so its error reaches the device as before. What Dawn builds asynchronously goes
+  through the `IWebGpuPipelineCache` as a synchronous build does, from its worker threads. On the RX 6900 XT with
+  the cache off, the PBR benchmark's first frame came in 5.1 s instead of 14.8 s, 10.1 s instead of 15.1 s with every
+  feature on, and the image did not change (`Paradise.Rendering.Pbr.Benchmarks/README.md`, #566).
+- `WebGpuRendererOptions.SkipShaderOptimizations` (off by default) sets Dawn's `d3d_skip_shader_optimizations`
+  device toggle: FXC compiles without optimizing, for development builds and shader hot reload (#557). The same cold
+  start took 1.8 s instead of 5.1 s, for 4% more pass time with every feature on (18% in `Rtao.Trace`) and an image
+  within 1/255. It changes nothing off D3D12.
 - `VulkanRendererOptions.PipelineCacheDirectory` keeps the backend's `VkPipelineCache` between runs, a file
   a device, loaded at creation and saved at dispose by a renderer that built a pipeline. Both caches use
   `Internal/PipelineCacheFiles.cs` in `Paradise.Rendering`: files written beside their name and moved over
@@ -850,9 +886,13 @@ Preserve these contracts:
   `LocalApplicationData/Paradise/PipelineCache` (`dawn`, `vulkan`); `PARADISE_PIPELINE_CACHE` names
   another root, or `off`.
 - `IRenderer.PipelineCreations` (`PipelineCreationLog`, #522) reports every native pipeline a backend builds, once:
-  kind, the program's `ShaderProgramDesc.Name` and entry points, the time of the whole call that built it, and the
-  cache outcome. Dawn's comes from the lookups of the `IWebGpuPipelineCache` during the call (a stage and the
-  pipeline are looked up apart, so `Partial`); Vulkan's from `VK_EXT_pipeline_creation_feedback` (core in 1.3,
+  kind, the program's `ShaderProgramDesc.Name` and entry points, the time its caller waited for it, and the cache
+  outcome. Dawn reports a pipeline when it is built: inside the frame that first bound it, with the time the render
+  thread spent on it (creating it, waiting for it or building it), so a frame's pipelines add up to what it waited;
+  or, with `ParallelPipelineCreation` off, in the call that built it. Its cache outcome comes from the lookups of the
+  `IWebGpuPipelineCache` while it was built (a stage and the pipeline are looked up apart, so `Partial`); for
+  pipelines built at the same time it is `Hit` or `Miss` when every lookup among them was one, `Unknown` otherwise.
+  Vulkan's from `VK_EXT_pipeline_creation_feedback` (core in 1.3,
   enabled on 1.2 where offered), except ray-tracing pipelines, which report `Unknown`: AMD's Windows driver crashes
   in `vkCreateRayTracingPipelinesKHR` with the feedback chained. A handle that shares a native pipeline of the same content reports nothing. Counting
   allocates nothing; records are kept only while `Recording`. A new path that builds a pipeline reports it, and the

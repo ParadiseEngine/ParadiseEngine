@@ -156,4 +156,58 @@ public class ShaderWatcherTests
         var results = await Collect(watcher, expected: 1).ConfigureAwait(false);
         await Assert.That(results.Single().Key).IsEqualTo(2);
     }
+
+    /// <summary>A key watched again while its first compile may be running compiles again, with nothing changed: that
+    /// compile hands nothing over either.</summary>
+    [Test]
+    public async Task a_program_watched_again_at_once_hands_nothing_over_until_it_changes()
+    {
+        using var sources = new Sources();
+        using var watcher = new ShaderWatcher(Compiler(), NullLogger.Instance, s_options);
+        var first = sources.Write("first", Program(includesHeader: true, 0.1f));
+        var copy = sources.Write("copy", Program(includesHeader: true, 0.1f));
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            watcher.Watch(1, [first]);
+            watcher.Watch(1, [copy]);
+            await Idle(watcher).ConfigureAwait(false);
+            await Task.Delay(s_options.Debounce * 4).ConfigureAwait(false);
+            await Idle(watcher).ConfigureAwait(false);
+            var none = new List<ShaderReloadResult>();
+            watcher.TakeCompiled(none);
+            await Assert.That(none).IsEmpty();
+        }
+
+        File.WriteAllText(copy.Path, Program(includesHeader: true, 0.4f));
+        var results = await Collect(watcher, expected: 1).ConfigureAwait(false);
+        await Assert.That(results[^1].Compilations.Single().Shader.Path).IsEqualTo(copy.Path);
+    }
+
+    /// <summary>A change flushed as a compile of its key starts, before that compile reads what it was asked for,
+    /// supersedes it: the queue drops its result, and the compile after it still hands the change over.</summary>
+    [Test]
+    public async Task a_change_flushed_as_a_compile_starts_is_handed_over_by_the_compile_after_it()
+    {
+        using var sources = new Sources();
+        using var watcher = new ShaderWatcher(Compiler(), NullLogger.Instance, s_options);
+        var first = sources.Write("first", Program(includesHeader: true, 0.1f));
+        watcher.Watch(1, [first]);
+        await Idle(watcher).ConfigureAwait(false);
+
+        var raced = 0;
+        watcher.CompileStartingForTest = _ =>
+        {
+            if (Interlocked.Exchange(ref raced, 1) != 0) return;
+            File.WriteAllText(first.Path, Program(includesHeader: true, 0.7f));
+            watcher.NotifyChanged(first.Path);
+            watcher.Flush();
+        };
+        File.WriteAllText(first.Path, Program(includesHeader: true, 0.5f));
+        var results = await Collect(watcher, expected: 1).ConfigureAwait(false);
+
+        await Assert.That(raced).IsEqualTo(1);
+        using var expected = new TemporaryDirectory();
+        var last = Compiler().Compile(first, expected.Path);
+        await Assert.That(results[^1].Compilations.Single().Program!.Modules.Single().Wgsl).IsEqualTo(last.Program!.Modules.Single().Wgsl);
+    }
 }
