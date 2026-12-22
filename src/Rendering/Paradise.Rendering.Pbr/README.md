@@ -246,9 +246,13 @@ upload, texture inputs and downstream migration guidance.
 - `renderer.ReloadMaterialProgram(id, program)` replaces a custom program's shaders under its ID,
   between frames, and destroys only that program's pipelines; its materials and their bind groups
   stay. The replacement must keep the group-2 layout the materials were built with, or it is
-  refused and the old program keeps drawing. A surface shader's program is refused too: a reload
-  does not yet replace its passes' programs together. Shader hot reload
-  (`Paradise.Rendering.ShaderReload`) calls it.
+  refused and the old program keeps drawing. A surface shader is refused here: its passes' programs
+  are replaced together, by the next call.
+- `renderer.ReloadSurfaceShader(id, surface)` replaces a surface shader's three programs and every
+  pass's pipelines under its ID, on the same terms, and redraws the shadow views kept from earlier
+  frames. An edit that adds or removes `displace` is refused, naming the surface: whether a surface
+  displaces decided how every pass draws, culls and caches its materials when they were made, so
+  that edit needs a restart. Shader hot reload (`Paradise.Rendering.ShaderReload`) calls both.
 
 Material and custom-program IDs are not reused. Hosts own sharing and retention of primitives,
 material IDs and program IDs; copying a descriptor does not extend its lifetime. Renderer disposal

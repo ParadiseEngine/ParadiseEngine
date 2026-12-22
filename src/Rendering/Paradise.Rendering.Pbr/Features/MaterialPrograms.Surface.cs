@@ -95,6 +95,36 @@ internal sealed partial class MaterialPrograms
         return programId;
     }
 
+    /// <summary>Replaces a registered surface shader's programs under its ID. See <see cref="PbrRenderer.ReloadSurfaceShader"/>
+    /// for the contract.</summary>
+    /// <remarks>All three are validated as registration validates them, before anything changes: a refused surface
+    /// leaves the registered programs and their pipelines as they were.</remarks>
+    public void ReloadSurface(MaterialResourceCache materials, int programId, PbrSurfaceShader surface)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(surface);
+        var current = GetCustom(programId);
+        if (current.Surface is not { } registered)
+            throw new InvalidOperationException(
+                $"Material program {programId} is not a surface shader; replace it with {nameof(PbrRenderer)}.{nameof(PbrRenderer.ReloadMaterialProgram)}.");
+        // Whether a surface displaces decided, when each of its materials was made, how every pass draws, culls and
+        // caches it (MaterialResourceCache's entries, the program's options): an edit that changes it is not replaced.
+        if (surface.Displaces != registered.Displaces)
+            throw new InvalidOperationException(
+                $"Surface shader '{surface.Main.Name}' (material program {programId}) cannot be replaced: the edit " +
+                $"{(surface.Displaces ? "adds" : "removes")} its vertex hook (displace), which changes how every pass draws " +
+                "its materials, as they were made. Restart to apply it.");
+        foreach (var (entry, stage) in SurfaceMainEntries)
+            ValidateEntry(surface.Main, entry, stage);
+        var main = Prepare(surface.Main, current.VertexEntry, current.FragmentEntry, materials.ProgramOptions(programId));
+        var replacement = main with { Surface = SurfaceProgramsOf(surface, ShaderPrograms.FindGroup(main.Program, 2)) };
+        // Material parameters are checked against the depth and motion programs registered (MaterialResourceCache), which
+        // a replacement stands in for only while their fields are the same, as Replace requires of the main program's.
+        MaterialProgramReplacement.RequireSameParameterFields(programId, registered.Depth, surface.Depth);
+        MaterialProgramReplacement.RequireSameParameterFields(programId, registered.Motion, surface.Motion);
+        Replace(materials, programId, replacement);
+    }
+
     private static readonly (string Entry, ShaderStage Stage)[] SurfaceMainEntries =
     [
         ("vertexMainSkinned", ShaderStage.Vertex), ("vertexMainSkinnedInstanced", ShaderStage.Vertex),

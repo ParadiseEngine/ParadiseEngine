@@ -18,9 +18,13 @@ namespace Paradise.Rendering.ShaderReload;
 /// reload.ApplyPending();
 /// pbr.RenderFrame(scene);
 /// </code>
+/// <para>A surface shader (<see cref="PbrRenderer.RegisterSurfaceShader"/>) is watched the same way, by its name: an edit
+/// to its file generates and compiles its three programs again, as the build does, and
+/// <see cref="PbrRenderer.ReloadSurfaceShader"/> replaces them together.</para>
 /// <para>The frame never waits for a compile. A compile error, or a program <see cref="PbrRenderer.ReloadMaterialProgram"/>
-/// refuses (a changed group-2 layout, or one the frame's layout rejects), is logged and leaves the registered program
-/// drawing; saving a fixed file recovers. Materials, their IDs and their bind groups stay as they are.</para>
+/// or <see cref="PbrRenderer.ReloadSurfaceShader"/> refuses (a changed group-2 layout, one the frame's layout rejects, or
+/// a surface's vertex hook added or removed), is logged and leaves the registered program drawing; saving a fixed file
+/// recovers. Materials, their IDs and their bind groups stay as they are.</para>
 /// </remarks>
 public sealed partial class MaterialProgramReloader : IDisposable
 {
@@ -45,8 +49,13 @@ public sealed partial class MaterialProgramReloader : IDisposable
     public int Outstanding => _watcher.Outstanding;
 
     /// <summary>Replaces custom program <paramref name="programId"/> whenever the manifest's shader
-    /// <paramref name="shaderName"/>, or a file it includes, changes.</summary>
-    public void Watch(int programId, string shaderName) => Watch(programId, _manifest.Find(shaderName));
+    /// <paramref name="shaderName"/>, or a file it includes, changes; where it names a surface shader, the surface's
+    /// three programs whenever its file, or a file they include, changes.</summary>
+    public void Watch(int programId, string shaderName)
+    {
+        if (_manifest.FindSurface(shaderName) is { } surface) Watch(programId, surface);
+        else Watch(programId, _manifest.Find(shaderName));
+    }
 
     /// <summary>Replaces custom program <paramref name="programId"/> whenever <paramref name="shader"/>, or a file it
     /// includes, changes; compiled with the manifest's compiler and include directories.</summary>
@@ -55,6 +64,16 @@ public sealed partial class MaterialProgramReloader : IDisposable
         ArgumentNullException.ThrowIfNull(shader);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(programId);
         _watcher.Watch(programId, [shader]);
+    }
+
+    /// <summary>Replaces surface shader <paramref name="programId"/>'s programs whenever <paramref name="surface"/>'s
+    /// file, or a file its programs include, changes; generated and compiled with the manifest's compiler and include
+    /// directories, as the build generates and compiles them.</summary>
+    public void Watch(int programId, SlangSurfaceSource surface)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(programId);
+        _watcher.Watch(programId, surface);
     }
 
     /// <summary>Stops replacing <paramref name="programId"/>; call it before releasing the program.</summary>
@@ -72,20 +91,20 @@ public sealed partial class MaterialProgramReloader : IDisposable
         {
             // A failed compile was logged with its diagnostics when it failed.
             if (!result.Succeeded) continue;
-            var compilation = result.Compilations[0];
+            var name = result.Surface?.Surface.Name ?? result.Compilations[0].Shader.Name;
             try
             {
-                _renderer.ReloadMaterialProgram(result.Key, compilation.Program!);
+                if (result.Surface?.Shader is { } surface) _renderer.ReloadSurfaceShader(result.Key, surface);
+                else _renderer.ReloadMaterialProgram(result.Key, result.Compilations[0].Program!);
             }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException)
             {
-                LogRefused(_logger, result.Key, compilation.Shader.Name, error.Message);
+                LogRefused(_logger, result.Key, name, error.Message);
                 continue;
             }
 
             replaced++;
-            LogReplaced(_logger, result.Key, compilation.Shader.Name,
-                (long)Stopwatch.GetElapsedTime(result.ChangeTimestamp).TotalMilliseconds);
+            LogReplaced(_logger, result.Key, name, (long)Stopwatch.GetElapsedTime(result.ChangeTimestamp).TotalMilliseconds);
         }
 
         _results.Clear();

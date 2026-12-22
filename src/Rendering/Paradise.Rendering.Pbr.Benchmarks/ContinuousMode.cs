@@ -51,7 +51,8 @@ internal static class ContinuousMode
         IReadbackRenderer backend;
         try
         {
-            backend = Backends.Create(backendName, configuration.MultiDraw, options.Width, options.Height, options.PipelineCache, options.InFlight);
+            backend = Backends.Create(backendName, configuration.MultiDraw, options.Width, options.Height, options.PipelineCache, options.InFlight,
+                options.ParallelPipelines, options.SkipShaderOptimizations);
         }
         catch (Exception error) when (error is AdapterUnavailableException or VulkanUnavailableException or DllNotFoundException)
         {

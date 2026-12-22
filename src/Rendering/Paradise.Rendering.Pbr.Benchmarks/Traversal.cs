@@ -65,7 +65,8 @@ internal static class Traversal
         IReadbackRenderer backend;
         try
         {
-            backend = global::Backends.Create(backendName, multiDraw: false, options.Width, options.Height, options.PipelineCache);
+            backend = global::Backends.Create(backendName, multiDraw: false, options.Width, options.Height, options.PipelineCache,
+                parallelPipelines: options.ParallelPipelines, skipShaderOptimizations: options.SkipShaderOptimizations);
         }
         catch (Exception error) when (error is AdapterUnavailableException or VulkanUnavailableException or DllNotFoundException)
         {
