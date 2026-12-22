@@ -46,6 +46,9 @@ internal abstract class DeferredPipeline
 
     public Description? Report { get; set; }
 
+    /// <summary>The queue it waits in, if a <see cref="PipelineBuilder"/> builds it.</summary>
+    public PipelineBuilder? Queue { get; set; }
+
     /// <summary>The time the thread that owns the device spent on it: creating it, waiting for it and building it.</summary>
     public TimeSpan Spent { get; set; }
 
@@ -64,6 +67,7 @@ internal abstract class DeferredPipeline
     public void Abandon()
     {
         if (State is Stage.Built or Stage.Abandoned) return;
+        if (State == Stage.Queued) Queue?.Drop(this);
         State = Stage.Abandoned;
         DropRecipe();
     }

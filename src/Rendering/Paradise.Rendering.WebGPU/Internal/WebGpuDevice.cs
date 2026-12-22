@@ -864,16 +864,13 @@ internal sealed partial class WebGpuDevice : IDisposable
 
     /// <summary>A stream about to be executed binds the pipeline: <see cref="Builder"/> builds it before those no stream
     /// has bound.</summary>
-    public void Need(PipelineHandle h)
-    {
-        if (Builder is { } builder && Pipelines.TryGet(h.Index, h.Generation, out var pipeline)) builder.Need(pipeline);
-    }
+    /// <returns>Whether the builder had it queued and no stream had bound it before.</returns>
+    public bool Need(PipelineHandle h) =>
+        Builder is { } builder && Pipelines.TryGet(h.Index, h.Generation, out var pipeline) && builder.Need(pipeline);
 
     /// <inheritdoc cref="Need(PipelineHandle)"/>
-    public void Need(ComputePipelineHandle h)
-    {
-        if (Builder is { } builder && ComputePipelines.TryGet(h.Index, h.Generation, out var pipeline)) builder.Need(pipeline);
-    }
+    public bool Need(ComputePipelineHandle h) =>
+        Builder is { } builder && ComputePipelines.TryGet(h.Index, h.Generation, out var pipeline) && builder.Need(pipeline);
 
     /// <summary>From now on pipelines are built through Dawn's asynchronous creation once a stream binds them
     /// (<see cref="PipelineBuilder"/>), and <paramref name="report"/> hears of each one built.</summary>

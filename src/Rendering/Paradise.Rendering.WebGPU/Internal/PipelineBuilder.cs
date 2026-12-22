@@ -49,8 +49,11 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
     private int _batchMembers;
     private (long Hits, long Misses) _batchLookups;
 
-    /// <summary>Something is queued or being built.</summary>
-    public bool HasWork => _unbound.Count > 0 || _bound.Count > 0 || _building.Count > 0;
+    /// <summary>Some pipeline waits for a stream to bind it.</summary>
+    public bool HasUnbound => _unbound.Count > 0;
+
+    /// <summary>Some bound pipeline waits for a lane, or Dawn holds a build.</summary>
+    public bool IsBusy => _bound.Count > 0 || _building.Count > 0;
 
     /// <summary>Requests Dawn holds now, for tests.</summary>
     internal int BuildingCount => _building.Count;
@@ -65,24 +68,34 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
     internal Action? WaitStarting { get; set; }
 
     /// <summary>Queues a pipeline until a stream binds it.</summary>
-    public void Add(DeferredPipeline pipeline) => _unbound.Add(pipeline);
+    public void Add(DeferredPipeline pipeline)
+    {
+        pipeline.Queue = this;
+        _unbound.Add(pipeline);
+    }
 
     /// <summary>A stream about to be executed binds <paramref name="pipeline"/>: it goes to Dawn before every pipeline
     /// no stream has bound, after those bound before it.</summary>
-    public void Need(DeferredPipeline pipeline)
+    /// <returns>Whether it was queued and no stream had bound it before.</returns>
+    public bool Need(DeferredPipeline pipeline)
     {
-        if (pipeline.Needed || pipeline.State != DeferredPipeline.Stage.Queued) return;
+        if (pipeline.Needed || pipeline.State != DeferredPipeline.Stage.Queued) return false;
         pipeline.Needed = true;
         _unbound.Remove(pipeline);
         _bound.Add(pipeline);
+        return true;
+    }
+
+    /// <summary>Takes a pipeline destroyed while queued out of the queue.</summary>
+    public void Drop(DeferredPipeline pipeline)
+    {
+        if (!_unbound.Remove(pipeline)) _bound.Remove(pipeline);
     }
 
     /// <summary>Retires what Dawn finished, hands it the next bound pipelines, and reports what was built.</summary>
     public void Pump()
     {
         Retire(0);
-        DropAbandoned(_unbound);
-        DropAbandoned(_bound);
         if (!_primed && _building.Count == 0 && _bound.Count >= PrimingBurst)
         {
             _primed = true;
@@ -158,17 +171,24 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
     public void Shutdown()
     {
         Retire(0);
-        foreach (var pipeline in _unbound) pipeline.Abandon();
-        foreach (var pipeline in _bound) pipeline.Abandon();
-        foreach (var pipeline in _building)
-        {
-            pipeline.Abandon();
-            DawnPipelineRequests.Forget(pipeline);
-        }
+        Abandon(_unbound);
+        Abandon(_bound);
+        Abandon(_building);
         _unbound.Clear();
         _bound.Clear();
         _building.Clear();
         _built.Clear();
+    }
+
+    private static void Abandon(List<DeferredPipeline> pipelines)
+    {
+        foreach (var pipeline in pipelines)
+        {
+            // Out of the queue first, so abandoning it leaves the list being walked as it is.
+            pipeline.Queue = null;
+            pipeline.Abandon();
+            DawnPipelineRequests.Forget(pipeline);
+        }
     }
 
     private void Start(DeferredPipeline pipeline)
@@ -234,9 +254,6 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
             if (pipeline.State == DeferredPipeline.Stage.Built) _built.Add(pipeline);
         }
     }
-
-    private static void DropAbandoned(List<DeferredPipeline> queue) =>
-        queue.RemoveAll(static pipeline => pipeline.State == DeferredPipeline.Stage.Abandoned);
 
     private void OpenBatch()
     {

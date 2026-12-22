@@ -1327,15 +1327,22 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
 
     /// <summary>Hands the builder the pipelines <paramref name="commands"/> bind, in the order they bind them, before
     /// those no stream binds; the stream then waits for each where it first binds it.</summary>
+    /// <remarks>While a pipeline no stream has bound waits, every stream is scanned for it, one slot lookup a bind: a
+    /// stream must hand over what it binds before it runs for those builds to run side by side. The queue is pumped
+    /// only when the scan handed something over or Dawn holds a build.</remarks>
     private void BuildBoundPipelines(ReadOnlySpan<RenderCommand> commands)
     {
-        if (_device.Builder is not { HasWork: true } builder) return;
-        foreach (ref readonly var command in commands)
+        if (_device.Builder is not { } builder) return;
+        var handed = false;
+        if (builder.HasUnbound)
         {
-            if (command.Kind == RenderCommandKind.SetPipeline) _device.Need(command.SetPipeline.Pipeline);
-            else if (command.Kind == RenderCommandKind.SetComputePipeline) _device.Need(command.SetComputePipeline.Pipeline);
+            foreach (ref readonly var command in commands)
+            {
+                if (command.Kind == RenderCommandKind.SetPipeline) handed |= _device.Need(command.SetPipeline.Pipeline);
+                else if (command.Kind == RenderCommandKind.SetComputePipeline) handed |= _device.Need(command.SetComputePipeline.Pipeline);
+            }
         }
-        builder.Pump();
+        if (handed || builder.IsBusy) builder.Pump();
     }
 
     private static WgRenderPassEncoder RequireActiveRenderPass(WgRenderPassEncoder? pass, WgComputePassEncoder? computePass) =>
