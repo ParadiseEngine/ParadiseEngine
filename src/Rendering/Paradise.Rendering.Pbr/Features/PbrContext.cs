@@ -11,11 +11,12 @@ internal sealed class PbrContext : IDisposable
 {
     private readonly DrawRing _drawRing;
 
-    public PbrContext(IRenderer renderer, ILogger log, MaterialPrograms programs, uint width, uint height)
+    public PbrContext(IRenderer renderer, ILogger log, MaterialPrograms programs, EnginePrograms shaders, uint width, uint height)
     {
         Renderer = renderer;
         Log = log;
         Programs = programs;
+        Shaders = shaders;
         Width = Math.Max(1, width);
         Height = Math.Max(1, height);
         Targets = new GraphTextureRegistry(renderer);
@@ -45,6 +46,10 @@ internal sealed class PbrContext : IDisposable
     public IRenderer Renderer { get; }
     public ILogger Log { get; }
     public MaterialPrograms Programs { get; }
+
+    /// <summary>The engine's own programs, as they are now; every part of the renderer loads them here.</summary>
+    public EnginePrograms Shaders { get; }
+
     public GraphTextureRegistry Targets { get; }
     public BindGroupCache BindGroups { get; }
     public PbrFallbackResources Fallbacks { get; }

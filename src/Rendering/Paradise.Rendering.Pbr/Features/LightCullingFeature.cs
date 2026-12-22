@@ -10,7 +10,7 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>One compute thread handles each 32x32-pixel tile and logarithmic depth slice.
 /// Conservative inclusion prevents missing lights; disabling culling shades all lights with the
 /// same output.</remarks>
-public sealed class LightCullingFeature : IRenderFeature
+public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
 {
     /// <summary>Mirror of <c>CullUniforms</c> in lightCull.slang.</summary>
     [StructLayout(LayoutKind.Sequential, Size = 80)]
@@ -25,9 +25,10 @@ public sealed class LightCullingFeature : IRenderFeature
 
     private const int SliceDepthCount = ClusterBinning.ZSlices + 1;
     private const uint CullWorkgroup = 64;
+    private const string Program = "Shaders.lightCull";
 
     private readonly PbrContext _ctx;
-    private readonly ComputePipelineHandle _pipeline;
+    private ComputePipelineHandle _pipeline;
     private readonly BindGroupLayoutDesc _group0;
     private readonly BufferHandle _uniformBuffer;
     private readonly BufferHandle _lightBuffer;
@@ -51,7 +52,7 @@ public sealed class LightCullingFeature : IRenderFeature
     internal LightCullingFeature(PbrContext ctx)
     {
         _ctx = ctx;
-        var program = ShaderPrograms.Load("Shaders.lightCull");
+        var program = ctx.Shaders.Load(Program);
         var uniforms = default(CullUniformsGpu);
         ShaderMirror.Uniform(program, "cull", ref uniforms)
             .Field("origin", ref uniforms.Origin)
@@ -192,6 +193,11 @@ public sealed class LightCullingFeature : IRenderFeature
         pass.Encoder.SetComputePipeline(self._pipeline);
         pass.SetBindGroup(0);
         pass.Encoder.Dispatch(new DispatchCommand(((uint)froxels + CullWorkgroup - 1) / CullWorkgroup, 1, 1));
+    }
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name == Program) EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, _ctx.Renderer.CreateComputePipeline(program));
     }
 
     public void Dispose()

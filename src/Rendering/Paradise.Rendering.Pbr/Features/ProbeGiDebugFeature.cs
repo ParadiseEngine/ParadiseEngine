@@ -7,8 +7,10 @@ using Paradise.Features;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Draws depth-tested markers for the current relocated GI probes.</summary>
-public sealed class ProbeGiDebugFeature : IRenderFeature
+public sealed class ProbeGiDebugFeature : IRenderFeature, IEngineProgramUser
 {
+    private const string Program = "Shaders.probeDebug";
+
     [StructLayout(LayoutKind.Sequential)]
     private struct DebugUniforms
     {
@@ -41,16 +43,14 @@ public sealed class ProbeGiDebugFeature : IRenderFeature
             || !frame.Blackboard.TryGet(PbrResults.GiVisibility, out var visibility)) return;
         if (!_debugPipeline.IsValid)
         {
-            _debugProgram = ShaderPrograms.Load("Shaders.probeDebug");
+            _debugProgram = _ctx.Shaders.Load(Program);
             var mirror = default(DebugUniforms);
             ShaderMirror.Uniform(_debugProgram, "debug", ref mirror)
                 .Field("viewProjection", ref mirror.ViewProjection)
                 .Field("right", ref mirror.Right)
                 .Field("up", ref mirror.Up)
                 .End();
-            _debugPipeline = _ctx.Renderer.CreatePipeline(_debugProgram, PbrTargets.HdrFormat,
-                depthStencilFormat: TextureFormat.Depth32Float,
-                depthWriteEnabled: false, depthCompare: PbrTargets.NearerOrEqualDepth);
+            _debugPipeline = CreatePipeline(_debugProgram);
             _debugUniformBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc(
                 "PbrProbeDebug", (ulong)Unsafe.SizeOf<DebugUniforms>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         }
@@ -81,6 +81,16 @@ public sealed class ProbeGiDebugFeature : IRenderFeature
         pass.SetBindGroup(0);
         pass.SetBindGroup(3);
         pass.Encoder.Draw(new DrawCommand(6, (uint)count, 0, 0));
+    }
+
+    private PipelineHandle CreatePipeline(ShaderProgramDesc program) => _ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat,
+        depthStencilFormat: TextureFormat.Depth32Float, depthWriteEnabled: false, depthCompare: PbrTargets.NearerOrEqualDepth);
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != Program || !_debugPipeline.IsValid) return;
+        EnginePrograms.Swap(_ctx.Renderer, ref _debugPipeline, CreatePipeline(program));
+        _debugProgram = program;
     }
 
     public void Dispose()

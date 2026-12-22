@@ -11,8 +11,11 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>A history copy after transparent rendering permits reflections in the scene that
 /// produces it, with one-frame latency. Enabled opaque scenes require the prepass and publish
 /// SsrReflection.</remarks>
-public sealed class ScreenSpaceReflectionFeature : IRenderFeature
+public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgramUser
 {
+    private const string Program = "Shaders.ssr";
+    private const string HistoryProgram = "Shaders.blit";
+
     [StructLayout(LayoutKind.Sequential, Size = 240)]
     private struct SsrUniformsGpu
     {
@@ -25,9 +28,9 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature
     }
 
     private readonly PbrContext _ctx;
-    private readonly ComputePipelineHandle _pipeline;
+    private ComputePipelineHandle _pipeline;
     private readonly BindGroupLayoutDesc _group0;
-    private readonly PipelineHandle _historyPipeline;
+    private PipelineHandle _historyPipeline;
     private readonly BindGroupLayoutDesc _historyGroup;
     private readonly BufferHandle _uniformBuffer;
     private Matrix4x4 _previousViewProjection = Matrix4x4.Identity;
@@ -41,7 +44,7 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature
     internal ScreenSpaceReflectionFeature(PbrContext ctx)
     {
         _ctx = ctx;
-        var program = ShaderPrograms.Load("Shaders.ssr");
+        var program = ctx.Shaders.Load(Program);
         var uniforms = default(SsrUniformsGpu);
         ShaderMirror.Uniform(program, "ssrUniforms", ref uniforms)
             .Field("params", ref uniforms.Params)
@@ -53,7 +56,7 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature
             .End();
         _pipeline = ctx.Renderer.CreateComputePipeline(program);
         _group0 = ShaderPrograms.FindGroup(program, 0);
-        var blit = ShaderPrograms.Load("Shaders.blit");
+        var blit = ctx.Shaders.Load(HistoryProgram);
         _historyGroup = ShaderPrograms.FindGroup(blit, 0);
         _historyPipeline = ctx.Renderer.CreatePipeline(blit, PbrTargets.HdrFormat);
         _uniformBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
@@ -170,6 +173,15 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature
         pass.Encoder.SetComputePipeline(self._pipeline);
         pass.SetBindGroup(0);
         pass.Encoder.Dispatch(new DispatchCommand((self._targetWidth + 7) / 8, (self._targetHeight + 7) / 8, 1));
+    }
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        var renderer = _ctx.Renderer;
+        if (name == Program)
+            EnginePrograms.Swap(renderer, ref _pipeline, renderer.CreateComputePipeline(program));
+        else if (name == HistoryProgram)
+            EnginePrograms.Swap(renderer, ref _historyPipeline, renderer.CreatePipeline(program, PbrTargets.HdrFormat));
     }
 
     public void Dispose()

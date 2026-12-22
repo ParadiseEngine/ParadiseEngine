@@ -7,7 +7,7 @@ using Paradise.Rendering.Graph;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Resolves high-contrast edges in display-linear color before final presentation.</summary>
-public sealed class FxaaFeature : IRenderFeature
+public sealed class FxaaFeature : IRenderFeature, IEngineProgramUser
 {
     [StructLayout(LayoutKind.Sequential)]
     private struct FxaaUniformsGpu
@@ -17,6 +17,7 @@ public sealed class FxaaFeature : IRenderFeature
     }
 
     private const string Target = "PbrFxaaColor";
+    private const string Program = "Shaders.fxaa";
     private readonly PbrContext _ctx;
     private ShaderProgramDesc? _program;
     private PipelineHandle _pipeline;
@@ -59,7 +60,7 @@ public sealed class FxaaFeature : IRenderFeature
     private void EnsureResources()
     {
         if (_program is not null) return;
-        _program = ShaderPrograms.Load("Shaders.fxaa");
+        _program = _ctx.Shaders.Load(Program);
         var uniforms = default(FxaaUniformsGpu);
         ShaderMirror.Uniform(_program, "fxaa", ref uniforms)
             .Field("screen", ref uniforms.Screen)
@@ -72,6 +73,13 @@ public sealed class FxaaFeature : IRenderFeature
     }
 
     private static void Record(FxaaFeature self, ref PassRecording pass, int _) => Fullscreen.Record(ref pass, self._pipeline);
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != Program || _program is null) return;
+        EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, _ctx.Renderer.CreatePipeline(program, TextureFormat.Rgba16Float));
+        _program = program;
+    }
 
     public void Dispose()
     {

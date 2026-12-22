@@ -11,8 +11,13 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>Each frame traces, blends irradiance and distance moments, then relocates/classifies
 /// probes. The volume fits static geometry unless authored. Ping-pong atlases and state preserve
 /// the previous bounce and avoid unsupported read/write storage.</remarks>
-public sealed class ProbeGiFeature : IRenderFeature
+public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
 {
+    private const string TraceProgram = "Shaders.probeTrace";
+    private const string BlendProgram = "Shaders.probeBlend";
+    private const string UpdateProgram = "Shaders.probeUpdate";
+    private const string CarryProgram = "Shaders.probeCarry";
+
     // Must match probeBlend.slang's IrradianceTexels / VisibilityTexels.
     private const int IrradianceTexels = 8;
     private const int VisibilityTexels = 14;
@@ -71,12 +76,13 @@ public sealed class ProbeGiFeature : IRenderFeature
     }
 
     private readonly PbrContext _ctx;
-    private readonly ComputePipelineHandle _tracePipeline;
-    private readonly ComputePipelineHandle _blendIrradiancePipeline;
-    private readonly ComputePipelineHandle _blendVisibilityPipeline;
-    private readonly ComputePipelineHandle _updatePipeline;
-    private readonly ComputePipelineHandle _carryIrradiancePipeline;
-    private readonly ComputePipelineHandle _carryVisibilityPipeline;
+    private ComputePipelineHandle _tracePipeline;
+    private ComputePipelineHandle _blendIrradiancePipeline;
+    private ComputePipelineHandle _blendVisibilityPipeline;
+    private ComputePipelineHandle _updatePipeline;
+    private ComputePipelineHandle _carryIrradiancePipeline;
+    private ComputePipelineHandle _carryVisibilityPipeline;
+    // Laid out as any replacement is (EnginePrograms): what the passes' bind groups are declared from.
     private readonly ShaderProgramDesc _traceProgram;
     private readonly ShaderProgramDesc _blendProgram;
     private readonly ShaderProgramDesc _updateProgram;
@@ -125,17 +131,15 @@ public sealed class ProbeGiFeature : IRenderFeature
         _ctx = ctx;
         var renderer = ctx.Renderer;
 
-        _traceProgram = ShaderPrograms.Load("Shaders.probeTrace");
-        _blendProgram = ShaderPrograms.Load("Shaders.probeBlend");
-        _updateProgram = ShaderPrograms.Load("Shaders.probeUpdate");
-        _carryProgram = ShaderPrograms.Load("Shaders.probeCarry");
+        _traceProgram = ctx.Shaders.Load(TraceProgram);
+        _blendProgram = ctx.Shaders.Load(BlendProgram);
+        _updateProgram = ctx.Shaders.Load(UpdateProgram);
+        _carryProgram = ctx.Shaders.Load(CarryProgram);
         ValidateLayout(_traceProgram);
-        _tracePipeline = renderer.CreateComputePipeline(_traceProgram);
-        _blendIrradiancePipeline = renderer.CreateComputePipeline(_blendProgram, "blendIrradiance");
-        _blendVisibilityPipeline = renderer.CreateComputePipeline(_blendProgram, "blendVisibility");
-        _updatePipeline = renderer.CreateComputePipeline(_updateProgram);
-        _carryIrradiancePipeline = renderer.CreateComputePipeline(_carryProgram, "carryIrradiance");
-        _carryVisibilityPipeline = renderer.CreateComputePipeline(_carryProgram, "carryVisibility");
+        CreatePipelines(TraceProgram, _traceProgram);
+        CreatePipelines(BlendProgram, _blendProgram);
+        CreatePipelines(UpdateProgram, _updateProgram);
+        CreatePipelines(CarryProgram, _carryProgram);
 
         VolumeBuffer = renderer.CreateBuffer(new BufferDesc(
             "PbrProbeVolume", (ulong)Unsafe.SizeOf<ProbeVolumeGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
@@ -711,15 +715,61 @@ public sealed class ProbeGiFeature : IRenderFeature
             "PbrProbeCarryIndices", (ulong)probes * sizeof(int), BufferUsage.Storage | BufferUsage.CopyDst));
     }
 
+    /// <summary>Builds the pipelines of program <paramref name="name"/> from <paramref name="program"/>, in place of those
+    /// built before; nothing for a program the feature does not use.</summary>
+    private void CreatePipelines(string name, ShaderProgramDesc program)
+    {
+        var renderer = _ctx.Renderer;
+        switch (name)
+        {
+            case TraceProgram:
+                EnginePrograms.Swap(renderer, ref _tracePipeline, renderer.CreateComputePipeline(program));
+                break;
+            case BlendProgram:
+                EnginePrograms.Swap(renderer, ref _blendIrradiancePipeline, renderer.CreateComputePipeline(program, "blendIrradiance"));
+                EnginePrograms.Swap(renderer, ref _blendVisibilityPipeline, renderer.CreateComputePipeline(program, "blendVisibility"));
+                break;
+            case UpdateProgram:
+                EnginePrograms.Swap(renderer, ref _updatePipeline, renderer.CreateComputePipeline(program));
+                break;
+            case CarryProgram:
+                EnginePrograms.Swap(renderer, ref _carryIrradiancePipeline, renderer.CreateComputePipeline(program, "carryIrradiance"));
+                EnginePrograms.Swap(renderer, ref _carryVisibilityPipeline, renderer.CreateComputePipeline(program, "carryVisibility"));
+                break;
+        }
+    }
+
+    private void DestroyPipelines(string name)
+    {
+        var renderer = _ctx.Renderer;
+        switch (name)
+        {
+            case TraceProgram:
+                renderer.DestroyComputePipeline(_tracePipeline);
+                break;
+            case BlendProgram:
+                renderer.DestroyComputePipeline(_blendIrradiancePipeline);
+                renderer.DestroyComputePipeline(_blendVisibilityPipeline);
+                break;
+            case UpdateProgram:
+                renderer.DestroyComputePipeline(_updatePipeline);
+                break;
+            case CarryProgram:
+                renderer.DestroyComputePipeline(_carryIrradiancePipeline);
+                renderer.DestroyComputePipeline(_carryVisibilityPipeline);
+                break;
+        }
+    }
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        CreatePipelines(name, program);
+    }
+
     public void Dispose()
     {
         var renderer = _ctx.Renderer;
-        renderer.DestroyComputePipeline(_tracePipeline);
-        renderer.DestroyComputePipeline(_blendIrradiancePipeline);
-        renderer.DestroyComputePipeline(_blendVisibilityPipeline);
-        renderer.DestroyComputePipeline(_updatePipeline);
-        renderer.DestroyComputePipeline(_carryIrradiancePipeline);
-        renderer.DestroyComputePipeline(_carryVisibilityPipeline);
+        foreach (var name in (ReadOnlySpan<string>)[TraceProgram, BlendProgram, UpdateProgram, CarryProgram]) DestroyPipelines(name);
         if (_carryBuffer.IsValid) renderer.DestroyBuffer(_carryBuffer);
         renderer.DestroyBuffer(VolumeBuffer);
         renderer.DestroyBuffer(_lightTreeBuffer);

@@ -8,11 +8,13 @@ namespace Paradise.Rendering.Pbr;
 
 /// <summary>Tonemap the current HDR scene with bloom into the backbuffer or a linear display
 /// intermediate when later effects request one.</summary>
-public sealed class CompositeFeature : IRenderFeature
+public sealed class CompositeFeature : IRenderFeature, IEngineProgramUser
 {
+    private const string Program = "Shaders.composite";
+
     private readonly PbrContext _ctx;
-    private readonly PipelineHandle _pipeline;
-    private readonly PipelineHandle _linearPipeline;
+    private PipelineHandle _pipeline;
+    private PipelineHandle _linearPipeline;
     private readonly BufferHandle _uniformBuffer;
     private readonly BindGroupLayoutDesc _groupLayout;
 
@@ -22,16 +24,28 @@ public sealed class CompositeFeature : IRenderFeature
         var renderer = ctx.Renderer;
         // sRGB formats let the hardware encode (linear entry); everything else encodes in-shader.
         UsesSrgbEntryPoint = !IsSrgbFormat(renderer.ColorFormat);
-        var program = ShaderPrograms.Load("Shaders.composite");
+        var program = ctx.Shaders.Load(Program);
         var uniforms = default(CompositeUniformsGpu);
         ShaderMirror.Uniform(program, "comp", ref uniforms).Field("tone", ref uniforms.Tone).End();
         _groupLayout = ShaderPrograms.FindGroup(program, 0);
-        _pipeline = renderer.CreatePipeline(
-            program, renderer.ColorFormat,
-            fragmentEntryPoint: UsesSrgbEntryPoint ? "compositeFragmentSrgb" : "compositeFragment");
-        _linearPipeline = renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "compositeFragment");
+        CreatePipelines(program);
         _uniformBuffer = renderer.CreateBuffer(new BufferDesc(
             "PbrCompositeUniforms", (ulong)Unsafe.SizeOf<CompositeUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+    }
+
+    private void CreatePipelines(ShaderProgramDesc program)
+    {
+        var renderer = _ctx.Renderer;
+        EnginePrograms.Swap(renderer, ref _pipeline, renderer.CreatePipeline(
+            program, renderer.ColorFormat,
+            fragmentEntryPoint: UsesSrgbEntryPoint ? "compositeFragmentSrgb" : "compositeFragment"));
+        EnginePrograms.Swap(renderer, ref _linearPipeline,
+            renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "compositeFragment"));
+    }
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name == Program) CreatePipelines(program);
     }
 
     public FeatureDefinition Definition => PbrFeatures.Composite;

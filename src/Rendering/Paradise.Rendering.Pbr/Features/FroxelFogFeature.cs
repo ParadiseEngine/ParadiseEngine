@@ -9,7 +9,7 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>Compute lights the grid and accumulates it front to back; each pixel reads it once, so
 /// the cost follows the grid rather than the resolution. Each frame blends with the previous grid,
 /// reprojected. Shares the <c>rendering.fog</c> switch with <see cref="RayMarchFogFeature"/>.</remarks>
-public sealed class FroxelFogFeature : IRenderFeature
+public sealed class FroxelFogFeature : IRenderFeature, IEngineProgramUser
 {
     private const int MaxFroxels = 512;
     private const float MaxTemporalBlend = 0.98f;
@@ -171,9 +171,9 @@ public sealed class FroxelFogFeature : IRenderFeature
     private void EnsureResources()
     {
         if (_applyPipeline.IsValid) return;
-        var scatter = FogMedium.Load("Shaders.fogScatter", volumes: true);
-        var accumulate = FogMedium.Load("Shaders.fogAccumulate", volumes: false);
-        var apply = FogMedium.Load("Shaders.fogApply", volumes: false);
+        var scatter = FogMedium.Load(_ctx.Shaders, ScatterProgram, volumes: true);
+        var accumulate = FogMedium.Load(_ctx.Shaders, AccumulateProgram, volumes: false);
+        var apply = FogMedium.Load(_ctx.Shaders, ApplyProgram, volumes: false);
         _scatterLayout = ShaderPrograms.FindGroup(scatter, 0);
         _scatterLightingLayout = ShaderPrograms.FindGroup(scatter, 1);
         _accumulateLayout = ShaderPrograms.FindGroup(accumulate, 0);
@@ -241,14 +241,30 @@ public sealed class FroxelFogFeature : IRenderFeature
         _jitterIndex++;
     }
 
+    private const string ScatterProgram = "Shaders.fogScatter";
+    private const string AccumulateProgram = "Shaders.fogAccumulate";
+    private const string ApplyProgram = "Shaders.fogApply";
+
+    /// <summary>Destroys the pipelines, which the next frame that draws fog builds from the programs as they are then.</summary>
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name is ScatterProgram or AccumulateProgram or ApplyProgram) DestroyPipelines();
+    }
+
+    private void DestroyPipelines()
+    {
+        if (!_applyPipeline.IsValid) return;
+        _ctx.Renderer.DestroyComputePipeline(_scatterPipeline);
+        _ctx.Renderer.DestroyComputePipeline(_accumulatePipeline);
+        _ctx.Renderer.DestroyPipeline(_applyPipeline);
+        _scatterPipeline = default;
+        _accumulatePipeline = default;
+        _applyPipeline = default;
+    }
+
     public void Dispose()
     {
-        if (_applyPipeline.IsValid)
-        {
-            _ctx.Renderer.DestroyComputePipeline(_scatterPipeline);
-            _ctx.Renderer.DestroyComputePipeline(_accumulatePipeline);
-            _ctx.Renderer.DestroyPipeline(_applyPipeline);
-        }
+        DestroyPipelines();
         _medium.Dispose();
     }
 }

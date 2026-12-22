@@ -23,7 +23,7 @@ namespace Paradise.Rendering.Pbr;
 /// <para>Where the backend draws with an indirect count (<see cref="IRenderer.SupportsMultiDrawIndirectCount"/>), a
 /// compute pass after each cull moves every segment's drawing records to its front and counts them, and the camera's
 /// views draw each segment with one count draw that skips the groups the cull left empty.</para></remarks>
-public sealed class GpuDrivenFeature : IRenderFeature
+public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
 {
     [StructLayout(LayoutKind.Sequential, Size = 144)]
     private struct CullUniformsGpu
@@ -238,7 +238,7 @@ public sealed class GpuDrivenFeature : IRenderFeature
     {
         if (!_compact.IsValid)
         {
-            var program = ShaderPrograms.Load("Shaders.gpuCompact");
+            var program = _ctx.Shaders.Load(CompactProgram);
             var uniforms = default(CompactUniformsGpu);
             ShaderMirror.Uniform(program, "compact", ref uniforms).Field("counts", ref uniforms.Groups, trailingPadding: 12).End();
             _compactGroup = ShaderPrograms.FindGroup(program, 0);
@@ -329,15 +329,35 @@ public sealed class GpuDrivenFeature : IRenderFeature
     private void EnsurePipelines()
     {
         if (_reset.IsValid) return;
-        var program = ShaderPrograms.Load("Shaders.gpuCull");
+        var program = _ctx.Shaders.Load(CullProgram);
         ValidateLayout(program);
         _cullGroup = ShaderPrograms.FindGroup(program, 0);
         _uniforms = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuCullUniforms",
             (ulong)Unsafe.SizeOf<CullUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
-        _reset = _ctx.Renderer.CreateComputePipeline(program, "resetArguments");
-        _cullCamera = _ctx.Renderer.CreateComputePipeline(program, "cullCamera");
-        _cullOcclusion = _ctx.Renderer.CreateComputePipeline(program, "cullOcclusion");
-        _pyramid = new GpuDepthPyramid(_ctx.Renderer);
+        CreateCullPipelines(program);
+        _pyramid = new GpuDepthPyramid(_ctx.Renderer, _ctx.Shaders);
+    }
+
+    private const string CompactProgram = "Shaders.gpuCompact";
+    private const string CullProgram = "Shaders.gpuCull";
+
+    private void CreateCullPipelines(ShaderProgramDesc program)
+    {
+        var renderer = _ctx.Renderer;
+        EnginePrograms.Swap(renderer, ref _reset, renderer.CreateComputePipeline(program, "resetArguments"));
+        EnginePrograms.Swap(renderer, ref _cullCamera, renderer.CreateComputePipeline(program, "cullCamera"));
+        EnginePrograms.Swap(renderer, ref _cullOcclusion, renderer.CreateComputePipeline(program, "cullOcclusion"));
+    }
+
+    /// <summary>Rebuilds the pipelines built so far from a replaced program; those not built yet load it when first needed.</summary>
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        var renderer = _ctx.Renderer;
+        if (name == CompactProgram && _compact.IsValid)
+            EnginePrograms.Swap(renderer, ref _compact, renderer.CreateComputePipeline(program, "compactArguments"));
+        else if (name == CullProgram && _reset.IsValid)
+            CreateCullPipelines(program);
+        _pyramid?.ProgramReplaced(name, program);
     }
 
     private static void ValidateLayout(ShaderProgramDesc program)
