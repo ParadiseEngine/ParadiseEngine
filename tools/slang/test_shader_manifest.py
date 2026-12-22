@@ -59,6 +59,7 @@ with tempfile.TemporaryDirectory(prefix="slang-manifest-") as directory:
     assert pathlib.Path(manifest["outputDirectory"]) == outputs, manifest["outputDirectory"]
     assert manifest["includeDirectories"] == [str(includes)], manifest["includeDirectories"]
     assert manifest["shaders"] == [{"name": "lit", "source": str(shader), "spirvOnly": False}], manifest["shaders"]
+    assert manifest["surfaces"] == [], manifest["surfaces"]
 
     wgsl = (outputs / "lit.wgsl").read_text()
     assert "texture_depth_2d_array" in wgsl, "The shared patch left the shadow texture a sampled texture"

@@ -67,6 +67,31 @@ internal sealed partial class MaterialPrograms : IDisposable
         string fragmentEntryPoint, MaterialProgramOptions options = default, int replacedProgramId = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        var custom = Prepare(program, vertexEntryPoint, fragmentEntryPoint, options);
+        if (replacedProgramId != 0)
+        {
+            Replace(materials, replacedProgramId, custom);
+            return replacedProgramId;
+        }
+        var programId = _customPrograms.Count + 1;
+        materials.RegisterProgramLayout(programId, ShaderPrograms.FindGroup(custom.Program, 2), options, program.UniformBlocks);
+        try
+        {
+            _customPrograms.Add(custom);
+        }
+        catch
+        {
+            materials.ReleaseProgramLayout(programId);
+            throw;
+        }
+        _customProgramCount++;
+        return programId;
+    }
+
+    /// <summary>Validates a program as registration does and lays it out over the built-in groups; changes nothing.</summary>
+    private CustomProgram Prepare(ShaderProgramDesc program, string vertexEntryPoint, string fragmentEntryPoint,
+        MaterialProgramOptions options)
+    {
         // Before the layout checks: a stale program's layout message names an offset, not the cause.
         PbrShaderApi.EnsureCompatible(program);
         UniformLayoutValidator.Validate(program);
@@ -171,29 +196,17 @@ internal sealed partial class MaterialPrograms : IDisposable
                 if (instancedGroups[i].GroupIndex == 0) instancedGroups[i] = ShaderPrograms.FindGroup(Instanced, 0);
             instanced = merged with { Layout = new PipelineLayoutDesc(instancedGroups, BuiltIn.Layout.PushConstants) };
         }
-        var custom = new CustomProgram(merged, vertexEntryPoint, fragmentEntryPoint,
-            instanced, instancedVertex, instancedFragment);
-        if (replacedProgramId != 0)
-        {
-            materials.RequireProgramLayout(replacedProgramId, ShaderPrograms.FindGroup(merged, 2));
-            MaterialProgramReplacement.RequireSameParameterFields(replacedProgramId, GetCustom(replacedProgramId).Program, merged);
-            _customPrograms[replacedProgramId - 1] = custom;
-            DestroyPipelines(replacedProgramId);
-            return replacedProgramId;
-        }
-        var programId = _customPrograms.Count + 1;
-        materials.RegisterProgramLayout(programId, ShaderPrograms.FindGroup(merged, 2), options, program.UniformBlocks);
-        try
-        {
-            _customPrograms.Add(custom);
-        }
-        catch
-        {
-            materials.ReleaseProgramLayout(programId);
-            throw;
-        }
-        _customProgramCount++;
-        return programId;
+        return new CustomProgram(merged, vertexEntryPoint, fragmentEntryPoint, instanced, instancedVertex, instancedFragment);
+    }
+
+    /// <summary>Puts <paramref name="replacement"/> under <paramref name="programId"/> once its materials can draw with it,
+    /// and destroys the program's pipelines, which rebuild on their next use.</summary>
+    private void Replace(MaterialResourceCache materials, int programId, CustomProgram replacement)
+    {
+        materials.RequireProgramLayout(programId, ShaderPrograms.FindGroup(replacement.Program, 2));
+        MaterialProgramReplacement.RequireSameParameterFields(programId, GetCustom(programId).Program, replacement.Program);
+        _customPrograms[programId - 1] = replacement;
+        DestroyPipelines(programId);
     }
 
     public bool Release(MaterialResourceCache materials, int programId)
@@ -213,14 +226,15 @@ internal sealed partial class MaterialPrograms : IDisposable
     /// for the contract.</summary>
     /// <remarks>The replacement is validated with the entry points and options the program was registered with,
     /// before anything changes: a refused one leaves the registered program and its pipelines as they were.
-    /// A surface shader is refused: its passes' programs have to be replaced together, and this replaces one.</remarks>
+    /// A surface shader is refused: its passes' programs are replaced together, by <see cref="ReloadSurface"/>.</remarks>
     public void Reload(MaterialResourceCache materials, int programId, ShaderProgramDesc program)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var current = GetCustom(programId);
         if (current.Surface is not null)
             throw new InvalidOperationException(
-                $"Material program {programId} is a surface shader: its passes' programs are replaced together, which a reload does not do yet.");
+                $"Material program {programId} is a surface shader: its passes' programs are replaced together, with " +
+                $"{nameof(PbrRenderer)}.{nameof(PbrRenderer.ReloadSurfaceShader)}.");
         Register(materials, program, current.VertexEntry, current.FragmentEntry, materials.ProgramOptions(programId), programId);
     }
 
