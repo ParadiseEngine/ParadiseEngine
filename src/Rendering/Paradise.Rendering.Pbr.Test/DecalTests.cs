@@ -59,7 +59,7 @@ public class DecalTests
         await Assert.That((float)mip[1]).IsEqualTo(0f);
         await Assert.That((float)mip[3]).IsEqualTo(0.5f);
         await Assert.That((float)mip[3 * 4 + 2]).IsEqualTo(1f);
-        await Assert.That(Marshal.SizeOf<DecalGpu>()).IsEqualTo(192);
+        await Assert.That(Marshal.SizeOf<DecalDataGpu>()).IsEqualTo(192);
     }
 
     private static IReadbackRenderer? Backend()

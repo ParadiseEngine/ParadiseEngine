@@ -34,11 +34,10 @@ public sealed class BloomFeature : IRenderFeature, IEngineProgramUser
         var renderer = ctx.Renderer;
         // Pipelines built once; they share one bind-group layout: source texture + sampler + params.
         var program = ctx.Shaders.Load(Program);
-        var uniforms = default(CompositeUniformsGpu);
-        ShaderMirror.Uniform(program, "bloom", ref uniforms).Field("params", ref uniforms.Tone).End();
+        ShaderStruct.VerifyUniform<BloomParamsGpu>(program, "bloom");
         _groupLayout = ShaderPrograms.FindGroup(program, 0);
         _uniformBuffer = renderer.CreateBuffer(new BufferDesc(
-            "PbrBloomUniforms", (ulong)Unsafe.SizeOf<CompositeUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+            "PbrBloomUniforms", (ulong)Unsafe.SizeOf<BloomParamsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         CreatePipelines(program);
         EnsureChain();
     }
@@ -122,8 +121,8 @@ public sealed class BloomFeature : IRenderFeature, IEngineProgramUser
 
         if (scene.Bloom.Enabled && _levels > 1)
         {
-            var uniforms = new CompositeUniformsGpu { Tone = new Vector4(scene.Bloom.Threshold, scene.Bloom.Knee, 0f, 0f) };
-            _ctx.Renderer.UpdateBuffer<CompositeUniformsGpu>(_uniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
+            var uniforms = new BloomParamsGpu { Params = new Vector4(scene.Bloom.Threshold, scene.Bloom.Knee, 0f, 0f) };
+            _ctx.Renderer.UpdateBuffer<BloomParamsGpu>(_uniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
             frame.Blackboard.Publish(PbrResults.Bloom, _mips[0]);
         }
     }
@@ -133,7 +132,7 @@ public sealed class BloomFeature : IRenderFeature, IEngineProgramUser
         [
             GraphBinding.Texture(0, source),
             GraphBinding.Sampler(1, _ctx.LinearClampSampler),
-            GraphBinding.Buffer(2, _uniformBuffer, 0, (ulong)Unsafe.SizeOf<CompositeUniformsGpu>()),
+            GraphBinding.Buffer(2, _uniformBuffer, 0, (ulong)Unsafe.SizeOf<BloomParamsGpu>()),
         ]);
 
     private static void RecordBright(BloomFeature self, ref PassRecording pass, int _) => Fullscreen.Record(ref pass, self._brightPipeline);

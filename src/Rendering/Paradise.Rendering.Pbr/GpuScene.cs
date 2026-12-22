@@ -4,16 +4,6 @@ using System.Runtime.InteropServices;
 
 namespace Paradise.Rendering.Pbr;
 
-/// <summary>Mirror of gpuDriven.slang <c>GpuInstance</c>.</summary>
-[StructLayout(LayoutKind.Sequential)]
-internal struct GpuInstanceGpu
-{
-    public uint Mesh;
-    public uint Flags;
-    public float LodBias;
-    public uint FirstFrame;
-}
-
 /// <summary>Mirror of gpuDriven.slang <c>GpuMesh</c>, four uint4s of the packed tables.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct GpuMeshGpu
@@ -47,18 +37,8 @@ internal struct GpuGroupGpu
     public uint VisibleOffset;
 }
 
-/// <summary>Where each of GpuScene's tables starts in the packed table buffer, in uint4s; gpuTables.slang decodes them.</summary>
-[StructLayout(LayoutKind.Sequential)]
-internal struct GpuTableOffsets
-{
-    public uint Meshes;
-    public uint Levels;
-    public uint LevelGroups;
-    public uint Groups;
-}
-
 /// <summary>The packed group tables a cull pass reads beside the instance store.</summary>
-internal readonly record struct GpuTables(BufferHandle Buffer, ulong Bytes, GpuTableOffsets Offsets);
+internal readonly record struct GpuTables(BufferHandle Buffer, ulong Bytes, GpuTableOffsetsGpu Offsets);
 
 /// <summary>One primitive in one winding that the GPU-driven path draws with one indirect call per view.</summary>
 /// <param name="Index">The group's index in the GPU tables and in each view's indirect records, which is its place in draw order.</param>
@@ -134,7 +114,7 @@ internal sealed class GpuScene : IDisposable
     private int[] _occurrences = [];
     private uint[] _tableWords = [];
     private int[] _remap = [];
-    private GpuTableOffsets _tableOffsets;
+    private GpuTableOffsetsGpu _tableOffsets;
 
     private BufferHandle _drawBuffer;
     private BufferHandle _instanceBuffer;
@@ -494,7 +474,7 @@ internal sealed class GpuScene : IDisposable
         CollectionsMarshal.AsSpan(_levels).CopyTo(MemoryMarshal.Cast<uint, GpuLevelGpu>(table.Slice(meshes, levels)));
         CollectionsMarshal.AsSpan(_levelGroups).CopyTo(table.Slice(meshes + levels, levelGroups));
         _groupRecords.AsSpan(0, _groups.Count).CopyTo(MemoryMarshal.Cast<uint, GpuGroupGpu>(table.Slice(meshes + levels + levelGroups, groups)));
-        _tableOffsets = new GpuTableOffsets
+        _tableOffsets = new GpuTableOffsetsGpu
         {
             Meshes = 0,
             Levels = (uint)(meshes / 4),

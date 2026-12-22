@@ -12,17 +12,6 @@ namespace Paradise.Rendering.Pbr;
 /// same output.</remarks>
 public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
 {
-    /// <summary>Mirror of <c>CullUniforms</c> in lightCull.slang.</summary>
-    [StructLayout(LayoutKind.Sequential, Size = 80)]
-    private struct CullUniformsGpu
-    {
-        public Vector4 Origin; // xy NDC scale, zw offset
-        public Vector4 Depth;  // xy NDC scale per view depth, zw offset per view depth
-        public Vector4 Params; // x near, y far, z tile size px, w light count
-        public Vector4 Screen; // x width, y height, z tilesX, w tilesY
-        public Vector4 Grid;   // x zSlices, y froxel count, zw unused
-    }
-
     private const int SliceDepthCount = ClusterBinning.ZSlices + 1;
     private const uint CullWorkgroup = 64;
     private const string Program = "Shaders.lightCull";
@@ -53,23 +42,12 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
     {
         _ctx = ctx;
         var program = ctx.Shaders.Load(Program);
-        var uniforms = default(CullUniformsGpu);
-        ShaderMirror.Uniform(program, "cull", ref uniforms)
-            .Field("origin", ref uniforms.Origin)
-            .Field("depth", ref uniforms.Depth)
-            .Field("params", ref uniforms.Params)
-            .Field("screen", ref uniforms.Screen)
-            .Field("grid", ref uniforms.Grid)
-            .End();
-        var light = default(CullLightGpu);
-        ShaderMirror.Storage(program, "cullLights", ref light)
-            .Field("viewPositionRange", ref light.ViewPositionRange)
-            .Field("slot", ref light.Slot, trailingPadding: 3 * sizeof(uint))
-            .End();
+        ShaderStruct.VerifyUniform<LightCullUniformsGpu>(program, "cull");
+        ShaderStruct.VerifyStorage<CullLightGpu>(program, "cullLights");
         _pipeline = ctx.Renderer.CreateComputePipeline(program);
         _group0 = ShaderPrograms.FindGroup(program, 0);
         _uniformBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
-            "PbrLightCullUniforms", (ulong)Unsafe.SizeOf<CullUniformsGpu>(),
+            "PbrLightCullUniforms", (ulong)Unsafe.SizeOf<LightCullUniformsGpu>(),
             BufferUsage.Uniform | BufferUsage.CopyDst));
         // Fixed size: the light budget is the mask width, so this array never grows.
         _lightBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
@@ -137,7 +115,7 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
         _ctx.Renderer.UpdateBuffer<float>(_sliceDepthBuffer, 0, _sliceDepths);
 
         var froxels = _tilesX * _tilesY * ClusterBinning.ZSlices;
-        var uniforms = new CullUniformsGpu
+        var uniforms = new LightCullUniformsGpu
         {
             Origin = new Vector4(_mapping.OriginScale.X, _mapping.OriginScale.Y, _mapping.OriginOffset.X, _mapping.OriginOffset.Y),
             Depth = new Vector4(_mapping.DepthScale.X, _mapping.DepthScale.Y, _mapping.DepthOffset.X, _mapping.DepthOffset.Y),
@@ -145,7 +123,7 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
             Screen = new Vector4(_ctx.Width, _ctx.Height, _tilesX, _tilesY),
             Grid = new Vector4(ClusterBinning.ZSlices, froxels, 0f, 0f),
         };
-        _ctx.Renderer.UpdateBuffer<CullUniformsGpu>(_uniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
+        _ctx.Renderer.UpdateBuffer<LightCullUniformsGpu>(_uniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
 
         var masks = frame.Graph.ImportBuffer(_clusterBuffer, GraphResourceScope.GraphOnly);
         frame.Blackboard.Publish(LightGridFrameData.Key, new LightGridFrameData(
@@ -157,7 +135,7 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
         if (asyncBinning) bin = bin.AsyncCompute();
         bin.BindGroup(0, "PbrLightCullGroup", _group0,
             [
-                GraphBinding.Buffer(0, _uniformBuffer, 0, (ulong)Unsafe.SizeOf<CullUniformsGpu>()),
+                GraphBinding.Buffer(0, _uniformBuffer, 0, (ulong)Unsafe.SizeOf<LightCullUniformsGpu>()),
                 GraphBinding.Buffer(1, _lightBuffer, 0, (ulong)(_lights.Length * Unsafe.SizeOf<CullLightGpu>())),
                 GraphBinding.TrackedBuffer(2, masks, 0, ClusterBufferBytes, write: true),
                 GraphBinding.Buffer(3, _sliceDepthBuffer, 0, SliceDepthCount * sizeof(float)),

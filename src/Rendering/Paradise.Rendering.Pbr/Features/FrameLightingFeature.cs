@@ -20,7 +20,7 @@ public sealed class FrameLightingFeature : IRenderFeature
     private FrameLightGpu[] _lights = new FrameLightGpu[InitialLightCapacity];
     private BufferHandle _lightBuffer;
     private int _lightCount;
-    private LightSlotMasksGpu _lightMasks;
+    private UInt4 _lightMasks;
 
     internal FrameLightingFeature(PbrContext ctx)
     {
@@ -169,11 +169,7 @@ public sealed class FrameLightingFeature : IRenderFeature
                 ? MathF.Tan(Math.Clamp(source.ShadowAngularDiameter, 0, 45) * MathF.PI / 360f)
                 : Math.Clamp(source.ShadowSourceRadius, 0, 100f);
         }
-        _lightMasks = new LightSlotMasksGpu
-        {
-            Directional0 = (uint)directional, Directional1 = (uint)(directional >> 32),
-            Live0 = (uint)live, Live1 = (uint)(live >> 32),
-        };
+        _lightMasks = new UInt4((uint)directional, (uint)(directional >> 32), (uint)live, (uint)(live >> 32));
 
         // Compact view indices address matrices and tile metadata together; physical atlas
         // allocation can move without changing a light's identity or its cube-face order.

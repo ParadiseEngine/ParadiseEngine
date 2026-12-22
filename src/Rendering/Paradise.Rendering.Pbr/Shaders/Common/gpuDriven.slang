@@ -33,6 +33,15 @@ struct GpuInstanceDraw
     float4 highlight;
 };
 
+// Where gpuTables.slang finds each table in the packed buffer, in uint4s.
+struct GpuTableOffsets
+{
+    uint meshes;
+    uint levels;
+    uint levelGroups;
+    uint groups;
+};
+
 // boundsMin and boundsMax enclose every level, so one test culls whichever level is drawn.
 struct GpuMesh
 {

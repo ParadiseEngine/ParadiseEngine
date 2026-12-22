@@ -25,8 +25,7 @@ public sealed class CompositeFeature : IRenderFeature, IEngineProgramUser
         // sRGB formats let the hardware encode (linear entry); everything else encodes in-shader.
         UsesSrgbEntryPoint = !IsSrgbFormat(renderer.ColorFormat);
         var program = ctx.Shaders.Load(Program);
-        var uniforms = default(CompositeUniformsGpu);
-        ShaderMirror.Uniform(program, "comp", ref uniforms).Field("tone", ref uniforms.Tone).End();
+        ShaderStruct.VerifyUniform<CompositeUniformsGpu>(program, "comp");
         _groupLayout = ShaderPrograms.FindGroup(program, 0);
         CreatePipelines(program);
         _uniformBuffer = renderer.CreateBuffer(new BufferDesc(

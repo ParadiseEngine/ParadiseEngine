@@ -51,12 +51,7 @@ public sealed class PrepassFeature : IRenderFeature, IEngineProgramUser
         // dynamic-offset). Reflection declares the full stream while this pass reads position and normal.
         _program = ShaderPrograms.WithDynamicDrawRing(ctx.Shaders.Load(Program));
         UniformLayoutValidator.ValidateDraw(_program);
-        var ssao = default(SsaoUniformsGpu);
-        ShaderMirror.Uniform(ctx.Programs.BuiltIn, "ssao", ref ssao)
-            .Field("params", ref ssao.Params)
-            .Field("screen", ref ssao.Screen)
-            .Field("rtao", ref ssao.Rtao)
-            .End();
+        ShaderStruct.VerifyUniform<SsaoUniformsGpu>(ctx.Programs.BuiltIn, "ssao");
         _pipelines[PipelineVariants.Index(skinned: false, default)] = CreateVariant(_program, skinned: false, default);
         _jointGroup = new JointBinding(ctx, "PbrPrepassJointGroup", ShaderPrograms.FindGroup(_program, 1));
         SsaoUniformBuffer = renderer.CreateBuffer(new BufferDesc(

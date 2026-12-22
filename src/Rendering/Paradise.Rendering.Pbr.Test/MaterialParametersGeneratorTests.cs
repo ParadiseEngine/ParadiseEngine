@@ -123,12 +123,12 @@ public class MaterialParametersGeneratorTests
     [Test]
     public async Task a_surface_binding_with_no_generated_form_names_the_way_out()
     {
-        var field = $$"""{ "name": "cells", "type": {{Int3}}, "binding": { "kind": "uniform", "offset": 0, "size": 12 } }""";
+        var field = $$"""{ "name": "cells", "type": {{Bool3}}, "binding": { "kind": "uniform", "offset": 0, "size": 12 } }""";
         var (run, _) = Compile(Reflection(field, 16), "namespace Game;", kind: MaterialParametersGenerator.SurfaceValue);
         var diagnostic = run.Diagnostics.Single();
         await Assert.That(diagnostic.Id).IsEqualTo("PMP001");
         await Assert.That(diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture))
-            .Contains("field 'custom.cells' is a int3").And.Contains("MaterialParameters=\"false\" on its SlangSurfaceShader item");
+            .Contains("field 'custom.cells' is a bool3").And.Contains("MaterialParameters=\"false\" on its SlangSurfaceShader item");
     }
 
     [Test]
@@ -142,10 +142,11 @@ public class MaterialParametersGeneratorTests
     }
 
     private const string Int3 = """{ "kind": "vector", "elementCount": 3, "elementType": { "kind": "scalar", "scalarType": "int32" } }""";
+    private const string Bool3 = """{ "kind": "vector", "elementCount": 3, "elementType": { "kind": "scalar", "scalarType": "bool" } }""";
     private const string Float3 = """{ "kind": "vector", "elementCount": 3, "elementType": { "kind": "scalar", "scalarType": "float32" } }""";
 
     [Test]
-    [Arguments("cells", Int3, 12u, "", "field 'custom.cells' is a int3")]
+    [Arguments("cells", Bool3, 12u, "", "field 'custom.cells' is a bool3")]
     [Arguments("rotation", """{ "kind": "matrix", "rowCount": 3, "columnCount": 3, "elementType": { "kind": "scalar", "scalarType": "float32" } }""", 48u, "",
         "field 'custom.rotation' is a float3x3")]
     [Arguments("half", """{ "kind": "scalar", "scalarType": "float16" }""", 2u, "", "field 'custom.half' is a float16")]
@@ -213,9 +214,23 @@ public class MaterialParametersGeneratorTests
     }
 
     [Test]
+    public async Task an_integer_vector_is_a_property_with_its_declared_default()
+    {
+        var field = $$"""
+            { "name": "cells", "type": {{Int3}}, "binding": { "kind": "uniform", "offset": 0, "size": 12 },
+              "userAttribs": [{ "name": "Default3", "arguments": [4, -2, 1] }] }
+            """;
+        const string Code = "namespace Game; public static class Grid { public static int Of(LavaFixtureParameters lava) => (lava.Cells = new(1, 2, 3)).X; }";
+        var (run, compilation) = Compile(Reflection(field, 16), Code);
+        await Assert.That(run.Diagnostics).IsEmpty();
+        await Assert.That(run.GeneratedTrees.Single().ToString()).Contains("_custom.Cells = new global::Paradise.Rendering.Int3(4, -2, 1);");
+        await Assert.That(Errors(compilation)).IsEmpty();
+    }
+
+    [Test]
     public async Task a_refused_field_fails_the_build_with_an_error_at_the_reflection()
     {
-        var field = $$"""{ "name": "cells", "type": {{Int3}}, "binding": { "kind": "uniform", "offset": 0, "size": 12 } }""";
+        var field = $$"""{ "name": "cells", "type": {{Bool3}}, "binding": { "kind": "uniform", "offset": 0, "size": 12 } }""";
         var (run, _) = Compile(Reflection(field, 16), "namespace Game;");
         var diagnostic = run.Diagnostics.Single();
         await Assert.That(diagnostic.Id).IsEqualTo("PMP001");

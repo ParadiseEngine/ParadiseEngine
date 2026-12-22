@@ -509,14 +509,14 @@ public class LightCullingTests
         scene.Lights[2] = scene.Lights[2] with { Type = PbrLightType.Spot };
         pbr.RenderFrame(scene);
 
-        var masks = MemoryMarshal.Read<LightSlotMasksGpu>(backend.BufferData[buffer].AsSpan(LightMasksOffset()));
+        var masks = MemoryMarshal.Read<UInt4>(backend.BufferData[buffer].AsSpan(LightMasksOffset()));
         var live = Math.Min(count, FrameUniformsGpu.MaxSceneLights);
         var expectedLive = live == 64 ? ulong.MaxValue : (1ul << live) - 1;
         var expectedDirectional = 0ul;
         foreach (var slot in directional)
             if (slot < count) expectedDirectional |= 1ul << slot;
-        await Assert.That(masks.Directional0 | ((ulong)masks.Directional1 << 32)).IsEqualTo(expectedDirectional);
-        await Assert.That(masks.Live0 | ((ulong)masks.Live1 << 32)).IsEqualTo(expectedLive);
+        await Assert.That(masks.X | ((ulong)masks.Y << 32)).IsEqualTo(expectedDirectional);
+        await Assert.That(masks.Z | ((ulong)masks.W << 32)).IsEqualTo(expectedLive);
     }
 
     /// <summary>Directional lights are in no froxel mask: binned, the scene pass adds them to the set
@@ -555,7 +555,7 @@ public class LightCullingTests
     private static FrameUniformsGpu s_layout;
 
     private static int LightMasksOffset() => (int)Unsafe.ByteOffset(
-        ref Unsafe.As<FrameUniformsGpu, byte>(ref s_layout), ref Unsafe.As<LightSlotMasksGpu, byte>(ref s_layout.LightMasks));
+        ref Unsafe.As<FrameUniformsGpu, byte>(ref s_layout), ref Unsafe.As<UInt4, byte>(ref s_layout.LightMasks));
 
     private static FeatureSwitches Never()
     {

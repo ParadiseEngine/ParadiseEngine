@@ -1,35 +1,6 @@
 using System.Numerics;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace Paradise.Rendering.Pbr;
-
-/// <summary>A preorder light BVH node, matching <c>GiLightNode</c> in giLights.slang.</summary>
-[StructLayout(LayoutKind.Sequential, Size = 32)]
-internal struct GiLightNodeGpu
-{
-    public Vector3 Min;
-    public uint Escape;
-    public Vector3 Max;
-    public uint Light;
-}
-
-[InlineArray(GiLightHierarchy.MaxNodes)]
-internal struct GiLightNodeArray
-{
-    private GiLightNodeGpu _element0;
-}
-
-/// <summary>World-space light bounds and unbounded-light masks, matching <c>GiLightTree</c>.</summary>
-[StructLayout(LayoutKind.Sequential)]
-internal struct GiLightTreeGpu
-{
-    public uint NodeCount;
-    public uint GlobalMask0;
-    public uint GlobalMask1;
-    private uint _padding;
-    public GiLightNodeArray Nodes;
-}
 
 /// <summary>Conservatively selects lights for arbitrary world-space GI ray hits.</summary>
 /// <remarks>Directionals and local lights with nonpositive range are unbounded in lighting.slang.
@@ -123,8 +94,8 @@ internal sealed class GiLightHierarchy
         }
         _data.Nodes[index] = new GiLightNodeGpu
         {
-            Min = min,
-            Max = max,
+            MinBounds = min,
+            MaxBounds = max,
             Escape = _data.NodeCount,
             Light = lights.Length == 1 ? lights[0].Slot : Branch,
         };
@@ -141,8 +112,8 @@ internal sealed class GiLightHierarchy
         {
             ref readonly var node = ref _data.Nodes[index];
             visited++;
-            if (position.X < node.Min.X || position.Y < node.Min.Y || position.Z < node.Min.Z
-                || position.X > node.Max.X || position.Y > node.Max.Y || position.Z > node.Max.Z)
+            if (position.X < node.MinBounds.X || position.Y < node.MinBounds.Y || position.Z < node.MinBounds.Z
+                || position.X > node.MaxBounds.X || position.Y > node.MaxBounds.Y || position.Z > node.MaxBounds.Z)
             {
                 index = (int)node.Escape;
                 continue;

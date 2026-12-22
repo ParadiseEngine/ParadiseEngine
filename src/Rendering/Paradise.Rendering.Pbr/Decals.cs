@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Runtime.InteropServices;
 
 namespace Paradise.Rendering.Pbr;
 
@@ -95,21 +94,6 @@ public sealed class PbrDecals
     public List<PbrDecal> Volumes { get; } = [];
 }
 
-// Mirrored in Common/decals.slang; float4 lanes keep storage-buffer layout identical on all backends.
-[StructLayout(LayoutKind.Sequential, Size = 192)]
-internal struct DecalGpu
-{
-    public Matrix4x4 WorldToLocal;
-    public Vector4 ProjectionNormal;
-    public Vector4 Tangent;
-    public Vector4 Color;
-    public Vector4 Emission;
-    public Vector4 Factors;
-    public Vector4 Weights;
-    public Vector4 Projection;
-    public Vector4 Atlas;
-}
-
 internal static class DecalPacking
 {
     internal static bool Finite(Vector3 value) => float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
@@ -120,7 +104,7 @@ internal static class DecalPacking
         Finite(new Vector4(value.M31, value.M32, value.M33, value.M34)) &&
         Finite(new Vector4(value.M41, value.M42, value.M43, value.M44));
 
-    internal static bool TryPack(PbrDecal decal, int atlasLayer, out DecalGpu gpu)
+    internal static bool TryPack(PbrDecal decal, int atlasLayer, out DecalDataGpu gpu)
     {
         gpu = default;
         var model = decal.Model;
@@ -136,7 +120,7 @@ internal static class DecalPacking
         var start = Clamp(decal.AngleFadeStartDegrees, 0f, 89.9f);
         var end = Clamp(decal.AngleFadeEndDegrees, start + 0.01f, 90f);
         var handedness = Vector3.Dot(Vector3.Cross(normal, tangent), Vector3.TransformNormal(Vector3.UnitY, model)) < 0f ? -1f : 1f;
-        gpu = new DecalGpu
+        gpu = new DecalDataGpu
         {
             WorldToLocal = inverse,
             ProjectionNormal = new Vector4(normal, 0f),

@@ -9,7 +9,7 @@ internal enum ShaderTypeKind
     Array,
 }
 
-/// <summary>A field type the generator can mirror: float, int and uint scalars, float vectors, float4x4,
+/// <summary>A field type the generator can mirror: float, int and uint scalars and vectors, float4x4,
 /// structs of these and arrays of any of them.</summary>
 internal sealed class ShaderType
 {

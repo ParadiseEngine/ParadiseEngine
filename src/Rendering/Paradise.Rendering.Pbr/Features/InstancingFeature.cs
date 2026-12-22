@@ -18,12 +18,6 @@ public sealed class InstancingFeature : IRenderFeature, IEngineProgramUser
     private const uint NotBatched = uint.MaxValue;
     private const int IndirectWords = (int)(OcclusionCullingFeature.IndirectStride / sizeof(uint));
 
-    [StructLayout(LayoutKind.Sequential, Size = 16)]
-    private struct CompactUniformsGpu
-    {
-        public uint DrawCount;
-    }
-
     private readonly PbrContext _ctx;
     private int _capacity;
     private BufferHandle _buffer;
@@ -272,8 +266,8 @@ public sealed class InstancingFeature : IRenderFeature, IEngineProgramUser
             first += count;
         }
         _compactDraws = draws;
-        var uniforms = new CompactUniformsGpu { DrawCount = (uint)draws };
-        _ctx.Renderer.UpdateBuffer<CompactUniformsGpu>(_compactUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
+        var uniforms = new InstanceCompactUniformsGpu { DrawCount = (uint)draws };
+        _ctx.Renderer.UpdateBuffer<InstanceCompactUniformsGpu>(_compactUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
         _ctx.Renderer.UpdateBuffer<uint>(_batchStarts, 0, starts);
         _ctx.Renderer.UpdateBuffer<uint>(_batchArguments, 0, arguments);
 
@@ -283,7 +277,7 @@ public sealed class InstancingFeature : IRenderFeature, IEngineProgramUser
         frame.Graph.AddComputePass("Instancing.CompactCulled", RenderPassEvent.BeforeOpaque, -5)
             .BindGroup(0, "PbrInstanceCompact", _compactGroup!,
             [
-                GraphBinding.Buffer(0, _compactUniforms, 0, (ulong)Unsafe.SizeOf<CompactUniformsGpu>()),
+                GraphBinding.Buffer(0, _compactUniforms, 0, (ulong)Unsafe.SizeOf<InstanceCompactUniformsGpu>()),
                 GraphBinding.Buffer(1, _batchStarts, 0, (ulong)draws * sizeof(uint)),
                 GraphBinding.TrackedBuffer(2, occlusion.Arguments, 0, argumentBytes),
                 GraphBinding.TrackedBuffer(3, batchArguments, 0, argumentBytes, write: true),
@@ -305,16 +299,13 @@ public sealed class InstancingFeature : IRenderFeature, IEngineProgramUser
         if (!_compactPipeline.IsValid)
         {
             var program = _ctx.Shaders.Load(CompactProgram);
-            var uniforms = default(CompactUniformsGpu);
-            ShaderMirror.Uniform(program, "compact", ref uniforms)
-                .Field("counts", ref uniforms.DrawCount, trailingPadding: 12)
-                .End();
+            ShaderStruct.VerifyUniform<InstanceCompactUniformsGpu>(program, "compact");
             _compactGroup = ShaderPrograms.FindGroup(program, 0);
             _compactPipeline = _ctx.Renderer.CreateComputePipeline(program);
         }
         if (!_compactUniforms.IsValid)
             _compactUniforms = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrInstanceCompactUniforms",
-                (ulong)Unsafe.SizeOf<CompactUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+                (ulong)Unsafe.SizeOf<InstanceCompactUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         // The culled group binds the draw ring and matches the instance buffer's capacity, so both
         // are rebuilt whenever EnsureResources rebuilt that buffer.
         if (_culledGroup.IsValid && _culledCapacity == _capacity) return;

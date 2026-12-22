@@ -11,14 +11,6 @@ public sealed class ProbeGiDebugFeature : IRenderFeature, IEngineProgramUser
 {
     private const string Program = "Shaders.probeDebug";
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct DebugUniforms
-    {
-        public Matrix4x4 ViewProjection;
-        public Vector4 Right;
-        public Vector4 Up;
-    }
-
     private PipelineHandle _debugPipeline;
     private BufferHandle _debugUniformBuffer;
     private ShaderProgramDesc? _debugProgram;
@@ -44,26 +36,21 @@ public sealed class ProbeGiDebugFeature : IRenderFeature, IEngineProgramUser
         if (!_debugPipeline.IsValid)
         {
             _debugProgram = _ctx.Shaders.Load(Program);
-            var mirror = default(DebugUniforms);
-            ShaderMirror.Uniform(_debugProgram, "debug", ref mirror)
-                .Field("viewProjection", ref mirror.ViewProjection)
-                .Field("right", ref mirror.Right)
-                .Field("up", ref mirror.Up)
-                .End();
+            ShaderStruct.VerifyUniform<ProbeDebugUniformsGpu>(_debugProgram, "debug");
             _debugPipeline = CreatePipeline(_debugProgram);
             _debugUniformBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc(
-                "PbrProbeDebug", (ulong)Unsafe.SizeOf<DebugUniforms>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+                "PbrProbeDebug", (ulong)Unsafe.SizeOf<ProbeDebugUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         }
 
         Matrix4x4.Invert(_ctx.View, out var camera);
         var radius = Math.Clamp(ProbeRadius, 0.001f, 10f);
-        var uniforms = new DebugUniforms
+        var uniforms = new ProbeDebugUniformsGpu
         {
             ViewProjection = _ctx.ViewProjection,
             Right = new Vector4(camera.M11, camera.M12, camera.M13, radius),
             Up = new Vector4(camera.M21, camera.M22, camera.M23, 0f),
         };
-        _ctx.Renderer.UpdateBuffer<DebugUniforms>(_debugUniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
+        _ctx.Renderer.UpdateBuffer<ProbeDebugUniformsGpu>(_debugUniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
         var graph = frame.Graph;
         graph.AddRasterPass("Gi.DebugProbes", RenderPassEvent.AfterTransparent)
             .Color(0, graph.Texture(PbrTargets.Hdr), LoadOp.Load)

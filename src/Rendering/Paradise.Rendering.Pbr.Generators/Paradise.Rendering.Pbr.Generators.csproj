@@ -2,7 +2,8 @@
 
   <!--
     Emits a typed parameters class for each Slang program that opts in (SlangShader
-    MaterialParameters="true", src/SlangMaterialParameters.targets), from the reflection JSON the
+    MaterialParameters="true"), and a C# struct for each struct a project's shaders lay out in a buffer
+    (SlangShaderStructs, both in src/SlangMaterialParameters.targets), from the reflection JSON the
     build already writes. It reads the JSON itself: an analyzer cannot carry System.Text.Json.
   -->
   <PropertyGroup>
