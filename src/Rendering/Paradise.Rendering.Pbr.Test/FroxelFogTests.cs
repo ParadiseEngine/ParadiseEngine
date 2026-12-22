@@ -348,8 +348,17 @@ public class FroxelFogTests
             return GC.GetAllocatedBytesForCurrentThread() - before;
         }
 
-        var marched = Allocated(PbrFogIntegration.RayMarch);
-        var froxels = Allocated(PbrFogIntegration.Froxels);
+        // A backend's pools grow as deep as its work falls behind: the Vulkan backend's command buffers, staging chunks
+        // and the queues holding them grow at the first frame whose segments are still running when it records the
+        // next one, and another test loading the GPU decides which frame that is, past any warm-up. Steady is the least
+        // of a few windows of each, taken in turn: what allocates every frame shows in all of them.
+        var marched = long.MaxValue;
+        var froxels = long.MaxValue;
+        for (var window = 0; window < 3; window++)
+        {
+            marched = Math.Min(marched, Allocated(PbrFogIntegration.RayMarch));
+            froxels = Math.Min(froxels, Allocated(PbrFogIntegration.Froxels));
+        }
 
         await Assert.That(froxels).IsLessThanOrEqualTo(marched);
     }
