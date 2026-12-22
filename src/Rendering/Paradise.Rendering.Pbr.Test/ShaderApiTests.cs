@@ -141,8 +141,8 @@ public partial class ShaderApiTests
         await Assert.That(layoutRefusal!.Message).Contains("not layout-compatible");
     }
 
-    /// <summary>deprecatedNameFixture.slang reads the lights and shadow views through the names #547 replaced
-    /// (fragmentMain) and through their replacements (fragmentReplacement): the two draw the same image, and the
+    /// <summary>deprecatedNameFixture.slang reads the base-color transform and the alpha values through the lanes #571
+    /// named (fragmentMain) and through their replacements (fragmentReplacement): the two draw the same image, and the
     /// values they read show in it.</summary>
     [Test]
     public async Task a_deprecated_name_draws_what_its_replacement_draws()
@@ -163,7 +163,14 @@ public partial class ShaderApiTests
             byte[] Render(string? fragmentEntryPoint)
             {
                 using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 64, 64);
-                var desc = new PbrMaterialDesc { BaseColorFactor = new Vector4(0.6f, 0.5f, 0.4f, 1f), RoughnessFactor = 0.5f };
+                var desc = new PbrMaterialDesc
+                {
+                    BaseColorFactor = new Vector4(0.6f, 0.5f, 0.4f, 1f),
+                    RoughnessFactor = 0.5f,
+                    BaseColorUvTransform = new PbrUvTransform(new Vector2(0.25f, 0.5f), new Vector2(2f, 3f), 0f),
+                    AlphaMode = PbrAlphaMode.Mask,
+                    AlphaCutoff = 0.4f,
+                };
                 var material = fragmentEntryPoint is null
                     ? pbr.Materials.AddMaterial(desc)
                     : pbr.Materials.AddMaterial(desc, default,

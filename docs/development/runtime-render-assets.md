@@ -45,6 +45,21 @@ var textures = new PbrKtx2Textures
 var materialId = pbr.Materials.AddMaterial(description, textures);
 ```
 
+A built `.material` document maps to the description with `PbrMaterialDocument.Describe`
+(`Paradise.Runtime.Pbr`), over the `LevelMaterialData` that `ExportDocumentReader.ReadMaterial` reads; its
+texture slots are paths the loader resolves into `PbrKtx2Textures` itself. A document written before a field
+existed maps to the description's default for it, and it refuses an alpha mode or a procedural recipe
+(`MaterialKind`) the renderer does not have, by name.
+
+Each of the five textures has a `KHR_texture_transform` of its own (`BaseColorUvTransform`,
+`MetallicRoughnessUvTransform`, `NormalUvTransform`, `OcclusionUvTransform`, `EmissiveUvTransform`; the
+identity by default), which the shaders apply as the matrix `PbrUvTransform.ToMatrix()` builds. The
+description also carries the factors of glTF's material extensions (#571): `Clearcoat`, `Sheen`, `Anisotropy`,
+`Specular`, `Ior` and `Iridescence`, null where a material does not use one, and `Extensions`, which says
+which are set. They reach the material block with glTF's defaults for the ones left null, and no stock shading
+reads them yet; their textures have no slot (the fragment stage binds 15 of the 16 sampled textures WebGPU
+grants by default, and a game's program takes the last).
+
 `AddMaterial` uploads payloads synchronously without retaining them. Keep them valid and
 unchanged until the call returns; afterwards the loader may release or reuse their memory.
 `PbrMaterialAssetType` transcodes in its worker-side `Decode` and uploads in `Upload`. A host that

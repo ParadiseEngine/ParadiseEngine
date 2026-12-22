@@ -24,7 +24,7 @@ public class UniformLayoutTests
     {
         await Assert.That(Unsafe.SizeOf<DrawUniformsGpu>()).IsEqualTo(208);
         await Assert.That(Unsafe.SizeOf<FrameUniformsGpu>()).IsEqualTo(464);
-        await Assert.That(Unsafe.SizeOf<MaterialUniformsGpu>()).IsEqualTo(128);
+        await Assert.That(Unsafe.SizeOf<MaterialUniformsGpu>()).IsEqualTo(352);
         await Assert.That(Unsafe.SizeOf<SceneLightGpu>()).IsEqualTo(96);
         await Assert.That(Unsafe.SizeOf<FrameLightGpu>()).IsEqualTo(112);
         await Assert.That(Unsafe.SizeOf<ShadowViewGpu>()).IsEqualTo(112);

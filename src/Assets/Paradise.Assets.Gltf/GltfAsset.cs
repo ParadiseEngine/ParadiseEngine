@@ -108,11 +108,26 @@ public enum GltfAlphaMode : byte
     Blend,
 }
 
-/// <summary>Rotation/offset/scale applied to the baseColor UV set (KHR_texture_transform).</summary>
+/// <summary>Rotation/offset/scale applied to one texture's UV set (KHR_texture_transform).</summary>
 public readonly record struct GltfUvTransform(Vector2 Offset, Vector2 Scale, float Rotation)
 {
     public static readonly GltfUvTransform Identity = new(Vector2.Zero, Vector2.One, 0f);
 }
+
+/// <summary>KHR_materials_clearcoat's factors, glTF's defaults filled in.</summary>
+public sealed record GltfClearcoat(float Factor, float RoughnessFactor, float NormalScale);
+
+/// <summary>KHR_materials_sheen's factors, glTF's defaults filled in.</summary>
+public sealed record GltfSheen(Vector3 ColorFactor, float RoughnessFactor);
+
+/// <summary>KHR_materials_anisotropy's factors, glTF's defaults filled in.</summary>
+public sealed record GltfAnisotropy(float Strength, float Rotation);
+
+/// <summary>KHR_materials_specular's factors, glTF's defaults filled in.</summary>
+public sealed record GltfSpecular(float Factor, Vector3 ColorFactor);
+
+/// <summary>KHR_materials_iridescence's factors, glTF's defaults filled in.</summary>
+public sealed record GltfIridescence(float Factor, float Ior, float ThicknessMinimum, float ThicknessMaximum);
 
 /// <summary>glTF metallic-roughness material mapped onto the export contract's shape. Image
 /// fields index into <see cref="GltfAsset.Images"/>; −1 = not present. KHR_texture_basisu
@@ -136,6 +151,20 @@ public sealed record GltfMaterialData(
     int EmissiveImage,
     GltfUvTransform BaseColorUvTransform)
 {
+    public GltfUvTransform MetallicRoughnessUvTransform { get; init; } = GltfUvTransform.Identity;
+    public GltfUvTransform NormalUvTransform { get; init; } = GltfUvTransform.Identity;
+    public GltfUvTransform OcclusionUvTransform { get; init; } = GltfUvTransform.Identity;
+    public GltfUvTransform EmissiveUvTransform { get; init; } = GltfUvTransform.Identity;
+
+    // The material extensions' factors; null where the material does not carry the extension.
+    public GltfClearcoat? Clearcoat { get; init; }
+    public GltfSheen? Sheen { get; init; }
+    public GltfAnisotropy? Anisotropy { get; init; }
+    public GltfSpecular? Specular { get; init; }
+    /// <summary>KHR_materials_ior's index of refraction.</summary>
+    public float? Ior { get; init; }
+    public GltfIridescence? Iridescence { get; init; }
+
     // Optional procedural-material metadata; the GLB reader leaves these values at their defaults.
     public int ProcKind { get; init; }
     public float ProcNoiseScale { get; init; } = 1f;
