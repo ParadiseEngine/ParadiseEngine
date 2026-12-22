@@ -1482,6 +1482,10 @@ slots past the masks that shade without clustering come from the frame uniforms 
 - **CPU:** `cpu.Setup`, Engine and Frame move by up to 10% from run to run on both sides, and show nothing of the
   change. Other load was sampled during the runs: a web view used 1-2% of the GPU's 3D engine throughout, and Pikibun
   (up to 126% of a thread) and a WSL VM (69%) were busy in single samples; the D3D12 figures repeated to the digit.
+- **Again after merging `main` at dea3cc8** (#567 changed how Dawn's pipelines are built), two sets against it: D3D12
+  `Main` 0.918 on both sides at 1280x720, and 1.835 at 3840x2160 but for one run of this branch at 1.901, a step up.
+  Vulkan `Main` 0.788-0.799 before and 0.799-0.801 after at 1280x720, 1.597-1.601 before and 1.609-1.613 after at
+  3840x2160. The images below were compared again and still do not differ.
 - **Images:** `--out`, then `--diff`, against `main` at db44284, `--backend dawn-d3d12,vulkan`: no pixel differs (the
   largest difference is 0) in `--scenario lights`, `--scenario shadows`, the fog and `--with all` rows above, and
   `--instances 50000 --only "GPU-driven, multi-draw" --frames 5 --point-lights 40 --spot-lights 8 --shadowed-lights 4
