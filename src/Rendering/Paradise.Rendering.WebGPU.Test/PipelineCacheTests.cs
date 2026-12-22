@@ -31,11 +31,11 @@ public class PipelineCacheTests
         };
         var creations = 0;
         var cache = new PipelineCache();
-        NativeResource<WebGpuSharp.RenderPipeline> Create()
+        NativeResource<DeferredRenderPipeline> Create()
         {
             creations++;
             // Cache ownership needs no native calls; stand-ins keep this regression independent of a GPU.
-            return new NativeResource<WebGpuSharp.RenderPipeline>(null!, []);
+            return new NativeResource<DeferredRenderPipeline>(null!, []);
         }
         using var first = cache.Acquire(descriptor, null!, null, Create);
         using var duplicate = cache.Acquire(descriptor with

@@ -28,4 +28,29 @@ public sealed record WebGpuRendererOptions
     /// <remarks>One by default, so a readback, capture or teardown waits for at most one frame: on a software adapter an
     /// unpaced loop would otherwise queue hundreds. A benchmark raises it to run frames as a swapchain paces them.</remarks>
     public int HeadlessFramesInFlight { get; init; } = 1;
+
+    /// <summary>Builds each pipeline when a submitted stream first binds it, through Dawn's asynchronous creation, two at a
+    /// time; on by default. Off, Dawn builds each one in the call that creates it.</summary>
+    /// <remarks>
+    /// <para>What a frame draws does not change, only when a pipeline is compiled: a stream that binds a pipeline not yet
+    /// built waits for it there, while Dawn builds the others the stream binds beside it. Dawn's D3D12 backend compiles
+    /// with FXC, seconds for the PBR renderer's largest programs and on one thread, so with an empty
+    /// <see cref="PipelineCache"/> the PBR renderer's first frame came 2.9 times sooner on an RX 6900 XT (#566). With a filled
+    /// cache there is little to compile, and nothing changes.</para>
+    /// <para>A pipeline no stream has bound is not built: the first frame that binds one, a feature turned on in play,
+    /// waits for it then rather than at start-up, and a renderer is disposed without waiting for builds nobody asked
+    /// for. A creation error Dawn reports is reported as before, when the pipeline is first bound rather than created.
+    /// <see cref="WebGpuRenderer.PipelineCreations"/> reports a pipeline when it is built.</para>
+    /// </remarks>
+    public bool ParallelPipelineCreation { get; init; } = true;
+
+    /// <summary>Has Dawn's D3D12 backend compile shaders without optimizing them (its <c>d3d_skip_shader_optimizations</c>
+    /// device toggle); off by default. For development builds and shader hot reload, never for a shipping build.</summary>
+    /// <remarks>FXC spends most of a cold start optimizing: with an empty <see cref="PipelineCache"/> the PBR renderer's
+    /// first frame came 2.8 times sooner with it on an RX 6900 XT (#566), and a reloaded material program's pipelines
+    /// compile faster in proportion (#557). The unoptimized code costs GPU time: 4% of the PBR renderer's passes with
+    /// every feature on, 18% in its ray-traced ambient occlusion pass, and the image differs from the optimized one by at
+    /// most one level in 255. What it compiles is cached under other keys than optimized code. Other backends ignore
+    /// it.</remarks>
+    public bool SkipShaderOptimizations { get; init; }
 }
