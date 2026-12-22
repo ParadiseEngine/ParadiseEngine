@@ -1,37 +1,18 @@
 using System.Numerics;
-using System.Runtime.InteropServices;
 
 namespace Paradise.Rendering.Sdf;
 
-/// <summary>Mirror of sdfField.slang <c>SdfBvhNode</c> (32 B, storage-buffer stride 32).</summary>
-/// <remarks>One node of the bounding hierarchy a ray walks to select its shapes. Nodes are stored
-/// depth first, so a node's first child follows it, and <see cref="SdfBvhLink.Next"/> is the node
+/// <summary>sdfField.slang's <c>SdfBvhNode</c>: one node of the bounding hierarchy a ray walks to select its shapes.</summary>
+/// <remarks>Nodes are stored depth first, so a node's first child follows it, and <see cref="Next"/> is the node
 /// after its subtree: the walk needs no stack.</remarks>
-[StructLayout(LayoutKind.Sequential, Size = 32)]
-internal struct SdfBvhNodeGpu
+internal partial struct SdfBvhNodeGpu
 {
-    /// <summary>A leaf: its shape's bounds, exactly. An inner node: a center, and a radius within
-    /// which every shape below lies together with its ray margin (<c>cull.x</c>).</summary>
-    public Vector4 Sphere;
-
-    /// <summary>Where the walk goes from here (the shader's <c>link</c>, an int4).</summary>
-    public SdfBvhLink Link;
-
     public SdfBvhNodeGpu(Vector4 sphere, int next, int shape)
     {
         Sphere = sphere;
-        Link = new SdfBvhLink { Next = next, Shape = shape };
+        Next = next;
+        Shape = shape;
     }
-}
-
-[StructLayout(LayoutKind.Sequential, Size = 16)]
-internal struct SdfBvhLink
-{
-    /// <summary>The node after this one's subtree, or -1 after the last.</summary>
-    public int Next;
-
-    /// <summary>The leaf's shape, or -1 for an inner node.</summary>
-    public int Shape;
 }
 
 /// <summary>Builds the bounding hierarchy over a field's packed shapes.</summary>
@@ -76,7 +57,7 @@ internal static class SdfHierarchy
         if (bounded > 0) used = Subtree(shapes, nodes, order[..bounded], used);
         // The last node of the walk ends it.
         for (var n = 0; n < used; n++)
-            if (nodes[n].Link.Next >= used) nodes[n].Link.Next = -1;
+            if (nodes[n].Next >= used) nodes[n].Next = -1;
         return used;
     }
 

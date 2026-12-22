@@ -257,9 +257,7 @@ internal sealed class SdfGridGpu : IDisposable
         var (dims, origin) = (grid.Dims, grid.Origin);
         _current = new SdfGridBuildParamsGpu
         {
-            DimsX = (uint)dims.X,
-            DimsY = (uint)dims.Y,
-            DimsZ = (uint)dims.Z,
+            Dims = new UInt3((uint)dims.X, (uint)dims.Y, (uint)dims.Z),
             Cells = (uint)plan.Cells,
             Origin = new Vector4(origin, grid.Cell),
             Sizes = new Vector4(grid.Guard, 0f, 0f, 0f),

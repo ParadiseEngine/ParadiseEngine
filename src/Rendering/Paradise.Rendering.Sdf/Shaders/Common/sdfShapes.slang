@@ -19,7 +19,7 @@
 #define SDF_SHAPES_SPACE 0
 #endif
 
-// Mirrored by SdfShapeGpu (160 bytes); SdfUniformLayout.ValidateShapes checks a program against it.
+// SdfShapeGpu in C#, generated from this; SdfUniformLayout.ValidateShapes checks a game's program against it.
 struct SdfShape
 {
     float4x4 worldToLocal;

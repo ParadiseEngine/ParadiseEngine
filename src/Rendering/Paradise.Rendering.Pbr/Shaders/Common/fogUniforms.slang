@@ -1,6 +1,5 @@
 // Fog settings shared by the per-pixel march (fog.slang) and the froxel passes (fogScatter,
-// fogAccumulate, fogApply). FogFeature.FogUniforms mirrors the struct; every program that loads it
-// checks the mirror against its reflection.
+// fogAccumulate, fogApply).
 #ifndef PARADISE_FOG_UNIFORMS_SLANG
 #define PARADISE_FOG_UNIFORMS_SLANG
 

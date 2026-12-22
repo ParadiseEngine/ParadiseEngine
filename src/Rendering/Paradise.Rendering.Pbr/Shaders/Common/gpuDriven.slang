@@ -1,5 +1,5 @@
-// Records of the GPU-driven instance path, mirrored by GpuScene's structs in C#. The tables (GpuMesh,
-// GpuLevel, GpuGroup) travel packed in one buffer; gpuTables.slang decodes them.
+// Records of the GPU-driven instance path. The tables (GpuMesh, GpuLevel, GpuGroup) travel packed in one
+// buffer, so GpuScene.cs mirrors them by hand; gpuTables.slang decodes them.
 #ifndef PARADISE_PBR_GPU_DRIVEN_SLANG
 #define PARADISE_PBR_GPU_DRIVEN_SLANG
 
