@@ -105,7 +105,7 @@ public sealed class InstancingFeature : IRenderFeature, IEngineProgramUser
             if (count > 1)
             {
                 var primitive = bucket[first].Primitive;
-                var programId = _ctx.Materials.GetProgramId(primitive.MaterialId);
+                var programId = _ctx.Materials.GetDrawProgramId(primitive.MaterialId);
                 if (primitive.Skinned && !_ctx.Programs.SupportsSkinning(programId))
                     throw new InvalidOperationException(
                         $"Material program {programId} is rigid-only, but it is assigned to a skinned primitive. " +

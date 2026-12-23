@@ -46,11 +46,14 @@ public class SurfaceShaderTests
     {
         private readonly IReadbackRenderer _backend;
         private readonly PassCapture _capture;
+        private readonly bool _extended;
         private bool _scoped = true;
 
-        public Rig(IReadbackRenderer backend, PbrSurfaceShader? surface)
+        /// <param name="extended">Whether every material has feature data, and so draws through its program's extended variant.</param>
+        public Rig(IReadbackRenderer backend, PbrSurfaceShader? surface, bool extended = false)
         {
             _backend = backend;
+            _extended = extended;
             TestBackend.PushValidationScope(backend);
             Pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
             var shadows = Pbr.Pipeline.Find<ShadowFeature>()!;
@@ -66,10 +69,16 @@ public class SurfaceShaderTests
         public int ProgramId { get; }
 
         public int Material(PbrMaterialDesc desc, PbrMaterialTextures textures = default) =>
-            Pbr.Materials.AddMaterial(in desc, textures, ProgramId);
+            Checked(Pbr.Materials.AddMaterial(Described(desc), textures, ProgramId));
 
         public int Material(PbrMaterialDesc desc, MaterialParameters parameters) =>
-            Pbr.Materials.AddMaterial(in desc, default, ProgramId, parameters);
+            Checked(Pbr.Materials.AddMaterial(Described(desc), default, ProgramId, parameters));
+
+        private PbrMaterialDesc Described(PbrMaterialDesc desc) => _extended ? desc with { Triplanar = new PbrTriplanar() } : desc;
+
+        private int Checked(int material) => Pbr.Materials.IsExtended(material) == _extended
+            ? material
+            : throw new InvalidOperationException($"The material draws through the {(_extended ? "base" : "extended")} program.");
 
         /// <summary>Renders frames <paramref name="firstFrame"/> on; the errors are those of the render, and of the
         /// rig's construction for its first.</summary>
@@ -286,13 +295,53 @@ public class SurfaceShaderTests
     }
 
     private static Passes RenderStage(IReadbackRenderer backend, PbrSurfaceShader? surface, PbrLightType light, bool instancing,
-        bool gpuDriven, out Rig rig)
+        bool gpuDriven, out Rig rig, bool extended = false)
     {
-        rig = new Rig(backend, surface);
+        rig = new Rig(backend, surface, extended);
         var stage = Stage.Build(rig, light);
         stage.Scene.Instancing.Enabled = instancing;
         stage.Scene.Visibility.GpuDriven = gpuDriven;
         return rig.Render(stage.Scene, 4, stage.Animate);
+    }
+
+    /// <summary>The stock shading reads none of the extended material, so its variant draws the base program's image: in the
+    /// main pass through its own layout, and in the depth, shadow and motion passes through the base one (#578).</summary>
+    [Test]
+    [Arguments(null, false, false)]
+    [Arguments(null, true, false)]
+    [Arguments(null, true, true)]
+    [Arguments("dissolveSurface", false, false)]
+    [Arguments("dissolveSurface", true, false)]
+    [Arguments("dissolveSurface", true, true)]
+    public async Task an_extended_material_draws_what_the_base_one_draws_in_every_pass(string? name, bool instancing, bool gpuDriven)
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        try
+        {
+            if (backend.MaxSampledTexturesPerShaderStage < 25)
+            {
+                Skip.Test($"The device allows {backend.MaxSampledTexturesPerShaderStage} sampled textures a stage.");
+                return;
+            }
+            var surface = name is null ? null : Surface(name);
+            var plain = RenderStage(backend, surface, PbrLightType.Directional, instancing, gpuDriven, out var plainRig);
+            plainRig.Dispose();
+            var extended = RenderStage(backend, surface, PbrLightType.Directional, instancing, gpuDriven, out var extendedRig, extended: true);
+            extendedRig.Dispose();
+
+            await Assert.That(plain.Errors).IsEmpty();
+            await Assert.That(extended.Errors).IsEmpty();
+            await Assert.That(plain.Color.Any(static b => b != 0)).IsTrue();
+            await Assert.That(extended.Color.AsSpan().SequenceEqual(plain.Color)).IsTrue();
+            await Assert.That(extended.Prepass.AsSpan().SequenceEqual(plain.Prepass)).IsTrue();
+            await Assert.That(extended.Atlas.AsSpan().SequenceEqual(plain.Atlas)).IsTrue();
+            await Assert.That(extended.Motion.AsSpan().SequenceEqual(plain.Motion)).IsTrue();
+        }
+        finally
+        {
+            backend.Dispose();
+        }
     }
 
     [Test]
@@ -415,16 +464,19 @@ public class SurfaceShaderTests
     /// <paramref name="speed"/> metres a second, both set through its generated parameters, or by the stock material,
     /// its model lifted by as much; skinned, it turns on its one joint.</summary>
     private static Passes RenderLifted(IReadbackRenderer backend, bool surface, float lift, float speed, out int depthPipelines,
-        bool skinned = false)
+        bool skinned = false, bool extended = false)
     {
-        using var rig = new Rig(backend, surface ? WaveSurfaceParameters.LoadSurfaceShader() : null);
+        using var rig = new Rig(backend, surface ? WaveSurfaceParameters.LoadSurfaceShader() : null, extended);
         var (vertices, indices) = Procedural.UnitCube();
         var (texture, heightfield) = Heightfield(backend, lift);
         var desc = new PbrMaterialDesc { BaseColorFactor = new Vector4(0.8f, 0.5f, 0.3f, 1), RoughnessFactor = 0.5f };
-        var wave = new WaveSurfaceParameters { HeightfieldTexture = heightfield };
+        var (flat, unlifted) = Heightfield(backend, 0f);
+        var wave = new WaveSurfaceParameters { HeightfieldTexture = unlifted };
         var material = surface ? rig.Material(desc, wave) : rig.Material(desc);
-        // Set once the material exists, so the depth, shadow and motion passes see it through the upload.
+        // Set once the material exists, so the depth, shadow and motion passes see them through the upload and the
+        // group it rebuilds.
         wave.Rise = speed;
+        wave.HeightfieldTexture = heightfield;
         var slab = rig.Pbr.Materials.AddDefaultMaterial(new Vector4(0.5f, 0.5f, 0.5f, 1));
         var eye = new Vector3(0, 2.2f, 3.2f);
         var scene = new PbrScene
@@ -459,6 +511,7 @@ public class SurfaceShaderTests
         });
         depthPipelines = rig.Pbr.SurfacePipelineCountForTest(SurfacePass.Prepass) + rig.Pbr.SurfacePipelineCountForTest(SurfacePass.Shadow);
         backend.DestroyTexture(texture);
+        backend.DestroyTexture(flat);
         return passes;
     }
 
@@ -497,6 +550,37 @@ public class SurfaceShaderTests
             await Assert.That(Differing(expected.Atlas, actual.Atlas, 1e-4f)).IsLessThan(atlasTexels / 5000);
             await Assert.That(Differing(unlifted.Motion, expected.Motion, 1e-3f)).IsGreaterThan(texels / 50);
             await Assert.That(Differing(expected.Motion, actual.Motion, 1e-3f)).IsLessThan(texels / 200);
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    /// <summary>An extended material's displacing passes, depth priming included, bind the base layout with the surface's own
+    /// texture and block, which changes to its parameters reach as they do the main pass's.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task an_extended_material_of_a_displacing_surface_draws_what_the_base_one_draws_in_every_pass(bool skinned)
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        try
+        {
+            if (backend.MaxSampledTexturesPerShaderStage < 26)
+            {
+                Skip.Test($"The device allows {backend.MaxSampledTexturesPerShaderStage} sampled textures a stage.");
+                return;
+            }
+            var plain = RenderLifted(backend, surface: true, lift: 0.5f, speed: 1, out _, skinned);
+            var extended = RenderLifted(backend, surface: true, lift: 0.5f, speed: 1, out _, skinned, extended: true);
+
+            await Assert.That(extended.Errors).IsEmpty();
+            await Assert.That(extended.Color.AsSpan().SequenceEqual(plain.Color)).IsTrue();
+            await Assert.That(extended.Prepass.AsSpan().SequenceEqual(plain.Prepass)).IsTrue();
+            await Assert.That(extended.Atlas.AsSpan().SequenceEqual(plain.Atlas)).IsTrue();
+            await Assert.That(extended.Motion.AsSpan().SequenceEqual(plain.Motion)).IsTrue();
         }
         finally
         {

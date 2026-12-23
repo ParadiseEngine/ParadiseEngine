@@ -23,6 +23,11 @@ public sealed record WebGpuRendererOptions
     /// <see cref="IWebGpuPipelineCache"/> over its own storage.</remarks>
     public IWebGpuPipelineCache? PipelineCache { get; init; } = WebGpuDiskPipelineCache.Default;
 
+    /// <summary>Holds <see cref="IRenderer.MaxSampledTexturesPerShaderStage"/> to this value where the adapter offers more;
+    /// null, the default, takes all the adapter offers. Values below 16, WebGPU's default, are raised to it.</summary>
+    /// <remarks>A host sets 16 to run on capable hardware as on the least device.</remarks>
+    public uint? MaxSampledTexturesPerShaderStage { get; init; }
+
     /// <summary>Frames a headless renderer may have submitted and unfinished, from one to four; values outside that
     /// range are clamped. A window's surface paces itself and ignores it.</summary>
     /// <remarks>One by default, so a readback, capture or teardown waits for at most one frame: on a software adapter an

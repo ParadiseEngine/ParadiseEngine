@@ -30,6 +30,7 @@
     <SlangShader Include="Shaders/*.slang" />
     <SlangShaderInclude Include="Shaders/Common/**/*.slang" />
     <SlangShaderInclude Include="Shaders/depthNormalPrepass.slang;Shaders/shadow.slang;Shaders/motionVectors.slang" />
+    <SlangShaderInclude Include="Shaders/pbr.slang;Shaders/pbrInstanced.slang" />
     <!-- Paths for native backends' optional features, which WGSL cannot express: SPIR-V alone. -->
     <SlangShader Update="Shaders/rtaoRayQuery.slang" SpirvOnly="true" />
   </ItemGroup>

@@ -3,7 +3,7 @@ using Paradise.Rendering.ShaderReload;
 
 namespace Paradise.Rendering.Pbr.Test;
 
-/// <summary>Surface shaders reload (#557): an edit to a surface's file generates and compiles its three programs again,
+/// <summary>Surface shaders reload (#557): an edit to a surface's file generates and compiles its four programs again,
 /// as the build does, and replaces them together, in every pass they draw.</summary>
 public partial class ShaderReloadTests
 {
@@ -72,10 +72,10 @@ public partial class ShaderReloadTests
         private readonly TextureHandle _heightfield;
         private readonly PbrScene _scene;
 
-        public WaveStage(IReadbackRenderer backend, PbrSurfaceShader wave)
+        public WaveStage(IReadbackRenderer backend, PbrSurfaceShader wave, bool extended = false)
         {
             _backend = backend;
-            Rig = new SurfaceShaderTests.Rig(backend, wave);
+            Rig = new SurfaceShaderTests.Rig(backend, wave, extended);
             (_heightfield, var heightfield) = SurfaceShaderTests.Heightfield(backend, 0.3f);
             var material = Rig.Material(new PbrMaterialDesc { BaseColorFactor = new Vector4(0.8f, 0.5f, 0.3f, 1), RoughnessFactor = 0.5f },
                 new WaveSurfaceParameters { HeightfieldTexture = heightfield, Rise = 0.5f });
@@ -114,11 +114,21 @@ public partial class ShaderReloadTests
         }
     }
 
+    /// <param name="extended">Whether the material draws through the surface's extended variant, which reloads with it.</param>
     [Test]
-    public async Task a_surface_shaders_edit_shows_in_the_next_frame_in_the_main_pass_the_prepass_its_shadow_and_its_motion()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task a_surface_shaders_edit_shows_in_the_next_frame_in_the_main_pass_the_prepass_its_shadow_and_its_motion(bool extended)
     {
         var backend = Backend();
         if (backend is null) return;
+        if (extended && backend.MaxSampledTexturesPerShaderStage < 26)
+        {
+            var allowed = backend.MaxSampledTexturesPerShaderStage;
+            backend.Dispose();
+            Skip.Test($"The device allows {allowed} sampled textures a stage.");
+            return;
+        }
         using var workspace = SurfaceWorkspace.Create("waveSurface");
         try
         {
@@ -128,9 +138,9 @@ public partial class ShaderReloadTests
             workspace.Edit(WaveRise, WaveRise);
 
             SurfaceShaderTests.Passes reference, stale, reloaded;
-            using (var stage = new WaveStage(backend, edited)) reference = stage.Render(0, 4);
-            using (var stage = new WaveStage(backend, original)) stale = stage.Render(0, 4);
-            using (var stage = new WaveStage(backend, original))
+            using (var stage = new WaveStage(backend, edited, extended)) reference = stage.Render(0, 4);
+            using (var stage = new WaveStage(backend, original, extended)) stale = stage.Render(0, 4);
+            using (var stage = new WaveStage(backend, original, extended))
             {
                 stage.Render(0, 3);
                 var log = new Capture();

@@ -351,6 +351,38 @@ test('offered indirect-first-instance is requested and reported, and cleared on 
     }
 });
 
+test('the sampled-texture limit is requested at what the adapter offers, never past it, and reset on dispose', async () => {
+    const { shim } = await createFixture({ initialize: false });
+    const gpu = globalThis.navigator.gpu;
+    const adapter = await gpu.requestAdapter();
+    let requested = null;
+    const offer = (limits) => Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { gpu: { ...gpu, requestAdapter: async () => ({
+        features: new Set(),
+        limits,
+        requestDevice: async (descriptor) => { requested = descriptor; return adapter.requestDevice(descriptor); },
+    }) } } });
+    try {
+        offer({ maxSampledTexturesPerShaderStage: 48 });
+        await shim.init('#canvas', 1, 1);
+        assert.deepEqual(requested.requiredLimits, { maxSampledTexturesPerShaderStage: 48 });
+        assert.equal(shim.maxSampledTexturesPerShaderStage(), 48);
+        shim.dispose();
+        assert.equal(shim.maxSampledTexturesPerShaderStage(), 16);
+
+        // At the default, and on an adapter that reports no limits, nothing is asked for.
+        for (const limits of [{ maxSampledTexturesPerShaderStage: 16 }, undefined]) {
+            offer(limits);
+            await shim.init('#canvas', 1, 1);
+            assert.deepEqual(requested.requiredLimits, {});
+            assert.equal(shim.maxSampledTexturesPerShaderStage(), 16);
+            shim.dispose();
+        }
+    } finally {
+        shim.dispose();
+        Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { gpu } });
+    }
+});
+
 test('dispose then init starts a fresh session with nothing from the old device', async () => {
     const { shim, counts } = await createFixture();
     shim.createPipeline(0, renderDescriptor);

@@ -9,7 +9,7 @@ namespace Paradise.Rendering.ShaderReload.Test;
 public class SlangSurfaceCompilerTests
 {
     private static readonly string[] s_outputs = [".wgsl", ".spv", ".reflection.json", ".raw-reflection.json"];
-    private static readonly string[] s_programs = ["", ".depth", ".motion"];
+    private static readonly string[] s_programs = ["", ".extended", ".depth", ".motion"];
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(60);
 
     private static Assembly Assembly => typeof(SlangSurfaceCompilerTests).Assembly;
@@ -45,7 +45,7 @@ public class SlangSurfaceCompilerTests
         var generation = new SlangCompiler(manifest).GenerateSurface(manifest.FindSurface(name)!, output.Path);
         var built = Path.GetDirectoryName(manifest.Find(name).Path)!;
 
-        await Assert.That(generation.Files.Count).IsEqualTo(5);
+        await Assert.That(generation.Files.Count).IsEqualTo(6);
         foreach (var file in generation.Files)
         {
             var expected = Path.Combine(built, Path.GetFileName(file));
@@ -54,7 +54,7 @@ public class SlangSurfaceCompilerTests
         }
 
         await Assert.That(generation.Displaces).IsEqualTo(name == "swellSurface");
-        await Assert.That(new[] { generation.Main.Name, generation.Depth.Name, generation.Motion.Name })
+        await Assert.That(new[] { generation.Main.Name, generation.Extended.Name, generation.Depth.Name, generation.Motion.Name })
             .IsEquivalentTo(s_programs.Select(suffix => name + suffix));
     }
 
@@ -82,7 +82,7 @@ public class SlangSurfaceCompilerTests
         await Assert.That(File.ReadAllBytes(description).AsSpan().SequenceEqual(Embedded($"Shaders.{name}.surface.json"))).IsTrue();
         var shader = compilation.Shader!;
         await Assert.That(shader.Displaces).IsEqualTo(compilation.Displaces);
-        await Assert.That(new[] { shader.Main.Name!, shader.Depth.Name!, shader.Motion.Name! })
+        await Assert.That(new[] { shader.Main.Name!, shader.Extended!.Name!, shader.Depth.Name!, shader.Motion.Name! })
             .IsEquivalentTo(s_programs.Select(suffix => $"Shaders.{name}{suffix}"));
     }
 
@@ -148,7 +148,7 @@ public class SlangSurfaceCompilerTests
     }
 
     [Test]
-    public async Task a_watched_surface_compiles_its_three_programs_again_after_an_edit_and_then_rests()
+    public async Task a_watched_surface_compiles_its_four_programs_again_after_an_edit_and_then_rests()
     {
         using var directory = new TemporaryDirectory();
         var surface = Copy(directory, "glowSurface");
@@ -174,7 +174,7 @@ public class SlangSurfaceCompilerTests
         await Assert.That(result.Succeeded).IsTrue();
         await Assert.That(result.Surface!.Displaces).IsTrue();
         await Assert.That(result.Compilations.Select(static compilation => compilation.Shader.Name))
-            .IsEquivalentTo(["glowSurface", "glowSurface.depth", "glowSurface.motion"]);
+            .IsEquivalentTo(["glowSurface", "glowSurface.extended", "glowSurface.depth", "glowSurface.motion"]);
 
         // The generated sources it rewrote are not what it watches: nothing compiles again.
         await Rest(watcher).ConfigureAwait(false);

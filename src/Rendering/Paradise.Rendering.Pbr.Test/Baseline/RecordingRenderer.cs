@@ -78,6 +78,7 @@ internal sealed class RecordingRenderer : IRenderer
     public TextureFormat ColorFormat => _inner.ColorFormat;
     public TextureCompressionFormats SupportedTextureCompression => _inner.SupportedTextureCompression;
     public uint UniformBufferOffsetAlignment => _inner.UniformBufferOffsetAlignment;
+    public uint MaxSampledTexturesPerShaderStage => _inner.MaxSampledTexturesPerShaderStage;
     public bool SupportsIndirectFirstInstance => !HideIndirectFirstInstance && _inner.SupportsIndirectFirstInstance;
     public bool SupportsMultiDrawIndirect => _inner.SupportsMultiDrawIndirect;
 

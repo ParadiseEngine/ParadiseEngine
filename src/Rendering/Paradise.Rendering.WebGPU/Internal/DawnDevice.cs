@@ -80,8 +80,10 @@ internal static unsafe class DawnDevice
     /// <summary>Requests the device; returns it with the id of its sink, which <see cref="Release"/> frees.</summary>
     /// <param name="skipShaderOptimizations">Enables Dawn's <c>d3d_skip_shader_optimizations</c> device toggle, which has
     /// FXC compile with <c>D3DCOMPILE_SKIP_OPTIMIZATION</c>.</param>
+    /// <param name="maxSampledTexturesPerShaderStage">The one limit raised over WebGPU's defaults: Dawn refuses the device
+    /// when it is more than the adapter offers.</param>
     public static (Device Device, nint SinkId) Request(Instance instance, Adapter adapter, ReadOnlySpan<FeatureName> features,
-        Sink sink, ulong timeoutNs, bool skipShaderOptimizations = false)
+        Sink sink, ulong timeoutNs, uint maxSampledTexturesPerShaderStage, bool skipShaderOptimizations = false)
     {
         var id = (nint)Interlocked.Increment(ref s_nextId);
         s_sinks[id] = sink;
@@ -95,11 +97,14 @@ internal static unsafe class DawnDevice
             fixed (FeatureName* featurePtr = features)
             fixed (byte* skipOptimizationsPtr = skipOptimizations)
             {
+                // Limits' constructor leaves every other limit undefined, which asks for its default.
+                var limits = new Limits { MaxSampledTexturesPerShaderStage = maxSampledTexturesPerShaderStage };
                 var descriptor = new DeviceDescriptorFFI
                 {
                     Label = new StringViewFFI { Data = labelPtr, Length = (nuint)label.Length },
                     RequiredFeatureCount = (nuint)features.Length,
                     RequiredFeatures = featurePtr,
+                    RequiredLimits = &limits,
                 };
                 descriptor.DeviceLostCallbackInfo.Mode = CallbackMode.AllowSpontaneous;
                 descriptor.DeviceLostCallbackInfo.Callback = &OnDeviceLost;

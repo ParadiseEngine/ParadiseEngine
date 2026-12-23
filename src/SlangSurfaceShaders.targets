@@ -8,6 +8,8 @@
     items:
 
       Shaders.<Name>               the main pass (Surface/surfaceMain.slang)
+      Shaders.<Name>.extended      the main pass of a material with extension textures (the same template under
+                                   PARADISE_PBR_EXTENDED_MATERIAL, which declares them: Common/material.slang)
       Shaders.<Name>.depth         the depth + normal prepass and the shadow casters (surfaceDepth.slang)
       Shaders.<Name>.motion        the motion vectors of a displacing surface (surfaceMotion.slang)
       Shaders.<Name>.surface.json  what the file defines: {"displaces": true|false}
@@ -19,7 +21,7 @@
 
     The main program is marked MaterialParameters="surface" (SlangMaterialParameters.targets): a surface
     with group-2 bindings of its own (7 and up) gets its generated parameters type, <Name>Parameters, whose
-    LoadSurfaceShader() loads the three; one without generates nothing. MaterialParameters="false" on the
+    LoadSurfaceShader() loads them all; one without generates nothing. MaterialParameters="false" on the
     SlangSurfaceShader item leaves its bindings to extraEntries.
   -->
 
@@ -38,9 +40,10 @@
     <ItemGroup>
       <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).slang')" MaterialParameters="surface"
                    Condition="'%(SlangSurfaceShader.MaterialParameters)' != 'false'" />
-      <!-- The item's own MaterialParameters never reaches the generated items: the main program's type serves the three. -->
+      <!-- The item's own MaterialParameters never reaches the generated items: the main program's type serves them all. -->
       <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).slang')" MaterialParameters=""
                    Condition="'%(SlangSurfaceShader.MaterialParameters)' == 'false'" />
+      <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).extended.slang')" MaterialParameters="" />
       <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).depth.slang')" MaterialParameters="" />
       <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).motion.slang')" MaterialParameters="" />
       <SlangShaderInclude Include="@(SlangSurfaceShader-&gt;'%(FullPath)')" />
@@ -89,6 +92,8 @@
 
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).slang" Overwrite="true" WriteOnlyWhenDifferent="true"
                       Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceMain.slang&quot;" />
+    <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).extended.slang" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);#define PARADISE_PBR_EXTENDED_MATERIAL;#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceMain.slang&quot;" />
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).depth.slang" Overwrite="true" WriteOnlyWhenDifferent="true"
                       Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceDepth.slang&quot;" />
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).motion.slang" Overwrite="true" WriteOnlyWhenDifferent="true"

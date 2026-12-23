@@ -1,13 +1,25 @@
 namespace Paradise.Rendering.Pbr.Test;
 
 /// <summary>Sampled textures each program binds a shader stage, counted from its reflected layout, against WebGPU's
-/// default <c>maxSampledTexturesPerShaderStage</c>, which the renderer does not ask the device to raise (#571).</summary>
+/// default <c>maxSampledTexturesPerShaderStage</c>, which every program a scene cannot do without must fit (#571).</summary>
 /// <remarks>As for <see cref="StorageBufferBudgetTests"/>, Dawn counts every sampled-texture binding of the pipeline layout
 /// a stage can see, whether or not the stage samples it, so the layout is what counts. The stock scene programs bind 15:
-/// a game's program has one texture of its own, which the extension textures of glTF's material models cannot take.</remarks>
+/// a game's program has one texture of its own, which the extension textures of glTF's material models cannot take. Those
+/// are in the extended variants (#578), which a material draws through only where the device allows more; every other
+/// program stays at the default.</remarks>
 public class SampledTextureBudgetTests
 {
     private const int DefaultLimit = 16;
+
+    /// <summary>The extended variants' textures: the scene programs' 15, the seven extension textures and the three of the
+    /// material features.</summary>
+    private const int ExtendedTextures = 25;
+
+    /// <summary>What Dawn grants on D3D12, Vulkan and all but the oldest Metal devices (#578).</summary>
+    private const int RaisedLimit = 48;
+
+    private static bool IsExtended(ShaderProgramDesc program) =>
+        program.UniformBlocks.Any(static block => block is { Group: 2, Binding: MaterialResourceCache.ReservedMaterialBindingStart });
 
     private static readonly ShaderStage[] s_stages = [ShaderStage.Vertex, ShaderStage.Fragment, ShaderStage.Compute];
 
@@ -35,10 +47,16 @@ public class SampledTextureBudgetTests
     public async Task every_program_of_the_engine_stays_within_the_default_sampled_textures_a_stage()
     {
         var over = new List<string>();
+        var extended = new List<string>();
         var programs = 0;
         foreach (var name in Programs(typeof(PbrRenderer).Assembly))
         {
             var program = ShaderPrograms.Load(name);
+            if (IsExtended(program))
+            {
+                extended.Add(name);
+                continue;
+            }
             programs++;
             foreach (var stage in s_stages)
             {
@@ -49,6 +67,24 @@ public class SampledTextureBudgetTests
 
         await Assert.That(programs).IsGreaterThan(40);
         await Assert.That(over).IsEmpty();
+        await Assert.That(extended).IsEquivalentTo(["Shaders.pbrExtended", "Shaders.pbrInstancedExtended"]);
+    }
+
+    /// <summary>The extended variants bind 25, which leaves a surface shader 23 textures of its own at Dawn's raised limit
+    /// and 19 at the 44 Safari grants; the renderer counts them as this test does.</summary>
+    [Test]
+    [Arguments("Shaders.pbrExtended")]
+    [Arguments("Shaders.pbrInstancedExtended")]
+    public async Task the_extended_programs_leave_a_surface_shader_twenty_three_at_the_raised_limit(string name)
+    {
+        var program = ShaderPrograms.Load(name);
+        foreach (var stage in new[] { ShaderStage.Vertex, ShaderStage.Fragment })
+        {
+            await Assert.That(SampledTextures(program, stage)).IsEqualTo(ExtendedTextures);
+            await Assert.That(RaisedLimit - SampledTextures(program, stage)).IsEqualTo(23);
+        }
+        await Assert.That(ShaderPrograms.SampledTexturesPerStage(program)).IsEqualTo((uint)ExtendedTextures);
+        await Assert.That(ShaderPrograms.SampledTexturesPerStage(ShaderPrograms.Load("Shaders.pbr"))).IsEqualTo(DefaultLimit - 1u);
     }
 
     /// <summary>The material's five, the shadow atlas, the decal atlas, the prepass normal and depth, the sky and DFG tables,
@@ -73,6 +109,7 @@ public class SampledTextureBudgetTests
         foreach (var name in Programs(typeof(SampledTextureBudgetTests).Assembly).Where(name => name != "Shaders.parameterLayoutFixture"))
         {
             var program = ShaderProgramLoader.Load(typeof(SampledTextureBudgetTests).Assembly, name);
+            if (IsExtended(program)) continue;
             programs++;
             foreach (var stage in s_stages)
             {
@@ -113,6 +150,15 @@ public class SampledTextureBudgetTests
                     if (count > DefaultLimit) over.Add($"{name} {pass} {stage}: {count}");
                 }
             }
+        }
+
+        foreach (var name in surfaces)
+        {
+            var programId = programs.RegisterSurface(materials, PbrSurfaceShader.Load(assembly, name));
+            var own = SampledTextures(programs.SurfaceLayouts(programId).First().Program, ShaderStage.Fragment) - (DefaultLimit - 1);
+            foreach (var (pass, program) in programs.ExtendedSurfaceLayouts(programId))
+                foreach (var stage in new[] { ShaderStage.Vertex, ShaderStage.Fragment })
+                    await Assert.That(SampledTextures(program, stage)).IsEqualTo(ExtendedTextures + own).Because($"{name} {pass}");
         }
 
         await Assert.That(surfaces.Length).IsGreaterThanOrEqualTo(4);

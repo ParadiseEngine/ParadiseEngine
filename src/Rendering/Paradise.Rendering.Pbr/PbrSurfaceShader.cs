@@ -13,6 +13,11 @@ namespace Paradise.Rendering.Pbr;
 /// <param name="Displaces">Whether the file defines the vertex hook, as the build found.</param>
 public sealed record PbrSurfaceShader(ShaderProgramDesc Main, ShaderProgramDesc Depth, ShaderProgramDesc Motion, bool Displaces)
 {
+    /// <summary><see cref="Main"/> compiled with <c>PARADISE_PBR_EXTENDED_MATERIAL</c>, which draws the surface's materials that
+    /// have extension textures or feature data (<see cref="PbrMaterialTextures.Clearcoat"/> and on) where the device allows.</summary>
+    /// <remarks>Null for a surface built without one, whose materials draw through <see cref="Main"/>.</remarks>
+    public ShaderProgramDesc? Extended { get; init; }
+
     /// <summary>Loads the programs the build embedded under <paramref name="logicalNamePrefix"/>, such as
     /// <c>Shaders.water</c> for a surface file named <c>water.slang</c>.</summary>
     public static PbrSurfaceShader Load(Assembly assembly, string logicalNamePrefix)
@@ -31,6 +36,11 @@ public sealed record PbrSurfaceShader(ShaderProgramDesc Main, ShaderProgramDesc 
             ShaderProgramLoader.Load(assembly, logicalNamePrefix),
             ShaderProgramLoader.Load(assembly, logicalNamePrefix + ".depth"),
             ShaderProgramLoader.Load(assembly, logicalNamePrefix + ".motion"),
-            displaces);
+            displaces)
+        {
+            Extended = assembly.GetManifestResourceInfo(logicalNamePrefix + ".extended.reflection.json") is null
+                ? null
+                : ShaderProgramLoader.Load(assembly, logicalNamePrefix + ".extended"),
+        };
     }
 }

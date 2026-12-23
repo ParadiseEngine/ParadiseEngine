@@ -21,15 +21,18 @@ internal static class MaterialProgramReplacement
         }
     }
 
+    private static bool IsOwn(uint group, uint binding) => group == 2
+        && binding is >= MaterialResourceCache.StandardMaterialEntryCount and < MaterialResourceCache.ReservedMaterialBindingStart;
+
     private static Dictionary<uint, string> ParameterFields(ShaderProgramDesc program)
     {
         static string Fields(UniformFieldDesc[] fields) => string.Join(", ", fields.Select(static field => $"{field.Name}@{field.Offset}+{field.Size}"));
         var layouts = new Dictionary<uint, string>();
         foreach (var block in program.UniformBlocks)
-            if (block.Group == 2 && block.Binding >= MaterialResourceCache.StandardMaterialEntryCount)
+            if (IsOwn(block.Group, block.Binding))
                 layouts[block.Binding] = $"{block.SizeBytes} bytes: {Fields(block.Fields)}";
         foreach (var block in program.StorageBlocks)
-            if (block.Group == 2 && block.Binding >= MaterialResourceCache.StandardMaterialEntryCount)
+            if (IsOwn(block.Group, block.Binding))
                 layouts[block.Binding] = $"{block.ElementStride}-byte elements: {Fields(block.Fields)}";
         return layouts;
     }

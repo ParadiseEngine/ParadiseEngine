@@ -31,6 +31,9 @@ internal sealed partial class MaterialPrograms : IDisposable
     {
         /// <summary>The generated programs of a surface shader (RegisterSurface); null for a whole program.</summary>
         public SurfacePrograms? Surface { get; init; }
+
+        /// <summary>A surface shader's extended main program; null for a whole program.</summary>
+        public CustomProgram? Extended { get; init; }
     }
 
     /// <param name="shaders">Where the built-in programs load from; the embedded ones when null.</param>
@@ -72,27 +75,25 @@ internal sealed partial class MaterialPrograms : IDisposable
             _instanced = program;
             DestroyBuiltInPipelines(instanced: true);
         }
+        else if (name == BuiltInExtendedProgram)
+        {
+            _builtInExtended = LaidOutExtended(program);
+            DestroyPipelinesOf(ExtendedId(0), instanced: false);
+        }
+        else if (name == InstancedExtendedProgram)
+        {
+            _instancedExtended = program;
+            DestroyPipelinesOf(ExtendedId(0), instanced: true);
+        }
     }
 
     private void DestroyBuiltInPipelines(bool instanced)
     {
+        DestroyPipelinesOf(0, instanced);
         if (!instanced)
         {
-            foreach (var key in _pipelines.Keys.Where(static key => key.ProgramId == 0).ToArray())
-            {
-                _pipelines.Remove(key, out var pipeline);
-                _renderer.DestroyPipeline(pipeline);
-            }
             foreach (var pipeline in _skinnedPipelines.Values) _renderer.DestroyPipeline(pipeline);
             _skinnedPipelines.Clear();
-        }
-        else
-        {
-            foreach (var key in _instancedPipelines.Keys.Where(static key => key.ProgramId == 0).ToArray())
-            {
-                _instancedPipelines.Remove(key, out var pipeline);
-                _renderer.DestroyPipeline(pipeline);
-            }
         }
         foreach (var key in _depthPrimePipelines.Keys.Where(key => key.Instanced == instanced).ToArray())
         {
@@ -118,7 +119,7 @@ internal sealed partial class MaterialPrograms : IDisposable
         string fragmentEntryPoint, MaterialProgramOptions options = default, int replacedProgramId = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var custom = Prepare(program, vertexEntryPoint, fragmentEntryPoint, options);
+        var custom = Prepare(program, vertexEntryPoint, fragmentEntryPoint, options, extended: false);
         if (replacedProgramId != 0)
         {
             Replace(materials, replacedProgramId, custom);
@@ -140,8 +141,9 @@ internal sealed partial class MaterialPrograms : IDisposable
     }
 
     /// <summary>Validates a program as registration does and lays it out over the built-in groups; changes nothing.</summary>
+    /// <param name="extended">Whether it is a surface shader's extended variant, which declares the engine's reserved bindings.</param>
     private CustomProgram Prepare(ShaderProgramDesc program, string vertexEntryPoint, string fragmentEntryPoint,
-        MaterialProgramOptions options)
+        MaterialProgramOptions options, bool extended)
     {
         // Before the layout checks: a stale program's layout message names an offset, not the cause.
         PbrShaderApi.EnsureCompatible(program);
@@ -158,6 +160,8 @@ internal sealed partial class MaterialPrograms : IDisposable
             ValidateEntry(program, instancedFragment!, ShaderStage.Fragment);
         }
 
+        ValidateReservedBindings(program, extended);
+
         // Subset compatibility: every binding the custom program reflects in groups 0/1/3, and in
         // group 2 below the extension slots, must exist in the built-in program with an identical
         // entry. Group 0 is compared with the dynamic-offset ring flag applied, since the raw
@@ -168,7 +172,7 @@ internal sealed partial class MaterialPrograms : IDisposable
             foreach (var entry in group.Entries)
             {
                 if (group.GroupIndex == 2 && entry.Binding >= MaterialResourceCache.StandardMaterialEntryCount)
-                    continue; // the extension's own bindings
+                    continue; // the extension's own bindings, and the reserved ones checked above
                 var instanceStorage = group.GroupIndex == 0 && entry.Binding is 1 or 2 && instancedVertex is not null;
                 var actual = group.GroupIndex == 0 && !instanceStorage ? entry with { HasDynamicOffset = true } : entry;
                 BindGroupLayoutEntryDesc? expected = null;
@@ -255,7 +259,9 @@ internal sealed partial class MaterialPrograms : IDisposable
     private void Replace(MaterialResourceCache materials, int programId, CustomProgram replacement)
     {
         materials.RequireProgramLayout(programId, ShaderPrograms.FindGroup(replacement.Program, 2));
-        MaterialProgramReplacement.RequireSameParameterFields(programId, GetCustom(programId).Program, replacement.Program);
+        var current = GetCustom(programId);
+        MaterialProgramReplacement.RequireSameParameterFields(programId, current.Program, replacement.Program);
+        RequireSameExtended(programId, current, replacement);
         _customPrograms[programId - 1] = replacement;
         DestroyPipelines(programId);
     }
@@ -291,15 +297,29 @@ internal sealed partial class MaterialPrograms : IDisposable
 
     private void DestroyPipelines(int programId)
     {
+        foreach (var id in (ReadOnlySpan<int>)[programId, ExtendedId(programId)])
+        {
+            DestroyPipelinesOf(id, instanced: false);
+            DestroyPipelinesOf(id, instanced: true);
+        }
+    }
+
+    /// <summary>Destroys the main pass's instanced pipelines of one program or variant, or its others, those of its own passes included.</summary>
+    private void DestroyPipelinesOf(int programId, bool instanced)
+    {
+        if (instanced)
+        {
+            foreach (var key in _instancedPipelines.Keys.Where(key => key.ProgramId == programId).ToArray())
+            {
+                _instancedPipelines.Remove(key, out var pipeline);
+                _renderer.DestroyPipeline(pipeline);
+            }
+            return;
+        }
         ReleaseSurfacePipelines(programId);
         foreach (var key in _pipelines.Keys.Where(key => key.ProgramId == programId).ToArray())
         {
             _pipelines.Remove(key, out var pipeline);
-            _renderer.DestroyPipeline(pipeline);
-        }
-        foreach (var key in _instancedPipelines.Keys.Where(key => key.ProgramId == programId).ToArray())
-        {
-            _instancedPipelines.Remove(key, out var pipeline);
             _renderer.DestroyPipeline(pipeline);
         }
     }
@@ -325,7 +345,9 @@ internal sealed partial class MaterialPrograms : IDisposable
         BlendMode blend = BlendMode.Opaque, bool masked = true)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (programId == 0) return (Instanced, skinned ? "vertexMainSkinned" : "vertexMain", BuiltInFragmentEntry(blend, masked));
+        if (IsBuiltIn(programId))
+            return (IsExtendedId(programId) ? InstancedExtended : Instanced, skinned ? "vertexMainSkinned" : "vertexMain",
+                BuiltInFragmentEntry(blend, masked));
         var custom = GetCustom(programId);
         if (custom.Surface is not null)
             return (custom.InstancedProgram!, SurfacePrograms.InstancedVertexEntry(skinned), SurfacePrograms.FragmentEntry(blend, masked));
@@ -361,6 +383,9 @@ internal sealed partial class MaterialPrograms : IDisposable
 
     private CustomProgram GetCustom(int programId)
     {
+        if (IsExtendedId(programId))
+            return GetCustom(BaseId(programId)).Extended
+                ?? throw new ArgumentException($"Material program {BaseId(programId)} has no extended variant.", nameof(programId));
         if (programId <= 0 || programId > _customPrograms.Count || _customPrograms[programId - 1] is not { } custom)
             throw new ArgumentException($"Material program {programId} is unknown or has been released.", nameof(programId));
         return custom;
@@ -372,9 +397,9 @@ internal sealed partial class MaterialPrograms : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         masked |= !HasUnmaskedTwin(programId) || blend != BlendMode.Opaque;
         if (_pipelines.TryGetValue((programId, blend, facing, masked), out var pipeline)) return pipeline;
-        var custom = programId == 0 ? null : GetCustom(programId);
+        var custom = IsBuiltIn(programId) ? null : GetCustom(programId);
         var (program, vertexEntry, fragmentEntry) = custom is null
-            ? (BuiltIn, "vertexMain", BuiltInFragmentEntry(blend, masked))
+            ? (IsExtendedId(programId) ? BuiltInExtended : BuiltIn, "vertexMain", BuiltInFragmentEntry(blend, masked))
             : (custom.Program, custom.VertexEntry, custom.Surface is null ? custom.FragmentEntry : SurfacePrograms.FragmentEntry(blend, masked));
         pipeline = _renderer.CreatePipeline(
             program,

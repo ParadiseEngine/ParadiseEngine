@@ -70,6 +70,7 @@ public sealed class MaterialParameterLayout
     {
         ArgumentNullException.ThrowIfNull(surface);
         Verify(surface.Main, ProgramName);
+        if (surface.Extended is { } extended) Verify(extended, extended.Name ?? ProgramName + ".extended");
         Verify(surface.Depth, surface.Depth.Name ?? ProgramName + ".depth");
         Verify(surface.Motion, surface.Motion.Name ?? ProgramName + ".motion");
     }
@@ -83,7 +84,7 @@ public sealed class MaterialParameterLayout
 
     /// <summary>Checks the program's group-2 layout and uniform blocks.</summary>
     /// <param name="programName">The program the errors name; <see cref="ProgramName"/> where null.</param>
-    /// <remarks>Every uniform block, sampled texture and sampler the program declares from binding 7 must be this type's:
+    /// <remarks>Every uniform block, sampled texture and sampler the program declares from binding 7 to 31 must be this type's:
     /// the generator mirrors all of them, so one it lacks means the shader changed since. Other kinds (storage buffers,
     /// storage textures) are left to extra entries. Texture and sampler kinds follow the loader, which binds a few
     /// well-known names (<c>prepassDepthTexture</c>, <c>shadowSampler</c>) as depth or comparison kinds.</remarks>
@@ -104,7 +105,7 @@ public sealed class MaterialParameterLayout
 
         foreach (var entry in group2.Entries)
         {
-            if (entry.Binding < MaterialResourceCache.StandardMaterialEntryCount) continue;
+            if (entry.Binding is < MaterialResourceCache.StandardMaterialEntryCount or >= MaterialResourceCache.ReservedMaterialBindingStart) continue;
             var resource = FindResource(Textures, entry.Binding) ?? FindResource(Samplers, entry.Binding);
             switch (entry.Type)
             {
