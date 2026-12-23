@@ -731,11 +731,12 @@ internal struct GrowableBuffer
     public BufferHandle Buffer;
     public ulong Bytes;
 
-    public void Ensure(IRenderer renderer, string name, ulong bytes, BufferUsage usage = BufferUsage.None)
+    /// <param name="most">What growing ahead of <paramref name="bytes"/> stops at: the limit of a buffer that is bound whole.</param>
+    public void Ensure(IRenderer renderer, string name, ulong bytes, BufferUsage usage = BufferUsage.None, ulong most = ulong.MaxValue)
     {
         bytes = Math.Max(16UL, bytes);
         if (Buffer.IsValid && Bytes >= bytes) return;
-        var capacity = (Math.Max(bytes, Bytes * 2) + 15) & ~15UL;
+        var capacity = (Math.Max(bytes, Math.Min(Bytes * 2, most)) + 15) & ~15UL;
         Dispose(renderer);
         Buffer = renderer.CreateBuffer(new BufferDesc(name, capacity,
             BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc | usage));
