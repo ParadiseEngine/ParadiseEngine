@@ -304,7 +304,12 @@ public class SurfaceShaderTests
         return rig.Render(stage.Scene, 4, stage.Animate);
     }
 
-    /// <summary>The stock shading reads none of the extended material, so its variant draws the base program's image: in the
+    /// <summary>Whether two color targets hold the same image as different programs may round it, within a step of 255.</summary>
+    private static bool SameColor(byte[] expected, byte[] actual) =>
+        expected.Length == actual.Length && expected.Zip(actual).All(static pair => Math.Abs(pair.First - pair.Second) <= 1);
+
+    /// <summary>The extended variant reads none of the extended material and shades the extensions from their factors, which
+    /// these materials do not set, so it draws the base program's image: in the
     /// main pass through its own layout, and in the depth, shadow and motion passes through the base one (#578).</summary>
     [Test]
     [Arguments(null, false, false)]
@@ -333,7 +338,7 @@ public class SurfaceShaderTests
             await Assert.That(plain.Errors).IsEmpty();
             await Assert.That(extended.Errors).IsEmpty();
             await Assert.That(plain.Color.Any(static b => b != 0)).IsTrue();
-            await Assert.That(extended.Color.AsSpan().SequenceEqual(plain.Color)).IsTrue();
+            await Assert.That(SameColor(plain.Color, extended.Color)).IsTrue();
             await Assert.That(extended.Prepass.AsSpan().SequenceEqual(plain.Prepass)).IsTrue();
             await Assert.That(extended.Atlas.AsSpan().SequenceEqual(plain.Atlas)).IsTrue();
             await Assert.That(extended.Motion.AsSpan().SequenceEqual(plain.Motion)).IsTrue();
@@ -577,7 +582,7 @@ public class SurfaceShaderTests
             var extended = RenderLifted(backend, surface: true, lift: 0.5f, speed: 1, out _, skinned, extended: true);
 
             await Assert.That(extended.Errors).IsEmpty();
-            await Assert.That(extended.Color.AsSpan().SequenceEqual(plain.Color)).IsTrue();
+            await Assert.That(SameColor(plain.Color, extended.Color)).IsTrue();
             await Assert.That(extended.Prepass.AsSpan().SequenceEqual(plain.Prepass)).IsTrue();
             await Assert.That(extended.Atlas.AsSpan().SequenceEqual(plain.Atlas)).IsTrue();
             await Assert.That(extended.Motion.AsSpan().SequenceEqual(plain.Motion)).IsTrue();
