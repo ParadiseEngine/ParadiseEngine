@@ -38,16 +38,56 @@ without notice.
 | `surface.slang` | `PbrSurface`, `resolvePbrSurface`, `resolvePbrSurfaceUnmasked`, `shadeSurface`, `shadeSurfaceMasked`, `sampleNormal` |
 | `shading.slang` | `shadePbrCore`, `shadePbrCoreMasked` |
 | `uniforms.slang` | `VertexInput`, `VertexOutput`, `FragmentInput`, `DrawUniforms` and its binding `draw`, `clusterMasks` |
-| `material.slang` | `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`), `materialCovers`, `materialCoverageAlpha` |
+| `material.slang` | `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`), `materialCovers`, `materialCoverageAlpha`. Under `PARADISE_PBR_EXTENDED_MATERIAL` only, [the extended material](#the-extended-material): `ExtendedMaterialUniforms` and its binding `materialExtended`, the ten `material…Texture` bindings, and the bits of `materialExtended.textures` (`MaterialClearcoatTexture` to `MaterialHeightTexture`) |
 | `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `MaxShadowViews` |
 | `pbrInstancing.slang` | `instanceDraws`, `visibleInstances`, `InstancedFragmentInput`, `pbrInstanceSlot`, `pbrTransformVertexInstanced`, `pbrInstanceDraw` |
 | `surfaceShader.slang` | The entry point of a surface shader (a `SlangSurfaceShader` item), which includes `pbrCore.slang`: `SurfaceInput`, `SurfaceVertex`. The shader itself defines `void surface(SurfaceInput, inout PbrSurface)` and, optionally, `void displace(inout SurfaceVertex)`, which the generated programs call |
 | `materialParameters.slang` | The annotations a generated parameters type reads from a game's own uniform fields: `[Range(min, max)]`, `[Default(x)]` to `[Default4(x, y, z, w)]` (`RangeAttribute`, `DefaultAttribute` to `Default4Attribute`) |
 
 A game's own bindings stay in group 2 from binding 7 (`MaterialResourceCache.StandardMaterialEntryCount`)
-up. The record also lists the bindings of groups 0, 1 and 3 that a game program shares with the built-in
+to 31: the engine keeps 32 and up (`MaterialResourceCache.ReservedMaterialBindingStart`), and registration
+refuses a program that binds there. The record also lists the bindings of groups 0, 1 and 3 that a game program shares with the built-in
 one and the structs behind them: a shader should not read those, but a compiled program carries their
 layout, so a change to one is a new version as well.
+
+## The extended material
+
+The textures of the glTF material extensions and of the material features (detail, height, triplanar mapping)
+take a program past WebGPU's default 16 sampled textures a stage, so only a second variant of a program declares
+them, compiled from the same source with `PARADISE_PBR_EXTENDED_MATERIAL` defined. The build makes that variant of
+every surface shader, and a material draws through it where it has such a texture or feature and the device allows
+enough textures (`PbrRenderer.SupportsExtendedMaterials`). A surface shader therefore guards what reads them, and
+draws from the factors otherwise:
+
+```slang
+void surface(SurfaceInput input, inout PbrSurface s)
+{
+    float coat = material.clearcoatFactor;
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+    coat *= materialClearcoatTexture.Sample(baseColorSampler, transformUv(materialExtended.clearcoatUv, input.texcoord)).r;
+#endif
+    // ...
+}
+```
+
+A texture the material lacks is white, or a flat normal map; `materialExtended.textures` says which it has. Only the
+main pass has the variant: the depth, shadow and motion passes compile the surface without the define, so its opacity
+and its `displace` hook must not depend on these names. A surface declares the same bindings of its own in both
+variants. A whole program cannot bind the extended material yet.
+
+| Binding (group 2) | Name | Channels |
+| --- | --- | --- |
+| 32 | `materialExtended` | the textures' transforms and the features' fields |
+| 33 | `materialClearcoatTexture` | r clearcoat, g its roughness |
+| 34 | `materialClearcoatNormalTexture` | rg |
+| 35 | `materialSheenTexture` | rgb color, a roughness |
+| 36 | `materialAnisotropyTexture` | rg direction, b strength |
+| 37 | `materialSpecularTexture` | rgb color, a specular |
+| 38 | `materialIridescenceTexture` | r iridescence, g thickness |
+| 39 | `materialTransmissionTexture` | r |
+| 40 | `materialDetailColorTexture` | rgb |
+| 41 | `materialDetailNormalTexture` | rg |
+| 42 | `materialHeightTexture` | r |
 
 ## Deprecated names
 
@@ -116,6 +156,9 @@ from 128 to 352 bytes and its fields moved. Group 2's bindings did not move; a g
   calls `transformBaseColorUv` draws it as the stock path does.
   `material.emissiveFactor.w` has no shim, the field being a `float3`: read `material.transmissionFactor`.
 - The version 2 shims (`frame.sceneLights` and the shadow-view arrays) are removed.
+- Added since, with no new version: [the extended material](#the-extended-material) (#578). The engine now keeps
+  group 2 from binding 32 up, so a game program that binds there is refused at registration: move its bindings to
+  7 to 31.
 
 ### Version 2
 

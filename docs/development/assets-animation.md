@@ -106,8 +106,19 @@ and, only where the source has them (#571), the other four textures' transforms
 (`<Texture>UvOffset`, `UvScale`, `UvRotation`) and the factors of `KHR_materials_clearcoat`,
 `_sheen`, `_anisotropy`, `_specular`, `_ior` and `_iridescence` (`ClearcoatFactor`,
 `SheenColorFactor` and so on, colours as three linear numbers): a material without them extracts to
-the document and the fingerprint it did before. Those extensions' textures are not extracted yet;
-no material slot binds them. An embedded image whose SHA-256 equals a
+the document and the fingerprint it did before. The extensions' textures follow the same rule (#578):
+`ClearcoatTexture`, `ClearcoatRoughnessTexture`, `ClearcoatNormalTexture`, `SheenColorTexture`,
+`SheenRoughnessTexture`, `AnisotropyTexture`, `SpecularColorTexture`, `SpecularTexture`, `IridescenceTexture`,
+`IridescenceThicknessTexture` and `TransmissionTexture`, with a transform for each slot the renderer binds
+(`ClearcoatUvOffset`, `SheenUvOffset` and so on). The renderer binds four of glTF's pairs as one texture, so the
+`.material` build packs them (`TexturePacking`) into a companion of the built material, such as
+`crate.lacquer.clearcoat.ktx2`, and names only that. A pair that is one image already is used as it is. A lone
+texture of a pair is packed too, with white in the other's channels, since glTF gives those no meaning. The smaller
+of two sizes is filtered up. The pair takes one transform, the first texture's: extraction warns, by
+name, where the second's differs. Packing decodes through `ktx`, as encoding does. The document alone holds what glTF
+cannot say, and a re-extraction keeps it: `DetailColorTexture`, `DetailNormalTexture`, `DetailColorStrength`,
+`DetailNormalStrength` and `DetailUv…`; `HeightTexture`, `HeightScale`, `HeightSteps` and `HeightUv…`; `Triplanar`
+(true or false), `TriplanarScale` and `TriplanarSharpness`. An embedded image whose SHA-256 equals a
 stamped dependency under `assets/` (the exporter embeds an unmodified external texture as its file's
 bytes) binds that file instead of being extracted, and is not recorded. A GLB with skins or
 animations but no drawable mesh extracts `.skeleton` and `.anim` documents only: no mesh document
