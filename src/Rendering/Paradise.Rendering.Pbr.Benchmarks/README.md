@@ -1486,6 +1486,13 @@ slots past the masks that shade without clustering come from the frame uniforms 
   `Main` 0.918 on both sides at 1280x720, and 1.835 at 3840x2160 but for one run of this branch at 1.901, a step up.
   Vulkan `Main` 0.788-0.799 before and 0.799-0.801 after at 1280x720, 1.597-1.601 before and 1.609-1.613 after at
   3840x2160. The images below were compared again and still do not differ.
+- **Again after merging `main` at 806e25c**, two sets against it, `CPU path`. `main` itself had become slower on D3D12:
+  timed commit by commit, `Main` went from 0.918 to 1.049 ms at 1280x720 and from 1.835 to 2.228 ms at 3840x2160 at
+  fcd1ab7 (#575, the larger material block) and stayed there. This branch, which holds #575 too, reads 0.918 and 1.901 in
+  all four runs of each size. Why it escapes the rise was not investigated; the scene program's registers were not
+  counted again. Vulkan `Main` is 0.788-0.798 on `main` and 0.791-0.802 here at 1280x720, and 1.598-1.603 and
+  1.609-1.616 at 3840x2160, the same 0.01 ms (0.7%) as before. Vulkan `LightCull.Bin` is 0.007 on both sides, and 0.022
+  and 0.023. The images below do not differ from `main`'s.
 - **Images:** `--out`, then `--diff`, against `main` at db44284, `--backend dawn-d3d12,vulkan`: no pixel differs (the
   largest difference is 0) in `--scenario lights`, `--scenario shadows`, the fog and `--with all` rows above, and
   `--instances 50000 --only "GPU-driven, multi-draw" --frames 5 --point-lights 40 --spot-lights 8 --shadowed-lights 4
