@@ -2,12 +2,12 @@ using System.Numerics;
 
 namespace Paradise.Rendering.Pbr;
 
-/// <summary>How many point and spot lights reach each froxel of the Forward+ light grid, for a scene seen at a frame
-/// size: what every froxel's light list would hold if nothing cut it short.</summary>
-/// <remarks>A diagnostic for choosing a light budget and a froxel's capacity (#553), not a part of any frame. It
-/// counts every point and spot light of the scene, those past <see cref="FrameUniformsGpu.MaxSceneLights"/> too, with
-/// the CPU reference <c>lightCull.slang</c> is tested against: one sphere-box test for every froxel and light, so
-/// thousands of lights at a large frame take seconds.</remarks>
+/// <summary>How many lights reach each froxel of the Forward+ light grid, for a scene seen at a frame size: what every
+/// froxel's light set holds, nothing cut short.</summary>
+/// <remarks>A diagnostic for choosing a light budget (#553), not a part of any frame. It counts every light of the
+/// scene, those past <see cref="FrameUniformsGpu.MaxSceneLights"/> too, with the CPU reference <c>lightCull.slang</c>
+/// is tested against: one sphere-box test for every froxel and light, so thousands of lights at a large frame take
+/// seconds. A directional light reaches every froxel, as it does in the lists.</remarks>
 public sealed class LightGridOccupancy
 {
     private readonly int[] _froxelsByCount;
@@ -36,7 +36,7 @@ public sealed class LightGridOccupancy
 
     public int Froxels => TilesX * TilesY * Slices;
 
-    /// <summary>Point and spot lights binned: directional lights reach every froxel and are not.</summary>
+    /// <summary>Lights binned, directional ones (which reach every froxel) included.</summary>
     public int Lights { get; }
 
     /// <summary>Sphere-box tests binning makes when every froxel tests every light, as <c>lightCull.slang</c> does.</summary>
@@ -45,7 +45,7 @@ public sealed class LightGridOccupancy
     /// <summary>Froxels at least one light reaches.</summary>
     public int OccupiedFroxels { get; }
 
-    /// <summary>Lights over all froxels: the slots their lists would hold together.</summary>
+    /// <summary>Lights over all froxels: the slots their sets would hold together.</summary>
     public long References { get; }
 
     /// <summary>The most lights that reach one froxel.</summary>
@@ -87,8 +87,7 @@ public sealed class LightGridOccupancy
         return Largest;
     }
 
-    /// <summary>Bins every point and spot light of <paramref name="scene"/> as its camera sees them in a frame of
-    /// this size.</summary>
+    /// <summary>Bins every light of <paramref name="scene"/> as its camera sees them in a frame of this size.</summary>
     /// <exception cref="ArgumentException">The camera's projection is not one light binning supports.</exception>
     public static LightGridOccupancy Measure(PbrScene scene, uint width, uint height)
     {
@@ -102,8 +101,7 @@ public sealed class LightGridOccupancy
         var view = scene.Camera.View;
         var lights = new List<CullLightGpu>(scene.Lights.Count);
         for (var slot = 0; slot < scene.Lights.Count; slot++)
-            if (scene.Lights[slot].Type != PbrLightType.Directional)
-                lights.Add(ClusterBinning.CullLight(scene.Lights[slot], view, slot));
+            lights.Add(ClusterBinning.CullLight(scene.Lights[slot], view, slot));
         var binned = lights.ToArray();
 
         // A slice a worker: each fills its own histogram, and they are added up afterwards.

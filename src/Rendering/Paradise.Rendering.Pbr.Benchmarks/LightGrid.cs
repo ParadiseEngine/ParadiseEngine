@@ -72,7 +72,7 @@ internal static class LightGrid
     }
 
     /// <summary>The stress scene's camera and <paramref name="count"/> point and spot lights in the <c>lights</c>
-    /// scenario's proportions, without its sun: a directional light is never binned.</summary>
+    /// scenario's proportions, without its sun, which every list holds alike.</summary>
     private static PbrScene Scene(int count, uint width, uint height, float field)
     {
         var spot = (int)Math.Round(count * 8 / 63.0);

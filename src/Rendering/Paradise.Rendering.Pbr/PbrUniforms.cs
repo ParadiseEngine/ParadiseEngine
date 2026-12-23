@@ -54,13 +54,34 @@ public struct FrameLightGpu
 /// (<see cref="FrameLightGpu"/>); <see cref="ShadowFilter"/>.z says where the views start.</remarks>
 public partial struct FrameUniformsGpu
 {
-    /// <summary>Scene light slots a frame shades: the width of the froxel masks (two words) and the
-    /// size of the CPU tables, not of any buffer layout.</summary>
+    /// <summary>Scene light slots a frame shades: the size of the CPU tables, not of any buffer layout.</summary>
     public const int MaxSceneLights = 64;
+
+    /// <summary><see cref="FrameLightSetsGpu.Sun"/> of a frame without a directional light.</summary>
+    public const uint NoSunLight = uint.MaxValue;
 
     /// <summary>Shadow views a frame may plan: up to four views per directional light, one per spot,
     /// and six per point light, all packed into one independently sized depth atlas.</summary>
     public const int MaxShadowViews = 384;
+}
+
+/// <summary>lighting.slang's <c>FrameLightSets</c>: what the frame's light sets hold beyond the lights.</summary>
+/// <remarks><see cref="EveryFirst"/> to <see cref="EveryEnd"/> are the live slots past the masks, which shade without
+/// clustering: list positions from <see cref="EverySlotPosition"/> + <see cref="FroxelLightLayout.MaskedSlots"/> to
+/// just past the last live slot, both zero for a frame of no more lights than the masks hold.</remarks>
+public partial struct FrameLightSetsGpu
+{
+    /// <summary>Where list positions stop naming 16-bit halves of <c>froxelLights</c> and name slots themselves.</summary>
+    public const uint EverySlotPosition = 0x80000000u;
+
+    /// <summary>The sets of a frame of <paramref name="lights"/> live slots.</summary>
+    internal static FrameLightSetsGpu For(uint sun, bool lists, int lights) => new()
+    {
+        Sun = sun,
+        Lists = lists ? 1u : 0u,
+        EveryFirst = lights > FroxelLightLayout.MaskedSlots ? EverySlotPosition + FroxelLightLayout.MaskedSlots : 0u,
+        EveryEnd = lights > FroxelLightLayout.MaskedSlots ? EverySlotPosition + (uint)lights : 0u,
+    };
 }
 
 /// <summary>material.slang's <c>UvTransform</c>: a texture transform's 2x3 matrix, one row in the xyz of each.</summary>

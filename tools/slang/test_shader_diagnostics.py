@@ -12,20 +12,22 @@ import xml.etree.ElementTree as ET
 
 root = pathlib.Path(__file__).resolve().parents[2]
 fixture = root / "src" / "Rendering" / "Paradise.Rendering.Pbr.Test" / "Shaders" / "deprecatedNameFixture.slang"
+# Each deprecated name, how the fixture writes it, and what its warning names as the replacement.
 replacements = {
-    "uvOffsetScale": "transformBaseColorUv(uv)",
-    "uvRotation": "material.alphaCutoff",
+    "clusterMasks": ("clusterMasks[froxel]", "froxelLight(f, n)"),
+    "lightMasks": ("frame.lightMasks", "sceneLightCount()"),
 }
 
 
 def uses(path, names):
-    """(line, column, name) of every material.<name> in the file, 1-based as Slang reports them."""
+    """(line, column, name) of the first use of each name in the file, 1-based as Slang reports them."""
     found = []
-    for number, text in enumerate(path.read_text().splitlines(), start=1):
-        for name in names:
-            start = text.find(f"material.{name};")
+    for name, (written, _) in names.items():
+        for number, text in enumerate(path.read_text().splitlines(), start=1):
+            start = text.find(written)
             if start >= 0:
-                found.append((number, start + len("material.") + 1, name))
+                found.append((number, start + written.index(name) + 1, name))
+                break
     return found
 
 
@@ -60,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix="slang-diagnostics-") as directory:
             prefix = f"{fixture}({line},{column},"
             reported = [text for text in output.splitlines() if text.strip().startswith(prefix)]
             assert reported, f"No diagnostic at {prefix}:\n{output}"
-            assert f"{severity} SLANG31200:" in reported[0] and replacements[name] in reported[0], reported[0]
+            assert f"{severity} SLANG31200:" in reported[0] and replacements[name][1] in reported[0], reported[0]
 
     code, output = build(deprecated)
     assert code == 0, output

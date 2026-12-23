@@ -5,8 +5,8 @@
 #define PARADISE_LIGHTING_SLANG
 
 static const float PI = 3.14159265359;
-// The froxel masks' width (two words a froxel, lightMasks) and the CPU tables' size: no buffer
-// layout depends on it. Mirrored by FrameUniformsGpu.MaxSceneLights.
+// The lights a frame shades, the size of the CPU tables: no buffer layout or shader loop depends on
+// it. Mirrored by FrameUniformsGpu.MaxSceneLights.
 static const int MaxSceneLights = 64;
 
 // Shadow views a frame may plan, independent of the light count and the physical atlas extent.
@@ -23,6 +23,15 @@ struct SceneLight
     float4 sizeParams;            // x: LIGHT_PARAM_SIZE (directional: precomputed 1−cos(angular); point/spot: world radius), y: shadow texel world size (directional: metres; point/spot: metres per metre of receiver distance), z: indirect energy (how much of the light the probes bounce), w: PCSS world radius or tan(angular radius)
 };
 
+// What the frame's light sets (froxelLights.slang) hold beyond the lights.
+struct FrameLightSets
+{
+    uint sun;        // the lowest directional slot, whose direction the sky's reflection takes; 0xffffffff without a directional light
+    uint lists;      // nonzero where a froxel's set may hold a list, zero where every set is its masks: it spares a fragment the list's two words
+    uint everyFirst; // the list positions of the live slots past the masks, which shade without clustering: the first,
+    uint everyEnd;   // and one past the last, both zero for 64 lights or fewer
+};
+
 struct FrameUniforms
 {
     float4   cameraPos;      // World-space camera position (xyz), w unused
@@ -36,9 +45,8 @@ struct FrameUniforms
     // 3-zone hemisphere blend. ambientSh[0].w > 0.5 enables the SH path (zones are the fallback).
     float4   ambientSh[9];
     // Forward+ clustering (Godot's froxel model, binned in compute by lightCull.slang): the screen
-    // is tiled 32x32 px and view depth is split into logarithmic slices; clusterMasks holds TWO
-    // uint bitmask words per froxel (word i>>5, bit i&31 = sceneLight(i) overlaps it).
-    // Directional lights are never clustered.
+    // is tiled 32x32 px and view depth is split into logarithmic slices; froxelLights.slang holds
+    // the lights that reach each froxel, every directional light among them.
     float4   cameraForward;  // xyz: world-space camera forward (unit), w: cluster near
     float4   clusterParams;  // x: tilesX, y: tilesY, z: zSlices, w: cluster far (x<1 disables)
     float4   shadowSettings; // x: 1/atlasSize, y: tonemap mode, z: exposure, w: white
@@ -49,9 +57,7 @@ struct FrameUniforms
     float4x4 invViewProj;
     float4x4 viewProj;
     float4 contactShadowSettings; // x length, y thickness, z steps, w strength (zero disables)
-    // Slot bitmasks, word i>>5 and bit i&31 for sceneLight(i): xy the lights no froxel mask
-    // holds (directional), zw every live slot (i < scene light count).
-    uint4 lightMasks;
+    FrameLightSets lightSets;
 };
 
 [[vk::binding(0, 1)]]
@@ -71,7 +77,13 @@ struct FrameLight
 [[vk::binding(9, 1)]]
 StructuredBuffer<FrameLight> frameLights;
 
-/// Scene light slot i, for i below the scene light count (frame.ambientEquator.w).
+/// The frame's live light slots: sceneLight(i) is a light for i from 0 to this count - 1.
+int sceneLightCount()
+{
+    return (int)frame.ambientEquator.w;
+}
+
+/// Scene light slot i, for i below sceneLightCount().
 SceneLight sceneLight(int i)
 {
     SceneLight light;
@@ -106,6 +118,39 @@ float4 shadowViewData(int view) { return frameLights[shadowViewElement(view)].wo
 
 /// xy light near/far, z perspective flag, w viewport resolution.
 float4 shadowViewDepth(int view) { return frameLights[shadowViewElement(view)].words[6]; }
+
+// Shader API 4 shim (SHADER_API.md): the slot masks #553 removed from the frame uniforms, kept as a
+// property of FrameUniforms that builds them from the lights, so a game shader that still names
+// them compiles with a warning that names the replacement. It holds no data. Shader API 5 removes it.
+extension FrameUniforms
+{
+    // xy: the directional slots, zw: every live slot; word i >> 5, bit i & 31 for slot i, below 64.
+    [deprecated("shader API 4: frame.lightMasks is the slots below sceneLightCount(), directional where sceneLight(i).positionAndType.w < 0.5")]
+    property uint4 lightMasks
+    {
+        get
+        {
+            uint4 masks = uint4(0u, 0u, 0u, 0u);
+            int count = min((int)this.ambientEquator.w, 64);
+            for (int i = 0; i < count; i++)
+            {
+                uint bit = 1u << ((uint)i & 31u);
+                bool directional = sceneLight(i).positionAndType.w < 0.5;
+                if (i < 32)
+                {
+                    masks.z |= bit;
+                    if (directional) masks.x |= bit;
+                }
+                else
+                {
+                    masks.w |= bit;
+                    if (directional) masks.y |= bit;
+                }
+            }
+            return masks;
+        }
+    }
+}
 
 // Shadow atlas (a single Depth32Float 2D array with one physical layer) + comparison
 // sampler occupy group-1 bindings 1 and 2. The generated WGSL

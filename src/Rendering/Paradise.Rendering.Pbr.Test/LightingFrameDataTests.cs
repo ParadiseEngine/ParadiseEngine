@@ -29,7 +29,7 @@ public class LightingFrameDataTests
             if (ConsumeGrid && SawGrid)
                 frame.Graph.AddRasterPass("Host.LightGridReader", RenderPassEvent.Overlay)
                     .Color(0, FrameGraph.Backbuffer, LoadOp.Clear, clear: new ColorRgba(0, 0, 0, 1))
-                    .Reads(grid.Masks)
+                    .Reads(grid.Lists)
                     .Record(this, Record);
         }
 
@@ -109,7 +109,7 @@ public class LightingFrameDataTests
             consumer.ConsumeGrid = consume;
             pbr.RenderFrame(scene);
             await Assert.That(consumer.SawGrid).IsTrue();
-            await Assert.That(consumer.Grid.Masks.Index).IsGreaterThanOrEqualTo(0);
+            await Assert.That(consumer.Grid.Lists.Index).IsGreaterThanOrEqualTo(0);
             await Assert.That(pbr.LastPassNames.Contains("LightCull.Bin")).IsEqualTo(consume);
             await Assert.That(pbr.LastPassNames.Contains("Host.LightGridReader")).IsEqualTo(consume);
         }
@@ -143,7 +143,7 @@ public class LightingFrameDataTests
                 await Assert.That(consumer.Shadows.FirstView(0)).IsEqualTo(0);
                 await Assert.That(consumer.Shadows.ViewCount(0)).IsGreaterThan(0);
                 await Assert.That(consumer.Shadows.TexelWorld(0)).IsGreaterThan(0);
-                await Assert.That(consumer.Grid.Masks.Index).IsGreaterThanOrEqualTo(0);
+                await Assert.That(consumer.Grid.Lists.Index).IsGreaterThanOrEqualTo(0);
                 await Assert.That(consumer.Grid.BufferBytes).IsGreaterThan(0ul);
             }
             else

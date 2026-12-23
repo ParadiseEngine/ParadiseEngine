@@ -5,6 +5,7 @@
 #define PARADISE_PBR_UNIFORMS_SLANG
 
 #include "lighting.slang"
+#include "froxelLights.slang"
 #include "material.slang"
 
 struct DrawUniforms
@@ -18,12 +19,34 @@ struct DrawUniforms
 [[vk::binding(0, 0)]]
 ConstantBuffer<DrawUniforms> draw;
 
-// Per-froxel light bitmasks (Forward+). Rebuilt every frame by lightCull.slang; conservatively
-// binned (sphere against the froxel's view-space bounding box), so a set bit may be a false
-// positive (the light's attenuation then contributes ~0) but never a false negative — clustering is
-// pure culling and must not change pixels.
-[[vk::binding(3, 1)]]
-StructuredBuffer<uint> clusterMasks;
+// Shader API 4 shim (SHADER_API.md): the froxel masks #553 replaced with froxelLights.slang's sets,
+// built from a froxel's set where a game shader still names them, with a warning that names the
+// replacement. It holds no data. Shader API 5 removes it.
+struct DeprecatedClusterMasks
+{
+    // Word w of froxel f's mask at 2f + w: bit s - 32w for each point or spot light s of its set
+    // from 32w to 32w + 31. The masks held no directional light; the sets hold them all.
+    __subscript(int index) -> uint
+    {
+        get
+        {
+            uint froxel = (uint)index >> 1;
+            uint low = ((uint)index & 1u) * 32u;
+            uint word = 0u;
+            uint count = froxelLightCount(froxel);
+            for (uint n = 0; n < count; n++)
+            {
+                uint slot = froxelLight(froxel, n);
+                if (slot >= low && slot < low + 32u && sceneLight((int)slot).positionAndType.w > 0.5)
+                    word |= 1u << (slot - low);
+            }
+            return word;
+        }
+    }
+}
+
+[deprecated("shader API 4: clusterMasks[2 * f + w] is froxelLight(f, n) for n below froxelLightCount(f), directional lights included")]
+static const DeprecatedClusterMasks clusterMasks = {};
 
 // One joint-matrix buffer contains consecutive palettes; draw.highlight.y is the instance's first
 // index. Upload once per frame. CPU row-vector products are read column-major and applied with

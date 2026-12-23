@@ -141,9 +141,9 @@ public partial class ShaderApiTests
         await Assert.That(layoutRefusal!.Message).Contains("not layout-compatible");
     }
 
-    /// <summary>deprecatedNameFixture.slang reads the base-color transform and the alpha values through the lanes #571
-    /// named (fragmentMain) and through their replacements (fragmentReplacement): the two draw the same image, and the
-    /// values they read show in it.</summary>
+    /// <summary>deprecatedNameFixture.slang reads the light sets through the masks #553 replaced (fragmentMain) and
+    /// through the lists that replaced them (fragmentReplacement): the two draw the same image, and the sets they
+    /// read show in it.</summary>
     [Test]
     public async Task a_deprecated_name_draws_what_its_replacement_draws()
     {
@@ -163,14 +163,7 @@ public partial class ShaderApiTests
             byte[] Render(string? fragmentEntryPoint)
             {
                 using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 64, 64);
-                var desc = new PbrMaterialDesc
-                {
-                    BaseColorFactor = new Vector4(0.6f, 0.5f, 0.4f, 1f),
-                    RoughnessFactor = 0.5f,
-                    BaseColorUvTransform = new PbrUvTransform(new Vector2(0.25f, 0.5f), new Vector2(2f, 3f), 0f),
-                    AlphaMode = PbrAlphaMode.Mask,
-                    AlphaCutoff = 0.4f,
-                };
+                var desc = new PbrMaterialDesc { BaseColorFactor = new Vector4(0.6f, 0.5f, 0.4f, 1f), RoughnessFactor = 0.5f };
                 var material = fragmentEntryPoint is null
                     ? pbr.Materials.AddMaterial(desc)
                     : pbr.Materials.AddMaterial(desc, default,
@@ -193,6 +186,14 @@ public partial class ShaderApiTests
                     Color = new Vector3(1f, 0.8f, 0.6f),
                     Intensity = 1.2f,
                     CastsShadows = true,
+                });
+                scene.Lights.Add(new PbrLight
+                {
+                    Type = PbrLightType.Point,
+                    Position = new Vector3(0.6f, 0.9f, 0.8f),
+                    Color = new Vector3(0.5f, 0.7f, 1f),
+                    Intensity = 0.8f,
+                    Range = 2.5f,
                 });
                 scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]) });
                 scene.Instances.Add(new PbrInstance
