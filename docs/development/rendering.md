@@ -403,17 +403,23 @@ lower, which is how tests run the fallback.
 
 Preserve these contracts:
 
-- `MaterialResourceCache.ExtendedUseOf` alone decides whether a material asks for the variant: it has an extended
-  texture slot, or `Detail`, `Height` or `Triplanar`. Another reason to draw through it is another flag there. The
-  material takes it where `MaterialPrograms.ExtendedMaterialGroup` finds the variant and its layout fits the device;
-  otherwise it draws through the base program, uploads none of those textures, and the renderer logs why, once a
-  program (`PbrRenderer.SupportsExtendedMaterials` asks beforehand).
+- The variants of the main-pass programs are a table, `PbrMaterialVariants.All`, that loading, registration, pipelines,
+  the build and hot reload all go through. To add one: a value of `PbrMaterialVariant` and its entry (name and
+  defines) there, the files `pbr<Name>.slang` and `pbrInstanced<Name>.slang`, a `SlangSurfaceVariant` item of the same
+  name and defines in `SlangSurfaceShaders.targets`, and the materials that want it in
+  `MaterialResourceCache.WantedVariants`. A variant may keep the base layout, and then costs a material no second block
+  or group. `the_build_makes_every_variant_the_engine_lists` and `SlangSurfaceCompilerTests` hold the lists together.
+- `MaterialResourceCache.WantedVariants` alone decides which variants a material asks for, the preferred first: the
+  extended one for an extended texture slot, `Detail`, `Height` or `Triplanar`. The material takes the first that
+  `MaterialPrograms.VariantMaterialGroup` finds in its program and that fits the device, else the base program. A
+  material not drawn extended uploads none of those textures, and the renderer logs why, once a program and variant
+  (`PbrRenderer.SupportsExtendedMaterials` asks beforehand).
 - A material that needs none pays nothing: base programs, layouts and blocks are what they were, the stock
   variants are loaded when the first such material is made (or a surface shader is registered, whose own variant is
   checked against them), and pipelines are built when one first draws
   (`a_renderer_with_no_extended_material_builds_no_extended_pipeline`).
-- The variant is keyed as a program of its own, the complement of its base's ID (`GetDrawProgramId`), in the pipeline
-  caches and in the GPU-driven groups' order. `GetProgramId` stays the ID the game registered.
+- A variant is keyed as a program of its own, its base's ID with the variant in the top byte (`GetDrawProgramId`), in the
+  pipeline caches and in the GPU-driven groups' order. `GetProgramId` stays the ID the game registered.
 - Only the main pass has a variant. The prepass, shadow, motion and priming passes bind the base layout, through
   `GetDepthBindGroup`: an extended material that a surface shader draws, or that is cut out, keeps a second bind group
   for them, rebuilt with the first when a parameter changes. A new pass that binds a material outside the main pass
