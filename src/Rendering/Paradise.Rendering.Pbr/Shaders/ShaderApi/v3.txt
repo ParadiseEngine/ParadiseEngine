@@ -43,28 +43,6 @@ material.slang: binding(3, 2) Texture2D<float4> metallicRoughnessTexture
 material.slang: binding(4, 2) Texture2D<float4> normalTexture
 material.slang: binding(5, 2) Texture2D<float4> occlusionTexture
 material.slang: binding(6, 2) Texture2D<float4> emissiveTexture
-material.slang: static const uint MaterialClearcoatTexture
-material.slang: static const uint MaterialClearcoatNormalTexture
-material.slang: static const uint MaterialSheenTexture
-material.slang: static const uint MaterialAnisotropyTexture
-material.slang: static const uint MaterialSpecularTexture
-material.slang: static const uint MaterialIridescenceTexture
-material.slang: static const uint MaterialTransmissionTexture
-material.slang: static const uint MaterialDetailColorTexture
-material.slang: static const uint MaterialDetailNormalTexture
-material.slang: static const uint MaterialHeightTexture
-material.slang: struct ExtendedMaterialUniforms { UvTransform clearcoatUv; UvTransform clearcoatNormalUv; UvTransform sheenUv; UvTransform anisotropyUv; UvTransform specularUv; UvTransform iridescenceUv; UvTransform transmissionUv; UvTransform detailUv; UvTransform heightUv; uint textures; float detailColorStrength; float detailNormalStrength; float heightScale; uint heightSteps; uint triplanar; float triplanarScale; float triplanarSharpness; }
-material.slang: binding(32, 2) ConstantBuffer<ExtendedMaterialUniforms> materialExtended
-material.slang: binding(33, 2) Texture2D<float4> materialClearcoatTexture
-material.slang: binding(34, 2) Texture2D<float4> materialClearcoatNormalTexture
-material.slang: binding(35, 2) Texture2D<float4> materialSheenTexture
-material.slang: binding(36, 2) Texture2D<float4> materialAnisotropyTexture
-material.slang: binding(37, 2) Texture2D<float4> materialSpecularTexture
-material.slang: binding(38, 2) Texture2D<float4> materialIridescenceTexture
-material.slang: binding(39, 2) Texture2D<float4> materialTransmissionTexture
-material.slang: binding(40, 2) Texture2D<float4> materialDetailColorTexture
-material.slang: binding(41, 2) Texture2D<float4> materialDetailNormalTexture
-material.slang: binding(42, 2) Texture2D<float4> materialHeightTexture
 material.slang: float2 transformUv(UvTransform, float2)
 material.slang: float2 transformBaseColorUv(float2)
 material.slang: float2 transformMetallicRoughnessUv(float2)

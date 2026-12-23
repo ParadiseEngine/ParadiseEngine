@@ -64,35 +64,6 @@ struct MaterialUniforms
     float  iridescenceThicknessMaximum; // nanometres
 };
 
-// Shader API 3 shims (SHADER_API.md): the base-color transform and the values that rode in its spare lanes,
-// kept as properties of MaterialUniforms that read the named fields, so a game shader that still names them
-// compiles with a warning that names the replacement. They hold no data. Shader API 4 removes them.
-extension MaterialUniforms
-{
-    // xy offset, zw scale: the matrix's translation and its columns' lengths, so a negative (mirroring) scale is not
-    // reproduced, nor, in uvRotation, the half turn it adds.
-    [deprecated("shader API 3: material.uvOffsetScale is material.baseColorUv, applied by transformBaseColorUv(uv)")]
-    property float4 uvOffsetScale
-    {
-        get
-        {
-            UvTransform t = this.baseColorUv;
-            return float4(t.u.z, t.v.z, length(float2(t.u.x, t.v.x)), length(float2(t.u.y, t.v.y)));
-        }
-    }
-
-    // x rotation in radians, y alpha cutoff, z 1 for an alpha-masked material, w 0.
-    [deprecated("shader API 3: material.uvRotation is material.baseColorUv (x), material.alphaCutoff (y) and material.alphaMasked (z)")]
-    property float4 uvRotation
-    {
-        get
-        {
-            UvTransform t = this.baseColorUv;
-            return float4(atan2(t.u.y, t.v.y), this.alphaCutoff, this.alphaMasked != 0u ? 1.0 : 0.0, 0.0);
-        }
-    }
-}
-
 // Carries the shader API version into every material program's reflection.
 [ShaderApi("Paradise.Rendering.Pbr", PARADISE_PBR_SHADER_API)]
 [[vk::binding(0, 2)]]

@@ -4,6 +4,7 @@
 #define PARADISE_FOG_MEDIUM_SLANG
 
 #include "lighting.slang"
+#include "froxelLights.slang"
 #include "fogUniforms.slang"
 
 struct FogVolume
@@ -12,7 +13,6 @@ struct FogVolume
     float4 albedoDensity;
 };
 [[vk::binding(4, 0)]] StructuredBuffer<FogVolume> fogVolumes;
-[[vk::binding(3, 1)]] StructuredBuffer<uint> clusterMasks;
 
 float phase(float cosine)
 {
@@ -63,28 +63,19 @@ float volumeShadow(SceneLight light, float3 position)
 float3 incidentLight(float3 position, float3 rayDirection, float2 pixel)
 {
     float3 result = float3(0);
-    uint2 mask = uint2(0xffffffffu);
     float viewZ = dot(position - frame.cameraPos.xyz, frame.cameraForward.xyz);
-    float nearZ = frame.cameraForward.w;
-    float farZ = frame.clusterParams.w;
     // Every sample has its own depth slice; using the surface's slice loses lights in front
-    // of it. Fog may extend past the camera's far plane or start before its near plane.
-    if (frame.clusterParams.x >= 1 && viewZ >= nearZ && viewZ <= farZ)
+    // of it. Fog may extend past the camera's far plane or start before its near plane, where
+    // every light shades. Inside the grid, the froxel's lights and the point and spot lights no
+    // range bounds, lowest slot first, as a loop over every slot would sum them.
+    LightSet none = { uint2(0u, 0u), 0u, uint2(0u, 0u) };
+    LightWalk lights = lightWalk(everySceneLight(), none);
+    if (frame.clusterParams.x >= 1 && viewZ >= frame.cameraForward.w && viewZ <= frame.clusterParams.w)
+        lights = lightWalk(froxelLightSet(froxelAt(pixel, viewZ)), unboundedLightSet());
+    uint slot;
+    while (lights.next(slot))
     {
-        int tilesX = (int)frame.clusterParams.x;
-        int tilesY = (int)frame.clusterParams.y;
-        int tileX = clamp((int)(pixel.x / 32), 0, tilesX - 1);
-        int tileY = clamp((int)(pixel.y / 32), 0, tilesY - 1);
-        int zSlices = (int)frame.clusterParams.z;
-        int slice = clamp((int)(log(viewZ / nearZ) / log(farZ / nearZ) * zSlices), 0, zSlices - 1);
-        int froxel = ((slice * tilesY + tileY) * tilesX + tileX) * 2;
-        mask = uint2(clusterMasks[froxel], clusterMasks[froxel + 1]);
-    }
-    for (int i = 0; i < min((int)frame.ambientEquator.w, MaxSceneLights); i++)
-    {
-        SceneLight light = sceneLight(i);
-        if (light.positionAndType.w > 0.5 && light.directionAndRange.w > 0
-            && (mask[(uint)i >> 5] & (1u << ((uint)i & 31u))) == 0u) continue;
+        SceneLight light = sceneLight((int)slot);
         float3 L = normalize(light.directionAndRange.xyz);
         float attenuation = 1;
         if (light.positionAndType.w > 0.5)

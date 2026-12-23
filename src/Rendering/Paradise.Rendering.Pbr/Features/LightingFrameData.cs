@@ -22,15 +22,18 @@ public readonly record struct ShadowFrameData(
     public float TexelWorld(int light) => (uint)light < (uint)TexelWorlds.Length ? TexelWorlds.Span[light] : 0f;
 }
 
-/// <summary>The current frame's Forward+ froxel masks and projection range.</summary>
+/// <summary>The current frame's Forward+ froxel light sets (<c>froxelLights</c>) and projection range.</summary>
+/// <param name="HasLists">Whether a froxel's set may hold a list as well as its masks: the frame has lights past
+/// binning's mask limit.</param>
 public readonly record struct LightGridFrameData(
-    GraphBuffer Masks,
+    GraphBuffer Lists,
     ulong BufferBytes,
     int TilesX,
     int TilesY,
     int ZSlices,
     float Near,
-    float Far)
+    float Far,
+    bool HasLists = false)
 {
     public static FrameDataKey<LightGridFrameData> Key { get; } = new("Pbr.LightGrid");
 }

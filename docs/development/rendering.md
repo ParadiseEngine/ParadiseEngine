@@ -622,12 +622,60 @@ Preserve these contracts:
 - The depth/normal prepass declares the **whole vertex stream**; reflection derives stride from
   the struct even when the shader reads only position and normal.
 - Forward+ `lightCull.slang` stays independent of `lighting.slang`: one thread per froxel tests
-  view-space light spheres without atomics. Upload slice boundaries because WGSL `pow` and
-  `MathF.Pow` may differ by an ULP and change boundary masks.
-- The scene pass visits only the set bits of a fragment's light set, lowest first with `firstbitlow`
-  (as `probeTrace.slang` does): the froxel mask, ANDed with the live slots and ORed with the
-  directional ones (`frame.lightMasks`, filled by `FrameLightingFeature`). Ascending order keeps
-  the floating-point sum of the loop over every slot it replaced, so the image does not change.
+  view-space light spheres and writes that froxel's light set. Upload slice boundaries because WGSL
+  `pow` and `MathF.Pow` may differ by an ULP and change a boundary froxel's set.
+- The sets (#553) share group 1, binding 3 (`froxelLights`, `Common/froxelLights.slang`), the one storage
+  buffer the two mask words a froxel took: records first, four words each (two mask words for the set's
+  slots below binning's mask limit, `FroxelLightLayout.MaskedSlots` = 64, then the first word and the
+  count of a list of its slots from the limit up; record 0 the point and spot lights of no range, which the
+  fog shades wherever it is, record 1 + f every light that reaches froxel f), then the lists, 16-bit slots
+  two a word, each list on words of its own. A frame of up to 64 lights lists nothing: its sets are the
+  masks they were, and `frame.lightSets.lists` (zero) spares every fragment the list's two words. Shaders read
+  them through `froxelAt` and `froxelLightCount`/`froxelLight`, never the words.
+- Why masks below 64 and not one list (as the first cut of #553 had): on the RX 6900 XT a fragment that
+  took each light's slot from a list in the light loop cost `Main` 14% (1280x720) to 21% (3840x2160) on
+  Dawn (D3D12) and 1-3% on the Vulkan backend. In the variants timed, D3D12's `Main` was
+  slow wherever Radeon GPU Analyzer found more than 128 VGPRs live in the scene program (the masks had 125,
+  the list 139), the most that lets four wave64 waves share a SIMD; on Vulkan, a loop choosing between masks
+  and a list every light cost up to 3%. The benchmark README's #553 section has every timed variant.
+  The scene pass now walks a set as base-and-mask windows: the masks' bits (as before), then the list's
+  next slots within 64 of the lowest moved into the mask (`LightSet.nextWindow`), outside the light
+  loop, which picks a slot as the masks did. The count is sensitive to where values are computed: the
+  fragment's view depth for the froxel lookup is computed under the clustering test (before it, `Main` is
+  18% slower), and the slots past the masks that shade without clustering come from `frame.lightSets.everyFirst` and `everyEnd`;
+  computed elsewhere, either one took the scene program past 128 live VGPRs again. Check a change to this loop with
+  the benchmark's `--scenario lights --passes true` on Dawn (D3D12): small rearrangements move `Main` by 14% and more.
+- A froxel's set holds the directional lights too, binned with `ClusterBinning.UnboundedRange` (a
+  range past every froxel that stays finite squared, for compilers that assume finite arithmetic), so
+  it is the whole set a fragment there shades, what the masks ORed with `frame.lightMasks` gave:
+  merging a separate directional list cost `Main` about 5% at 3840x2160 on an Apple M3 Max, and the
+  one set costs nothing measurable there.
+- Binning is one dispatch. A thread sets its froxel's mask bits for the lights before `cull.firstListed`
+  (whose slots are below the mask limit), as the masks were binned. For the rest, which a frame of up
+  to 64 lights has none of (a uniform branch skips it all), it counts its froxel's lights, its workgroup
+  adds up its words in shared memory and reserves them with one atomic add on a cursor (`listCursor`),
+  and the thread fills its own words, in slot order, so no two threads write a word and each list is
+  sorted. The first thread writes record 0, which the CPU builds into the pass's uniforms; the CPU
+  uploads record 0's list, and starts the cursor past it, only in a frame that lists anything. The
+  count tests a squared range 1.0001 times wider than the fill, so arithmetic the compiler contracts
+  differently in the two loops can only reserve a slot too many, never find one more to fill. Chosen
+  over count, prefix sum, fill (three dispatches and a scratch buffer), which binned about 30% slower on
+  an Apple M3 Max (the benchmark README's #553 section); the price is that where a froxel's list lies
+  changes from frame to frame, which no reader depends on. Tests lower
+  `LightCullingFeature.MaskedSlots` to make lists of a frame's 64 lights.
+- No list is cut short: `LightCullingFeature` sizes the buffer between frames from
+  `ClusterBinning.SlotBound` of the listed lights, a count of the froxels each one's sphere can reach (the slices its
+  depths meet, and in each the tiles its view-space box meets, a tile and a slice more on each side),
+  which is never below what binning lists. A test holds it light by light; the shader still stops at
+  its reservation and the buffer's end, so a wrong bound cannot write past either. A frame whose bound
+  passes what a storage binding holds (`LightCullingFeature.MaxListBytes`, WebGPU's default of 128 MiB;
+  64 lights that each reach most froxels of an 8K frame) is not binned: it shades every live slot, as
+  an unsupported projection does, and the first such frame logs a warning.
+- The scene pass walks its froxel's set lowest slot first; the fog walks its froxel's set and record
+  0's as one sequence (`LightWalk`: the masks joined, then the lists merged), a slot both hold once.
+  Without clustering both walk every slot below `sceneLightCount()`, as does the fog outside the grid.
+  Ascending order keeps the floating-point sum of the loop over every slot the walk replaced, so the
+  image does not change. `frame.lightSets.sun` names the lowest directional slot for the sky's reflection.
 - Lights and shadow views are one storage buffer, `frameLights` (group 1, binding 9, `FrameLightGpu`),
   so they cost one storage buffer a stage: the frame's lights first, slot i at element i, then its
   shadow views from element `frame.shadowFilter.z` (the light count) on. An element is seven
@@ -657,8 +705,9 @@ Preserve these contracts:
   slice and falls back outside the grid, retaining directional and unbounded lights; froxel fog
   looks up each cell's sample point by its screen tile and view depth the same way.
 - Keep CPU oracles (`ClusterBinning`, `BvhTraversal.ClosestHit`). Test binning against brute-force
-  inclusion and ensure masks are not all full. Attenuation is zero at/beyond range, so correct
-  binned/unbinned frames are bit-identical; pass-matrix pixel goldens check this.
+  inclusion and ensure lists do not hold every light; the GPU's lists are read back and compared with
+  `ClusterBinning.Bin` list for list. Attenuation is zero at/beyond range, so correct binned/unbinned
+  frames are bit-identical; pass-matrix pixel goldens check this.
 
 ### Signed distance field path
 

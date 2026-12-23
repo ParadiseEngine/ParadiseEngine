@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace Paradise.Rendering.Pbr.Test;
 
-/// <summary><see cref="LightGridOccupancy"/> counts what light binning sets bits for, and keeps counting past the
+/// <summary><see cref="LightGridOccupancy"/> counts what light binning's lists hold, and keeps counting past the
 /// lights a frame shades (#553).</summary>
 public class LightGridOccupancyTests
 {
@@ -22,7 +22,7 @@ public class LightGridOccupancyTests
                 Position = new Vector3(1, 2, 3),
             },
         };
-        // A directional light among the others: it owns a slot and is never binned.
+        // A directional light among the others: it owns a slot and every froxel's list holds it.
         if (directional) scene.Lights.Add(new PbrLight { Type = PbrLightType.Directional, Direction = Vector3.UnitY });
         var random = new Random(seed);
         for (var i = 0; i < lights; i++)
@@ -38,8 +38,8 @@ public class LightGridOccupancyTests
         return scene;
     }
 
-    /// <summary>The masks light binning fills for the scene, and its grid.</summary>
-    private static (uint[] Masks, ClusterGrid Grid) Bin(PbrScene scene)
+    /// <summary>Where each froxel's list starts in the lists light binning makes for the scene, and its grid.</summary>
+    private static (int[] Starts, ClusterGrid Grid) Bin(PbrScene scene)
     {
         // The near and far the frame's binning takes from the projection, not the ones the projection was made from.
         ViewDepthMapping.TryCreate(scene.Camera.Projection, out _, out var near, out var far);
@@ -48,34 +48,34 @@ public class LightGridOccupancyTests
         ClusterBinning.FillSliceDepths(near, far, depths);
         var lights = new List<CullLightGpu>();
         for (var slot = 0; slot < scene.Lights.Count; slot++)
-            if (scene.Lights[slot].Type != PbrLightType.Directional)
-                lights.Add(ClusterBinning.CullLight(scene.Lights[slot], scene.Camera.View, slot));
-        var masks = new uint[grid.FroxelCount * ClusterBinning.MaskWordsPerFroxel];
-        ClusterBinning.Bin(grid, depths, lights.ToArray(), masks);
-        return (masks, grid);
+            lights.Add(ClusterBinning.CullLight(scene.Lights[slot], scene.Camera.View, slot));
+        var starts = new int[grid.FroxelCount + 1];
+        ClusterBinning.Bin(grid, depths, lights.ToArray(), starts, []);
+        return (starts, grid);
     }
 
     [Test]
     [Arguments(1)]
     [Arguments(40)]
     [Arguments(63)]
-    public async Task a_froxel_holds_as_many_lights_as_its_mask_has_bits(int lights)
+    public async Task a_froxel_holds_as_many_lights_as_its_list(int lights)
     {
         var scene = Scene(lights, seed: lights);
-        var (masks, grid) = Bin(scene);
-        var expected = new int[lights + 1];
+        var (starts, grid) = Bin(scene);
+        var expected = new int[lights + 2];
         for (var froxel = 0; froxel < grid.FroxelCount; froxel++)
-            expected[BitOperations.PopCount(masks[froxel * 2]) + BitOperations.PopCount(masks[froxel * 2 + 1])]++;
+            expected[starts[froxel + 1] - starts[froxel]]++;
 
         var occupancy = LightGridOccupancy.Measure(scene, Width, Height);
 
         await Assert.That(occupancy.Froxels).IsEqualTo(grid.FroxelCount);
-        await Assert.That(occupancy.Lights).IsEqualTo(lights);
-        await Assert.That(occupancy.Tests).IsEqualTo((long)grid.FroxelCount * lights);
-        // Some froxel is lit and some is not, or the comparison below would say nothing.
-        await Assert.That(occupancy.OccupiedFroxels).IsGreaterThan(0);
-        await Assert.That(occupancy.OccupiedFroxels).IsLessThan(grid.FroxelCount);
-        for (var count = 0; count <= lights; count++)
+        await Assert.That(occupancy.Lights).IsEqualTo(lights + 1);
+        await Assert.That(occupancy.Tests).IsEqualTo((long)grid.FroxelCount * (lights + 1));
+        // The directional light is in every froxel, and some froxels hold more, or the comparison below would say nothing.
+        await Assert.That(occupancy.OccupiedFroxels).IsEqualTo(grid.FroxelCount);
+        await Assert.That(occupancy.FroxelsByCount[1]).IsGreaterThan(0);
+        await Assert.That(occupancy.Largest).IsGreaterThan(1);
+        for (var count = 0; count <= lights + 1; count++)
         {
             var found = count <= occupancy.Largest ? occupancy.FroxelsByCount[count] : 0;
             await Assert.That(found).IsEqualTo(expected[count]).Because($"froxels that {count} lights reach");
@@ -87,10 +87,10 @@ public class LightGridOccupancyTests
     {
         // More lights than a frame shades, all on one spot: every froxel that one reaches, all of them reach.
         var lights = FrameUniformsGpu.MaxSceneLights * 4 + 44;
-        var scene = Scene(0, seed: 0);
+        var scene = Scene(0, seed: 0, directional: false);
         for (var i = 0; i < lights; i++)
             scene.Lights.Add(new PbrLight { Type = PbrLightType.Point, Position = new Vector3(0, 1, -10), Range = 3f });
-        var one = Scene(0, seed: 0);
+        var one = Scene(0, seed: 0, directional: false);
         one.Lights.Add(new PbrLight { Type = PbrLightType.Point, Position = new Vector3(0, 1, -10), Range = 3f });
 
         var occupancy = LightGridOccupancy.Measure(scene, Width, Height);
@@ -137,9 +137,20 @@ public class LightGridOccupancyTests
     }
 
     [Test]
-    public async Task a_scene_without_point_or_spot_lights_occupies_nothing()
+    public async Task a_directional_light_is_in_every_froxel()
     {
         var occupancy = LightGridOccupancy.Measure(Scene(0, seed: 0), Width, Height);
+
+        await Assert.That(occupancy.Lights).IsEqualTo(1);
+        await Assert.That(occupancy.OccupiedFroxels).IsEqualTo(occupancy.Froxels);
+        await Assert.That(occupancy.Largest).IsEqualTo(1);
+        await Assert.That(occupancy.References).IsEqualTo(occupancy.Froxels);
+    }
+
+    [Test]
+    public async Task a_scene_without_lights_occupies_nothing()
+    {
+        var occupancy = LightGridOccupancy.Measure(Scene(0, seed: 0, directional: false), Width, Height);
 
         await Assert.That(occupancy.Lights).IsEqualTo(0);
         await Assert.That(occupancy.OccupiedFroxels).IsEqualTo(0);

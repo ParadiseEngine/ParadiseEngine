@@ -1,8 +1,12 @@
-// Forward+ binning: each thread tests light spheres against one view-space froxel and owns its two
-// mask words, requiring no atomics.
+// Forward+ binning: each thread tests light spheres against one view-space froxel and writes that froxel's light
+// set into froxelLightsOut (Common/froxelLights.slang's layout): the lights before cull.firstListed as bits of two mask
+// words, which it owns, needing no atomics; the lights from there on, whose slots are past every masked one, as a
+// list of their slots in ascending order. For the list a thread counts its lights, its workgroup adds the counts up and
+// reserves the group's words with one atomic add on listCursor, and the thread fills its own run: no two threads
+// write the same word, and a list is never cut short, because the CPU sizes the buffer from a bound on every list
+// together (ClusterBinning.SlotBound). A frame of no more lights than the masks hold makes no list at all.
 // Upload compact light centers, radii and scene slots; lighting.slang would add unused mandatory bindings.
-// Upload CPU slice boundaries too: WGSL pow rounding can differ from MathF.Pow and change boundary
-// masks.
+// Upload CPU slice boundaries too: WGSL pow rounding can differ from MathF.Pow and change a froxel's lights.
 
 struct LightCullUniforms
 {
@@ -11,28 +15,47 @@ struct LightCullUniforms
     float4 params;  // x: near, y: far, z: tile size in pixels, w: light count in cullLights
     float4 screen;  // x: width, y: height, z: tilesX, w: tilesY
     float4 grid;    // x: zSlices, y: froxel count, zw unused
+    uint listWords;   // words froxelLightsOut holds
+    uint firstListed; // the first light of cullLights a list holds rather than a mask
+    uint4 unbounded; // record 0, the point and spot lights of no range, which the CPU builds and the first thread writes
 };
 
-// One point or spot light as binning sees it. Directional lights are absent rather than skipped:
-// they are never clustered, so leaving them out of the array costs the shader no branch.
+// One light as binning sees it. A directional light comes with a range that reaches every froxel
+// (ClusterBinning.UnboundedRange), so every list holds it in its place among the others: the
+// scene pass then walks one list, and binning needs no branch for it.
 struct CullLight
 {
     float4 viewPositionRange; // xyz: view-space centre, w: range
-    uint slot;                // scene light slot (frameLights) — the bit this light owns
+    uint slot;                // scene light slot (frameLights): what a froxel's set names this light by
 };
 
 [[vk::binding(0, 0)]]
 ConstantBuffer<LightCullUniforms> cull;
 
+// In ascending slot order, so each list comes out sorted.
 [[vk::binding(1, 0)]]
 StructuredBuffer<CullLight> cullLights;
 
 [[vk::binding(2, 0)]]
-RWStructuredBuffer<uint> clusterMasksOut;
+RWStructuredBuffer<uint> froxelLightsOut;
 
 // zSlices + 1 positive view distances: the near and far plane of every slice.
 [[vk::binding(3, 0)]]
 StructuredBuffer<float> sliceDepths;
+
+// The first word no list holds yet: set by the CPU each frame to just past the records and the frame's own lists.
+[[vk::binding(4, 0)]]
+RWStructuredBuffer<Atomic<uint>> listCursor;
+
+// Record r is the RecordWords words from RecordWords · r: two mask words, the list's first slot word and its count;
+// froxel f's is record FirstFroxelRecord + f.
+static const uint UnboundedRecord = 0;
+static const uint FirstFroxelRecord = 1;
+static const uint RecordWords = 4;
+static const uint Workgroup = 64;
+
+groupshared uint s_words[Workgroup];
+groupshared uint s_groupFirst;
 
 float2 ndcCorner(float pixelX, float pixelY)
 {
@@ -49,13 +72,9 @@ float3 atDepth(float2 ndc, float depth)
     return float3(origin + depth * slope, -depth);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void lightCullMain(uint3 id: SV_DispatchThreadID)
+// The view-space bounding box of one froxel. Conservative: the box around its frustum, never smaller.
+void froxelBounds(uint froxel, out float3 aabbMin, out float3 aabbMax)
 {
-    uint froxel = id.x;
-    if (froxel >= (uint)cull.grid.y) return;
-
     int tilesX = (int)cull.screen.z;
     int tilesY = (int)cull.screen.w;
     int tileX = (int)(froxel % (uint)tilesX);
@@ -79,26 +98,108 @@ void lightCullMain(uint3 id: SV_DispatchThreadID)
     float3 near11 = atDepth(corner11, near);
     float3 far00 = atDepth(corner00, far);
     float3 far11 = atDepth(corner11, far);
-    float3 aabbMin = min(min(near00, near11), min(far00, far11));
-    float3 aabbMax = max(max(near00, near11), max(far00, far11));
+    aabbMin = min(min(near00, near11), min(far00, far11));
+    aabbMax = max(max(near00, near11), max(far00, far11));
+}
 
-    uint mask0 = 0u;
-    uint mask1 = 0u;
-    int count = (int)cull.params.w;
-    for (int i = 0; i < count; i++)
+// Squared distance from a light's centre to the box, against its squared range: the one test binning makes.
+float distanceSquared(CullLight light, float3 aabbMin, float3 aabbMax)
+{
+    float3 closest = clamp(light.viewPositionRange.xyz, aabbMin, aabbMax);
+    float3 delta = light.viewPositionRange.xyz - closest;
+    return dot(delta, delta);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void lightCullMain(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID)
+{
+    uint froxel = id.x;
+    bool inGrid = froxel < (uint)cull.grid.y;
+    int lightCount = (int)cull.params.w;
+    int firstListed = (int)cull.firstListed;
+    float3 aabbMin = float3(0.0, 0.0, 0.0);
+    float3 aabbMax = float3(0.0, 0.0, 0.0);
+    uint2 mask = uint2(0u, 0u);
+    if (inGrid)
     {
-        CullLight light = cullLights[i];
-        float3 closest = clamp(light.viewPositionRange.xyz, aabbMin, aabbMax);
-        float3 delta = light.viewPositionRange.xyz - closest;
-        float range = light.viewPositionRange.w;
-        if (dot(delta, delta) > range * range) continue;
-        uint bit = light.slot;
-        if (bit < 32u) mask0 |= 1u << bit;
-        else mask1 |= 1u << (bit - 32u);
+        froxelBounds(froxel, aabbMin, aabbMax);
+        for (int i = 0; i < firstListed; i++)
+        {
+            CullLight light = cullLights[i];
+            float range = light.viewPositionRange.w;
+            if (distanceSquared(light, aabbMin, aabbMax) > range * range) continue;
+            uint bit = light.slot;
+            if (bit < 32u) mask.x |= 1u << bit;
+            else mask.y |= 1u << (bit - 32u);
+        }
     }
 
-    // Both words are written unconditionally: nothing clears this buffer between frames, so a
-    // froxel no light reaches must be told it is empty rather than keep the last frame's answer.
-    clusterMasksOut[froxel * 2u] = mask0;
-    clusterMasksOut[froxel * 2u + 1u] = mask1;
+    // The lights past the masks, which a frame of up to MaskedSlots lights has none of: a branch every thread takes
+    // alike, as it reads a uniform.
+    uint first = 0;
+    uint count = 0;
+    if (firstListed < lightCount)
+    {
+        // The count reserves room only: it takes a range a hair wider than the fill's test, so that a compiler that
+        // contracts the two loops' arithmetic differently can never find more lights to fill than were counted.
+        uint reserved = 0;
+        if (inGrid)
+        {
+            for (int i = firstListed; i < lightCount; i++)
+            {
+                CullLight light = cullLights[i];
+                float range = light.viewPositionRange.w;
+                if (distanceSquared(light, aabbMin, aabbMax) <= range * range * 1.0001) reserved++;
+            }
+        }
+
+        // An inclusive prefix sum of the group's words (two slots a word), then one reservation for the group.
+        uint words = (reserved + 1) / 2;
+        s_words[local.x] = words;
+        GroupMemoryBarrierWithGroupSync();
+        for (uint offset = 1; offset < Workgroup; offset <<= 1)
+        {
+            uint before = local.x >= offset ? s_words[local.x - offset] : 0;
+            GroupMemoryBarrierWithGroupSync();
+            s_words[local.x] += before;
+            GroupMemoryBarrierWithGroupSync();
+        }
+        if (local.x == Workgroup - 1) s_groupFirst = listCursor[0].add(s_words[Workgroup - 1]);
+        GroupMemoryBarrierWithGroupSync();
+
+        first = s_groupFirst + s_words[local.x] - words;
+        // The CPU's bound makes this unreachable; it keeps a wrong bound from writing past the buffer.
+        uint capacity = cull.listWords;
+        uint room = inGrid && first + words <= capacity ? reserved : 0;
+        uint pending = 0;
+        for (int i = firstListed; i < lightCount && count < room; i++)
+        {
+            CullLight light = cullLights[i];
+            float range = light.viewPositionRange.w;
+            if (distanceSquared(light, aabbMin, aabbMax) > range * range) continue;
+            uint slot = light.slot & 0xffffu;
+            if ((count & 1u) == 0u) pending = slot;
+            else froxelLightsOut[first + count / 2] = pending | (slot << 16);
+            count++;
+        }
+        if ((count & 1u) != 0u) froxelLightsOut[first + count / 2] = pending;
+    }
+    if (id.x == 0)
+    {
+        uint unbounded = UnboundedRecord * RecordWords;
+        froxelLightsOut[unbounded] = cull.unbounded.x;
+        froxelLightsOut[unbounded + 1] = cull.unbounded.y;
+        froxelLightsOut[unbounded + 2] = cull.unbounded.z;
+        froxelLightsOut[unbounded + 3] = cull.unbounded.w;
+    }
+    if (!inGrid) return;
+
+    // Every word is written unconditionally: nothing clears this buffer between frames, so a froxel no light reaches
+    // must be told it is empty rather than keep the last frame's set.
+    uint record = (FirstFroxelRecord + froxel) * RecordWords;
+    froxelLightsOut[record] = mask.x;
+    froxelLightsOut[record + 1] = mask.y;
+    froxelLightsOut[record + 2] = first;
+    froxelLightsOut[record + 3] = count;
 }
