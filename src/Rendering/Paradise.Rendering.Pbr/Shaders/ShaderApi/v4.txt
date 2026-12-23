@@ -15,6 +15,8 @@ pbrCore.slang: VertexOutput pbrTransformVertex(float3, float3, float2, float4, D
 pbrCore.slang: float4 shadePbr(FragmentInput)
 pbrCore.slang: float4 shadePbrUnmasked(FragmentInput)
 surface.slang: struct PbrSurface { float3 N; float4 baseColor; float metallic; float roughness; float occlusion; float3 emissive; }
+// In a program compiled with PARADISE_PBR_LAYERED_MATERIAL, which the struct above is not in:
+surface.slang: struct PbrSurface { float3 N; float4 baseColor; float metallic; float roughness; float occlusion; float3 emissive; float specular; float3 specularColor; float ior; float clearcoat; float clearcoatRoughness; float3 clearcoatNormal; float3 sheenColor; float sheenRoughness; float anisotropy; float2 anisotropyDirection; float iridescence; float iridescenceIor; float iridescenceThickness; }
 surface.slang: PbrSurface resolvePbrSurface(FragmentInput)
 surface.slang: PbrSurface resolvePbrSurfaceUnmasked(FragmentInput)
 surface.slang: float4 shadeSurface(FragmentInput, PbrSurface)

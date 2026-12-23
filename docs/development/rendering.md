@@ -287,6 +287,46 @@ Preserve these contracts:
   placed at the seconds of the frame that became the previous one (`params.w` of its draw record), so
   a time-animated hook has motion vectors.
 
+### Layered materials
+
+The shading of the glTF material extensions from their factors (#579) is compiled only under
+`PARADISE_PBR_LAYERED_MATERIAL`. A program that has it is *layered*: it binds what the base program does, 15
+sampled textures and the same group 2, so it runs on every device the base program runs on.
+
+Preserve these contracts:
+
+- The base programs do not contain the shading and do not change with it. As branches on
+  `material.extensions` in the base programs, specular, IOR and clear coat alone cost materials without an
+  extension 1.2–2.1% of the `Main` pass on the Vulkan backend and 3.8–6.1% on Dawn (RX 6900 XT through Mesa's Dozen), and
+  refactoring the base code around them cost Dawn up to 5% by itself. So a change to a term goes inside the
+  `#ifdef`, and leaves the compiled `pbr`, `pbrInstanced` and plain surfaces byte for byte as they were:
+  compare the `.wgsl` and `.spv` files under `obj/…/shaders` with `main`'s.
+- Inside a layered program the terms test the surface's values, not the material's bits, so that a surface can
+  coat a material without the extension. One thing goes by the bit: the coat's specular anti-aliasing takes
+  derivatives, which WGSL allows only in uniform control flow, so a coat on a material without `Clearcoat`
+  keeps the roughness the surface set.
+- The build's probe of a surface shader finds that its file names one of `PbrSurface`'s extension fields
+  (slangc reports them missing without the define) and compiles its three programs with the define.
+  `SlangCompiler.GenerateSurface` looks for the same text. A field under the game's own `#ifdef
+  PARADISE_PBR_LAYERED_MATERIAL` is not found, and leaves the surface's programs plain.
+- `Common/materialModels.slang` holds the terms as functions with no binding, for `MaterialModelTests`;
+  `MaterialModels.cs` in the tests is their C# twin and `LayeredMaterialTests` compares whole lit pixels with it.
+  Change the two together.
+
+The terms:
+
+- **Specular and IOR.** F0 is `min(((ior - 1) / (ior + 1))² · specularColor, 1) · specular` and f90 is `specular`,
+  both mixed toward the metal's by `metallic`. A surface with neither keeps the stock f90, which falls off with F0.
+  The diffuse stays whole, as the stock path has it; the extension's own BRDF takes the reflected share from it.
+- **Clear coat.** A second GGX lobe of IOR 1.5 with its own roughness and normal. Its weight,
+  `clearcoat · (0.04 + 0.96 · (1 - |N·V|)⁵)`, is what it reflects and what everything under it loses, emission
+  included. The lobe's peak is cut at 4096, which a roughness of 0.125 reaches, since the fp16 scene target holds
+  no more of a punctual light's highlight on a smooth coat. The coat's default normal is the geometric one.
+- **What sees only the base layer:** decals, which lie under the coat; the prepass's normal; probe GI's and
+  ray-traced AO's traced materials; the depth and shadow passes; and a transmissive material's opacity. The
+  reflection pass is unchanged too. It traces about the geometric normal whatever the roughness, so the lighting
+  gives the coat its result by the coat's own roughness: a smooth coat on a rough surface reflects the screen.
+
 ### Shader hot reload
 
 `Paradise.Rendering.ShaderReload` is a development tool that no other package references

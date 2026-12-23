@@ -23,8 +23,8 @@ static const uint MaterialSpecular = 8u;    // KHR_materials_specular
 static const uint MaterialIor = 16u;        // KHR_materials_ior
 static const uint MaterialIridescence = 32u; // KHR_materials_iridescence
 
-// What a pass reads for every fragment comes first; the extensions' factors,
-// which nothing shades with yet, last.
+// What a pass reads for every fragment comes first; the extensions' factors, which only a program
+// compiled with PARADISE_PBR_LAYERED_MATERIAL shades with, last.
 struct MaterialUniforms
 {
     float4 baseColorFactor;   // glTF pbrMetallicRoughness.baseColorFactor (rgba)

@@ -215,6 +215,25 @@ with the project's other `SlangShader` items. See
 [surface shaders](../../../docs/development/rendering.md#surface-shaders) for the contract.
 `RegisterMaterialProgram` still takes a whole program, with today's rules.
 
+### Specular, IOR and clear coat
+
+`PbrMaterialDesc.Specular`, `Ior` and `Clearcoat` (glTF's `KHR_materials_specular`, `_ior` and `_clearcoat`) are
+shaded by *layered* programs, for lights, the sky, the probes and screen-space reflections. A surface shader
+that names one of the extensions' fields is compiled into one:
+
+```slang
+void surface(SurfaceInput input, inout PbrSurface s)
+{
+    s.clearcoat = 1;                                 // arrives as the material's factor
+    s.clearcoatRoughness = lerp(0.05, 0.4, dirt(input.texcoord));
+}
+```
+
+The stock programs do not shade with the extensions yet: a material on program 0 draws without them. Their
+shading costs time even in a material that uses none, so it stays out of the stock programs, and a variant of
+them will draw the materials that use an extension (#579). `Sheen`, `Anisotropy` and `Iridescence` are shaded by
+nothing yet. The contract is in [layered materials](../../../docs/development/rendering.md#layered-materials).
+
 ## Resource lifetime
 
 Upload and release resources on the render thread between `RenderFrame` calls. Remove all raster

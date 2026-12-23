@@ -56,8 +56,9 @@ Each of the five textures has a `KHR_texture_transform` of its own (`BaseColorUv
 identity by default), which the shaders apply as the matrix `PbrUvTransform.ToMatrix()` builds. The
 description also carries the factors of glTF's material extensions (#571): `Clearcoat`, `Sheen`, `Anisotropy`,
 `Specular`, `Ior` and `Iridescence`, null where a material does not use one, and `Extensions`, which says
-which are set. They reach the material block with glTF's defaults for the ones left null, and no stock shading
-reads them yet; their textures have no slot (the fragment stage binds 15 of the 16 sampled textures WebGPU
+which are set. They reach the material block with glTF's defaults for the ones left null. A layered program
+shades with the specular, IOR and clear coat factors ([layered materials](rendering.md#layered-materials)); the
+stock programs read none of them yet. Their textures have no slot (the fragment stage binds 15 of the 16 sampled textures WebGPU
 grants by default, and a game's program takes the last).
 
 `AddMaterial` uploads payloads synchronously without retaining them. Keep them valid and
