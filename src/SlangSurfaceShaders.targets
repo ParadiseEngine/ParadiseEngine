@@ -14,7 +14,9 @@
 
     PbrSurfaceShader.Load reads them. Whether the file defines the vertex hook is learnt by compiling
     it before Surface/surfaceProbe.slang; where it does, every program is compiled with
-    PARADISE_SURFACE_DISPLACES. Names share the SlangShader outputs' namespace, so a surface's file name
+    PARADISE_SURFACE_DISPLACES. The same compile finds a file that names one of PbrSurface's fields of
+    the glTF material extensions, which exist only under PARADISE_PBR_LAYERED_MATERIAL
+    (Common/surface.slang): its programs are compiled with that too. Names share the SlangShader outputs' namespace, so a surface's file name
     must differ from every other shader's of the project.
 
     The main program is marked MaterialParameters="surface" (SlangMaterialParameters.targets): a surface
@@ -85,6 +87,9 @@
       <_SlangSurfaceDisplaces Condition="'$(_SlangSurfaceProbeExit)' != '0' And '$(_SlangSurfaceNoHook)' == 'True'">false</_SlangSurfaceDisplaces>
       <_SlangSurfaceDefine Condition="'$(_SlangSurfaceDisplaces)' == 'true'">#define PARADISE_SURFACE_DISPLACES</_SlangSurfaceDefine>
       <_SlangSurfaceDefine Condition="'$(_SlangSurfaceDisplaces)' != 'true'">// No vertex hook.</_SlangSurfaceDefine>
+      <!-- A misspelt field reads the same, and the programs' compiles report it. -->
+      <_SlangSurfaceLayered>$(_SlangSurfaceProbeOutput.Contains("is not a member of 'PbrSurface'"))</_SlangSurfaceLayered>
+      <_SlangSurfaceDefine Condition="'$(_SlangSurfaceLayered)' == 'True'">$(_SlangSurfaceDefine);#define PARADISE_PBR_LAYERED_MATERIAL</_SlangSurfaceDefine>
     </PropertyGroup>
 
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).slang" Overwrite="true" WriteOnlyWhenDifferent="true"
