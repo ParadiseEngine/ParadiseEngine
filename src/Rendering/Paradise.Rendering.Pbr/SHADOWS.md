@@ -76,6 +76,12 @@ never shares, so its cascades stay as sharp. `LightsWithoutShadow` counts the li
 light that comes or goes can move the ceiling, which changes the resolution of every light at it and
 redraws their kept views once.
 
+What sharing costs is the views it adds, when they are drawn. In the benchmark's 12,500-instance field with 63
+shadowed point lights on an RX 6900 XT, 8 had a shadow in turn and all 63 sharing. While nothing moved
+`Shadow.Atlas` took the same time; with every view redrawn it went from 0.92 to 1.44 ms on Dawn (D3D12) and
+the CPU's recording from 6.5 to 15.2 ms. GPU-driven casters redraw every view they reach every frame, so there
+the cost is paid always.
+
 Local lights may author `ShadowResolution`. Zero selects a power-of-two resolution from light
 range relative to camera distance, capped by `MapSize`. Identical requests keep their tile
 rectangles; removed lights release them on the next frame. New higher-priority allocations can
