@@ -180,6 +180,10 @@ public class EngineProgramReloadTests
             var extended = new PbrMesh([pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddMaterial(new PbrMaterialDesc { Triplanar = new PbrTriplanar() }))]);
             for (var i = 0; i < 2; i++)
                 _scene.Instances.Add(new PbrInstance { Mesh = extended, Model = Matrix4x4.CreateScale(0.3f) * Matrix4x4.CreateTranslation(-1.4f + i * 0.5f, 0.15f, 1.2f) });
+            // Through the layered programs, one draw and a batch.
+            var layered = new PbrMesh([pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddMaterial(new PbrMaterialDesc { Clearcoat = new PbrClearcoat { Factor = 1f } }))]);
+            for (var i = 0; i < 2; i++)
+                _scene.Instances.Add(new PbrInstance { Mesh = layered, Model = Matrix4x4.CreateScale(0.3f) * Matrix4x4.CreateTranslation(0.4f + i * 0.5f, 0.15f, 1.4f) });
             pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi { Enabled = true, RaysPerProbe = 32, MaxProbes = 64 };
             pbr.BuildTraceGeometry();
         }

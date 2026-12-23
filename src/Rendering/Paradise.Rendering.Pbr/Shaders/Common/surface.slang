@@ -38,6 +38,10 @@ float3 sampleNormal(float2 texcoord, float3 worldNormal, float4 worldTangent)
 /// Surface shaders (surfaceShader.slang) receive it filled in and change its fields, so it only
 /// grows: a new field comes with a default the stock path resolves, and a surface written before it
 /// still compiles and draws as it did.
+/// The fields of the glTF material extensions exist only in a program compiled with
+/// PARADISE_PBR_LAYERED_MATERIAL. A surface shader need not say so: the build finds that its file names
+/// one of them and compiles its programs with the define (SlangSurfaceShaders.targets).
+#ifndef PARADISE_PBR_LAYERED_MATERIAL
 struct PbrSurface
 {
     float3 N;         // world-space shading normal (unit), normal-mapped and front-face corrected
@@ -47,6 +51,45 @@ struct PbrSurface
     float  occlusion; // baked/texture occlusion, 1 for none (SSAO is applied on top, in shading)
     float3 emissive;  // HDR, added after lighting (blooms in composite)
 };
+#else
+struct PbrSurface
+{
+    // The fields above.
+    float3 N;
+    float4 baseColor;
+    float  metallic;
+    float  roughness;
+    float  occlusion;
+    float3 emissive;
+    // Each of these arrives as the material's factor, glTF's default where it does not use the extension.
+    float  specular;             // KHR_materials_specular: the strength of a dielectric's reflection
+    float3 specularColor;        // its color at normal incidence
+    float  ior;                  // KHR_materials_ior
+    float  clearcoat;            // KHR_materials_clearcoat: the coat's strength, 0 for none
+    float  clearcoatRoughness;
+    float3 clearcoatNormal;      // world-space unit: the geometric normal, not the normal-mapped N
+    // Resolved, and shaded by nothing yet (#579's second part).
+    float3 sheenColor;           // KHR_materials_sheen
+    float  sheenRoughness;
+    float  anisotropy;           // KHR_materials_anisotropy: its strength
+    float2 anisotropyDirection;  // unit, x along the tangent and y along the bitangent
+    float  iridescence;          // KHR_materials_iridescence: its strength
+    float  iridescenceIor;
+    float  iridescenceThickness; // nanometres
+};
+
+PbrLayers surfaceLayers(PbrSurface surface)
+{
+    PbrLayers layers;
+    layers.specular = surface.specular;
+    layers.specularColor = surface.specularColor;
+    layers.ior = surface.ior;
+    layers.clearcoat = surface.clearcoat;
+    layers.clearcoatRoughness = surface.clearcoatRoughness;
+    layers.clearcoatNormal = surface.clearcoatNormal;
+    return layers;
+}
+#endif
 
 /// The stock surface path without the alpha-mask cutout: what <c>resolvePbrSurface</c> resolves,
 /// for a material that is not alpha-masked. Its fragment shaders can keep early depth testing,
@@ -89,6 +132,24 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
     surface.emissive = emissiveTexture.Sample(baseColorSampler, transformEmissiveUv(input.texcoord)).rgb * material.emissiveFactor
                      + procEmissive;
 
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    PbrLayers layers = materialLayers(input);
+    surface.specular = layers.specular;
+    surface.specularColor = layers.specularColor;
+    surface.ior = layers.ior;
+    surface.clearcoat = layers.clearcoat;
+    surface.clearcoatRoughness = layers.clearcoatRoughness;
+    surface.clearcoatNormal = layers.clearcoatNormal;
+    surface.sheenColor = material.sheenColorFactor;
+    surface.sheenRoughness = material.sheenRoughnessFactor;
+    surface.anisotropy = material.anisotropyStrength;
+    surface.anisotropyDirection = float2(cos(material.anisotropyRotation), sin(material.anisotropyRotation));
+    surface.iridescence = material.iridescenceFactor;
+    surface.iridescenceIor = material.iridescenceIor;
+    // Without a thickness texture, the maximum: KHR_materials_iridescence.
+    surface.iridescenceThickness = material.iridescenceThicknessMaximum;
+#endif
+
     return surface;
 }
 
@@ -113,8 +174,13 @@ PbrSurface resolvePbrSurface(FragmentInput input)
 /// modified one field does not have to restate the remaining fields in the right order.
 float4 shadeSurface(FragmentInput input, PbrSurface surface)
 {
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    return shadeLayered(input, surface.N, surface.baseColor, surface.metallic,
+        surface.roughness, surface.occlusion, surface.emissive, surfaceLayers(surface));
+#else
     return shadePbrCore(input, surface.N, surface.baseColor, surface.metallic,
         surface.roughness, surface.occlusion, surface.emissive);
+#endif
 }
 
 /// shadeSurface over a surface resolved without its cutout (resolvePbrSurfaceUnmasked): an
@@ -122,8 +188,13 @@ float4 shadeSurface(FragmentInput input, PbrSurface surface)
 /// its depth and shadow passes make (see shadePbrCoreMasked).
 float4 shadeSurfaceMasked(FragmentInput input, PbrSurface surface)
 {
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    return shadeLayeredMasked(input, surface.N, surface.baseColor, surface.metallic, surface.roughness,
+        surface.occlusion, surface.emissive, surfaceLayers(surface), materialCovers(surface.baseColor.a));
+#else
     return shadePbrCoreMasked(input, surface.N, surface.baseColor, surface.metallic,
         surface.roughness, surface.occlusion, surface.emissive, materialCovers(surface.baseColor.a));
+#endif
 }
 
 #endif // PARADISE_PBR_SURFACE_SLANG

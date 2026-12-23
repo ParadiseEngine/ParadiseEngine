@@ -45,6 +45,24 @@ without notice.
 | `surfaceShader.slang` | The entry point of a surface shader (a `SlangSurfaceShader` item), which includes `pbrCore.slang`: `SurfaceInput`, `SurfaceVertex`. The shader itself defines `void surface(SurfaceInput, inout PbrSurface)` and, optionally, `void displace(inout SurfaceVertex)`, which the generated programs call |
 | `materialParameters.slang` | The annotations a generated parameters type reads from a game's own uniform fields: `[Range(min, max)]`, `[Default(x)]` to `[Default4(x, y, z, w)]` (`RangeAttribute`, `DefaultAttribute` to `Default4Attribute`) |
 
+### Layered programs
+
+`PbrSurface` also has the fields of the glTF material extensions, in a program compiled with
+`PARADISE_PBR_LAYERED_MATERIAL` defined, and only there: `specular`, `specularColor`, `ior`, `clearcoat`,
+`clearcoatRoughness` and `clearcoatNormal`, which the lighting shades with, and `sheenColor`, `sheenRoughness`,
+`anisotropy`, `anisotropyDirection`, `iridescence`, `iridescenceIor` and `iridescenceThickness`, which are
+resolved and shaded by nothing yet. Each arrives as the material's factor. The bindings are the same with the
+define and without.
+
+- The stock programs' `Layered` and `Extended` variants, and each surface shader's, are compiled with the define. A
+  material that uses an extension draws through one.
+- A surface shader defines nothing. Where its file names one of the fields, the build compiles its other
+  programs with the define too, so its materials are shaded with them whatever extensions they use. A file that
+  names them only under `#ifdef PARADISE_PBR_LAYERED_MATERIAL` reaches them in the variants alone.
+- A whole program defines it before it includes `pbrCore.slang`. `shadePbrCore` then shades with the
+  extensions' factors of the material.
+- Without the define a program is what it was, and does not pay for the shading.
+
 A game's own bindings stay in group 2 from binding 7 (`MaterialResourceCache.StandardMaterialEntryCount`)
 to 31: the engine keeps 32 and up (`MaterialResourceCache.ReservedMaterialBindingStart`), and registration
 refuses a program that binds there. The record also lists the bindings of groups 0, 1 and 3 that a game program shares with the built-in
@@ -152,6 +170,9 @@ records of four words and lists now, and `FrameUniforms` ends in `lightSets` whe
   | `frame.lightMasks.zw` | the slots below `sceneLightCount()` |
 
 - The version 3 shims (`material.uvOffsetScale` and `material.uvRotation`) are removed.
+- Added since (#579): `PbrSurface`'s fields for the glTF material extensions, under
+  `PARADISE_PBR_LAYERED_MATERIAL` ([layered programs](#layered-programs)). A program without the define is compiled
+  from the same declarations as before, so this is not a new version.
 - Added since, with no new version: [the extended material](#the-extended-material) (#578). The engine now keeps
   group 2 from binding 32 up, so a game program that binds there is refused at registration: move its bindings to
   7 to 31.

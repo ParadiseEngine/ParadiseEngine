@@ -8,6 +8,41 @@
 #include "probes.slang"
 #include "tonemapping.slang"
 
+// The shading of the glTF material extensions from their factors (#579). Only a program compiled with
+// PARADISE_PBR_LAYERED_MATERIAL has it: as branches in the base programs it cost every material without
+// an extension 1-2% of the scene pass on the Vulkan backend and 4-6% on Dawn, so the programs compiled
+// without it stay exactly what they were. It adds no binding.
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+#include "materialModels.slang"
+
+/// What the extensions add to a surface: PbrSurface's fields of the same names.
+struct PbrLayers
+{
+    float  specular;
+    float3 specularColor;
+    float  ior;
+    float  clearcoat;
+    float  clearcoatRoughness;
+    float3 clearcoatNormal;
+
+    /// Whether the dielectric reflectance is another than glTF's default, the 0.04 of an IOR of 1.5.
+    bool hasDielectric() { return ior != 1.5 || specular != 1.0 || any(specularColor != float3(1.0, 1.0, 1.0)); }
+};
+
+/// The layers of the material's own factors, which hold glTF's defaults for an extension it does not use.
+PbrLayers materialLayers(FragmentInput input)
+{
+    PbrLayers layers;
+    layers.specular = material.specularFactor;
+    layers.specularColor = material.specularColorFactor;
+    layers.ior = material.ior;
+    layers.clearcoat = material.clearcoatFactor;
+    layers.clearcoatRoughness = material.clearcoatRoughnessFactor;
+    layers.clearcoatNormal = normalize(input.isFrontFace ? input.worldNormal : -input.worldNormal);
+    return layers;
+}
+#endif
+
 // --- PBR helper functions ---
 // GGX/Trowbridge-Reitz NDF from a precomputed (possibly size_A-widened) NdotH.
 float distributionGGXFromNdotH(float NdotH, float roughness)
@@ -63,6 +98,11 @@ float3 evaluateDirectLight(
     float metallic,
     float roughness,
     float3 energyComp,
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    float f90,
+    PbrLayers layers,
+    inout float3 coatLight, // what the light gives the clear coat, before the coat's weight
+#endif
     float2 fragCoord)
 {
     float3 L = float3(0.0, 1.0, 0.0);
@@ -99,7 +139,13 @@ float3 evaluateDirectLight(
     float NdotL = saturate(min(sizeA + dot(N, L), 1.0));
     // Nothing of the light reaches this point: the sum below is zero whatever the BRDF and the
     // shadows say, so skip both shadow lookups (#506 item 2).
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    // A coat's normal is its own, so a light may reach it alone.
+    float coatNdotL = layers.clearcoat > 0.0 ? saturate(min(sizeA + dot(layers.clearcoatNormal, L), 1.0)) : 0.0;
+    if (attenuation <= 0.0 || max(NdotL, coatNdotL) <= 0.0)
+#else
     if (attenuation <= 0.0 || NdotL <= 0.0)
+#endif
         return float3(0.0, 0.0, 0.0);
     float NdotV = max(dot(N, V), 0.0);
     float3 H = normalize(V + L);
@@ -112,7 +158,9 @@ float3 evaluateDirectLight(
     float D = distributionGGXFromNdotH(cNdotH, roughness);
     float Vis = saturate(0.5 / lerp(2.0 * NdotL * NdotV, NdotL + NdotV, alphaGgx));
     float LdotH = saturate(sizeA + dot(L, H));
+#ifndef PARADISE_PBR_LAYERED_MATERIAL
     float f90 = clamp(dot(F0, float3(16.67, 16.67, 16.67)), metallic, 1.0);
+#endif
     float m = 1.0 - LdotH;
     float m2 = m * m;
     float3 F = F0 + (f90 - F0) * (m2 * m2 * m);
@@ -128,6 +176,14 @@ float3 evaluateDirectLight(
     // Contact shadows cannot further darken a fully shadowed light.
     if (shadow > 0.0)
         shadow = min(shadow, sampleContactShadow(light, worldPos, geoN, L, fragCoord));
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    if (coatNdotL > 0.0)
+    {
+        float lobe = ggxLobe(coatNdotL, max(dot(layers.clearcoatNormal, V), 0.0),
+            saturate(sizeA + dot(layers.clearcoatNormal, H)), layers.clearcoatRoughness);
+        coatLight += lobe * specularAmount * radiance * coatNdotL * shadow;
+    }
+#endif
     return (diffuse + specular) * radiance * NdotL * shadow;
 }
 
@@ -200,10 +256,94 @@ void preparePbrSurface(FragmentInput input, inout float3 N, inout float4 baseCol
     roughness = applySpecularAntiAliasing(max(roughness, 0.04), N);
 }
 
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+/// preparePbrSurface for the layers: decals lie under the coat, and leave it as it is.
+void preparePbrLayers(inout PbrLayers layers)
+{
+    layers.clearcoatRoughness = max(layers.clearcoatRoughness, 0.04);
+    // By the material's bit, not the surface's value: WGSL takes derivatives only in uniform control
+    // flow. A surface that coats a material without the extension keeps the roughness it set.
+    if ((material.extensions & MaterialClearcoat) != 0u)
+        layers.clearcoatRoughness = applySpecularAntiAliasing(layers.clearcoatRoughness, layers.clearcoatNormal);
+}
+
+/// The sky's prefiltered radiance along a reflected direction, its sun included, as lightPbrSurface
+/// looks it up for the base layer.
+float3 skyReflection(float3 R, float roughness)
+{
+    float vHalf = (clamp(roughness, 0.0, 1.0) * 7.0 + 0.5) / 16.0;
+    float3 prefiltered = skySpecularLut.SampleLevel(skySpecularSampler, float2(R.y * 0.5 + 0.5, vHalf), 0.0).rgb;
+    if (frame.lightSets.sun != 0xffffffffu)
+    {
+        float cosToSun = dot(R, normalize(sceneLight((int)frame.lightSets.sun).directionAndRange.xyz));
+        prefiltered += skySpecularLut.SampleLevel(skySpecularSampler,
+            float2(cosToSun * 0.5 + 0.5, 0.5 + vHalf), 0.0).rgb * 4.0;
+    }
+    return prefiltered;
+}
+
+/// sampleProbeIrradiancePair with the clear coat's reflected direction in the same pass over the
+/// probes: the weights are the base normal's, which the coat's differs from only by a normal map. A
+/// pass of its own cost a coat another 1.0-1.6 ms at 1080p (RX 6900 XT, Dozen, every feature on).
+bool sampleProbeIrradianceLayered(float3 worldPos, float3 N, float3 R, float3 V, PbrLayers layers,
+                                  out float3 irradianceN, out float3 irradianceR, out float3 irradianceCoat)
+{
+    irradianceN = float3(0.0, 0.0, 0.0);
+    irradianceR = float3(0.0, 0.0, 0.0);
+    irradianceCoat = float3(0.0, 0.0, 0.0);
+    ProbeCell cell;
+    if (!probeCell(worldPos, N, V, cell)) return false;
+    bool coated = layers.clearcoat > 0.0;
+    float2 octN = octEncode(N);
+    float2 octR = octEncode(R);
+    float2 octCoat = octEncode(reflect(-V, layers.clearcoatNormal));
+    float3 sumN = float3(0.0, 0.0, 0.0);
+    float3 sumR = float3(0.0, 0.0, 0.0);
+    float3 sumCoat = float3(0.0, 0.0, 0.0);
+    float weightSum = 0.0;
+    for (int corner = 0; corner < 8; corner++)
+    {
+        int3 coords;
+        float weight = probeCornerWeight(cell, corner, worldPos, N, coords);
+        if (weight < 0.0) continue;
+        sumN += probeIrradianceAt(coords, octN) * weight;
+        sumR += probeIrradianceAt(coords, octR) * weight;
+        if (coated) sumCoat += probeIrradianceAt(coords, octCoat) * weight;
+        weightSum += weight;
+    }
+    if (weightSum <= 0.0) return false;
+    float scale = probeVolume.params.x / weightSum;
+    irradianceN = sumN * scale;
+    irradianceR = sumR * scale;
+    irradianceCoat = sumCoat * scale;
+    return true;
+}
+
+/// The environment the clear coat reflects, before the coat's weight: the probes (`probeReflected`) or
+/// the sky, and the screen-space reflection over them. That pass traces about the prepass's normal, the
+/// geometric one, whatever the roughness, so the coat takes from it by its own roughness.
+float3 coatEnvironment(PbrLayers layers, float3 V, bool probeLit, float3 probeReflected, float4 ssr)
+{
+    float3 N = layers.clearcoatNormal;
+    float3 reflected = float3(0.0, 0.0, 0.0);
+    if (probeLit)
+        reflected = probeReflected;
+    else if (frame.aaSettings.x > 0.5)
+        reflected = skyReflection(reflect(-V, N), layers.clearcoatRoughness);
+    reflected = lerp(reflected, ssr.rgb, ssr.a * saturate(1.0 - layers.clearcoatRoughness / max(ssao.rtao.z, 1e-3)));
+    float2 ab = envBrdfAb(layers.clearcoatRoughness, clamp(dot(N, V), 0.0001, 1.0));
+    return reflected * saturate(ab.x + ab.y);
+}
+#endif
+
 /// The lighting of a prepared surface (preparePbrSurface). It takes no implicit derivative, in
 /// any of its lights, shadows, probes or reflections, so it may run under a per-fragment branch.
 float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
-                       float metallic, float roughness, float occlusion, float3 emissive)
+                       float metallic, float roughness, float occlusion, float3 emissive
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+                       , PbrLayers layers
+#endif
+                       )
 {
     float3 V = normalize(frame.cameraPos.xyz - input.worldPos);
     // The GEOMETRIC normal, for the shadow-bias geometry only (see sampleSceneLightShadow):
@@ -212,6 +352,19 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
 
     // Dielectric F0 = 0.04, metallic F0 = albedo
     float3 F0 = lerp(float3(0.04, 0.04, 0.04), baseColor.rgb, metallic);
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    // The base programs' f90, one for the lights (evaluateDirectLight) and one for the environment. A
+    // surface with a specular strength or an IOR of its own has the extensions' instead: the strength.
+    float f90 = clamp(dot(F0, float3(16.67, 16.67, 16.67)), metallic, 1.0);
+    float f90i = clamp(50.0 * F0.g, metallic, 1.0);
+    if (layers.hasDielectric())
+    {
+        F0 = lerp(dielectricF0(layers.ior, layers.specular, layers.specularColor), baseColor.rgb, metallic);
+        f90 = lerp(layers.specular, 1.0, metallic);
+        f90i = f90;
+    }
+    float3 coatLight = float3(0.0, 0.0, 0.0);
+#endif
 
     // Filament/Godot multiscatter energy compensation, computed once per fragment from the
     // split-sum env BRDF (Godot: get_energy_compensation(f0, prefiltered_dfg(...).y)); it
@@ -261,6 +414,11 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
                 metallic,
                 roughness,
                 energyComp,
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+                f90,
+                layers,
+                coatLight,
+#endif
                 input.position.xy);
         }
         if (!lights.nextWindow()) break;
@@ -276,8 +434,14 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     float3 probeReflected;
     float3 R = reflect(-V, N);
     bool probeLit = false;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    float3 probeCoat = float3(0.0, 0.0, 0.0);
+    if (probeVolume.origin.w > 0.5 && input.instanceHighlight.z < 0.5
+        && sampleProbeIrradianceLayered(input.worldPos, N, R, V, layers, probeIrradiance, probeReflected, probeCoat))
+#else
     if (probeVolume.origin.w > 0.5 && input.instanceHighlight.z < 0.5
         && sampleProbeIrradiancePair(input.worldPos, N, R, V, probeIrradiance, probeReflected))
+#endif
     {
         hemisphereColor = probeIrradiance;
         probeLit = true;
@@ -326,12 +490,17 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
 
     // Probe irradiance approximates reflected radiance: accurate for rough surfaces, blurred for
     // polished ones. This prevents unlit metals inside rooms; use sky LUTs outside the volume.
+#ifndef PARADISE_PBR_LAYERED_MATERIAL
     float f90i = clamp(50.0 * F0.g, metallic, 1.0);
+#endif
     // Screen-space reflection first: where it is confident it replaces the environment lookups
     // below, and a rough surface fades it out toward them. A fragment in front of the pre-pass
     // surface (a blended one) is not the surface the ray was traced from, so it takes none.
     float ssrWeight = 0.0;
     float3 ssrColor = float3(0.0, 0.0, 0.0);
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    float ssrConfidence = 0.0;
+#endif
     if (ssao.rtao.y > 0.5)
     {
         float2 screenUv = input.position.xy * ssao.screen.xy;
@@ -340,6 +509,9 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         float onSurface = input.position.z <= opaqueDepth + 1e-4 ? 1.0 : 0.0;
         ssrWeight = ssrSample.a * saturate(1.0 - roughness / max(ssao.rtao.z, 1e-3)) * onSurface;
         ssrColor = ssrSample.rgb;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+        ssrConfidence = ssrSample.a * onSurface;
+#endif
     }
     if (probeLit)
     {
@@ -384,12 +556,45 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // in composite.
     color += emissive;
 
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    // The coat lies over all of it, emission included: what it reflects does not get through.
+    if (layers.clearcoat > 0.0)
+    {
+        coatLight += coatEnvironment(layers, V, probeLit, probeCoat, float4(ssrColor, ssrConfidence)) * occlusion;
+        color = lerp(color, coatLight, clearcoatWeight(layers.clearcoat, dot(layers.clearcoatNormal, V)));
+    }
+#endif
+
     // Highlight flash (selection/hit feedback): additive push toward white.
     color += input.instanceHighlight.x * 0.35;
 
     // Leave tone mapping to composite.slang so HDR lighting and emissive also feed bloom.
     return float4(color, baseColor.a);
 }
+
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+/// The lighting path of a surface with layers of its own; see shadePbrCoreMasked for `covered`.
+float4 shadeLayered(FragmentInput input, float3 N, float4 baseColor, float metallic, float roughness,
+                    float occlusion, float3 emissive, PbrLayers layers)
+{
+    preparePbrSurface(input, N, baseColor, metallic, roughness, emissive);
+    preparePbrLayers(layers);
+    return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive, layers);
+}
+
+float4 shadeLayeredMasked(FragmentInput input, float3 N, float4 baseColor, float metallic, float roughness,
+                          float occlusion, float3 emissive, PbrLayers layers, bool covered)
+{
+    preparePbrSurface(input, N, baseColor, metallic, roughness, emissive);
+    preparePbrLayers(layers);
+    if (!covered)
+    {
+        discard;
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive, layers);
+}
+#endif
 
 /// The fragment seam: the WHOLE lighting path given a resolved surface. The caller owns the
 /// shading normal (already normal-mapped, gradient-derived, whatever) and the material sample:
@@ -398,12 +603,17 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
 ///   metallic / roughness — the metallic-roughness pair (roughness re-clamped here)
 ///   occlusion — baked/texture occlusion, 1 for none (SSAO is applied on top, inside)
 ///   emissive  — HDR emissive added after lighting (blooms in composite)
-/// Returns LINEAR HDR + alpha, same contract as the built-in entry points.
+/// Returns LINEAR HDR + alpha, same contract as the built-in entry points. In a program compiled with
+/// PARADISE_PBR_LAYERED_MATERIAL the extensions' layers are those of the material's factors.
 float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
                     float metallic, float roughness, float occlusion, float3 emissive)
 {
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    return shadeLayered(input, N, baseColor, metallic, roughness, occlusion, emissive, materialLayers(input));
+#else
     preparePbrSurface(input, N, baseColor, metallic, roughness, emissive);
     return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive);
+#endif
 }
 
 /// shadePbrCore for a surface a mask may cut out: a fragment that is not `covered` is discarded
@@ -415,6 +625,9 @@ float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
 float4 shadePbrCoreMasked(FragmentInput input, float3 N, float4 baseColor,
                           float metallic, float roughness, float occlusion, float3 emissive, bool covered)
 {
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    return shadeLayeredMasked(input, N, baseColor, metallic, roughness, occlusion, emissive, materialLayers(input), covered);
+#else
     preparePbrSurface(input, N, baseColor, metallic, roughness, emissive);
     if (!covered)
     {
@@ -422,6 +635,7 @@ float4 shadePbrCoreMasked(FragmentInput input, float3 N, float4 baseColor,
         return float4(0.0, 0.0, 0.0, 0.0);
     }
     return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive);
+#endif
 }
 
 #endif // PARADISE_PBR_SHADING_SLANG

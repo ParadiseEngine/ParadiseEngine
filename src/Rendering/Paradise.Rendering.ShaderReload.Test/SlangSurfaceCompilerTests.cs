@@ -111,6 +111,36 @@ public class SlangSurfaceCompilerTests
         await Assert.That(broken.Main.Diagnostics).Contains("glowSurface.slang");
     }
 
+    /// <summary>A file that names one of the glTF material extensions' fields is generated with the define that declares them,
+    /// with a vertex hook or without; one that misspells a field reports it from its programs.</summary>
+    [Test]
+    [Arguments("glowSurface")]
+    [Arguments("swellSurface")]
+    public async Task the_probe_finds_the_extension_fields_an_edit_names(string name)
+    {
+        const string define = "#define PARADISE_PBR_LAYERED_MATERIAL";
+        using var directory = new TemporaryDirectory();
+        var surface = Copy(directory, name);
+        var compiler = new SlangCompiler(Manifest);
+        var plain = compiler.GenerateSurface(surface, Path.Combine(directory.Path, "plain"));
+        await Assert.That(File.ReadAllText(plain.Main.Path)).DoesNotContain(define);
+
+        var text = File.ReadAllText(surface.Path);
+        var body = text.IndexOf('{', text.IndexOf("void surface(", StringComparison.Ordinal)) + 1;
+        File.WriteAllText(surface.Path, text.Insert(body, "\n    s.clearcoat = 1.0;"));
+        var coated = compiler.CompileSurface(surface, Path.Combine(directory.Path, "coated"));
+        await Assert.That(coated.Succeeded).IsTrue()
+            .Because(string.Join("\n", coated.Programs.Select(static program => program.Diagnostics)));
+        await Assert.That(coated.Displaces).IsEqualTo(plain.Displaces);
+        foreach (var program in coated.Programs)
+            await Assert.That(File.ReadAllText(program.Shader.Path)).Contains(define);
+
+        File.WriteAllText(surface.Path, text.Insert(body, "\n    s.clearcoatt = 1.0;"));
+        var misspelt = compiler.CompileSurface(surface, Path.Combine(directory.Path, "misspelt"));
+        await Assert.That(misspelt.Succeeded).IsFalse();
+        await Assert.That(misspelt.Main.Diagnostics).Contains("clearcoatt");
+    }
+
     /// <summary>The output under a symbolic link, as a temporary directory is on macOS (<c>/var</c>) and in some
     /// sandboxes (<c>/tmp</c>): slangc names the files it read with the links resolved.</summary>
     [Test]

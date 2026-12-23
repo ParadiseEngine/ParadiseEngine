@@ -10,9 +10,14 @@ public sealed partial class SlangCompiler
     /// looks for the same text.</summary>
     private const string NoVertexHook = "undefined identifier 'displace'";
 
+    /// <summary>What slangc reports for the probe of a file that names a field of the glTF material extensions, which
+    /// <c>PbrSurface</c> has only in a layered program; <c>SlangSurfaceShaders.targets</c> looks for the same text.</summary>
+    private const string NamesLayers = "is not a member of 'PbrSurface'";
+
     /// <summary>Writes the files <c>SlangSurfaceShaders.targets</c> generates for <paramref name="surface"/> into
     /// <paramref name="directory"/>, as the build writes them into <c>obj/…/surface/</c>: the probe, which it compiles
-    /// to learn whether the file defines the vertex hook, the programs' sources and <c>&lt;name&gt;.surface.json</c>.</summary>
+    /// to learn whether the file defines the vertex hook and whether it names the glTF material extensions' fields, the
+    /// programs' sources and <c>&lt;name&gt;.surface.json</c>.</summary>
     /// <remarks>For the same surface file each is byte for byte the build's. Only an undefined <c>displace</c> means the
     /// file has no hook: a file with an error of its own is generated with one, so that its programs report the error.</remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
@@ -30,20 +35,22 @@ public sealed partial class SlangCompiler
         WriteLines(probe, header, included, "#include \"Surface/surfaceProbe.slang\"");
         var (exitCode, output) = Run(ProbeArguments(probe), cancellationToken);
         var displaces = exitCode == 0 || !output.Contains(NoVertexHook, StringComparison.Ordinal);
-        var define = displaces ? "#define PARADISE_SURFACE_DISPLACES" : "// No vertex hook.";
+        var hook = displaces ? "#define PARADISE_SURFACE_DISPLACES" : "// No vertex hook.";
+        // Every variant defines it itself, and slangc warns of a macro defined twice.
+        string[] layered = output.Contains(NamesLayers, StringComparison.Ordinal) ? ["#define PARADISE_PBR_LAYERED_MATERIAL"] : [];
 
-        SlangShaderSource Program(string suffix, string template, params string[] variant)
+        SlangShaderSource Program(string suffix, string template, string[] defines)
         {
             var path = Path.Combine(root, surface.Name + suffix + ".slang");
-            WriteLines(path, [header, define, .. variant, included, $"#include \"Surface/{template}\""]);
+            WriteLines(path, [header, hook, .. defines, included, $"#include \"Surface/{template}\""]);
             return new SlangShaderSource(surface.Name + suffix, path);
         }
 
-        var main = Program("", "surfaceMain.slang");
+        var main = Program("", "surfaceMain.slang", layered);
         var variants = PbrMaterialVariants.All.ToDictionary(static info => info.Variant,
             info => Program(info.SurfaceSuffix, "surfaceMain.slang", [.. info.Defines.Select(static define => "#define " + define)]));
-        var depth = Program(".depth", "surfaceDepth.slang");
-        var motion = Program(".motion", "surfaceMotion.slang");
+        var depth = Program(".depth", "surfaceDepth.slang", layered);
+        var motion = Program(".motion", "surfaceMotion.slang", layered);
         var description = Path.Combine(root, surface.Name + ".surface.json");
         WriteLines(description, $"{{ \"displaces\": {(displaces ? "true" : "false")} }}");
         return new SlangSurfaceGeneration(surface, displaces, main, variants, depth, motion,

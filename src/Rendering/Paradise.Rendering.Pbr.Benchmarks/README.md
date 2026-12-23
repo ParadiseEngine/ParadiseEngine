@@ -28,7 +28,7 @@ Options:
 | `--size` | Resolution, `WxH` | `1280x720` |
 | `--only` | Run only configurations whose name contains this text | all |
 | `--backend` | Comma-separated backends: `dawn` (Dawn's default API), `dawn-vulkan`, `dawn-d3d12`, `dawn-metal`, `vulkan` (the native backend) | `dawn` |
-| `--with` | Comma-separated scene features to turn on: `ssao`, `soft-shadows`, `contact-shadows`, `taa`, `bloom`, `gi`, `ssr`, `rtao`, `fog`, `motion-vectors`, `regroup` (`PbrInstancing.PackAndRegroup`), `extended-materials` (a texture in every extension and feature slot, drawn through the extended programs, #578), or `all`, which is every one but the last two. May be given more than once | none |
+| `--with` | Comma-separated scene features to turn on: `ssao`, `soft-shadows`, `contact-shadows`, `taa`, `bloom`, `gi`, `ssr`, `rtao`, `fog`, `motion-vectors`, `regroup` (`PbrInstancing.PackAndRegroup`), `extended-materials` (a texture in every extension and feature slot, drawn through the extended programs, #578), `layered-materials` (a specular strength and an IOR on every material) and `coated-materials` (a clear coat), both drawn through the layered programs (#579), or `all`, which is every one but the last four. May be given more than once | none |
 | `--depth-priming` | `PbrVisibility.DepthPrimingEnabled` | `true` |
 | `--point-lights` | Point lights reaching the visible field, on a grid 20–100 m ahead of the camera | `0` |
 | `--shadowed-lights` | How many of `--point-lights` cast shadows | `0` |

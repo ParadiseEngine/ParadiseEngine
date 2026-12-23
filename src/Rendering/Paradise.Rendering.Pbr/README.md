@@ -215,6 +215,35 @@ with the project's other `SlangShader` items. See
 [surface shaders](../../../docs/development/rendering.md#surface-shaders) for the contract.
 `RegisterMaterialProgram` still takes a whole program, with today's rules.
 
+## Specular, IOR and clear coat
+
+A material that sets `PbrMaterialDesc.Specular`, `Ior` or `Clearcoat` (glTF's `KHR_materials_specular`, `_ior` and
+`_clearcoat`) is shaded with them, for lights, the sky, the probes and screen-space reflections:
+
+```csharp
+var paint = renderer.Materials.AddMaterial(new PbrMaterialDesc
+{
+    BaseColorFactor = new Vector4(0.6f, 0.02f, 0.02f, 1), RoughnessFactor = 0.5f,
+    Clearcoat = new PbrClearcoat { Factor = 1, RoughnessFactor = 0.05f },
+});
+```
+
+It draws through the *layered* variant of its program, on every device: the shading costs time even in a material that
+uses none of it, so the base programs do not contain it. A surface shader can set the same values, on any material;
+one whose file names them needs nothing more:
+
+```slang
+void surface(SurfaceInput input, inout PbrSurface s)
+{
+    s.clearcoat = 1;                                 // arrives as the material's factor
+    s.clearcoatRoughness = lerp(0.05, 0.4, dirt(input.texcoord));
+}
+```
+
+A whole material program shades with them if it defines `PARADISE_PBR_LAYERED_MATERIAL` before it includes the headers.
+`Sheen`, `Anisotropy` and `Iridescence` are shaded by nothing yet. The contract is in
+[layered materials](../../../docs/development/rendering.md#layered-materials).
+
 ## Extended materials
 
 A material with a texture of one of glTF's material extensions (`PbrMaterialTextures.Clearcoat` and on), or with

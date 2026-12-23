@@ -174,7 +174,7 @@ public sealed record PbrMaterialDesc
     public PbrUvTransform EmissiveUvTransform { get; init; } = PbrUvTransform.Identity;
 
     // The glTF material extensions: null where the material does not use one. They reach the shaders
-    // (MaterialUniforms), and no stock shading reads them yet.
+    // (MaterialUniforms); a layered program, such as a surface shader that names one of their fields, shades with them.
     public PbrClearcoat? Clearcoat { get; init; }
     public PbrSheen? Sheen { get; init; }
     public PbrAnisotropy? Anisotropy { get; init; }

@@ -7,8 +7,11 @@ public enum PbrMaterialVariant : byte
     Base,
 
     /// <summary>With the textures of the glTF material extensions and the material features (#578), which take it past
-    /// WebGPU's default sampled textures a stage.</summary>
+    /// WebGPU's default sampled textures a stage. It shades as <see cref="Layered"/> does.</summary>
     Extended,
+
+    /// <summary>With the shading of the glTF material extensions from their factors (#579), over the base bindings.</summary>
+    Layered,
 }
 
 /// <summary>A variant of the main-pass programs: the same sources compiled under <paramref name="Defines"/>.</summary>
@@ -32,7 +35,8 @@ public static class PbrMaterialVariants
 {
     public static IReadOnlyList<PbrMaterialVariantInfo> All { get; } =
     [
-        new(PbrMaterialVariant.Extended, "Extended", ["PARADISE_PBR_EXTENDED_MATERIAL"]),
+        new(PbrMaterialVariant.Extended, "Extended", ["PARADISE_PBR_EXTENDED_MATERIAL", "PARADISE_PBR_LAYERED_MATERIAL"]),
+        new(PbrMaterialVariant.Layered, "Layered", ["PARADISE_PBR_LAYERED_MATERIAL"]),
     ];
 
     internal static PbrMaterialVariantInfo Of(PbrMaterialVariant variant)

@@ -15,8 +15,11 @@
 
     PbrSurfaceShader.Load reads them. Whether the file defines the vertex hook is learnt by compiling
     it before Surface/surfaceProbe.slang; where it does, every program is compiled with
-    PARADISE_SURFACE_DISPLACES. Names share the SlangShader outputs' namespace, so a surface's file name
-    must differ from every other shader's of the project.
+    PARADISE_SURFACE_DISPLACES. The same compile finds a file that names one of PbrSurface's fields of
+    the glTF material extensions, which exist only under PARADISE_PBR_LAYERED_MATERIAL
+    (Common/surface.slang): its programs are compiled with that too, as every variant is. Names share the
+    SlangShader outputs' namespace, so a surface's file name must differ from every other shader's of the
+    project.
 
     The main program is marked MaterialParameters="surface" (SlangMaterialParameters.targets): a surface
     with group-2 bindings of its own (7 and up) gets its generated parameters type, <Name>Parameters, whose
@@ -31,7 +34,8 @@
   <!-- The variants of the main pass, each its name and the lines that define it, ';' between them. They are those of
        PbrMaterialVariants.All (Paradise.Rendering.Pbr), which loads them, in the same order with the same defines. -->
   <ItemGroup>
-    <SlangSurfaceVariant Include="extended" Lines="#define PARADISE_PBR_EXTENDED_MATERIAL" />
+    <SlangSurfaceVariant Include="extended" Lines="#define PARADISE_PBR_EXTENDED_MATERIAL;#define PARADISE_PBR_LAYERED_MATERIAL" />
+    <SlangSurfaceVariant Include="layered" Lines="#define PARADISE_PBR_LAYERED_MATERIAL" />
   </ItemGroup>
 
   <!-- An initial target, so the generated programs are SlangShader items before any target of
@@ -97,14 +101,19 @@
       <_SlangSurfaceNoHook>$(_SlangSurfaceProbeOutput.Contains("undefined identifier 'displace'"))</_SlangSurfaceNoHook>
       <_SlangSurfaceDisplaces>true</_SlangSurfaceDisplaces>
       <_SlangSurfaceDisplaces Condition="'$(_SlangSurfaceProbeExit)' != '0' And '$(_SlangSurfaceNoHook)' == 'True'">false</_SlangSurfaceDisplaces>
-      <_SlangSurfaceDefine Condition="'$(_SlangSurfaceDisplaces)' == 'true'">#define PARADISE_SURFACE_DISPLACES</_SlangSurfaceDefine>
-      <_SlangSurfaceDefine Condition="'$(_SlangSurfaceDisplaces)' != 'true'">// No vertex hook.</_SlangSurfaceDefine>
+      <_SlangSurfaceHook Condition="'$(_SlangSurfaceDisplaces)' == 'true'">#define PARADISE_SURFACE_DISPLACES</_SlangSurfaceHook>
+      <_SlangSurfaceHook Condition="'$(_SlangSurfaceDisplaces)' != 'true'">// No vertex hook.</_SlangSurfaceHook>
+      <!-- A misspelt field reads the same, and the programs' compiles report it. -->
+      <_SlangSurfaceLayered>$(_SlangSurfaceProbeOutput.Contains("is not a member of 'PbrSurface'"))</_SlangSurfaceLayered>
+      <!-- The variants take the hook alone: each defines the layers itself, and slangc warns of a macro defined twice. -->
+      <_SlangSurfaceDefine>$(_SlangSurfaceHook)</_SlangSurfaceDefine>
+      <_SlangSurfaceDefine Condition="'$(_SlangSurfaceLayered)' == 'True'">$(_SlangSurfaceHook);#define PARADISE_PBR_LAYERED_MATERIAL</_SlangSurfaceDefine>
     </PropertyGroup>
 
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).slang" Overwrite="true" WriteOnlyWhenDifferent="true"
                       Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceMain.slang&quot;" />
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).%(SlangSurfaceVariant.Identity).slang" Overwrite="true" WriteOnlyWhenDifferent="true"
-                      Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);%(SlangSurfaceVariant.Lines);#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceMain.slang&quot;" />
+                      Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceHook);%(SlangSurfaceVariant.Lines);#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceMain.slang&quot;" />
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).depth.slang" Overwrite="true" WriteOnlyWhenDifferent="true"
                       Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceDepth.slang&quot;" />
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).motion.slang" Overwrite="true" WriteOnlyWhenDifferent="true"

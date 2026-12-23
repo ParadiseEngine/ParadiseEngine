@@ -221,8 +221,8 @@ public sealed partial class PbrRenderer : IDisposable
     private BindGroupLayoutDesc? VariantMaterialGroup(int programId, PbrMaterialVariant variant, string? material)
     {
         var group = _programs.VariantMaterialGroup(programId, variant, out var unavailable);
-        if (group is null && _variantUnavailableReported.Add((programId, variant)))
-            LogVariantUnavailable(_log, material ?? "(unnamed)", variant, unavailable!);
+        if (unavailable is not null && _variantUnavailableReported.Add((programId, variant)))
+            LogVariantUnavailable(_log, material ?? "(unnamed)", variant, unavailable);
         return group;
     }
 
@@ -777,7 +777,7 @@ public sealed partial class PbrRenderer : IDisposable
     }
 
     [LoggerMessage(EventId = 92, Level = LogLevel.Warning,
-        Message = "Material '{Material}' draws without what only the {Variant} variant of its program binds, from its factors and standard textures: {Reason}. Reported once a program.")]
+        Message = "Material '{Material}' draws without what only the {Variant} variant of its program binds or shades: {Reason}. Reported once a program.")]
     private static partial void LogVariantUnavailable(ILogger logger, string material, PbrMaterialVariant variant, string reason);
 
     [LoggerMessage(

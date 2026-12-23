@@ -25,8 +25,15 @@ internal enum SceneFeatures
     /// extended program (#578).</summary>
     ExtendedMaterials = 1 << 11,
 
+    /// <summary>Every material has a specular strength and an IOR of its own and draws through the layered program (#579).</summary>
+    LayeredMaterials = 1 << 12,
+
+    /// <summary>Every material has a clear coat and draws through the layered program (#579).</summary>
+    CoatedMaterials = 1 << 13,
+
     /// <summary>Everything a game ships with; <see cref="Regroup"/> is a draw-order choice, not a feature, and stays out, as
-    /// does <see cref="ExtendedMaterials"/>, which changes the scene's materials.</summary>
+    /// do <see cref="ExtendedMaterials"/>, <see cref="LayeredMaterials"/> and <see cref="CoatedMaterials"/>, which change the
+    /// scene's materials.</summary>
     All = Ssao | SoftShadows | ContactShadows | Taa | Bloom | Gi | Ssr | RayTracedAo | Fog | MotionVectors,
 }
 
@@ -57,6 +64,8 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         ("regroup", SceneFeatures.Regroup),
         ("motion-vectors", SceneFeatures.MotionVectors),
         ("extended-materials", SceneFeatures.ExtendedMaterials),
+        ("layered-materials", SceneFeatures.LayeredMaterials),
+        ("coated-materials", SceneFeatures.CoatedMaterials),
         ("all", SceneFeatures.All),
     ];
 

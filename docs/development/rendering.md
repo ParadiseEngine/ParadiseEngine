@@ -242,8 +242,8 @@ every pass, a `Blend` one blends by it; the alpha mode stays on `PbrMaterialDesc
 the package's `build/` targets) writes, for each file, wrappers that include it before a template
 under `Shaders/Surface/`, and compiles them as `SlangShader` items: `Shaders.<Name>` (the main
 pass: one draw, instanced, skinned, depth priming, masked and unmasked fragments, under the names
-of `pbr.slang` and `pbrInstanced.slang`), `Shaders.<Name>.extended` (the same main pass for
-[extended materials](#extended-materials)), `Shaders.<Name>.depth` (the prepass and the shadow
+of `pbr.slang` and `pbrInstanced.slang`), `Shaders.<Name>.extended` and `Shaders.<Name>.layered` (the same
+main pass for [extended](#extended-materials) and [layered](#layered-materials) materials), `Shaders.<Name>.depth` (the prepass and the shadow
 casters) and `Shaders.<Name>.motion`, with `Shaders.<Name>.surface.json`. Whether the file has the
 vertex hook is found by compiling it before `Surface/surfaceProbe.slang`, never declared; with it,
 every program is compiled with `PARADISE_SURFACE_DISPLACES`, and without it the templates call the
@@ -287,6 +287,58 @@ Preserve these contracts:
 - `SurfaceVertex.time` is `frame.time.x`, except in the motion pass's previous position, which is
   placed at the seconds of the frame that became the previous one (`params.w` of its draw record), so
   a time-animated hook has motion vectors.
+
+### Layered materials
+
+The shading of the glTF material extensions from their factors (#579) is compiled only under
+`PARADISE_PBR_LAYERED_MATERIAL`. A program that has it is *layered*: it binds what the base program does, 15
+sampled textures and the same group 2, so it runs on every device the base program runs on. The `Layered` variant of
+the main-pass programs (`pbrLayered`, `pbrInstancedLayered`, a surface shader's `.layered`) draws every material whose
+`PbrMaterialDesc.Extensions` is not `None`, through the [variants' table](#extended-materials). The `Extended` variant
+defines it too, and is preferred for a material with extended textures; on a device at 16 textures such a material
+draws layered.
+
+Preserve these contracts:
+
+- The base programs do not contain the shading and do not change with it. As branches on
+  `material.extensions` in the base programs, specular, IOR and clear coat alone cost materials without an
+  extension 1.2–2.1% of the `Main` pass on the Vulkan backend and 3.8–6.1% on Dawn (RX 6900 XT through Mesa's Dozen), and
+  refactoring the base code around them cost Dawn up to 5% by itself. So a change to a term goes inside the
+  `#ifdef`, and leaves the compiled `pbr`, `pbrInstanced` and plain surfaces byte for byte as they were:
+  compare the `.wgsl` and `.spv` files under `obj/…/shaders` with `main`'s.
+- Inside a layered program the terms test the surface's values, not the material's bits, so that a surface can
+  coat a material without the extension. One thing goes by the bit: the coat's specular anti-aliasing takes
+  derivatives, which WGSL allows only in uniform control flow, so a coat on a material without `Clearcoat`
+  keeps the roughness the surface set.
+- The build's probe of a surface shader finds that its file names one of `PbrSurface`'s extension fields
+  (slangc reports them missing without the define) and compiles its base, depth and motion programs with the define;
+  its variants have it anyway, and take only the hook's define, since slangc warns of a macro defined twice.
+  `SlangCompiler.GenerateSurface` looks for the same text. A field under the game's own `#ifdef
+  PARADISE_PBR_LAYERED_MATERIAL` is not found, and is compiled into the variants alone.
+- A whole material program is layered if it defines the macro itself. The renderer does not know, so it says nothing
+  when a material with an extension draws through a whole program.
+- `Common/materialModels.slang` holds the terms as functions with no binding, for `MaterialModelTests`;
+  `MaterialModels.cs` in the tests is their C# twin and `LayeredMaterialTests` compares whole lit pixels with it.
+  Change the two together.
+
+What a layered material pays, on the benchmark's stress scene drawn wholly through a layered surface (`Main`
+pass, CPU path, 12,500 instances, 1080p, RX 6900 XT through Dozen, medians against the stock program): with specular
+and IOR 3–4% on Vulkan and 4–8% on Dawn, with a clear coat 7–8% and 10–12%. The coat shares the base layer's walk
+over the probes (`sampleProbeIrradianceLayered`); a walk of its own made it 27–30% with every feature on.
+
+The terms:
+
+- **Specular and IOR.** F0 is `min(((ior - 1) / (ior + 1))² · specularColor, 1) · specular` and f90 is `specular`,
+  both mixed toward the metal's by `metallic`. A surface with neither keeps the stock f90, which falls off with F0.
+  The diffuse stays whole, as the stock path has it; the extension's own BRDF takes the reflected share from it.
+- **Clear coat.** A second GGX lobe of IOR 1.5 with its own roughness and normal. Its weight,
+  `clearcoat · (0.04 + 0.96 · (1 - |N·V|)⁵)`, is what it reflects and what everything under it loses, emission
+  included. The lobe's peak is cut at 4096, which a roughness of 0.125 reaches, since the fp16 scene target holds
+  no more of a punctual light's highlight on a smooth coat. The coat's default normal is the geometric one.
+- **What sees only the base layer:** decals, which lie under the coat; the prepass's normal; probe GI's and
+  ray-traced AO's traced materials; the depth and shadow passes; and a transmissive material's opacity. The
+  reflection pass is unchanged too. It traces about the geometric normal whatever the roughness, so the lighting
+  gives the coat its result by the coat's own roughness: a smooth coat on a rough surface reflects the screen.
 
 ### Shader hot reload
 
@@ -393,7 +445,7 @@ default has 16, so they are bound only by a second variant of the main-pass prog
 `pbrInstancedExtended` and each surface shader's `.extended`, the base source compiled with
 `PARADISE_PBR_EXTENDED_MATERIAL`. The variant adds group-2 bindings 32 to 42, a second uniform block
 (`ExtendedMaterialUniforms`: the textures' transforms and the features' fields) and ten textures, 25 a stage in all.
-No stock shading reads them yet, so an extended material draws the base material's image.
+No stock shading reads them yet: the variant shades from the factors, as the [layered](#layered-materials) one does.
 
 Every backend reports `IRenderer.MaxSampledTexturesPerShaderStage`. Dawn and the browser backend request all their
 adapter offers of that one limit and no other, never more, so no device that started before fails to start.

@@ -63,6 +63,8 @@ internal sealed partial class MaterialPrograms
 
     /// <summary>The group-2 layout of <paramref name="programId"/>'s <paramref name="variant"/>, or null with the reason its
     /// materials do not draw through it.</summary>
+    /// <remarks>The reason is null too for a whole program's layered variant: it shades with the material's factors itself, or
+    /// chose not to.</remarks>
     public BindGroupLayoutDesc? VariantMaterialGroup(int programId, PbrMaterialVariant variant, out string? unavailable)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -70,8 +72,9 @@ internal sealed partial class MaterialPrograms
         var name = PbrMaterialVariants.Of(variant).Name.ToLowerInvariant();
         if (program is null)
         {
-            unavailable = SurfaceOf(programId) is null
-                ? $"material program {programId} is a whole program, which has no {name} variant"
+            var whole = SurfaceOf(programId) is null;
+            unavailable = whole && variant == PbrMaterialVariant.Layered ? null
+                : whole ? $"material program {programId} is a whole program, which has no {name} variant"
                 : $"surface shader '{GetCustom(programId).Program.Name}' was built without its {name} variant; rebuild it";
             return null;
         }

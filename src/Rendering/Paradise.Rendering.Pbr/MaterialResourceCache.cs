@@ -408,10 +408,17 @@ public sealed class MaterialResourceCache : IDisposable
 
     /// <summary>The variants a material asks for, the one that draws the most of it first: it takes the first its program and
     /// the device offer, and the base program where they offer none. The one place that decides it.</summary>
-    internal static ReadOnlySpan<PbrMaterialVariant> WantedVariants(PbrMaterialDesc material, in PbrMaterialTextures textures) =>
-        textures.ExtendedSlots != 0 || material.Detail is not null || material.Height is not null || material.Triplanar is not null
-            ? [PbrMaterialVariant.Extended]
-            : [];
+    internal static ReadOnlySpan<PbrMaterialVariant> WantedVariants(PbrMaterialDesc material, in PbrMaterialTextures textures)
+    {
+        var extended = textures.ExtendedSlots != 0 || material.Detail is not null || material.Height is not null || material.Triplanar is not null;
+        return (extended, material.Extensions != PbrMaterialExtensions.None) switch
+        {
+            (true, true) => [PbrMaterialVariant.Extended, PbrMaterialVariant.Layered],
+            (true, false) => [PbrMaterialVariant.Extended],
+            (false, true) => [PbrMaterialVariant.Layered],
+            _ => [],
+        };
+    }
 
     private void WriteExtendedEntries(Span<BindGroupEntryDesc> entries, BufferHandle ubo, in PbrMaterialTextures textures,
         List<TextureKey> references)
