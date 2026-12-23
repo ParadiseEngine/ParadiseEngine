@@ -7,35 +7,6 @@
 #include "decals.slang"
 #include "probes.slang"
 #include "tonemapping.slang"
-#include "materialModels.slang"
-
-/// The part of a surface the glTF material extensions add: PbrSurface's fields of the same names.
-struct PbrLayers
-{
-    float  specular;
-    float3 specularColor;
-    float  ior;
-    float  clearcoat;
-    float  clearcoatRoughness;
-    float3 clearcoatNormal;
-
-    /// Whether the dielectric reflectance is not glTF's default, the constant 0.04.
-    bool hasDielectric() { return ior != 1.5 || specular != 1.0 || any(specularColor != float3(1.0, 1.0, 1.0)); }
-};
-
-/// The layers of a material's own factors, which hold glTF's defaults for an extension it does not use.
-PbrLayers materialLayers(FragmentInput input)
-{
-    PbrLayers layers;
-    layers.specular = material.specularFactor;
-    layers.specularColor = material.specularColorFactor;
-    layers.ior = material.ior;
-    layers.clearcoat = material.clearcoatFactor;
-    layers.clearcoatRoughness = material.clearcoatRoughnessFactor;
-    // The expression lightPbrSurface's geoN is, so that a material without a coat computes it once.
-    layers.clearcoatNormal = normalize(input.isFrontFace ? input.worldNormal : -input.worldNormal);
-    return layers;
-}
 
 // --- PBR helper functions ---
 // GGX/Trowbridge-Reitz NDF from a precomputed (possibly size_A-widened) NdotH.
@@ -80,8 +51,6 @@ float3 applyGlassResponse(float3 litColor, float3 baseColor, float fresnel)
     return litColor * (0.20 + fresnel * 0.30) + surfaceTint + reflectedEdge;
 }
 
-/// One light on the base layer. What it gives the clear coat is added to `coatLight`, before the
-/// coat's weight.
 float3 evaluateDirectLight(
     SceneLight light,
     int lightIndex,
@@ -90,14 +59,11 @@ float3 evaluateDirectLight(
     float3 geoN,
     float3 V,
     float3 F0,
-    float f90,
     float3 baseColor,
     float metallic,
     float roughness,
     float3 energyComp,
-    PbrLayers layers,
-    float2 fragCoord,
-    inout float3 coatLight)
+    float2 fragCoord)
 {
     float3 L = float3(0.0, 1.0, 0.0);
     float attenuation = 1.0;
@@ -131,24 +97,22 @@ float3 evaluateDirectLight(
     }
 
     float NdotL = saturate(min(sizeA + dot(N, L), 1.0));
-    float coatNdotL = 0.0;
-    if (layers.clearcoat > 0.0)
-        coatNdotL = saturate(min(sizeA + dot(layers.clearcoatNormal, L), 1.0));
     // Nothing of the light reaches this point: the sum below is zero whatever the BRDF and the
     // shadows say, so skip both shadow lookups (#506 item 2).
-    if (attenuation <= 0.0 || max(NdotL, coatNdotL) <= 0.0)
+    if (attenuation <= 0.0 || NdotL <= 0.0)
         return float3(0.0, 0.0, 0.0);
     float NdotV = max(dot(N, V), 0.0);
     float3 H = normalize(V + L);
     // Match Godot's non-physical light units: Lambert omits 1/pi; specular retains pi scaled by
     // shadowAtlas.z. Recheck pixel parity before changing either scale.
     // GGX uses alpha=roughness^2, Hammon visibility 0.5/mix(2*NL*NV,NL+NV,alpha) (already includes
-    // Smith and the denominator), and Schlick with the caller's f90.
+    // Smith and the denominator), and Schlick f90=clamp(dot(f0,16.67),metallic,1).
     float alphaGgx = roughness * roughness;
     float cNdotH = saturate(sizeA + dot(N, H));
     float D = distributionGGXFromNdotH(cNdotH, roughness);
     float Vis = saturate(0.5 / lerp(2.0 * NdotL * NdotV, NdotL + NdotV, alphaGgx));
     float LdotH = saturate(sizeA + dot(L, H));
+    float f90 = clamp(dot(F0, float3(16.67, 16.67, 16.67)), metallic, 1.0);
     float m = 1.0 - LdotH;
     float m2 = m * m;
     float3 F = F0 + (f90 - F0) * (m2 * m2 * m);
@@ -164,12 +128,6 @@ float3 evaluateDirectLight(
     // Contact shadows cannot further darken a fully shadowed light.
     if (shadow > 0.0)
         shadow = min(shadow, sampleContactShadow(light, worldPos, geoN, L, fragCoord));
-    if (coatNdotL > 0.0)
-    {
-        float lobe = ggxLobe(coatNdotL, max(dot(layers.clearcoatNormal, V), 0.0),
-            saturate(sizeA + dot(layers.clearcoatNormal, H)), layers.clearcoatRoughness);
-        coatLight += lobe * specularAmount * radiance * coatNdotL * shadow;
-    }
     return (diffuse + specular) * radiance * NdotL * shadow;
 }
 
@@ -231,48 +189,21 @@ float computeSsao(float2 fragCoord, float3 worldPos, float3 N)
     return pow(saturate(1.0 - occlusion * intensity), power);
 }
 
-/// The sky's prefiltered radiance along a reflected direction, its sun included. The split-sum LUT
-/// holds the gradient in rows 0..7 and the sun in rows 8..15 (stored /4 for HDR headroom). The first
-/// directional light supplies the sun; disabling it removes its reflection.
-float3 skyReflection(float3 R, float roughness)
-{
-    float vHalf = (clamp(roughness, 0.0, 1.0) * 7.0 + 0.5) / 16.0;
-    // SampleLevel, not Sample: the callers sit under a per-fragment condition (whether the probes
-    // answered), and WGSL forbids an implicit-derivative sample in non-uniform control flow — the
-    // module fails to compile and Dawn drops the whole frame. The LUT has one mip, so the explicit
-    // level costs nothing.
-    float3 prefiltered = skySpecularLut.SampleLevel(skySpecularSampler, float2(R.y * 0.5 + 0.5, vHalf), 0.0).rgb;
-    // The sun is the lowest directional slot.
-    uint2 directional = frame.lightMasks.xy;
-    if (any(directional != uint2(0u, 0u)))
-    {
-        int li = directional.x != 0u ? (int)firstbitlow(directional.x) : 32 + (int)firstbitlow(directional.y);
-        float cosToSun = dot(R, normalize(sceneLight(li).directionAndRange.xyz));
-        prefiltered += skySpecularLut.SampleLevel(skySpecularSampler,
-            float2(cosToSun * 0.5 + 0.5, 0.5 + vHalf), 0.0).rgb * 4.0;
-    }
-    return prefiltered;
-}
-
 /// The part of the lighting path that takes screen-space derivatives: decals, then the roughness
 /// the specular anti-aliasing widens. It runs for every fragment of a triangle, cut out or not,
 /// so that the derivatives are defined.
 void preparePbrSurface(FragmentInput input, inout float3 N, inout float4 baseColor,
-                       inout float metallic, inout float roughness, inout float3 emissive, inout PbrLayers layers)
+                       inout float metallic, inout float roughness, inout float3 emissive)
 {
     float3 decalGeoNormal = normalize(input.isFrontFace ? input.worldNormal : -input.worldNormal);
     applyDecals(input, decalGeoNormal, N, baseColor, metallic, roughness, emissive);
     roughness = applySpecularAntiAliasing(max(roughness, 0.04), N);
-    layers.clearcoatRoughness = max(layers.clearcoatRoughness, 0.04);
-    // The material's bit, not the surface's factor: WGSL takes derivatives only in uniform control flow.
-    if ((material.extensions & MaterialClearcoat) != 0u)
-        layers.clearcoatRoughness = applySpecularAntiAliasing(layers.clearcoatRoughness, layers.clearcoatNormal);
 }
 
 /// The lighting of a prepared surface (preparePbrSurface). It takes no implicit derivative, in
 /// any of its lights, shadows, probes or reflections, so it may run under a per-fragment branch.
 float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
-                       float metallic, float roughness, float occlusion, float3 emissive, PbrLayers layers)
+                       float metallic, float roughness, float occlusion, float3 emissive)
 {
     float3 V = normalize(frame.cameraPos.xyz - input.worldPos);
     // The GEOMETRIC normal, for the shadow-bias geometry only (see sampleSceneLightShadow):
@@ -281,16 +212,6 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
 
     // Dielectric F0 = 0.04, metallic F0 = albedo
     float3 F0 = lerp(float3(0.04, 0.04, 0.04), baseColor.rgb, metallic);
-    // Without a specular or IOR of its own, a surface's f90 falls off with F0, one way for the lights
-    // and another for the environment, as Godot has it; with one, it is the specular strength.
-    float f90 = clamp(dot(F0, float3(16.67, 16.67, 16.67)), metallic, 1.0);
-    float f90i = clamp(50.0 * F0.g, metallic, 1.0);
-    if (layers.hasDielectric())
-    {
-        F0 = lerp(dielectricF0(layers.ior, layers.specular, layers.specularColor), baseColor.rgb, metallic);
-        f90 = lerp(layers.specular, 1.0, metallic);
-        f90i = f90;
-    }
 
     // Filament/Godot multiscatter energy compensation, computed once per fragment from the
     // split-sum env BRDF (Godot: get_energy_compensation(f0, prefiltered_dfg(...).y)); it
@@ -320,7 +241,6 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // Visit only the set bits, lowest first: the sum keeps scene order, so the image is the one a
     // loop over every slot that tests its bit draws, without that loop's cost per absent light.
     float3 Lo = float3(0.0, 0.0, 0.0);
-    float3 coatLight = float3(0.0, 0.0, 0.0);
     while (any(lightMask != uint2(0u, 0u)))
     {
         int i;
@@ -342,14 +262,11 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
             geoN,
             V,
             F0,
-            f90,
             baseColor.rgb,
             metallic,
             roughness,
             energyComp,
-            layers,
-            input.position.xy,
-            coatLight);
+            input.position.xy);
     }
 
     // Ambient: L2 SH sky irradiance per-normal (Godot's sky-SH ambient) when provided; the
@@ -412,11 +329,11 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
 
     // Probe irradiance approximates reflected radiance: accurate for rough surfaces, blurred for
     // polished ones. This prevents unlit metals inside rooms; use sky LUTs outside the volume.
+    float f90i = clamp(50.0 * F0.g, metallic, 1.0);
     // Screen-space reflection first: where it is confident it replaces the environment lookups
     // below, and a rough surface fades it out toward them. A fragment in front of the pre-pass
     // surface (a blended one) is not the surface the ray was traced from, so it takes none.
     float ssrWeight = 0.0;
-    float ssrConfidence = 0.0;
     float3 ssrColor = float3(0.0, 0.0, 0.0);
     if (ssao.rtao.y > 0.5)
     {
@@ -425,17 +342,33 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         float opaqueDepth = prepassDepthTexture.Load(int3(int2(input.position.xy), 0)).r;
         float onSurface = input.position.z <= opaqueDepth + 1e-4 ? 1.0 : 0.0;
         ssrWeight = ssrSample.a * saturate(1.0 - roughness / max(ssao.rtao.z, 1e-3)) * onSurface;
-        ssrConfidence = ssrSample.a * onSurface;
         ssrColor = ssrSample.rgb;
     }
     if (probeLit)
     {
         ambient += probeReflected * energyComp * (F0 * envAb.x + f90i * envAb.y) * occlusion * (1.0 - ssrWeight);
     }
+    // Split-sum specular uses gradient LUT rows 0..7 and sun rows 8..15 (stored /4 for HDR
+    // headroom). The first directional light supplies the sun; disabling it removes its reflection.
     // AO affects both specular and diffuse ambient.
     else if (frame.aaSettings.x > 0.5)
     {
-        float3 prefiltered = skyReflection(R, roughness);
+        float NdotV = clamp(dot(N, V), 0.0001, 1.0);
+        float vHalf = (clamp(roughness, 0.0, 1.0) * 7.0 + 0.5) / 16.0;
+        // SampleLevel, not Sample: this branch now sits under a per-fragment condition (whether
+        // the probes answered), and WGSL forbids an implicit-derivative sample in non-uniform
+        // control flow — the module fails to compile and Dawn drops the whole frame. The LUT has
+        // one mip, so the explicit level costs nothing.
+        float3 prefiltered = skySpecularLut.SampleLevel(skySpecularSampler, float2(R.y * 0.5 + 0.5, vHalf), 0.0).rgb;
+        // The sun is the lowest directional slot.
+        uint2 directional = frame.lightMasks.xy;
+        if (any(directional != uint2(0u, 0u)))
+        {
+            int li = directional.x != 0u ? (int)firstbitlow(directional.x) : 32 + (int)firstbitlow(directional.y);
+            float cosToSun = dot(R, normalize(sceneLight(li).directionAndRange.xyz));
+            prefiltered += skySpecularLut.SampleLevel(skySpecularSampler,
+                float2(cosToSun * 0.5 + 0.5, 0.5 + vHalf), 0.0).rgb * 4.0;
+        }
         // Godot's indirect-specular combine (scene_forward_clustered.glsl): the split-sum pair
         // with the cheap-luminance f90 and the multiscatter energy compensation (envAb/energyComp
         // computed once per fragment above).
@@ -456,27 +389,6 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // in composite.
     color += emissive;
 
-    // The coat reflects over all of it, emission included, and what it reflects does not pass.
-    if (layers.clearcoat > 0.0)
-    {
-        float3 coatN = layers.clearcoatNormal;
-        float3 coatR = reflect(-V, coatN);
-        float coatNdotV = dot(coatN, V);
-        float3 reflected = float3(0.0, 0.0, 0.0);
-        float3 unused;
-        if (probeLit)
-            sampleProbeIrradiancePair(input.worldPos, coatN, coatR, V, unused, reflected);
-        else if (frame.aaSettings.x > 0.5)
-            reflected = skyReflection(coatR, layers.clearcoatRoughness);
-        // The reflection pass traces about the prepass's normal, the geometric one, whatever the
-        // roughness, so the coat takes from it by its own roughness.
-        reflected = lerp(reflected, ssrColor,
-            ssrConfidence * saturate(1.0 - layers.clearcoatRoughness / max(ssao.rtao.z, 1e-3)));
-        float2 coatAb = envBrdfAb(layers.clearcoatRoughness, clamp(coatNdotV, 0.0001, 1.0));
-        coatLight += reflected * (coatAb.x + coatAb.y) * occlusion;
-        color = lerp(color, coatLight, clearcoatWeight(layers.clearcoat, coatNdotV));
-    }
-
     // Highlight flash (selection/hit feedback): additive push toward white.
     color += input.instanceHighlight.x * 0.35;
 
@@ -495,9 +407,8 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
 float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
                     float metallic, float roughness, float occlusion, float3 emissive)
 {
-    PbrLayers layers = materialLayers(input);
-    preparePbrSurface(input, N, baseColor, metallic, roughness, emissive, layers);
-    return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive, layers);
+    preparePbrSurface(input, N, baseColor, metallic, roughness, emissive);
+    return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive);
 }
 
 /// shadePbrCore for a surface a mask may cut out: a fragment that is not `covered` is discarded
@@ -509,14 +420,13 @@ float4 shadePbrCore(FragmentInput input, float3 N, float4 baseColor,
 float4 shadePbrCoreMasked(FragmentInput input, float3 N, float4 baseColor,
                           float metallic, float roughness, float occlusion, float3 emissive, bool covered)
 {
-    PbrLayers layers = materialLayers(input);
-    preparePbrSurface(input, N, baseColor, metallic, roughness, emissive, layers);
+    preparePbrSurface(input, N, baseColor, metallic, roughness, emissive);
     if (!covered)
     {
         discard;
         return float4(0.0, 0.0, 0.0, 0.0);
     }
-    return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive, layers);
+    return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive);
 }
 
 #endif // PARADISE_PBR_SHADING_SLANG
