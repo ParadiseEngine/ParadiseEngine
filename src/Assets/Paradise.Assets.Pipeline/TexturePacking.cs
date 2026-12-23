@@ -72,7 +72,8 @@ internal static class TexturePacking
         }
         if (!TryRead(context, pair.First, first, errors, out var firstImage) || !TryRead(context, pair.Second, second, errors, out var secondImage)) return null;
 
-        var built = $"{Path.ChangeExtension(context.Source, null)}.{pair.Suffix}.ktx2";
+        // Marked as packed: an authored 'wood.specular.png' beside 'wood.material' builds to 'wood.specular.ktx2'.
+        var built = $"{Path.ChangeExtension(context.Source, null)}.{pair.Suffix}.packed.ktx2";
         UPath destination = "/" + built;
         var quality = context.Profile.TextureQuality;
         var key = ArtifactDigest.Compute(Recipe, pair.Suffix, firstImage.Bytes, firstImage.Extension, secondImage.Bytes, secondImage.Extension,

@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Paradise.Assets.Documents;
 using Paradise.Assets.Gltf.Test;
 using Paradise.Assets.Project;
+using Paradise.Authoring;
 using Paradise.Export.Serialization;
 using Paradise.Rendering.Pbr;
 using Paradise.Runtime.Pbr;
@@ -242,12 +243,12 @@ public class MaterialExtensionsTests
         await Assert.That(glazed.Triplanar).IsNull();
 
         var document = ExportDocumentReader.ReadMaterial(fileSystem.ReadAllText("/game/build/models/crate.glazed.material"));
-        await Assert.That(document.ClearcoatTexture).IsEqualTo("models/crate.glazed.clearcoat.ktx2");
+        await Assert.That(document.ClearcoatTexture).IsEqualTo("models/crate.glazed.clearcoat.packed.ktx2");
         await Assert.That(document.ClearcoatNormalTexture).IsEqualTo("models/crate_2.ktx2");
         await Assert.That(document.SheenColorTexture).IsEqualTo("models/crate_3.ktx2").Because("one image already holds both");
         await Assert.That(document.AnisotropyTexture).IsEqualTo("models/crate_4.ktx2");
-        await Assert.That(document.SpecularColorTexture).IsEqualTo("models/crate.glazed.specular.ktx2");
-        await Assert.That(document.IridescenceTexture).IsEqualTo("models/crate.glazed.iridescence.ktx2");
+        await Assert.That(document.SpecularColorTexture).IsEqualTo("models/crate.glazed.specular.packed.ktx2");
+        await Assert.That(document.IridescenceTexture).IsEqualTo("models/crate.glazed.iridescence.packed.ktx2");
         await Assert.That(document.TransmissionTexture).IsEqualTo("models/crate_8.ktx2");
         var text = fileSystem.ReadAllText("/game/build/models/crate.glazed.material");
         foreach (var folded in new[] { "ClearcoatRoughnessTexture", "SheenRoughnessTexture", "SpecularTexture", "IridescenceThicknessTexture" })
@@ -277,11 +278,31 @@ public class MaterialExtensionsTests
 
         fileSystem.WriteAllBytes("/game/assets/models/crate_1.png", Png(20));
         await Assert.That(new BuildRunner(fileSystem, s_layout, encoder).Run().Errors).IsEmpty();
-        var (_, coat) = BuildRunnerTests.ReadFake(fileSystem.ReadAllBytes("/game/build/models/crate.glazed.clearcoat.ktx2"));
+        var (_, coat) = BuildRunnerTests.ReadFake(fileSystem.ReadAllBytes("/game/build/models/crate.glazed.clearcoat.packed.ktx2"));
         await Assert.That(coat.Rgba[..4]).IsEquivalentTo(new byte[] { 10, 201, 255, 255 });
         // The edited image itself, and the one pack that holds it: the others come from the cache.
         await Assert.That(encoder.Encodes).IsEqualTo(encodes + 2);
         await Assert.That(encoder.Decodes).IsEqualTo(decodes + 2);
+    }
+
+    /// <summary>A texture named after its material and map, the usual way, builds beside the pack made from it.</summary>
+    [Test]
+    public async Task a_texture_named_for_the_material_and_its_map_does_not_collide_with_the_pack()
+    {
+        using var fileSystem = Glazed(out _);
+        const string glazed = "/game/assets/models/crate.glazed.material";
+        const string texture = "/game/assets/models/crate.glazed.specular.png";
+        fileSystem.WriteAllBytes(texture, Png(9));
+        ProjectVerifierTests.Mint(fileSystem, texture);
+        var guid = AssetSidecar.Load(fileSystem, texture, AssetImporters.All).Guid;
+        var document = MaterialDocument.Rewrite(MaterialDocument.Load(fileSystem, glazed), reference =>
+            reference.Path == "models/crate_5.png" ? new AssetReference(guid, "models/crate.glazed.specular.png") : reference);
+        fileSystem.WriteAllBytes(glazed, CanonicalTomlWriter.WriteBytes(document!));
+
+        await Assert.That(new BuildRunner(fileSystem, s_layout, new BuildRunnerTests.FakeEncoder()).Run().Errors).IsEmpty();
+        await Assert.That(fileSystem.FileExists("/game/build/models/crate.glazed.specular.ktx2")).IsTrue();
+        var (_, packed) = BuildRunnerTests.ReadFake(fileSystem.ReadAllBytes("/game/build/models/crate.glazed.specular.packed.ktx2"));
+        await Assert.That(packed.Rgba[..4]).IsEquivalentTo(new byte[] { 255, 255, 255, 93 });
     }
 
     /// <summary>The features glTF has no words for are the document's own: a re-export keeps them.</summary>

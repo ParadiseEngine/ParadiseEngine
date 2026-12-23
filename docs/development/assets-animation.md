@@ -112,7 +112,7 @@ the document and the fingerprint it did before. The extensions' textures follow 
 `IridescenceThicknessTexture` and `TransmissionTexture`, with a transform for each slot the renderer binds
 (`ClearcoatUvOffset`, `SheenUvOffset` and so on). The renderer binds four of glTF's pairs as one texture, so the
 `.material` build packs them (`TexturePacking`) into a companion of the built material, such as
-`crate.lacquer.clearcoat.ktx2`, and names only that. A pair that is one image already is used as it is. A lone
+`crate.lacquer.clearcoat.packed.ktx2`, and names only that. A pair that is one image already is used as it is. A lone
 texture of a pair is packed too, with white in the other's channels, since glTF gives those no meaning. The smaller
 of two sizes is filtered up. The pair takes one transform, the first texture's: extraction warns, by
 name, where the second's differs. Packing decodes through `ktx`, as encoding does. The document alone holds what glTF
