@@ -56,7 +56,7 @@ public class ExtendedMaterialTests
         var report = $"MaxSampledTexturesPerShaderStage: {granted} on {TestBackend.Describe(backend)}";
         Console.WriteLine(report);
         if (Environment.GetEnvironmentVariable("PARADISE_GPU_REPORT") is { Length: > 0 } file)
-            await File.AppendAllTextAsync(file, report + "\n");
+            File.AppendAllText(file, report + "\n");
         await Assert.That(granted).IsGreaterThanOrEqualTo(16u);
         if (backend is WebGpuRenderer webGpu)
         {
