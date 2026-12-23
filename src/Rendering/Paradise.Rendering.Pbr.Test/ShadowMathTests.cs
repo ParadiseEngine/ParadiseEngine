@@ -117,6 +117,26 @@ public class ShadowMathTests
         await Assert.That(important.Keys.Single()).IsEqualTo(9);
     }
 
+    /// <summary>More faces than a frame has views: the lights that keep theirs are the most important, wherever they
+    /// stand in the scene, each whole, and a less important light that needs fewer views takes what is left.</summary>
+    [Test]
+    public async Task the_view_limit_drops_the_least_important_lights_whole()
+    {
+        var allocator = new ShadowAtlasAllocator();
+        var requests = Enumerable.Range(0, 300).Select(light => new ShadowAtlasRequest(light, 6, 128, light)).ToArray();
+        allocator.Allocate(8192, requests, maxViews: FrameUniformsGpu.MaxShadowViews);
+        for (var light = 0; light < 300; light++)
+            await Assert.That(allocator.Tiles(light).Length).IsEqualTo(light >= 300 - FrameUniformsGpu.MaxShadowViews / 6 ? 6 : 0);
+        var kept = allocator.Tiles(299).ToArray();
+
+        requests[0] = new ShadowAtlasRequest(0, 1, 128, -1);
+        allocator.Allocate(8192, requests, maxViews: FrameUniformsGpu.MaxShadowViews + 1);
+        await Assert.That(allocator.Tiles(0).Length).IsEqualTo(1);
+        await Assert.That(allocator.Tiles(1).Length).IsEqualTo(0);
+        await Assert.That(allocator.Tiles(299).SequenceEqual(kept)).IsTrue();
+        await Assert.That(allocator.Tiles(5000).IsEmpty).IsTrue();
+    }
+
     [Test]
     public async Task atlas_planning_allocates_nothing_once_warm()
     {
@@ -139,7 +159,7 @@ public class ShadowMathTests
         var kept = allocator.Tiles(2).ToArray();
         await Assert.That(() => allocator.Allocate(512, [new(1, 1, 128, 0), new(1, 6, 128, 0)])).Throws<ArgumentException>();
         await Assert.That(() => allocator.Allocate(512, [new(0, 7, 128, 0)])).Throws<ArgumentOutOfRangeException>();
-        await Assert.That(() => allocator.Allocate(512, [new(64, 1, 128, 0)])).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => allocator.Allocate(512, [new(FrameUniformsGpu.MaxSceneLights, 1, 128, 0)])).Throws<ArgumentOutOfRangeException>();
         await Assert.That(() => allocator.Allocate(uint.MaxValue, [new(2, 1, 256, 0)])).Throws<OverflowException>();
         await Assert.That(allocator.Tiles(2).SequenceEqual(kept)).IsTrue();
         allocator.Allocate(512, [new(0, 1, 256, -1), new(2, 1, 256, 0)]);

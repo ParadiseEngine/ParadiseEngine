@@ -195,9 +195,7 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
         if (_ctx.Trace.TakeGiStartOver()) StartOver();
         else Invalidate(Reach(_ctx.Trace.TakeJoinedGiBounds(), fit));
         ApplyInvalidations();
-        _lightHierarchy.Build(_ctx.Scene.Lights, gi.LightCullingEnabled);
-        ref readonly var lightTree = ref _lightHierarchy.Data;
-        _ctx.Renderer.UpdateBuffer<GiLightTreeGpu>(_lightTreeBuffer, 0, MemoryMarshal.CreateReadOnlySpan(in lightTree, 1));
+        _lightHierarchy.Build(_ctx.Scene.Lights, _ctx.LightCount, gi.LightCullingEnabled);
         // After EnsureVolume: a refit recreates the state buffers, and the scene must bind the
         // one this frame's atlases are blended against, not the handle that was just destroyed.
         ShadingStateBuffer = _stateBuffers[_current];
@@ -209,7 +207,9 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
         // From here on the frame owes the scheduler an end: if the rest of setup throws, the frame's
         // EndFrame(false) puts the selected probes back rather than skipping them.
         _advancePending = true;
+        EnsureUpdateBuffer(_probeCount + _lightHierarchy.Words);
         _ctx.Renderer.UpdateBuffer<ProbeUpdateScheduler.Update>(_updateBuffer, 0, _scheduler.Updates);
+        _lightHierarchy.Upload(_ctx.Renderer, _lightTreeBuffer, _updateBuffer, _probeCount);
         EnsureRayBuffer(windowCount * rays);
 
         var next = 1 - _current;
@@ -646,11 +646,13 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
         for (var i = 0; i < 2; i++) _ctx.Renderer.UpdateBuffer<Vector4>(_stateBuffers[i], 0, states);
     }
 
+    /// <summary>Makes room for <paramref name="count"/> <c>int2</c>s: an update for each probe, then the light tree's
+    /// words (giLights.slang), which grow with the scene's lights.</summary>
     private void EnsureUpdateBuffer(int count)
     {
         if (_updateBuffer.IsValid && count <= _updateCapacity) return;
         if (_updateBuffer.IsValid) _ctx.Renderer.DestroyBuffer(_updateBuffer);
-        _updateCapacity = count;
+        _updateCapacity = Math.Max(count, _updateCapacity + _updateCapacity / 2);
         _updateBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc(
             "PbrProbeUpdates", (ulong)count * 8, BufferUsage.Storage | BufferUsage.CopyDst));
     }

@@ -5,7 +5,7 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>How many lights reach each froxel of the Forward+ light grid, for a scene seen at a frame size: what every
 /// froxel's light set holds, nothing cut short.</summary>
 /// <remarks>A diagnostic for choosing a light budget (#553), not a part of any frame. It counts every light of the
-/// scene, those past <see cref="FrameUniformsGpu.MaxSceneLights"/> too, with the CPU reference <c>lightCull.slang</c>
+/// scene, those past <see cref="PbrRenderer.LightBudget"/> too, with the CPU reference <c>lightCull.slang</c>
 /// is tested against: one sphere-box test for every froxel and light, so thousands of lights at a large frame take
 /// seconds. A directional light reaches every froxel, as it does in the lists.</remarks>
 public sealed class LightGridOccupancy

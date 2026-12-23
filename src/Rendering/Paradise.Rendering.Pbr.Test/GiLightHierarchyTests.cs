@@ -10,10 +10,10 @@ public class GiLightHierarchyTests
 {
     private const int QueryCount = 256;
 
-    private static PbrLight[] Lights() => Enumerable.Range(0, 64).Select(slot => new PbrLight
+    private static PbrLight[] Lights(int count = 64) => Enumerable.Range(0, count).Select(slot => new PbrLight
     {
         Type = slot % 3 == 0 ? PbrLightType.Spot : PbrLightType.Point,
-        Position = new Vector3((slot % 8) * 20 - 80, slot / 8 * 15 - 60, slot % 5 * 18 - 36),
+        Position = new Vector3((slot % 8) * 20 - 80, slot / 8 % 8 * 15 - 60, slot % 5 * 18 - 36 + slot / 64 * 90),
         Range = 4 + slot % 4,
         IndirectEnergy = slot % 11 == 0 ? 0 : 1,
     }).ToArray();
@@ -30,26 +30,37 @@ public class GiLightHierarchyTests
         }).ToArray();
     }
 
-    private static ulong BruteForce(IReadOnlyList<PbrLight> lights, Vector3 position)
+    /// <summary>The slots a walk of the tree finds, sorted.</summary>
+    private static int[] Query(GiLightHierarchy hierarchy, Vector3 position, out int visited)
     {
-        var mask = 0ul;
-        for (var slot = 0; slot < Math.Min(lights.Count, FrameUniformsGpu.MaxSceneLights); slot++)
+        var slots = new List<int>();
+        visited = hierarchy.Query(position, slots);
+        slots.Sort();
+        return [.. slots];
+    }
+
+    private static List<int> BruteForce(IReadOnlyList<PbrLight> lights, Vector3 position)
+    {
+        var slots = new List<int>();
+        for (var slot = 0; slot < lights.Count; slot++)
         {
             var light = lights[slot];
             if (light.IndirectEnergy <= 0 || light.Intensity == 0 || light.Color == Vector3.Zero) continue;
             if (light.Type == PbrLightType.Directional || light.Range <= 0
                 || Vector3.Distance(position, light.Position) <= light.Range)
-                mask |= 1ul << slot;
+                slots.Add(slot);
         }
-        return mask;
+        return slots;
     }
 
     [Test]
-    public async Task world_space_queries_retain_every_contributing_light_and_prune_distant_subtrees()
+    [Arguments(64)]
+    [Arguments(FrameUniformsGpu.MaxSceneLights)]
+    public async Task world_space_queries_retain_every_contributing_light_and_prune_distant_subtrees(int count)
     {
-        var lights = Lights();
+        var lights = Lights(count);
         var hierarchy = new GiLightHierarchy();
-        hierarchy.Build(lights);
+        hierarchy.Build(lights, count);
         var contributing = 0;
         var candidates = 0;
         var visited = 0;
@@ -57,11 +68,11 @@ public class GiLightHierarchyTests
         {
             var position = new Vector3(query.X, query.Y, query.Z);
             var expected = BruteForce(lights, position);
-            var mask = hierarchy.Query(position, out var nodes);
-            if ((mask & expected) != expected)
-                throw new InvalidOperationException($"Query at {position} lost lights: expected {expected:x16}, got {mask:x16}.");
-            contributing += BitOperations.PopCount(expected);
-            candidates += BitOperations.PopCount(mask);
+            var found = Query(hierarchy, position, out var nodes);
+            if (expected.Except(found).Any() || found.Distinct().Count() != found.Length)
+                throw new InvalidOperationException($"Query at {position}: expected [{string.Join(", ", expected)}] once each, got [{string.Join(", ", found)}].");
+            contributing += expected.Count;
+            candidates += found.Length;
             visited += nodes;
         }
         await Assert.That(contributing).IsGreaterThan(100);
@@ -74,9 +85,9 @@ public class GiLightHierarchyTests
     {
         var lights = Lights();
         var hierarchy = new GiLightHierarchy();
-        hierarchy.Build(lights);
+        hierarchy.Build(lights, lights.Length);
         var before = GC.GetAllocatedBytesForCurrentThread();
-        hierarchy.Build(lights);
+        hierarchy.Build(lights, lights.Length);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         await Assert.That(allocated).IsEqualTo(0L);
     }
@@ -97,11 +108,18 @@ public class GiLightHierarchyTests
             new() { Type = PbrLightType.Directional, Color = -Vector3.One },
         ];
         var hierarchy = new GiLightHierarchy();
-        hierarchy.Build(lights);
-        await Assert.That(hierarchy.Query(new Vector3(1_000_000), out var visited)).IsEqualTo(0x187ul);
-        await Assert.That(visited).IsEqualTo(0);
-        hierarchy.Build([]);
-        await Assert.That(hierarchy.Query(Vector3.Zero, out _)).IsEqualTo(0ul);
+        hierarchy.Build(lights, lights.Length);
+        int[] expected = [0, 1, 2, 7, 8];
+        await Assert.That(Query(hierarchy, new Vector3(1_000_000), out var visited).SequenceEqual(expected)).IsTrue();
+        await Assert.That(visited).IsEqualTo(expected.Length);
+        hierarchy.Build([], 0);
+        await Assert.That(Query(hierarchy, Vector3.Zero, out _)).IsEmpty();
+        // A light that reaches everywhere is one node; bounded ones take a branch between any two subtrees as well.
+        var most = Lights(FrameUniformsGpu.MaxSceneLights).Select(light => light with { IndirectEnergy = 1 }).ToArray();
+        hierarchy.Build(most, most.Length, spatialCulling: false);
+        await Assert.That(hierarchy.Nodes.Length).IsEqualTo(most.Length);
+        hierarchy.Build(most, most.Length);
+        await Assert.That(hierarchy.Nodes.Length).IsEqualTo(most.Length * 2 - 1);
     }
 
     [Test]
@@ -111,12 +129,12 @@ public class GiLightHierarchyTests
         {
             var hierarchy = new GiLightHierarchy();
             var light = new PbrLight { Type = PbrLightType.Point, Position = centre, Range = 3.7f };
-            hierarchy.Build([light]);
+            hierarchy.Build([light], 1);
             foreach (var axis in new[] { Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ })
             {
-                await Assert.That(hierarchy.Query(centre + axis * light.Range, out _)).IsEqualTo(1ul);
-                await Assert.That(hierarchy.Query(centre - axis * light.Range, out _)).IsEqualTo(1ul);
-                await Assert.That(hierarchy.Query(centre + axis * light.Range * 2, out _)).IsEqualTo(0ul);
+                await Assert.That(Query(hierarchy, centre + axis * light.Range, out _).Length).IsEqualTo(1);
+                await Assert.That(Query(hierarchy, centre - axis * light.Range, out _).Length).IsEqualTo(1);
+                await Assert.That(Query(hierarchy, centre + axis * light.Range * 2, out _)).IsEmpty();
             }
         }
     }
@@ -129,13 +147,15 @@ public class GiLightHierarchyTests
             Type = PbrLightType.Point, Position = new Vector3(slot * 10, 0, 0), Range = 1,
         }).ToArray();
         var hierarchy = new GiLightHierarchy();
-        hierarchy.Build(lights);
-        await Assert.That(hierarchy.Query(lights[63].Position, out _)).IsEqualTo(1ul << 63);
-        await Assert.That(hierarchy.Query(lights[64].Position, out _)).IsEqualTo(0ul);
+        hierarchy.Build(lights, 64);
+        await Assert.That(Query(hierarchy, lights[63].Position, out _).Single()).IsEqualTo(63);
+        await Assert.That(Query(hierarchy, lights[64].Position, out _)).IsEmpty();
+        hierarchy.Build(lights, 65);
+        await Assert.That(Query(hierarchy, lights[64].Position, out _).Single()).IsEqualTo(64);
         lights[63] = lights[63] with { Position = new Vector3(-100) };
-        hierarchy.Build(lights);
-        await Assert.That(hierarchy.Query(new Vector3(630, 0, 0), out _)).IsEqualTo(0ul);
-        await Assert.That(hierarchy.Query(lights[63].Position, out _)).IsEqualTo(1ul << 63);
+        hierarchy.Build(lights, 64);
+        await Assert.That(Query(hierarchy, new Vector3(630, 0, 0), out _)).IsEmpty();
+        await Assert.That(Query(hierarchy, lights[63].Position, out _).Single()).IsEqualTo(63);
     }
 
     [Test]
@@ -157,10 +177,32 @@ public class GiLightHierarchyTests
         await Assert.That(culled.Where((_, index) => index % 4 != 3).Any(channel => channel > 20)).IsTrue();
     }
 
-    private static byte[] RenderRoom(IReadbackRenderer backend, bool culling, float intensity)
+    /// <summary>The room's shadowed light in slot 150, past the froxel masks, bounces what it does in slot 0: the lights
+    /// ahead of it are dark.</summary>
+    [Test]
+    public async Task a_light_far_down_the_scene_bounces_as_it_does_first()
+    {
+        IReadbackRenderer backend;
+        try { backend = TestBackend.CreateHeadless(96, 96); }
+        catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
+        {
+            GpuRequirement.Skip($"No WebGPU adapter available: {error.Message}");
+            return;
+        }
+        using var lifetime = backend;
+        var first = RenderRoom(backend, culling: true, intensity: 1);
+        var later = RenderRoom(backend, culling: true, intensity: 1, darkLightsFirst: 150);
+        var noBounce = RenderRoom(backend, culling: true, intensity: 0, darkLightsFirst: 150);
+        await Assert.That(later.SequenceEqual(first)).IsTrue();
+        await Assert.That(later.SequenceEqual(noBounce)).IsFalse();
+    }
+
+    private static byte[] RenderRoom(IReadbackRenderer backend, bool culling, float intensity, int darkLightsFirst = 0)
     {
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 96, 96);
         var scene = LitRoom(pbr);
+        for (var i = 0; i < darkLightsFirst; i++)
+            scene.Lights.Insert(0, new PbrLight { Type = PbrLightType.Point, Position = new Vector3(0, 50, 0), Range = 0.1f, Intensity = 0 });
         var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
         gi.Settings = gi.Settings with { LightCullingEnabled = culling, Intensity = intensity };
         pbr.BuildTraceGeometry();
@@ -225,29 +267,34 @@ public class GiLightHierarchyTests
         }
         using var lifetime = backend;
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
-        var lights = Lights();
+        var lights = Lights(QueryCount);
         lights[11] = lights[11] with { Type = PbrLightType.Directional, IndirectEnergy = 1 };
         lights[33] = lights[33] with { Range = 0, IndirectEnergy = 1 };
         var queries = Positions(lights);
         var hierarchy = new GiLightHierarchy();
-        hierarchy.Build(lights);
+        hierarchy.Build(lights, lights.Length);
         var feature = new QueryFeature(backend, hierarchy, queries);
         pbr.Pipeline.Add(feature, PbrFeatureOrder.GlobalIllumination + 1);
         pbr.RenderFrame(new PbrScene
         {
             Camera = new PbrCamera { View = Matrix4x4.Identity, Projection = Matrix4x4.Identity },
         });
-        var actual = MemoryMarshal.Cast<byte, ulong>(backend.ReadbackBuffer(feature.Output, 0, QueryCount * 8)).ToArray();
+        var actual = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(feature.Output, 0, QueryCount * QueryFeature.Words * 4)).ToArray();
+        var several = 0;
         for (var index = 0; index < queries.Length; index++)
         {
             var query = queries[index];
-            var expected = hierarchy.Query(new Vector3(query.X, query.Y, query.Z), out _);
-            if (actual[index] != expected)
-                throw new InvalidOperationException($"GPU query {index}: expected {expected:x16}, got {actual[index]:x16}.");
+            // In the order the walk found them: a count, then the slots.
+            var expected = new List<int>();
+            hierarchy.Query(new Vector3(query.X, query.Y, query.Z), expected);
+            var words = actual.AsSpan(index * QueryFeature.Words, QueryFeature.Words);
+            var found = words[1..(1 + Math.Min((int)words[0], QueryFeature.Words - 1))].ToArray().Select(slot => (int)slot).ToArray();
+            if (words[0] != expected.Count || !found.SequenceEqual(expected))
+                throw new InvalidOperationException($"GPU query {index}: expected [{string.Join(", ", expected)}], got {words[0]} [{string.Join(", ", found)}].");
+            if (expected.Count > 2) several++;
         }
-        await Assert.That(actual.Any(mask => BitOperations.PopCount(mask) > 2)).IsTrue();
+        await Assert.That(several).IsGreaterThan(0);
         await Assert.That(Unsafe.SizeOf<GiLightNodeGpu>()).IsEqualTo(32);
-        await Assert.That(Unsafe.SizeOf<GiLightTreeGpu>()).IsEqualTo(4080);
     }
 
     private sealed class QueryFeature : IRenderFeature
@@ -257,18 +304,27 @@ public class GiLightHierarchyTests
         private readonly ComputePipelineHandle _pipeline;
         private readonly BufferHandle _tree;
         private readonly BufferHandle _positions;
+        private readonly BufferHandle _nodes;
+        // As in the probes' buffer, the nodes start past other words.
+        private const int FirstWord = 5;
+        private readonly ulong _nodeBytes;
         public BufferHandle Output { get; }
+
+        /// <summary>Words a query writes: how many lights it found, then their slots.</summary>
+        public const int Words = 16;
+        private static readonly ulong s_treeBytes = (ulong)Unsafe.SizeOf<GiLightTreeGpu>();
 
         public QueryFeature(IReadbackRenderer renderer, GiLightHierarchy hierarchy, Vector4[] positions)
         {
             _renderer = renderer;
             _program = ShaderProgramLoader.Load(typeof(GiLightHierarchyTests).Assembly, "Shaders.giLightFixture");
             _pipeline = renderer.CreateComputePipeline(_program);
-            _tree = renderer.CreateBuffer(new BufferDesc("Test.GiLightTree", 4080, BufferUsage.Uniform | BufferUsage.CopyDst));
+            _tree = renderer.CreateBuffer(new BufferDesc("Test.GiLightTree", s_treeBytes, BufferUsage.Uniform | BufferUsage.CopyDst));
             _positions = renderer.CreateBuffer(new BufferDesc("Test.GiLightPositions", QueryCount * 16, BufferUsage.Storage | BufferUsage.CopyDst));
-            Output = renderer.CreateBuffer(new BufferDesc("Test.GiLightMasks", QueryCount * 8, BufferUsage.Storage | BufferUsage.CopySrc));
-            ref readonly var tree = ref hierarchy.Data;
-            renderer.UpdateBuffer<GiLightTreeGpu>(_tree, 0, MemoryMarshal.CreateReadOnlySpan(in tree, 1));
+            Output = renderer.CreateBuffer(new BufferDesc("Test.GiLightSlots", QueryCount * Words * 4, BufferUsage.Storage | BufferUsage.CopySrc));
+            _nodeBytes = (ulong)(FirstWord + hierarchy.Words) * 8;
+            _nodes = renderer.CreateBuffer(new BufferDesc("Test.GiLightNodes", _nodeBytes, BufferUsage.Storage | BufferUsage.CopyDst));
+            hierarchy.Upload(renderer, _tree, _nodes, FirstWord);
             renderer.UpdateBuffer<Vector4>(_positions, 0, positions);
         }
 
@@ -280,9 +336,10 @@ public class GiLightHierarchyTests
             frame.Graph.AddComputePass("Test.GiLightQueries", RenderPassEvent.GlobalIllumination)
                 .BindGroup(0, "Test.GiLightQueries", ShaderPrograms.FindGroup(_program, 0),
                 [
-                    GraphBinding.Buffer(0, Output, 0, QueryCount * 8),
-                    GraphBinding.Buffer(1, _tree, 0, 4080),
+                    GraphBinding.Buffer(0, Output, 0, QueryCount * Words * 4),
+                    GraphBinding.Buffer(1, _tree, 0, s_treeBytes),
                     GraphBinding.Buffer(2, _positions, 0, QueryCount * 16),
+                    GraphBinding.Buffer(3, _nodes, 0, _nodeBytes),
                 ])
                 .NeverCull()
                 .Record(this, Record);
@@ -300,6 +357,7 @@ public class GiLightHierarchyTests
             _renderer.DestroyComputePipeline(_pipeline);
             _renderer.DestroyBuffer(_tree);
             _renderer.DestroyBuffer(_positions);
+            _renderer.DestroyBuffer(_nodes);
             _renderer.DestroyBuffer(Output);
         }
     }

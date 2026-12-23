@@ -5,9 +5,9 @@
 #define PARADISE_LIGHTING_SLANG
 
 static const float PI = 3.14159265359;
-// The lights a frame shades, the size of the CPU tables: no buffer layout or shader loop depends on
-// it. Mirrored by FrameUniformsGpu.MaxSceneLights.
-static const int MaxSceneLights = 64;
+// The most lights any frame shades; the host's budget (PbrRenderer.LightBudget) is lower by default. A
+// frame's own count is sceneLightCount(): loop to that. Mirrored by FrameUniformsGpu.MaxSceneLights.
+static const int MaxSceneLights = 1024;
 
 // Shadow views a frame may plan, independent of the light count and the physical atlas extent.
 // Mirrored by FrameUniformsGpu.MaxShadowViews.

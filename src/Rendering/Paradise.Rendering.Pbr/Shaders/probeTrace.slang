@@ -6,6 +6,9 @@
 #include "Common/probes.slang"
 #include "Common/probeUpdateWindow.slang"
 #include "Common/bvh.slang"
+
+// The light tree's nodes follow the probe updates (ProbeGiFeature): it has no storage buffer of its own.
+int2 giLightWord(uint index) { return probeUpdates[index]; }
 #include "Common/giLights.slang"
 
 // xyz: radiance along the ray, w: hit distance — negative for a back-face hit (the probe is
@@ -47,23 +50,14 @@ float3 skyRadiance(float3 d)
 /// light energy is the radiance multiplier), shadowed by the same maps the scene pass samples.
 float3 directLight(float3 worldPos, float3 N, float2 noiseCoord)
 {
-    uint2 mask = giLightMask(worldPos);
     float3 sum = float3(0.0, 0.0, 0.0);
-    // Visit admitted lights in scene order, preserving floating-point accumulation and the
-    // light slot used by shadow maps. Tree order is spatial and must not reorder the sum.
-    while (any(mask != uint2(0, 0)))
+    // Shaded at the leaves the walk reaches, so in the tree's order rather than the scene's: a point several
+    // lights reach can differ from the sum by slot in its last bits.
+    uint node = 0;
+    uint slot;
+    while (nextGiLight(worldPos, node, slot))
     {
-        int i;
-        if (mask.x != 0)
-        {
-            i = firstbitlow(mask.x);
-            mask.x &= mask.x - 1;
-        }
-        else
-        {
-            i = 32 + firstbitlow(mask.y);
-            mask.y &= mask.y - 1;
-        }
+        int i = (int)slot;
         SceneLight light = sceneLight(i);
         if (light.sizeParams.z <= 0.0) continue;
         float3 L;

@@ -79,7 +79,7 @@ public record struct ShadowCacheStatistics
 internal sealed class ShadowViewCache
 {
     private const int FacesPerLight = ShadowAtlasAllocator.MaxViewsPerLight;
-    private const int Slots = FrameUniformsGpu.MaxSceneLights * FacesPerLight;
+    private const int InitialSlots = 64 * FacesPerLight;
     /// <summary>Casters a churning frame looks at, at most.</summary>
     internal const int Samples = 32;
     private const int LongestProbeInterval = 32;
@@ -143,8 +143,9 @@ internal sealed class ShadowViewCache
             HashCode.Combine(RuntimeHelpers.GetHashCode(key.Instance), RuntimeHelpers.GetHashCode(key.Primitive));
     }
 
-    private readonly Entry[] _entries = new Entry[Slots];
-    private readonly bool[] _planned = new bool[Slots];
+    // By light slot and face, and as long as the highest light slot that ever had a local view needs.
+    private Entry[] _entries = new Entry[InitialSlots];
+    private bool[] _planned = new bool[InitialSlots];
     private readonly Pending[] _pending = new Pending[FrameUniformsGpu.MaxShadowViews];
     private int _pendingCount;
     private bool _frameOpen;
@@ -207,7 +208,7 @@ internal sealed class ShadowViewCache
     /// <summary>Forgets every kept tile and the caster baseline, as when the atlas is cleared whole or recreated.</summary>
     public void Invalidate()
     {
-        for (var slot = 0; slot < Slots; slot++) _entries[slot].Valid = false;
+        for (var slot = 0; slot < _entries.Length; slot++) _entries[slot].Valid = false;
         _pendingCount = 0;
         _committedValid = false;
         _tracking = false;
@@ -318,6 +319,13 @@ internal sealed class ShadowViewCache
     public ShadowRedrawCause? Plan(in ShadowView view, int index, bool gpuReaches)
     {
         var slot = view.LightIndex * FacesPerLight + view.Face;
+        if (slot >= _entries.Length)
+        {
+            var capacity = _entries.Length;
+            while (capacity <= slot) capacity *= 2;
+            Array.Resize(ref _entries, capacity);
+            Array.Resize(ref _planned, capacity);
+        }
         _planned[slot] = true;
         ref readonly var entry = ref _entries[slot];
         ShadowRedrawCause? cause =
@@ -364,7 +372,7 @@ internal sealed class ShadowViewCache
     /// <summary>Invalidates every slot this frame did not plan: another view may draw over its old tile.</summary>
     public void EndPlan()
     {
-        for (var slot = 0; slot < Slots; slot++)
+        for (var slot = 0; slot < _entries.Length; slot++)
             if (!_planned[slot]) _entries[slot].Valid = false;
     }
 
