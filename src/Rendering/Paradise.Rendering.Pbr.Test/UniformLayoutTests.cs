@@ -12,10 +12,10 @@ public class UniformLayoutTests
         ShaderProgramLoader.Load(typeof(PbrRenderer).Assembly, "Shaders.pbr");
 
     [Test]
-    public async Task mirrors_match_the_reflected_layout()
+    public async Task the_program_holds_the_structs_the_engine_writes_it_with()
     {
         var program = LoadProgram();
-        UniformLayoutValidator.Validate(program); // checks reflected fields against the mirror structs' own offsets and sizes
+        UniformLayoutValidator.Validate(program);
         await Assert.That(program.UniformBlocks.Length).IsEqualTo(6); // draw, frame, material, ssao, probeVolume, decalFrame
     }
 
@@ -24,7 +24,7 @@ public class UniformLayoutTests
     {
         await Assert.That(Unsafe.SizeOf<DrawUniformsGpu>()).IsEqualTo(208);
         await Assert.That(Unsafe.SizeOf<FrameUniformsGpu>()).IsEqualTo(464);
-        await Assert.That(Unsafe.SizeOf<MaterialUniformsGpu>()).IsEqualTo(128);
+        await Assert.That(Unsafe.SizeOf<MaterialUniformsGpu>()).IsEqualTo(352);
         await Assert.That(Unsafe.SizeOf<SceneLightGpu>()).IsEqualTo(96);
         await Assert.That(Unsafe.SizeOf<FrameLightGpu>()).IsEqualTo(112);
         await Assert.That(Unsafe.SizeOf<ShadowViewGpu>()).IsEqualTo(112);

@@ -45,6 +45,21 @@ var textures = new PbrKtx2Textures
 var materialId = pbr.Materials.AddMaterial(description, textures);
 ```
 
+A built `.material` document maps to the description with `PbrMaterialDocument.Describe`
+(`Paradise.Runtime.Pbr`), over the `LevelMaterialData` that `ExportDocumentReader.ReadMaterial` reads; its
+texture slots are paths the loader resolves into `PbrKtx2Textures` itself. A document written before a field
+existed maps to the description's default for it, and it refuses an alpha mode or a procedural recipe
+(`MaterialKind`) the renderer does not have, by name.
+
+Each of the five textures has a `KHR_texture_transform` of its own (`BaseColorUvTransform`,
+`MetallicRoughnessUvTransform`, `NormalUvTransform`, `OcclusionUvTransform`, `EmissiveUvTransform`; the
+identity by default), which the shaders apply as the matrix `PbrUvTransform.ToMatrix()` builds. The
+description also carries the factors of glTF's material extensions (#571): `Clearcoat`, `Sheen`, `Anisotropy`,
+`Specular`, `Ior` and `Iridescence`, null where a material does not use one, and `Extensions`, which says
+which are set. They reach the material block with glTF's defaults for the ones left null, and no stock shading
+reads them yet; their textures have no slot (the fragment stage binds 15 of the 16 sampled textures WebGPU
+grants by default, and a game's program takes the last).
+
 `AddMaterial` uploads payloads synchronously without retaining them. Keep them valid and
 unchanged until the call returns; afterwards the loader may release or reuse their memory.
 `PbrMaterialAssetType` transcodes in its worker-side `Decode` and uploads in `Upload`. A host that
@@ -144,11 +159,11 @@ in the project's root namespace. It holds:
 
 - a blittable struct per uniform block (`LavaGpu`), its fields at the reflected offsets, and a
   property per field. Mirrored types are `float`, `int`, `uint`, `float2`/`3`/`4`
-  (`Vector2`/`3`/`4`), `float4x4` (`Matrix4x4`, laid out as `DrawUniformsGpu`'s matrices), structs
+  (`Vector2`/`3`/`4`), `int2`/`3`/`4` and `uint2`/`3`/`4` (`Paradise.Rendering.Int2` to `UInt4`), `float4x4` (`Matrix4x4`, laid out as `DrawUniformsGpu`'s matrices), structs
   of these, and one-dimensional arrays of any of them, as `GetX(i)`/`SetX(i, v)` and `XLength`
   (elements padded to the uniform stride, so a `float[4]` is 64 bytes). Anything else fails the
   build with `PMP001`, naming the field: `bool` (Slang emits a WGSL `bool`, which a uniform buffer
-  cannot hold, so the program would not compile on WebGPU; declare a `uint`), `int3`, `float3x3`,
+  cannot hold, so the program would not compile on WebGPU; declare a `uint`), `float3x3`,
   `half`, arrays of arrays, arrays of resources, a texture that is not a float `Texture2D`,
   `Texture2DArray` or `Texture3D`. Storage buffers and storage textures are left to `extraEntries`.
 - a `MaterialTexture` property per texture and a `SamplerHandle` property per sampler, of the kind
@@ -164,7 +179,7 @@ in the project's root namespace. It holds:
   reflects user attributes but not field initializers, so `float flow = 0.4;` is not carried over;
   `MaterialParameterLayout` exposes both annotations for an editor.
 - `ParameterLayout`, the layout it was made from. `AddMaterial` checks it against the program's
-  reflection first, as `ShaderMirror` does for the engine's own blocks, so a file generated from an
+  reflection first, as `ShaderStruct` does for the engine's own blocks, so a file generated from an
   older shader cannot draw: the error names the field, texture or sampler that differs.
 
 A renamed or removed shader field is a compile error at the line that sets it. The parameters belong
@@ -178,6 +193,47 @@ trimming and NativeAOT safe. The values live in the type, not in the buffer, so 
 (a record in a bindless table) can back the same type. Hand-written `extraEntries`, `targets` and
 `UpdateExtraEntry` keep working, for bindings the type does not hold or textures it leaves unset;
 they cannot name a block, a sampler or a texture it sets.
+
+A surface shader needs no marking: a `SlangSurfaceShader` whose file declares bindings of its own
+(group 2, from 7) gets its type from its main program's reflection, named after the file, and the
+type's `LoadSurfaceShader()` takes the place of `LoadProgram()`:
+
+```slang
+#include "Common/surfaceShader.slang"
+#include "Common/materialParameters.slang"
+
+struct Wave
+{
+    [Range(-10.0, 10.0)] float rise;
+};
+[[vk::binding(7, 2)]] ConstantBuffer<Wave> wave;
+
+void surface(SurfaceInput input, inout PbrSurface s) { }
+void displace(inout SurfaceVertex v) { v.position.y += wave.rise * v.time; }
+```
+
+```csharp
+var program = pbr.RegisterSurfaceShader(WaveParameters.LoadSurfaceShader()); // wave.slang
+var id = pbr.Materials.AddMaterial(desc, textures, program, new WaveParameters { Rise = 0.2f });
+```
+
+The surface's depth and motion programs declare the same group 2 (registration requires it), so the
+one type serves all three: `AddMaterial` checks it against each program's reflection, and the
+material's one bind group carries its buffers and textures into the prepass, the shadow casters and
+the motion vectors. A surface without bindings of its own generates nothing and builds as before. One
+whose bindings the generator cannot mirror fails the build with `PMP001`, as a marked program does;
+`<SlangSurfaceShader Include="..." MaterialParameters="false" />` leaves its bindings to
+`extraEntries` instead. A project with surface shaders compiles them in an IDE's design-time build
+too, so the types are there before the first build.
+
+### Structs for a game's own passes
+
+A game with render features or compute passes of its own can have the engine's treatment for their buffers:
+`<SlangShaderStructs>true</SlangShaderStructs>` in the project generates an internal `partial` C# struct for
+each struct its shaders lay out in a constant or structured buffer, `Ripple` as `RippleGpu`. Write it to the
+buffer, and check the pairing at load with `ShaderStruct.VerifyUniform<RippleGpu>(program, "ripple")`.
+`SlangShaderStructsExclude` names, comma-separated, the structs the project writes by hand. A project whose
+shaders include `Common/pbrCore.slang` gets structs for the engine's blocks they declare too.
 
 ## Cooked geometry
 

@@ -9,25 +9,39 @@
       <SlangShader Include="Shaders/lava.slang" MaterialParameters="true" />
 
     Items are read when the target runs, so a target that adds SlangShader items before compilation can
-    mark them too. The shaders are compiled first, in an IDE's design-time build as well (which does not
-    run BeforeBuild), but only when one opts in: a design-time build of any other project compiles none.
+    mark them too: SlangSurfaceShaders.targets marks a surface's main program MaterialParameters="surface",
+    whose type loads the surface's programs and which generates nothing without bindings of its own. The
+    shaders are compiled first, in an IDE's design-time build as well (which does not run BeforeBuild), but
+    only when one is marked: a design-time build of any other project compiles none.
+
+    Shader structs. A project that sets SlangShaderStructs=true hands every program's reflection to the
+    same generator, which emits a C# struct for each struct they lay out in a constant or structured
+    buffer: FrameUniforms gives FrameUniformsGpu, one partial struct however many programs declare it.
+    SlangShaderStructsExclude names, comma-separated, those the project writes by hand instead.
   -->
 
   <!-- The SDK already shows the generator RootNamespace, which names the generated type's namespace. -->
   <ItemGroup>
     <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="ParadiseMaterialParameters" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="ParadiseShaderStructs" />
+    <CompilerVisibleProperty Include="SlangShaderStructsExclude" />
   </ItemGroup>
 
   <!-- Before the analyzer config is written: it carries each AdditionalFiles item's metadata to the generator. -->
   <Target Name="_AddSlangMaterialParameterFiles" BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;CoreCompile">
     <ItemGroup>
       <_SlangMaterialParameterShader Include="@(SlangShader-&gt;WithMetadataValue('MaterialParameters', 'true'))" />
+      <_SlangMaterialParameterShader Include="@(SlangShader-&gt;WithMetadataValue('MaterialParameters', 'surface'))" />
+      <_SlangStructShader Include="@(SlangShader)" Exclude="@(_SlangMaterialParameterShader)" Condition="'$(SlangShaderStructs)' == 'true'" />
     </ItemGroup>
     <!-- Runs at most once a build, like any target: a no-op where BeforeBuild already compiled them. -->
-    <CallTarget Targets="CompileSlangShaders" Condition="'@(_SlangMaterialParameterShader)' != ''" />
+    <CallTarget Targets="CompileSlangShaders" Condition="'@(_SlangMaterialParameterShader)@(_SlangStructShader)' != ''" />
     <ItemGroup>
       <AdditionalFiles Include="@(_SlangMaterialParameterShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).reflection.json')"
-                       ParadiseMaterialParameters="true" />
+                       ParadiseMaterialParameters="%(_SlangMaterialParameterShader.MaterialParameters)"
+                       ParadiseShaderStructs="$(SlangShaderStructs)" />
+      <AdditionalFiles Include="@(_SlangStructShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).reflection.json')"
+                       ParadiseShaderStructs="true" />
     </ItemGroup>
   </Target>
 

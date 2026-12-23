@@ -6,22 +6,13 @@ using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
 
-[StructLayout(LayoutKind.Sequential)]
-internal struct PostUniformsGpu
-{
-    public Vector4 Screen;
-    public Vector4 A;
-    public Vector4 B;
-    public Vector4 C;
-    public Vector4 D;
-    public Vector4 E;
-    public Matrix4x4 InverseProjection;
-}
-
 /// <summary>Shared resource ownership and explicit color-chain advancement for one post effect.</summary>
-public abstract class PostEffectFeature : IRenderFeature
+public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
 {
-    private readonly PipelineHandle _pipeline;
+    private const string Program = "Shaders.postEffects";
+
+    private readonly string _fragment;
+    private PipelineHandle _pipeline;
     private readonly BindGroupLayoutDesc _layout;
     private readonly BufferHandle _uniforms;
     private readonly string _passName;
@@ -39,21 +30,20 @@ public abstract class PostEffectFeature : IRenderFeature
         _target = "PbrPost" + name;
         _display = display;
         _event = passEvent;
-        var program = ShaderPrograms.Load("Shaders.postEffects");
-        var uniforms = default(PostUniformsGpu);
-        ShaderMirror.Uniform(program, "post", ref uniforms)
-            .Field("screen", ref uniforms.Screen)
-            .Field("a", ref uniforms.A)
-            .Field("b", ref uniforms.B)
-            .Field("c", ref uniforms.C)
-            .Field("d", ref uniforms.D)
-            .Field("e", ref uniforms.E)
-            .Field("inverseProjection", ref uniforms.InverseProjection)
-            .End();
+        _fragment = fragment;
+        var program = ctx.Shaders.Load(Program);
+        ShaderStruct.VerifyUniform<PostUniformsGpu>(program, "post");
         _layout = ShaderPrograms.FindGroup(program, 0);
         _pipeline = ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: fragment);
         _uniforms = ctx.Renderer.CreateBuffer(new BufferDesc(_target + "Uniforms",
             (ulong)Unsafe.SizeOf<PostUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+    }
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != Program) return;
+        EnginePrograms.Swap(Context.Renderer, ref _pipeline,
+            Context.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: _fragment));
     }
 
     private protected PbrContext Context { get; }

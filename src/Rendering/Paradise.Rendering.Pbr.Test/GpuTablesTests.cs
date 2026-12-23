@@ -10,7 +10,7 @@ public class GpuTablesTests
     [StructLayout(LayoutKind.Sequential)]
     private struct FixtureUniforms
     {
-        public GpuTableOffsets Tables;
+        public GpuTableOffsetsGpu Tables;
         public uint Meshes;
         public uint Levels;
         public uint LevelGroups;

@@ -59,15 +59,30 @@ static const uint SDF_MOVE_UINTS = 12u;
 
 struct SdfGridBuildParams
 {
-    uint4 dims;    // xyz cells along each axis, w cells in all
-    float4 origin; // xyz the grid's corner, w the cell size
-    float4 sizes;  // x the guard
-    uint4 counts;  // x items, y kept shapes, z where the kept list starts, w where the lists start
-    uint4 placing; // x instances, y the scene's items (the instances' follow), z where each instance's first item sits in gridScratch
-    uint4 lists;   // x 1 where the whole lists are kept in gridLists, y a slot's slack, z where the arena starts, w where it ends
-    uint4 patch;   // x moved items (0: a build, not a patch), y where they sit in gridScratch, z cells they can reach at most, w this patch's stamp
-    uint4 patchAt; // x where the stamps sit in gridScratch, y scene shapes (the instances' stamps follow), z where the reached cells' list sits, w where the new entries are staged
-    uint4 room;    // x entries a patch can stage at most
+    uint3 dims;       // cells along each axis
+    uint cells;       // and in all
+    float4 origin;    // xyz the grid's corner, w the cell size
+    float4 sizes;     // x the guard
+    uint items;
+    uint kept;        // kept shapes
+    uint keptStart;   // where the kept list starts
+    uint poolStart;   // where the lists start
+    uint instances;
+    uint sceneItems;  // the scene's items; the instances' follow
+    uint firstsAt;    // where each instance's first item sits in gridScratch
+    uint keepsLists;  // 1 where the whole lists are kept in gridLists
+    uint slack;       // a slot's slack
+    uint arenaStart;
+    uint arenaEnd;
+    uint moves;       // moved items; 0 is a build, not a patch
+    uint movesAt;     // where they sit in gridScratch
+    uint reachBound;  // cells they can reach at most
+    uint stamp;       // this patch's stamp
+    uint stampsAt;    // where the stamps sit in gridScratch
+    uint sceneShapes; // scene shapes, whose stamps the instances' follow
+    uint reachedAt;   // where the reached cells' list sits
+    uint stagedAt;    // where the new entries are staged
+    uint stageBound;  // entries a patch can stage at most
 };
 
 struct SdfGridItem
@@ -88,7 +103,7 @@ struct SdfGridItem
 // Per cell, in quarters: where its slot starts, the distance passes' two arrays, its slot's size;
 // then the block sums, each instance's first item, the stamps, and a patch's own data.
 [[vk::binding(4, 0)]] RWStructuredBuffer<uint> gridScratch;
-// The whole lists, where gridOut holds the pruned ones, when gridBuild.lists.x is 1.
+// The whole lists, where gridOut holds the pruned ones, when gridBuild.keepsLists is 1.
 [[vk::binding(8, 0)]] RWStructuredBuffer<uint> gridLists;
 
 // The placed instances and their groups' shapes, as sdfField.slang's SdfInstance and
@@ -112,7 +127,7 @@ static const uint SDF_GLOBAL_ARENA = 2u;
 static const uint SDF_GLOBAL_OVERFLOW = 3u;
 static const uint SDF_GLOBAL_FLIPPED = 4u;
 
-uint sdfCells() { return gridBuild.dims.w; }
+uint sdfCells() { return gridBuild.cells; }
 uint sdfCountAt(uint c) { return c; }
 uint sdfCursorAt(uint c) { return sdfCells() + c; }
 uint sdfFlagAt(uint c) { return 2u * sdfCells() + c; }
@@ -126,7 +141,7 @@ uint sdfBlockAt(uint b) { return 4u * sdfCells() + b; }
 
 uint sdfCellIndex(uint3 at) { return at.x + gridBuild.dims.x * (at.y + gridBuild.dims.y * at.z); }
 
-bool sdfKeepsLists() { return gridBuild.lists.x != 0u; }
+bool sdfKeepsLists() { return gridBuild.keepsLists != 0u; }
 
 // The list being built: in gridLists where the whole lists are kept, in gridOut otherwise.
 uint sdfListLoad(uint at) { return sdfKeepsLists() ? gridLists[at] : gridOut[at]; }
@@ -137,7 +152,7 @@ void sdfListStore(uint at, uint entry)
 }
 
 // Whether the build's passes run: in a build, or in a patch whose arena ran out.
-bool sdfBuilds() { return gridBuild.patch.x == 0u || gridAtomics[sdfGlobalAt(SDF_GLOBAL_OVERFLOW)].load() != 0u; }
+bool sdfBuilds() { return gridBuild.moves == 0u || gridAtomics[sdfGlobalAt(SDF_GLOBAL_OVERFLOW)].load() != 0u; }
 
 // Whether a patch finds the empty cells' clearance again: one turned empty or listed, or the build's
 // passes ran in its place, which leave it to these.
@@ -156,7 +171,7 @@ void sdfSphereCells(float4 sphere, out int3 low, out int3 high)
     float3 lo = max((sphere.xyz - reach - origin) / cell, float3(0.0, 0.0, 0.0));
     float3 hi = (sphere.xyz + reach - origin) / cell;
     low = int3(lo);
-    high = min(int3(hi), int3(gridBuild.dims.xyz) - 1);
+    high = min(int3(hi), int3(gridBuild.dims) - 1);
 }
 
 bool sdfSphereReaches(float4 sphere, int3 at)
@@ -198,8 +213,8 @@ SdfGridItem sdfPlaceShape(uint k, uint s)
 void placeInstances(uint3 id : SV_DispatchThreadID)
 {
     uint k = id.x;
-    if (k >= gridBuild.placing.x) return;
-    uint first = gridBuild.placing.y + gridScratch[gridBuild.placing.z + k];
+    if (k >= gridBuild.instances) return;
+    uint first = gridBuild.sceneItems + gridScratch[gridBuild.firstsAt + k];
     uint count = (uint)gridInstances[k].group.y;
     for (uint s = 0u; s < count; s++) gridItems[first + s] = sdfPlaceShape(k, s);
 }
@@ -208,7 +223,7 @@ void placeInstances(uint3 id : SV_DispatchThreadID)
 [numthreads(256, 1, 1)]
 void clearStamps(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x < gridBuild.patchAt.y + gridBuild.placing.x) gridScratch[gridBuild.patchAt.x + id.x] = 0u;
+    if (id.x < gridBuild.sceneShapes + gridBuild.instances) gridScratch[gridBuild.stampsAt + id.x] = 0u;
 }
 
 [shader("compute")]
@@ -217,7 +232,7 @@ void clearCells(uint3 id : SV_DispatchThreadID)
 {
     if (!sdfBuilds()) return;
     uint c = id.x;
-    if (c == 0u) gridAtomics[sdfGlobalAt(SDF_GLOBAL_ARENA)].store(gridBuild.lists.z);
+    if (c == 0u) gridAtomics[sdfGlobalAt(SDF_GLOBAL_ARENA)].store(gridBuild.arenaStart);
     if (c >= sdfCells()) return;
     gridAtomics[sdfCountAt(c)].store(0u);
     gridAtomics[sdfCursorAt(c)].store(0u);
@@ -230,7 +245,7 @@ void clearCells(uint3 id : SV_DispatchThreadID)
 void countItems(uint3 id : SV_DispatchThreadID)
 {
     if (!sdfBuilds()) return;
-    if (id.x >= gridBuild.counts.x) return;
+    if (id.x >= gridBuild.items) return;
     SdfGridItem item = gridItems[id.x];
     int3 low;
     int3 high;
@@ -301,7 +316,7 @@ uint sdfScanShared(uint thread)
 }
 
 // A listed cell's slot: its items, the kept shapes, and room for a patch to grow its list into.
-uint sdfSlotSize(uint items) { return items > 0u ? items + gridBuild.counts.y + gridBuild.lists.y : 0u; }
+uint sdfSlotSize(uint items) { return items > 0u ? items + gridBuild.kept + gridBuild.slack : 0u; }
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -357,7 +372,7 @@ void scanAdd(uint3 id : SV_DispatchThreadID)
     if (!sdfBuilds()) return;
     uint c = id.x;
     if (c >= sdfCells()) return;
-    gridScratch[sdfStartAt(c)] += gridScratch[sdfBlockAt(c / SDF_SCAN_BLOCK)] + gridBuild.counts.w;
+    gridScratch[sdfStartAt(c)] += gridScratch[sdfBlockAt(c / SDF_SCAN_BLOCK)] + gridBuild.poolStart;
 }
 
 [shader("compute")]
@@ -365,12 +380,12 @@ void scanAdd(uint3 id : SV_DispatchThreadID)
 void scatterItems(uint3 id : SV_DispatchThreadID)
 {
     if (!sdfBuilds()) return;
-    if (id.x >= gridBuild.counts.x) return;
+    if (id.x >= gridBuild.items) return;
     SdfGridItem item = gridItems[id.x];
     int3 low;
     int3 high;
     sdfSphereCells(item.sphere, low, high);
-    uint kept = gridBuild.counts.y;
+    uint kept = gridBuild.kept;
     for (int z = low.z; z <= high.z; z++)
     for (int y = low.y; y <= high.y; y++)
     for (int x = low.x; x <= high.x; x++)
@@ -391,11 +406,11 @@ void finishCells(uint3 id : SV_DispatchThreadID)
     if (c >= sdfCells()) return;
     uint record = SDF_GRID_HEADER + SDF_GRID_RECORD * c;
     uint count = gridAtomics[sdfCountAt(c)].load();
-    uint kept = gridBuild.counts.y;
+    uint kept = gridBuild.kept;
     gridScratch[sdfSlotAt(c)] = sdfSlotSize(count);
     if (count == 0u)
     {
-        gridOut[record] = gridBuild.counts.z;
+        gridOut[record] = gridBuild.keptStart;
         gridOut[record + 1u] = kept;
         gridOut[record + 2u] = 0u;
         gridScratch[sdfDistanceA(c)] = SDF_GRID_CAP;
@@ -409,7 +424,7 @@ void finishCells(uint3 id : SV_DispatchThreadID)
     if (length <= SDF_SORT_LOCAL)
     {
         uint list[SDF_SORT_LOCAL];
-        for (uint k = 0u; k < kept; k++) list[k] = gridOut[gridBuild.counts.z + k];
+        for (uint k = 0u; k < kept; k++) list[k] = gridOut[gridBuild.keptStart + k];
         for (uint i = kept; i < length; i++)
         {
             uint entry = sdfListLoad(start + i);
@@ -429,7 +444,7 @@ void finishCells(uint3 id : SV_DispatchThreadID)
     }
     else
     {
-        for (uint k = 0u; k < kept; k++) sdfListStore(start + k, gridOut[gridBuild.counts.z + k]);
+        for (uint k = 0u; k < kept; k++) sdfListStore(start + k, gridOut[gridBuild.keptStart + k]);
         for (uint i = kept; i < length; i++)
         {
             uint entry = sdfListLoad(start + i);
@@ -454,7 +469,7 @@ void finishCells(uint3 id : SV_DispatchThreadID)
 // The least, over a window along one axis, of the larger of the offset and the last pass's distance.
 uint sdfWindow(uint3 at, uint axis, bool fromB)
 {
-    uint3 dims = gridBuild.dims.xyz;
+    uint3 dims = gridBuild.dims;
     int p = (int)at[axis];
     int length = (int)dims[axis];
     uint best = SDF_GRID_CAP;
@@ -471,7 +486,7 @@ uint sdfWindow(uint3 at, uint axis, bool fromB)
 
 uint3 sdfCellAt(uint c)
 {
-    uint3 dims = gridBuild.dims.xyz;
+    uint3 dims = gridBuild.dims;
     return uint3(c % dims.x, (c / dims.x) % dims.y, c / (dims.x * dims.y));
 }
 
@@ -655,9 +670,9 @@ void pruneCells(uint3 id : SV_DispatchThreadID)
 
 // A patch's data in gridScratch: moved item j, the cells it reaches (listed once each), and the
 // entries staged for them.
-uint sdfMoveAt(uint j) { return gridBuild.patch.y + SDF_MOVE_UINTS * j; }
-uint sdfReachedAt(uint r) { return gridBuild.patchAt.z + r; }
-uint sdfStagedAt(uint s) { return gridBuild.patchAt.w + s; }
+uint sdfMoveAt(uint j) { return gridBuild.movesAt + SDF_MOVE_UINTS * j; }
+uint sdfReachedAt(uint r) { return gridBuild.reachedAt + r; }
+uint sdfStagedAt(uint s) { return gridBuild.stagedAt + s; }
 
 float4 sdfMoveSphere(uint j, uint which)
 {
@@ -668,12 +683,12 @@ float4 sdfMoveSphere(uint j, uint which)
 // Where an entry's stamp sits: a scene shape's, or its instance's.
 uint sdfStampAt(uint entry)
 {
-    return gridBuild.patchAt.x + (entry < SDF_GRID_INSTANCE_BIT
+    return gridBuild.stampsAt + (entry < SDF_GRID_INSTANCE_BIT
         ? entry
-        : gridBuild.patchAt.y + ((entry - SDF_GRID_INSTANCE_BIT) >> SDF_GRID_INSTANCE_SHAPE_BITS));
+        : gridBuild.sceneShapes + ((entry - SDF_GRID_INSTANCE_BIT) >> SDF_GRID_INSTANCE_SHAPE_BITS));
 }
 
-bool sdfMovedNow(uint entry) { return gridScratch[sdfStampAt(entry)] == gridBuild.patch.w; }
+bool sdfMovedNow(uint entry) { return gridScratch[sdfStampAt(entry)] == gridBuild.stamp; }
 
 void sdfFlagOverflow() { gridAtomics[sdfGlobalAt(SDF_GLOBAL_OVERFLOW)].store(1u); }
 
@@ -692,7 +707,7 @@ void patchBegin()
 void patchMove(uint3 id : SV_DispatchThreadID)
 {
     uint j = id.x;
-    if (j >= gridBuild.patch.x) return;
+    if (j >= gridBuild.moves) return;
     uint at = sdfMoveAt(j);
     uint index = gridScratch[at + 8u];
     uint entry = gridScratch[at + 9u];
@@ -719,18 +734,18 @@ void patchMove(uint3 id : SV_DispatchThreadID)
         gridScratch[at + 3u] = asuint(item.sphere.w);
     }
     gridItems[index] = item;
-    gridScratch[sdfStampAt(entry)] = gridBuild.patch.w;
+    gridScratch[sdfStampAt(entry)] = gridBuild.stamp;
 }
 
 // Lists cell c among the cells the patch reaches, the first time a moved item reaches it, and zeroes
 // its counters for the passes that follow.
 void sdfReach(uint c)
 {
-    if (gridAtomics[sdfMarkAt(c)].exchange(gridBuild.patch.w) == gridBuild.patch.w) return;
+    if (gridAtomics[sdfMarkAt(c)].exchange(gridBuild.stamp) == gridBuild.stamp) return;
     gridAtomics[sdfCursorAt(c)].store(0u);
     gridAtomics[sdfFlagAt(c)].store(0u);
     uint r = gridAtomics[sdfGlobalAt(SDF_GLOBAL_REACHED)].add(1u);
-    if (r < gridBuild.patch.z) gridScratch[sdfReachedAt(r)] = c;
+    if (r < gridBuild.reachBound) gridScratch[sdfReachedAt(r)] = c;
     else sdfFlagOverflow();
 }
 
@@ -771,7 +786,7 @@ uint sdfBoxCells(float4 sphere)
 [numthreads(SDF_PATCH_GROUP, 1, 1)]
 void patchMark(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
 {
-    for (uint j = group.x; j < gridBuild.patch.x; j += SDF_MOST_GROUPS)
+    for (uint j = group.x; j < gridBuild.moves; j += SDF_MOST_GROUPS)
     for (uint which = 0u; which < 2u; which++)
     {
         float4 sphere = sdfMoveSphere(j, which);
@@ -788,7 +803,7 @@ void patchMark(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
 [numthreads(SDF_PATCH_GROUP, 1, 1)]
 void patchCount(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
 {
-    for (uint j = group.x; j < gridBuild.patch.x; j += SDF_MOST_GROUPS)
+    for (uint j = group.x; j < gridBuild.moves; j += SDF_MOST_GROUPS)
     {
         float4 sphere = sdfMoveSphere(j, 0u);
         uint cells = sdfBoxCells(sphere);
@@ -800,7 +815,7 @@ void patchCount(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
     }
 }
 
-uint sdfReachedCount() { return min(gridAtomics[sdfGlobalAt(SDF_GLOBAL_REACHED)].load(), gridBuild.patch.z); }
+uint sdfReachedCount() { return min(gridAtomics[sdfGlobalAt(SDF_GLOBAL_REACHED)].load(), gridBuild.reachBound); }
 
 // Each reached cell: its items after the patch (those of its whole list no moved item is, and the
 // moved ones that reach it now), into distance A, which the patch's distance passes find again; its
@@ -812,7 +827,7 @@ void patchAlloc(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= sdfReachedCount()) return;
     uint c = gridScratch[sdfReachedAt(id.x)];
-    uint kept = gridBuild.counts.y;
+    uint kept = gridBuild.kept;
     uint before = gridAtomics[sdfCountAt(c)].load();
     uint stays = 0u;
     if (before > 0u)
@@ -829,16 +844,16 @@ void patchAlloc(uint3 id : SV_DispatchThreadID)
     if ((before == 0u) != (after == 0u)) gridAtomics[sdfGlobalAt(SDF_GLOBAL_FLIPPED)].store(1u);
     uint staged = gridAtomics[sdfGlobalAt(SDF_GLOBAL_STAGED)].add(gained);
     gridScratch[sdfDistanceB(c)] = staged;
-    if (staged + gained > gridBuild.room.x)
+    if (staged + gained > gridBuild.stageBound)
     {
         sdfFlagOverflow();
         return;
     }
     if (after + kept > gridScratch[sdfSlotAt(c)] && after > 0u)
     {
-        uint size = after + kept + gridBuild.lists.y;
+        uint size = after + kept + gridBuild.slack;
         uint at = gridAtomics[sdfGlobalAt(SDF_GLOBAL_ARENA)].add(size);
-        if (at + size > gridBuild.lists.w)
+        if (at + size > gridBuild.arenaEnd)
         {
             sdfFlagOverflow();
             return;
@@ -855,7 +870,7 @@ void patchScatter(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
 {
     // Past the staging room or the arena, nothing more is written: the build's passes follow.
     if (gridAtomics[sdfGlobalAt(SDF_GLOBAL_OVERFLOW)].load() != 0u) return;
-    for (uint j = group.x; j < gridBuild.patch.x; j += SDF_MOST_GROUPS)
+    for (uint j = group.x; j < gridBuild.moves; j += SDF_MOST_GROUPS)
     {
         float4 sphere = sdfMoveSphere(j, 0u);
         uint entry = gridScratch[sdfMoveAt(j) + 9u];
@@ -881,13 +896,13 @@ void patchFinish(uint3 id : SV_DispatchThreadID)
     if (gridAtomics[sdfGlobalAt(SDF_GLOBAL_OVERFLOW)].load() != 0u) return;
     uint c = gridScratch[sdfReachedAt(id.x)];
     uint record = SDF_GRID_HEADER + SDF_GRID_RECORD * c;
-    uint kept = gridBuild.counts.y;
+    uint kept = gridBuild.kept;
     uint before = gridAtomics[sdfCountAt(c)].load();
     uint after = gridScratch[sdfDistanceA(c)];
     gridAtomics[sdfCountAt(c)].store(after);
     if (after == 0u)
     {
-        gridOut[record] = gridBuild.counts.z;
+        gridOut[record] = gridBuild.keptStart;
         gridOut[record + 1u] = kept;
         gridOut[record + 2u] = 0u;
         return;
@@ -899,7 +914,7 @@ void patchFinish(uint3 id : SV_DispatchThreadID)
     uint length = 0u;
     if (before == 0u)
     {
-        for (uint k = 0u; k < kept; k++) gridLists[start + k] = gridOut[gridBuild.counts.z + k];
+        for (uint k = 0u; k < kept; k++) gridLists[start + k] = gridOut[gridBuild.keptStart + k];
         length = kept;
     }
     else

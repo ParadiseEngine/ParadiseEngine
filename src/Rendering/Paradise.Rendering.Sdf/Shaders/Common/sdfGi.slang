@@ -1,5 +1,5 @@
 // Binding-free layout of the SDF path's irradiance probes, shared by the passes that trace,
-// blend and sample them. SdfGiUniformsGpu mirrors the struct and SdfGiMath.cs the ray set.
+// blend and sample them. SdfGiMath.cs mirrors the ray set.
 #ifndef PARADISE_SDF_GI_SLANG
 #define PARADISE_SDF_GI_SLANG
 

@@ -1,24 +1,6 @@
 using System.Numerics;
-using System.Runtime.InteropServices;
 
 namespace Paradise.Rendering.Pbr;
-
-/// <summary>One light as Forward+ binning sees it. Mirrors <c>CullLight</c> in
-/// lightCull.slang byte for byte.</summary>
-[StructLayout(LayoutKind.Sequential, Size = 32)]
-internal struct CullLightGpu
-{
-    /// <summary>xyz: the light's centre in VIEW space, w: its range; a directional light's is
-    /// <see cref="ClusterBinning.UnboundedRange"/> around the camera.</summary>
-    public Vector4 ViewPositionRange;
-
-    /// <summary>Scene light slot (element of <c>frameLights</c>): what a froxel's list names this light by.</summary>
-    public uint Slot;
-
-    private uint _pad0;
-    private uint _pad1;
-    private uint _pad2;
-}
 
 /// <summary>The froxel grid one frame is binned against: everything the assignment depends on
 /// besides the lights themselves.</summary>

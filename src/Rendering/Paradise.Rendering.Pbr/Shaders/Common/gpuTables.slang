@@ -1,13 +1,13 @@
 // Decodes GpuScene's group tables, packed into one buffer of uint4 so a cull pass stays within
 // WebGPU's default of eight storage buffers per stage. The including file declares
-// StructuredBuffer<uint4> tables and a uniform cull whose uint4 tables holds where each table
-// starts, in uint4s: meshes (four each), levels, level groups (four to a uint4) and groups.
+// StructuredBuffer<uint4> tables and a uniform cull whose GpuTableOffsets tables says where each
+// table starts: meshes (four uint4s each), levels, level groups (four to a uint4) and groups.
 #ifndef PARADISE_PBR_GPU_TABLES_SLANG
 #define PARADISE_PBR_GPU_TABLES_SLANG
 
 GpuMesh gpuMesh(uint index)
 {
-    uint at = cull.tables.x + index * 4;
+    uint at = cull.tables.meshes + index * 4;
     uint4 head = tables[at];
     GpuMesh mesh;
     mesh.firstLevel = head.x;
@@ -22,7 +22,7 @@ GpuMesh gpuMesh(uint index)
 
 GpuLevel gpuLevel(uint index)
 {
-    uint4 words = tables[cull.tables.y + index];
+    uint4 words = tables[cull.tables.levels + index];
     GpuLevel level;
     level.firstGroup = words.x;
     level.mirroredFirstGroup = words.y;
@@ -33,12 +33,12 @@ GpuLevel gpuLevel(uint index)
 
 uint gpuLevelGroup(uint index)
 {
-    return tables[cull.tables.z + index / 4][index % 4];
+    return tables[cull.tables.levelGroups + index / 4][index % 4];
 }
 
 GpuGroup gpuGroup(uint index)
 {
-    uint4 words = tables[cull.tables.w + index];
+    uint4 words = tables[cull.tables.groups + index];
     GpuGroup group;
     group.indexCount = words.x;
     group.firstIndex = words.y;

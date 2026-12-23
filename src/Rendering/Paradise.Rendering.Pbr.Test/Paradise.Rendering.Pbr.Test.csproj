@@ -7,7 +7,7 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <Nullable>enable</Nullable>
-    <!-- deprecatedNameFixture.slang names the shader API 3 shims on purpose;
+    <!-- deprecatedNameFixture.slang names the shader API 4 shims on purpose;
          tools/slang/test_shader_diagnostics.py checks the warnings it builds with. -->
     <NoWarn>$(NoWarn);SLANG31200</NoWarn>
   </PropertyGroup>
@@ -22,8 +22,10 @@
     <!-- Track shared includes so changes rebuild fixtures against the current layout. -->
     <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/Common/**/*.slang" />
     <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/Surface/**/*.slang" />
-    <!-- Surface shaders: every pass's program is generated from each at build time. -->
+    <!-- Surface shaders: every pass's program is generated from each at build time, and the parameters type of
+         each with bindings of its own; rawSurface opts out, for a binding the generator would refuse. -->
     <SlangSurfaceShader Include="Shaders/Surfaces/*.slang" />
+    <SlangSurfaceShader Update="Shaders/Surfaces/rawSurface.slang" MaterialParameters="false" />
   </ItemGroup>
 
   <ItemGroup>

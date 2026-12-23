@@ -61,8 +61,8 @@ public partial class ShaderReloadTests
         }
     }
 
-    private const string WaveRise = "material.procColorB.x * v.time";
-    private const string WaveRiseEdited = "material.procColorB.x * 2.0 * v.time + 0.25";
+    private const string WaveRise = "wave.rise * v.time";
+    private const string WaveRiseEdited = "wave.rise * 2.0 * v.time + 0.25";
 
     /// <summary>The wave surface's cube, lifted by its heightfield and rising, over a slab, under a shadowing light, with
     /// the prepass and motion vectors on; every pass is captured.</summary>
@@ -70,18 +70,15 @@ public partial class ShaderReloadTests
     {
         private readonly IReadbackRenderer _backend;
         private readonly TextureHandle _heightfield;
-        private readonly TextureViewHandle _heightfieldView;
         private readonly PbrScene _scene;
 
         public WaveStage(IReadbackRenderer backend, PbrSurfaceShader wave)
         {
             _backend = backend;
             Rig = new SurfaceShaderTests.Rig(backend, wave);
-            (_heightfield, _heightfieldView) = SurfaceShaderTests.Heightfield(backend, 0.3f);
-            var material = Rig.Material(new PbrMaterialDesc
-            {
-                BaseColorFactor = new Vector4(0.8f, 0.5f, 0.3f, 1), RoughnessFactor = 0.5f, ProcColorB = new Vector3(0.5f, 0, 0),
-            }, default, BindGroupEntryDesc.ForTextureView(7, _heightfieldView));
+            (_heightfield, var heightfield) = SurfaceShaderTests.Heightfield(backend, 0.3f);
+            var material = Rig.Material(new PbrMaterialDesc { BaseColorFactor = new Vector4(0.8f, 0.5f, 0.3f, 1), RoughnessFactor = 0.5f },
+                new WaveSurfaceParameters { HeightfieldTexture = heightfield, Rise = 0.5f });
             var slab = Rig.Pbr.Materials.AddDefaultMaterial(new Vector4(0.5f, 0.5f, 0.5f, 1));
             var (vertices, indices) = Procedural.UnitCube();
             var eye = new Vector3(0, 2.2f, 3.2f);
@@ -113,7 +110,6 @@ public partial class ShaderReloadTests
         public void Dispose()
         {
             Rig.Dispose();
-            _backend.DestroyTextureView(_heightfieldView);
             _backend.DestroyTexture(_heightfield);
         }
     }
@@ -336,7 +332,7 @@ public partial class ShaderReloadTests
             var variants = new PbrSurfaceShader[5];
             for (var i = 0; i < variants.Length; i++)
             {
-                workspace.Edit(WaveRise, $"material.procColorB.x * {i + 1}.0 * v.time");
+                workspace.Edit(WaveRise, $"wave.rise * {i + 1}.0 * v.time");
                 variants[i] = workspace.Compile($"variant{i}");
             }
 

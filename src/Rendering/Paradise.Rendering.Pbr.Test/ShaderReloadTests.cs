@@ -375,7 +375,7 @@ public partial class ShaderReloadTests
     }
 
     /// <summary>The native pipelines and shader modules the backend holds, from its residency counters for tests.</summary>
-    private static (int Pipelines, int ShaderModules) Residency(IReadbackRenderer renderer) => renderer switch
+    internal static (int Pipelines, int ShaderModules) Residency(IReadbackRenderer renderer) => renderer switch
     {
         WebGpuRenderer webGpu => (Count(webGpu, "PipelineCacheCountForTest"),
             Count(Member(webGpu, "DeviceForTest"), "ShaderCacheCount")),

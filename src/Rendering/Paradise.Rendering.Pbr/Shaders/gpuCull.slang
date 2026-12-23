@@ -13,11 +13,20 @@
 struct GpuCullUniforms
 {
     float4x4 viewProj;
-    uint4 counts; // x: instance slots, y: groups, z: views, w: visible slots per view
-    uint4 tables; // where gpuTables.slang finds each table
-    float4 lod;   // x: PbrLod.Bias, y: PbrLod.ShadowBias, z: hysteresis, w: the projection's Y scale
-    uint4 flags;  // x: frustum culling, y: PbrLod.ForcedLevel, or NoForcedLevel, z: occlusion, w: pyramid levels
-    uint4 screen; // x: width, y: height, z: level-0 pyramid texels across, w: down
+    uint slots;           // instance slots
+    uint groups;
+    uint views;
+    uint visibleCapacity; // visible slots per view
+    GpuTableOffsets tables;
+    float4 lod;           // x: PbrLod.Bias, y: PbrLod.ShadowBias, z: hysteresis, w: the projection's Y scale
+    uint frustumCulling;
+    uint forcedLevel;     // PbrLod.ForcedLevel, or NoForcedLevel
+    uint occlusion;
+    uint pyramidLevels;
+    uint width;
+    uint height;
+    uint tilesX;          // level-0 pyramid texels across
+    uint tilesY;          // and down
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<GpuCullUniforms> cull;
@@ -47,8 +56,8 @@ static const float UnboundedSize = 3.0e38;
 [numthreads(64, 1, 1)]
 void resetArguments(uint3 id : SV_DispatchThreadID)
 {
-    uint groupCount = cull.counts.y;
-    if (id.x >= groupCount * cull.counts.z) return;
+    uint groupCount = cull.groups;
+    if (id.x >= groupCount * cull.views) return;
     uint view = id.x / groupCount;
     GpuGroup group = gpuGroup(id.x - view * groupCount);
     uint record = id.x * 5;
@@ -56,7 +65,7 @@ void resetArguments(uint3 id : SV_DispatchThreadID)
     arguments[record + 1].store(0);
     arguments[record + 2].store(group.firstIndex);
     arguments[record + 3].store((uint)group.baseVertex);
-    arguments[record + 4].store(view * cull.counts.w + group.visibleOffset);
+    arguments[record + 4].store(view * cull.visibleCapacity + group.visibleOffset);
 }
 
 // LodSelection.ScreenSize: level 0's projected diameter over the view height.
@@ -84,9 +93,9 @@ uint lodLevel(GpuMesh mesh, float size, uint previous, float hysteresis)
 
 uint selectLevels(uint slot, GpuInstance instance, GpuMesh mesh, float4x4 model)
 {
-    if (cull.flags.y != NoForcedLevel)
+    if (cull.forcedLevel != NoForcedLevel)
     {
-        uint forced = min(cull.flags.y, mesh.levelCount - 1);
+        uint forced = min(cull.forcedLevel, mesh.levelCount - 1);
         return gpuLodState(forced, forced);
     }
     float size = screenSize(mesh, model) * cull.lod.x * instance.lodBias;
@@ -117,14 +126,14 @@ void emit(uint view, uint slot, GpuInstance instance, GpuMesh mesh, uint level)
     for (uint i = 0; i < lod.groupCount; i++)
     {
         uint group = gpuLevelGroup(first + i);
-        uint n = arguments[(view * cull.counts.y + group) * 5 + 1].add(1);
-        visible[view * cull.counts.w + gpuGroup(group).visibleOffset + n] = slot;
+        uint n = arguments[(view * cull.groups + group) * 5 + 1].add(1);
+        visible[view * cull.visibleCapacity + gpuGroup(group).visibleOffset + n] = slot;
     }
 }
 
 bool inFrustum(GpuMesh mesh, float4x4 mvp)
 {
-    return cull.flags.x == 0 || gpuIntersectsFrustum(mesh.boundsMin.xyz, mesh.boundsMax.xyz, mvp);
+    return cull.frustumCulling == 0 || gpuIntersectsFrustum(mesh.boundsMin.xyz, mesh.boundsMax.xyz, mvp);
 }
 
 [shader("compute")]
@@ -132,7 +141,7 @@ bool inFrustum(GpuMesh mesh, float4x4 mvp)
 void cullCamera(uint3 id : SV_DispatchThreadID)
 {
     uint slot = id.x;
-    if (slot >= cull.counts.x) return;
+    if (slot >= cull.slots) return;
     GpuInstance instance = instances[slot];
     if ((instance.flags & GpuInstanceLive) == 0) return;
     float4x4 model = instanceDraws[slot].model;
@@ -146,7 +155,7 @@ void cullCamera(uint3 id : SV_DispatchThreadID)
     if (!inFrustum(mesh, mvp)) return;
     uint level = gpuLodCamera(state);
     emit(CameraView, slot, instance, mesh, level);
-    if (cull.flags.z != 0 && wasVisible) emit(FirstPhaseView, slot, instance, mesh, level);
+    if (cull.occlusion != 0 && wasVisible) emit(FirstPhaseView, slot, instance, mesh, level);
 }
 
 // Visibility.TryProject then Visibility.IsOccluded, on the finest pyramid level whose texels the
@@ -154,7 +163,7 @@ void cullCamera(uint3 id : SV_DispatchThreadID)
 // read and the at most 2x2 texels are read without a loop, which some shader compilers hang on.
 bool occluded(GpuMesh mesh, float4x4 mvp)
 {
-    float2 size = float2(cull.screen.xy);
+    float2 size = float2(cull.width, cull.height);
     float2 lo = float2(3.0e38, 3.0e38);
     float2 hi = float2(-3.0e38, -3.0e38);
     float nearest = 0.0;
@@ -175,11 +184,11 @@ bool occluded(GpuMesh mesh, float4x4 mvp)
     uint2 last = uint2(clamp(ceil(hi + 1.0), float2(0.0, 0.0), size - 1.0)) / 8;
     nearest += DepthBias;
     uint level = 0;
-    while (level + 1 < cull.flags.w && max((last.x >> level) - (first.x >> level), (last.y >> level) - (first.y >> level)) > 1)
+    while (level + 1 < cull.pyramidLevels && max((last.x >> level) - (first.x >> level), (last.y >> level) - (first.y >> level)) > 1)
         level++;
     uint offset = 0;
-    uint width = cull.screen.z;
-    uint height = cull.screen.w;
+    uint width = cull.tilesX;
+    uint height = cull.tilesY;
     for (uint below = 0; below < level; below++)
     {
         offset += width * height;
@@ -199,7 +208,7 @@ bool occluded(GpuMesh mesh, float4x4 mvp)
 void cullOcclusion(uint3 id : SV_DispatchThreadID)
 {
     uint slot = id.x;
-    if (slot >= cull.counts.x) return;
+    if (slot >= cull.slots) return;
     GpuInstance instance = instances[slot];
     if ((instance.flags & GpuInstanceLive) == 0) return;
     float4x4 mvp = instanceDraws[slot].mvp;

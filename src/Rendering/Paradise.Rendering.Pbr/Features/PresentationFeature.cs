@@ -4,20 +4,32 @@ using Paradise.Rendering.Graph;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Applies the output transfer function after all linear display effects.</summary>
-public sealed class PresentationFeature : IRenderFeature
+public sealed class PresentationFeature : IRenderFeature, IEngineProgramUser
 {
+    private const string Program = "Shaders.presentation";
+
     private readonly PbrContext _ctx;
-    private readonly PipelineHandle _pipeline;
+    private PipelineHandle _pipeline;
     private readonly BindGroupLayoutDesc _layout;
 
     internal PresentationFeature(PbrContext ctx)
     {
         _ctx = ctx;
-        var program = ShaderPrograms.Load("Shaders.presentation");
+        var program = ctx.Shaders.Load(Program);
         _layout = ShaderPrograms.FindGroup(program, 0);
-        var srgb = ctx.Renderer.ColorFormat is TextureFormat.Rgba8UnormSrgb or TextureFormat.Bgra8UnormSrgb;
-        _pipeline = ctx.Renderer.CreatePipeline(program, ctx.Renderer.ColorFormat,
+        _pipeline = CreatePipeline(program);
+    }
+
+    private PipelineHandle CreatePipeline(ShaderProgramDesc program)
+    {
+        var srgb = _ctx.Renderer.ColorFormat is TextureFormat.Rgba8UnormSrgb or TextureFormat.Bgra8UnormSrgb;
+        return _ctx.Renderer.CreatePipeline(program, _ctx.Renderer.ColorFormat,
             fragmentEntryPoint: srgb ? "presentLinear" : "presentSrgb");
+    }
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name == Program) EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, CreatePipeline(program));
     }
 
     public FeatureDefinition Definition => PbrFeatures.Presentation;

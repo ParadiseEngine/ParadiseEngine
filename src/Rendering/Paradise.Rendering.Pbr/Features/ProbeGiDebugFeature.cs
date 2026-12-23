@@ -7,15 +7,9 @@ using Paradise.Features;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Draws depth-tested markers for the current relocated GI probes.</summary>
-public sealed class ProbeGiDebugFeature : IRenderFeature
+public sealed class ProbeGiDebugFeature : IRenderFeature, IEngineProgramUser
 {
-    [StructLayout(LayoutKind.Sequential)]
-    private struct DebugUniforms
-    {
-        public Matrix4x4 ViewProjection;
-        public Vector4 Right;
-        public Vector4 Up;
-    }
+    private const string Program = "Shaders.probeDebug";
 
     private PipelineHandle _debugPipeline;
     private BufferHandle _debugUniformBuffer;
@@ -41,29 +35,22 @@ public sealed class ProbeGiDebugFeature : IRenderFeature
             || !frame.Blackboard.TryGet(PbrResults.GiVisibility, out var visibility)) return;
         if (!_debugPipeline.IsValid)
         {
-            _debugProgram = ShaderPrograms.Load("Shaders.probeDebug");
-            var mirror = default(DebugUniforms);
-            ShaderMirror.Uniform(_debugProgram, "debug", ref mirror)
-                .Field("viewProjection", ref mirror.ViewProjection)
-                .Field("right", ref mirror.Right)
-                .Field("up", ref mirror.Up)
-                .End();
-            _debugPipeline = _ctx.Renderer.CreatePipeline(_debugProgram, PbrTargets.HdrFormat,
-                depthStencilFormat: TextureFormat.Depth32Float,
-                depthWriteEnabled: false, depthCompare: PbrTargets.NearerOrEqualDepth);
+            _debugProgram = _ctx.Shaders.Load(Program);
+            ShaderStruct.VerifyUniform<ProbeDebugUniformsGpu>(_debugProgram, "debug");
+            _debugPipeline = CreatePipeline(_debugProgram);
             _debugUniformBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc(
-                "PbrProbeDebug", (ulong)Unsafe.SizeOf<DebugUniforms>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+                "PbrProbeDebug", (ulong)Unsafe.SizeOf<ProbeDebugUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         }
 
         Matrix4x4.Invert(_ctx.View, out var camera);
         var radius = Math.Clamp(ProbeRadius, 0.001f, 10f);
-        var uniforms = new DebugUniforms
+        var uniforms = new ProbeDebugUniformsGpu
         {
             ViewProjection = _ctx.ViewProjection,
             Right = new Vector4(camera.M11, camera.M12, camera.M13, radius),
             Up = new Vector4(camera.M21, camera.M22, camera.M23, 0f),
         };
-        _ctx.Renderer.UpdateBuffer<DebugUniforms>(_debugUniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
+        _ctx.Renderer.UpdateBuffer<ProbeDebugUniformsGpu>(_debugUniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
         var graph = frame.Graph;
         graph.AddRasterPass("Gi.DebugProbes", RenderPassEvent.AfterTransparent)
             .Color(0, graph.Texture(PbrTargets.Hdr), LoadOp.Load)
@@ -81,6 +68,16 @@ public sealed class ProbeGiDebugFeature : IRenderFeature
         pass.SetBindGroup(0);
         pass.SetBindGroup(3);
         pass.Encoder.Draw(new DrawCommand(6, (uint)count, 0, 0));
+    }
+
+    private PipelineHandle CreatePipeline(ShaderProgramDesc program) => _ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat,
+        depthStencilFormat: TextureFormat.Depth32Float, depthWriteEnabled: false, depthCompare: PbrTargets.NearerOrEqualDepth);
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != Program || !_debugPipeline.IsValid) return;
+        EnginePrograms.Swap(_ctx.Renderer, ref _debugPipeline, CreatePipeline(program));
+        _debugProgram = program;
     }
 
     public void Dispose()

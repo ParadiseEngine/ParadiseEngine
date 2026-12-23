@@ -248,7 +248,13 @@ vertex hook is found by compiling it before `Surface/surfaceProbe.slang`, never 
 every program is compiled with `PARADISE_SURFACE_DISPLACES`, and without it the templates call the
 stock transforms verbatim. `PbrRenderer.RegisterSurfaceShader(PbrSurfaceShader.Load(assembly,
 "Shaders.<Name>"))` returns a program ID that `AddMaterial` takes as a whole program's; its own
-bindings are group-2 bindings from `StandardMaterialEntryCount` (7) up.
+bindings are group-2 bindings from `StandardMaterialEntryCount` (7) up. A surface that declares any
+gets the generated parameters type of a `MaterialParameters="true"` program (#570): the main
+program's item is marked `MaterialParameters="surface"`, so `waveSurface.slang` yields
+`WaveSurfaceParameters` from `Shaders.waveSurface`'s reflection, whose `LoadSurfaceShader()` loads
+the three programs. A surface without bindings of its own generates nothing, and
+`MaterialParameters="false"` on its `SlangSurfaceShader` item opts one out, for bindings the
+generator cannot mirror (see [typed material parameters](runtime-render-assets.md#typed-material-parameters)).
 
 Preserve these contracts:
 
@@ -271,6 +277,12 @@ Preserve these contracts:
   hook may read the material, `frame` and their inputs, not the lighting bindings, which they do not
   bind. The shadow pass binds the draw uniforms with the light's transform as `mvp`, so the prepass
   and the shadow casters share one vertex path.
+- One parameters type serves the three programs: registration requires their group 2 to be the main
+  program's, and `AddMaterial` checks the type against the depth and motion programs' uniform blocks
+  as well as the main one's (`MaterialParameterLayout.Verify(PbrSurfaceShader)` does the three), so a
+  material's buffers and textures bind in every pass under the one bind group
+  (`SurfaceShaderTests.a_surface_material_binds_its_parameters_in_every_pass_and_is_checked_against_each`;
+  `waveSurface`'s hook reads its `wave.rise` in the prepass, the shadow casters and the motion vectors).
 - `SurfaceVertex.time` is `frame.time.x`, except in the motion pass's previous position, which is
   placed at the seconds of the frame that became the previous one (`params.w` of its draw record), so
   a time-animated hook has motion vectors.
@@ -280,7 +292,7 @@ Preserve these contracts:
 `Paradise.Rendering.ShaderReload` is a development tool that no other package references
 (`no_package_reaches_shader_hot_reload`); it is off until a host creates a
 `MaterialProgramReloader` (see its [README](../../src/Rendering/Paradise.Rendering.ShaderReload/README.md)).
-It reloads custom material programs and surface shaders; the engine's own programs still load once.
+It reloads custom material programs, surface shaders and the engine's own programs.
 
 - One compile, two callers. `Slang.targets` writes `obj/…/shaders/slang-shaders.json` (compiler,
   `SlangEmitSpirv`, the `-I` directories in order, each shader's source and `SpirvOnly`) from
@@ -321,6 +333,23 @@ It reloads custom material programs and surface shaders; the engine's own progra
   material's `Displaces`, `SurfaceDepth` and occluder flag when it was made, and the program's
   options (`PreservesMeshBounds`, `OpaqueCoverage`) follow the hook, as do the culling, shadow-cache
   and GPU-driven decisions read from them, so that edit needs a restart.
+- The engine's own programs (stage two). Every part of the renderer loads them from
+  `PbrContext.Shaders` (`EnginePrograms`), never with `ShaderProgramLoader` or `ShaderPrograms.Load`
+  directly, and only when it builds pipelines, never in a frame: a host that never reloads pays a
+  dictionary lookup per load and nothing per frame. `PbrRenderer.ReloadEngineProgram(name, program)`
+  requires the replacement to keep the program's interface (`EnginePrograms.RequireSameInterface`:
+  entry points, every binding of every group, push constants, vertex inputs, and the fields of its
+  uniform and storage blocks), since bind groups, layouts and CPU mirrors were built from the
+  embedded program; a refusal names what changed. It then calls `MaterialPrograms.ProgramReplaced`
+  (`pbr`, `pbrInstanced`) and `IEngineProgramUser.ProgramReplaced` on every feature of the pipeline,
+  which destroys what it built from that program and builds it again, now for a pipeline it builds
+  ahead of use, or on next use for a lazy one. A feature that adds a program loads it from
+  `_ctx.Shaders`, implements `IEngineProgramUser` and rebuilds there;
+  `every_engine_program_a_frame_uses_is_rebuilt_from_its_replacement` replaces each program with its
+  own code marked and fails for a feature that keeps the old pipelines. The shadow cache redraws
+  every view after any replacement. `MaterialProgramReloader.WatchEngineProgram(name)` and
+  `WatchEnginePrograms()` compile them from `Paradise.Rendering.Pbr`'s manifest, which an engine
+  built from source copies beside the application; the packages carry none.
 - The backends' refcounted shader-module and pipeline caches release a replaced program's natives
   with its pipelines: `repeated_reloads_leave_the_backend_holding_what_the_first_did` holds the
   counts on Dawn and on the Vulkan backend.
@@ -341,12 +370,15 @@ Preserve these contracts:
 - A change to the name, signature or layout of anything in the current record is a new version: bump
   both version constants, keep each replaced name as a `[deprecated("shader API N: <old> is <new>")]` shim
   for the new version where one can be written (an `extension` property or function that reads through the
-  replacement, as `lighting.slang` keeps #547's frame arrays), remove the previous version's shims, add the
+  replacement, as `material.slang` keeps the base-color transform's old lanes), remove the previous version's shims, add the
   changelog entry and record `v<new>.txt`. A record is frozen once merged except for added names; a name
   added to the API needs no new version. `ShaderApiTests` fails when the headers no longer declare the
   current record, when a shim names another version, or when the changelog lacks the current version.
 - A shim adds no data and no code that runs unless a shader names it: the stock programs' WGSL and SPIR-V
   stay byte-identical, and `deprecatedNameFixture.slang` draws what its replacement draws.
+- Every program a game's shader can include binds at most 15 sampled textures a stage, so that a game's program
+  has one of WebGPU's default 16 for itself (`SampledTextureBudgetTests`, beside `StorageBufferBudgetTests`). A
+  new stock texture binding takes that slot from every game: it needs the owner's decision, not a test edit.
 - `Slang.Diagnostics.targets` turns slangc's diagnostics (`-enable-machine-readable-diagnostics`, one
   `obj/…/shaders/<name>.diagnostics` per shader) into MSBuild errors at compile time and warnings on every
   build, coded `SLANG<number>`; `tools/slang/test_shader_diagnostics.py` checks the deprecation warning's
@@ -512,12 +544,21 @@ bounds. This uses WebGPU compute, without baking or hardware ray tracing:
 
 Preserve these contracts:
 
-- A CPU struct uploaded to a uniform or storage buffer is checked against the program's reflection
-  when the program loads: `ShaderMirror.Uniform` or `ShaderMirror.Storage` (`Paradise.Rendering`),
-  one `Field` per shader field in order, `Padding` for a lane the struct keeps private, then `End`.
-  Offsets and sizes are measured on the struct, so there is no table of numbers to keep in step, and
-  a storage element's stride is derived from WGSL alignment. Add the check beside the
-  `ShaderPrograms.Load` of any new buffer; `TraceScene.ValidateLayout` covers `Common/bvh.slang`.
+- The C# struct of a uniform block or a structured buffer's element is generated from the shader's, never
+  written by hand: `Paradise.Rendering.Pbr` and `Paradise.Rendering.Sdf` set `SlangShaderStructs`, and
+  `ShaderStructsGenerator` turns every struct their programs lay out in a buffer into one of the same name
+  with `Gpu` appended (`FrameUniforms` gives `FrameUniformsGpu`), fields at the reflected offsets under the
+  shader's names. So a field is added, moved or renamed in the shader alone, and is documented there; give
+  each lane C# writes a name of its own (`uint slots; uint groups;`) rather than packing a `uint4`. One
+  name is one struct: two shaders that lay a name out differently fail the build (`PSS001`).
+- A generated struct is `partial` and internal. Declare a part of it to make it public or to add members
+  (`UvTransformGpu.From`). A struct the shader cannot describe is written by hand and named in
+  `SlangShaderStructsExclude`: `FrameLight`, a union of a light and a shadow view, and `BvhNode`, which
+  `Paradise.Geometry` owns.
+- When a program loads, `ShaderStruct.VerifyUniform<T>` or `VerifyStorage<T>` (`Paradise.Rendering`) checks
+  that a buffer of it holds the generated struct written there. Add the check beside the program's load:
+  it catches the wrong struct for a buffer, and a game's program compiled against other headers. A
+  hand-written struct is checked field by field with `ShaderMirror` instead.
 - Slang retains unused globals from includes. Compute shaders should include `Common/lighting.slang`
   rather than raster `pbrCore.slang`; inspect `obj/…/shaders/<name>.reflection.json` bind groups.
 - Layout entries must include compute visibility. Name-based overrides inherit the file default.
@@ -549,7 +590,7 @@ Preserve these contracts:
   count of a list of its slots from the limit up; record 0 the point and spot lights of no range, which the
   fog shades wherever it is, record 1 + f every light that reaches froxel f), then the lists, 16-bit slots
   two a word, each list on words of its own. A frame of up to 64 lights lists nothing: its sets are the
-  masks they were, and `frame.lightSets.y` (zero) spares every fragment the list's two words. Shaders read
+  masks they were, and `frame.lightSets.lists` (zero) spares every fragment the list's two words. Shaders read
   them through `froxelAt` and `froxelLightCount`/`froxelLight`, never the words.
 - Why masks below 64 and not one list (as the first cut of #553 had): on the RX 6900 XT a fragment that
   took each light's slot from a list in the light loop cost `Main` 14% (1280x720) to 21% (3840x2160) on
@@ -561,7 +602,7 @@ Preserve these contracts:
   next slots within 64 of the lowest moved into the mask (`LightSet.nextWindow`), outside the light
   loop, which picks a slot as the masks did. The count is sensitive to where values are computed: the
   fragment's view depth for the froxel lookup is computed under the clustering test (before it, `Main` is
-  18% slower), and the slots past the masks that shade without clustering come from `frame.lightSets.zw`;
+  18% slower), and the slots past the masks that shade without clustering come from `frame.lightSets.everyFirst` and `everyEnd`;
   computed elsewhere, either one took the scene program past 128 live VGPRs again. Check a change to this loop with
   the benchmark's `--scenario lights --passes true` on Dawn (D3D12): small rearrangements move `Main` by 14% and more.
 - A froxel's set holds the directional lights too, binned with `ClusterBinning.UnboundedRange` (a
@@ -569,7 +610,7 @@ Preserve these contracts:
   it is the whole set a fragment there shades, what the masks ORed with `frame.lightMasks` gave:
   merging a separate directional list cost `Main` about 5% at 3840x2160 on an Apple M3 Max, and the
   one set costs nothing measurable there.
-- Binning is one dispatch. A thread sets its froxel's mask bits for the lights before `cull.lists.y`
+- Binning is one dispatch. A thread sets its froxel's mask bits for the lights before `cull.firstListed`
   (whose slots are below the mask limit), as the masks were binned. For the rest, which a frame of up
   to 64 lights has none of (a uniform branch skips it all), it counts its froxel's lights, its workgroup
   adds up its words in shared memory and reserves them with one atomic add on a cursor (`listCursor`),
@@ -594,7 +635,7 @@ Preserve these contracts:
   0's as one sequence (`LightWalk`: the masks joined, then the lists merged), a slot both hold once.
   Without clustering both walk every slot below `sceneLightCount()`, as does the fog outside the grid.
   Ascending order keeps the floating-point sum of the loop over every slot the walk replaced, so the
-  image does not change. `frame.lightSets.x` names the lowest directional slot for the sky's reflection.
+  image does not change. `frame.lightSets.sun` names the lowest directional slot for the sky's reflection.
 - Lights and shadow views are one storage buffer, `frameLights` (group 1, binding 9, `FrameLightGpu`),
   so they cost one storage buffer a stage: the frame's lights first, slot i at element i, then its
   shadow views from element `frame.shadowFilter.z` (the light count) on. An element is seven
@@ -648,8 +689,9 @@ Preserve these contracts:
   `ParadisePackagedSlang`, so the other still adds its include path; a source override that
   imported `Slang.targets` itself supplies its own. `Slang.targets` imports
   `SlangMaterialParameters.targets` from beside it, so both packages pack that file too.
-  `verify_staged_packages.py` compiles a shader that includes both packages' headers, and a custom
-  program with `MaterialParameters="true"` whose generated type the consumer's C# sets. `SdfField` packs the bytes the shader reads, so a change to a
+  `verify_staged_packages.py` compiles a shader that includes both packages' headers, a custom
+  program with `MaterialParameters="true"` whose generated type the consumer's C# sets, and a surface
+  shader with a binding of its own, whose generated type it sets and loads. `SdfField` packs the bytes the shader reads, so a change to a
   formula, the fold or `SdfShapeGpu` lands in both languages; the GPU parity tests compare them
   per pixel. `sdfApplyFog` and `SdfMath.FogOpacity`, and `sdfGiRayDirection` and
   `SdfGiMath.RayDirection`, are twins in the same way.

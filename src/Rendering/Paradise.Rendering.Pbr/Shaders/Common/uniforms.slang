@@ -19,9 +19,9 @@ struct DrawUniforms
 [[vk::binding(0, 0)]]
 ConstantBuffer<DrawUniforms> draw;
 
-// Shader API 3 shim (SHADER_API.md): the froxel masks #553 replaced with froxelLights.slang's sets,
+// Shader API 4 shim (SHADER_API.md): the froxel masks #553 replaced with froxelLights.slang's sets,
 // built from a froxel's set where a game shader still names them, with a warning that names the
-// replacement. It holds no data. Shader API 4 removes it.
+// replacement. It holds no data. Shader API 5 removes it.
 struct DeprecatedClusterMasks
 {
     // Word w of froxel f's mask at 2f + w: bit s - 32w for each point or spot light s of its set
@@ -45,7 +45,7 @@ struct DeprecatedClusterMasks
     }
 }
 
-[deprecated("shader API 3: clusterMasks[2 * f + w] is froxelLight(f, n) for n below froxelLightCount(f), directional lights included")]
+[deprecated("shader API 4: clusterMasks[2 * f + w] is froxelLight(f, n) for n below froxelLightCount(f), directional lights included")]
 static const DeprecatedClusterMasks clusterMasks = {};
 
 // One joint-matrix buffer contains consecutive palettes; draw.highlight.y is the instance's first

@@ -7,16 +7,10 @@ using Paradise.Rendering.Graph;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Resolves high-contrast edges in display-linear color before final presentation.</summary>
-public sealed class FxaaFeature : IRenderFeature
+public sealed class FxaaFeature : IRenderFeature, IEngineProgramUser
 {
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FxaaUniformsGpu
-    {
-        public Vector4 Screen;
-        public Vector4 Parameters;
-    }
-
     private const string Target = "PbrFxaaColor";
+    private const string Program = "Shaders.fxaa";
     private readonly PbrContext _ctx;
     private ShaderProgramDesc? _program;
     private PipelineHandle _pipeline;
@@ -59,12 +53,8 @@ public sealed class FxaaFeature : IRenderFeature
     private void EnsureResources()
     {
         if (_program is not null) return;
-        _program = ShaderPrograms.Load("Shaders.fxaa");
-        var uniforms = default(FxaaUniformsGpu);
-        ShaderMirror.Uniform(_program, "fxaa", ref uniforms)
-            .Field("screen", ref uniforms.Screen)
-            .Field("parameters", ref uniforms.Parameters)
-            .End();
+        _program = _ctx.Shaders.Load(Program);
+        ShaderStruct.VerifyUniform<FxaaUniformsGpu>(_program, "fxaa");
         _layout = ShaderPrograms.FindGroup(_program, 0);
         _pipeline = _ctx.Renderer.CreatePipeline(_program, TextureFormat.Rgba16Float);
         _uniformBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrFxaaUniforms", (ulong)Unsafe.SizeOf<FxaaUniformsGpu>(),
@@ -72,6 +62,13 @@ public sealed class FxaaFeature : IRenderFeature
     }
 
     private static void Record(FxaaFeature self, ref PassRecording pass, int _) => Fullscreen.Record(ref pass, self._pipeline);
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != Program || _program is null) return;
+        EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, _ctx.Renderer.CreatePipeline(program, TextureFormat.Rgba16Float));
+        _program = program;
+    }
 
     public void Dispose()
     {

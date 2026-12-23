@@ -7,7 +7,6 @@ namespace Paradise.Rendering.Pbr.Generators;
 /// offsets, a property per field, texture and sampler, and the layout registration checks.</summary>
 internal static class ParametersEmitter
 {
-    private const string Numerics = "global::System.Numerics.";
     private const string Pbr = "global::Paradise.Rendering.Pbr.";
     private const string Rendering = "global::Paradise.Rendering.";
     private const string Interop = "global::System.Runtime.InteropServices.";
@@ -15,13 +14,17 @@ internal static class ParametersEmitter
     /// <summary>Members of the generated class and its base that a parameter must not be named after.</summary>
     private static readonly string[] s_reserved =
     [
-        "ProgramName", "ParameterLayout", "LoadProgram", "Layout", "MaterialId", "IsAttached", "BlockBytes",
+        "ProgramName", "ParameterLayout", "LoadProgram", "LoadSurfaceShader", "Layout", "MaterialId", "IsAttached", "BlockBytes",
         "BlockChanged", "GetTexture", "SetTexture", "GetSampler", "SetSampler", "ThrowOutOfRange",
         "Equals", "GetHashCode", "GetType", "ToString", "MemberwiseClone", "Finalize",
     ];
 
+    /// <summary>The source of a whole program's type, or null with the problems that name what could not be mirrored.</summary>
+    public static string? Emit(ShaderParameters parameters, string shaderName, string @namespace, out List<string> problems) =>
+        Emit(parameters, shaderName, @namespace, ProgramKind.Program, out problems);
+
     /// <summary>The source, or null with the problems that name what could not be mirrored.</summary>
-    public static string? Emit(ShaderParameters parameters, string shaderName, string @namespace, out List<string> problems)
+    public static string? Emit(ShaderParameters parameters, string shaderName, string @namespace, ProgramKind kind, out List<string> problems)
     {
         problems = [.. parameters.Problems];
         var typeName = TypeNameFor(shaderName);
@@ -30,7 +33,7 @@ internal static class ParametersEmitter
         var members = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var reserved in s_reserved) members[reserved] = "a member every parameters class has";
         members[typeName] = "the class itself";
-        foreach (var type in parameters.Structs) Claim(members, StructName(type), $"struct '{type.StructName}'", problems);
+        foreach (var type in parameters.Structs) Claim(members, StructEmitter.Name(type), $"struct '{type.StructName}'", problems);
         foreach (var block in parameters.Blocks)
         {
             foreach (var field in block.Type.Fields)
@@ -52,7 +55,7 @@ internal static class ParametersEmitter
 
         foreach (var texture in parameters.Textures) Claim(members, Pascal(texture.Name), $"texture '{texture.Name}'", problems);
         foreach (var sampler in parameters.Samplers) Claim(members, Pascal(sampler.Name), $"sampler '{sampler.Name}'", problems);
-        foreach (var type in parameters.Structs) CheckNestedNames(type, problems);
+        foreach (var type in parameters.Structs) StructEmitter.CheckNames(type, problems);
         if (problems.Count > 0) return null;
 
         var source = new StringBuilder();
@@ -62,23 +65,47 @@ internal static class ParametersEmitter
         source.AppendLine();
         source.AppendLine($"namespace {@namespace};");
         source.AppendLine();
-        source.AppendLine($"/// <summary>The material parameters of the shader program '{shaderName}': its group-2 bindings from 7 up.</summary>");
-        source.AppendLine("/// <remarks>Pass an instance to <c>MaterialResourceCache.AddMaterial</c>; a property set afterwards reaches the GPU");
-        source.AppendLine("/// before the next frame.</remarks>");
+        if (kind == ProgramKind.Surface)
+        {
+            source.AppendLine($"/// <summary>The material parameters of the surface shader '{shaderName}': its group-2 bindings from 7 up, which");
+            source.AppendLine("/// every pass of the surface binds.</summary>");
+            source.AppendLine("/// <remarks>Pass an instance to <c>MaterialResourceCache.AddMaterial</c> with the program ID that");
+            source.AppendLine("/// <c>PbrRenderer.RegisterSurfaceShader(LoadSurfaceShader())</c> returned; a property set afterwards reaches the GPU");
+            source.AppendLine("/// before the next frame.</remarks>");
+        }
+        else
+        {
+            source.AppendLine($"/// <summary>The material parameters of the shader program '{shaderName}': its group-2 bindings from 7 up.</summary>");
+            source.AppendLine("/// <remarks>Pass an instance to <c>MaterialResourceCache.AddMaterial</c>; a property set afterwards reaches the GPU");
+            source.AppendLine("/// before the next frame.</remarks>");
+        }
+
         source.AppendLine($"[global::System.CodeDom.Compiler.GeneratedCode(\"Paradise.Rendering.Pbr.Generators\", \"1.0\")]");
         source.AppendLine($"public sealed partial class {typeName} : {Pbr}MaterialParameters");
         source.AppendLine("{");
-        source.AppendLine("    /// <summary>The name the program's compiled shaders are embedded under.</summary>");
+        source.AppendLine(kind == ProgramKind.Surface
+            ? "    /// <summary>The name the surface's main program is embedded under, and the prefix of its other passes'.</summary>"
+            : "    /// <summary>The name the program's compiled shaders are embedded under.</summary>");
         source.AppendLine($"    public const string ProgramName = \"Shaders.{shaderName}\";");
         source.AppendLine();
         EmitLayout(source, typeName, parameters);
         foreach (var block in parameters.Blocks)
-            source.AppendLine($"    private {StructName(block.Type)} {BlockField(block)};");
+            source.AppendLine($"    private {StructEmitter.Name(block.Type)} {BlockField(block)};");
         source.AppendLine();
         EmitConstructor(source, typeName, parameters);
-        source.AppendLine("    /// <summary>The program, from the assembly this type was generated in.</summary>");
-        source.AppendLine($"    public static {Rendering}ShaderProgramDesc LoadProgram() =>");
-        source.AppendLine($"        {Rendering}ShaderProgramLoader.Load(typeof({typeName}).Assembly, ProgramName);");
+        if (kind == ProgramKind.Surface)
+        {
+            source.AppendLine("    /// <summary>The surface shader's programs, from the assembly this type was generated in, for");
+            source.AppendLine("    /// <c>PbrRenderer.RegisterSurfaceShader</c>.</summary>");
+            source.AppendLine($"    public static {Pbr}PbrSurfaceShader LoadSurfaceShader() =>");
+            source.AppendLine($"        {Pbr}PbrSurfaceShader.Load(typeof({typeName}).Assembly, ProgramName);");
+        }
+        else
+        {
+            source.AppendLine("    /// <summary>The program, from the assembly this type was generated in.</summary>");
+            source.AppendLine($"    public static {Rendering}ShaderProgramDesc LoadProgram() =>");
+            source.AppendLine($"        {Rendering}ShaderProgramLoader.Load(typeof({typeName}).Assembly, ProgramName);");
+        }
         for (var block = 0; block < parameters.Blocks.Count; block++)
             foreach (var field in parameters.Blocks[block].Type.Fields)
                 EmitProperty(source, typeName, parameters.Blocks[block], block, field);
@@ -114,7 +141,7 @@ internal static class ParametersEmitter
             source.AppendLine($"        {block} => {Interop}MemoryMarshal.AsBytes({Interop}MemoryMarshal.CreateReadOnlySpan(ref {BlockField(parameters.Blocks[block])}, 1)),");
         source.AppendLine("        _ => throw new global::System.ArgumentOutOfRangeException(nameof(block)),");
         source.AppendLine("    };");
-        foreach (var type in parameters.Structs) EmitStruct(source, type);
+        foreach (var type in parameters.Structs) StructEmitter.Emit(source, type, "    ", "public struct");
         source.AppendLine("}");
         return source.ToString();
     }
@@ -127,20 +154,6 @@ internal static class ParametersEmitter
             problems.Add($"{what} would be the member '{name}', which is already {owner}; rename one in the shader");
         else
             members[name] = what;
-    }
-
-    private static void CheckNestedNames(ShaderType type, List<string> problems)
-    {
-        var names = new HashSet<string>(StringComparer.Ordinal) { StructName(type) };
-        foreach (var field in type.Fields)
-        {
-            if (!names.Add(Pascal(field.Name)))
-                problems.Add($"field '{type.StructName}.{field.Name}' collides with another member of {StructName(type)}");
-            if (field.Type.Kind == ShaderTypeKind.Array && !names.Add(ArrayName(field)))
-                problems.Add($"field '{type.StructName}.{field.Name}' needs the nested type {ArrayName(field)}, which collides");
-            if (field.Type.Kind == ShaderTypeKind.Array && NeedsPadding(field.Type) && !names.Add(ElementName(field)))
-                problems.Add($"field '{type.StructName}.{field.Name}' needs the nested type {ElementName(field)}, which collides");
-        }
     }
 
     private static void EmitLayout(StringBuilder source, string typeName, ShaderParameters parameters)
@@ -200,15 +213,15 @@ internal static class ParametersEmitter
         if (field.Type.Kind == ShaderTypeKind.Array)
         {
             var element = field.Type.Element!;
-            var access = NeedsPadding(field.Type) ? ".Value" : "";
+            var access = StructEmitter.NeedsPadding(field.Type) ? ".Value" : "";
             source.AppendLine($"    /// <summary>The length of shader array <c>{block.Name}.{field.Name}</c>.</summary>");
             source.AppendLine($"    public const int {property}Length = {field.Type.Count};");
             source.AppendLine();
             source.AppendLine($"    /// <summary>An element of shader array <c>{block.Name}.{field.Name}</c>.</summary>");
-            source.AppendLine($"    public {FieldType(element)} Get{property}(int index) => {storage}[index]{access};");
+            source.AppendLine($"    public {StructEmitter.FieldType(element)} Get{property}(int index) => {storage}[index]{access};");
             source.AppendLine();
             source.AppendLine($"    /// <summary>Sets an element of shader array <c>{block.Name}.{field.Name}</c>.</summary>");
-            source.AppendLine($"    public void Set{property}(int index, {FieldType(element)} value)");
+            source.AppendLine($"    public void Set{property}(int index, {StructEmitter.FieldType(element)} value)");
             source.AppendLine("    {");
             source.AppendLine($"        {storage}[index]{access} = value;");
             source.AppendLine($"        BlockChanged({index});");
@@ -220,7 +233,7 @@ internal static class ParametersEmitter
             ? $" Declared [Range({Double(minimum)}, {Double(maximum)})]."
             : "";
         source.AppendLine($"    /// <summary>Shader field <c>{block.Name}.{field.Name}</c>.{range}</summary>");
-        source.AppendLine($"    public {FieldType(field.Type)} {property}");
+        source.AppendLine($"    public {StructEmitter.FieldType(field.Type)} {property}");
         source.AppendLine("    {");
         source.AppendLine($"        get => {storage};");
         source.AppendLine("        set");
@@ -241,91 +254,8 @@ internal static class ParametersEmitter
         source.AppendLine("    }");
     }
 
-    private static void EmitStruct(StringBuilder source, ShaderType type)
-    {
-        source.AppendLine();
-        source.AppendLine($"    /// <summary>The GPU layout of shader struct <c>{type.StructName}</c>, field for field at the reflected offsets.</summary>");
-        source.AppendLine($"    [{Interop}StructLayout({Interop}LayoutKind.Explicit, Size = {type.StructSize})]");
-        source.AppendLine($"    public struct {StructName(type)}");
-        source.AppendLine("    {");
-        var first = true;
-        foreach (var field in type.Fields)
-        {
-            if (!first) source.AppendLine();
-            first = false;
-            var name = Pascal(field.Name);
-            source.AppendLine($"        /// <summary>Shader field <c>{field.Name}</c>.</summary>");
-            switch (field.Type.Kind)
-            {
-                case ShaderTypeKind.Array:
-                    source.AppendLine($"        [{Interop}FieldOffset({field.Offset})]");
-                    source.AppendLine($"        public {ArrayName(field)} {name};");
-                    source.AppendLine();
-                    EmitArray(source, field);
-                    break;
-                default:
-                    source.AppendLine($"        [{Interop}FieldOffset({field.Offset})]");
-                    source.AppendLine($"        public {FieldType(field.Type)} {name};");
-                    break;
-            }
-        }
-
-        source.AppendLine("    }");
-    }
-
-    private static void EmitArray(StringBuilder source, ShaderField field)
-    {
-        var element = field.Type.Element!;
-        var elementType = FieldType(element);
-        if (NeedsPadding(field.Type))
-        {
-            source.AppendLine($"        /// <summary>An element of <c>{field.Name}</c>, padded to its {field.Type.Stride}-byte stride.</summary>");
-            source.AppendLine($"        [{Interop}StructLayout({Interop}LayoutKind.Explicit, Size = {field.Type.Stride})]");
-            source.AppendLine($"        public struct {ElementName(field)}");
-            source.AppendLine("        {");
-            source.AppendLine("            /// <summary>The element's value.</summary>");
-            source.AppendLine($"            [{Interop}FieldOffset(0)]");
-            source.AppendLine($"            public {elementType} Value;");
-            source.AppendLine("        }");
-            source.AppendLine();
-            elementType = ElementName(field);
-        }
-
-        source.AppendLine($"        /// <summary>The {field.Type.Count} elements of <c>{field.Name}</c>.</summary>");
-        source.AppendLine($"        [global::System.Runtime.CompilerServices.InlineArray({field.Type.Count})]");
-        source.AppendLine($"        public struct {ArrayName(field)}");
-        source.AppendLine("        {");
-        source.AppendLine($"            private {elementType} _element;");
-        source.AppendLine("        }");
-    }
-
-    private static bool NeedsPadding(ShaderType array) => array.Stride != SizeOf(array.Element!);
-
-    private static uint SizeOf(ShaderType type) => type.Kind switch
-    {
-        ShaderTypeKind.Scalar => 4,
-        ShaderTypeKind.Vector => 4 * (uint)type.Components,
-        ShaderTypeKind.Matrix => 64,
-        ShaderTypeKind.Struct => type.StructSize,
-        _ => 0,
-    };
-
-    private static string FieldType(ShaderType type) => type.Kind switch
-    {
-        ShaderTypeKind.Scalar => type.Scalar switch
-        {
-            "float32" => "float",
-            "int32" => "int",
-            _ => "uint",
-        },
-        ShaderTypeKind.Vector => $"{Numerics}Vector{type.Components}",
-        ShaderTypeKind.Matrix => $"{Numerics}Matrix4x4",
-        ShaderTypeKind.Struct => StructName(type),
-        _ => throw new InvalidOperationException("Arrays have no single field type."),
-    };
-
     private static string Value(ShaderType type, double[] values) => type.Kind == ShaderTypeKind.Vector
-        ? $"new {Numerics}Vector{type.Components}({string.Join(", ", values.Select(value => Literal("float32", value)))})"
+        ? $"new {StructEmitter.FieldType(type)}({string.Join(", ", values.Select(value => Literal(type.Scalar, value)))})"
         : Literal(type.Scalar, values[0]);
 
     private static string Literal(string scalar, double value) => scalar switch
@@ -336,12 +266,6 @@ internal static class ParametersEmitter
     };
 
     private static string Double(double value) => value.ToString("R", CultureInfo.InvariantCulture);
-
-    private static string StructName(ShaderType type) => Pascal(type.StructName) + "Gpu";
-
-    private static string ArrayName(ShaderField field) => Pascal(field.Name) + "Array";
-
-    private static string ElementName(ShaderField field) => Pascal(field.Name) + "Element";
 
     private static string BlockField(ShaderBlock block) => "_" + Camel(block.Name);
 

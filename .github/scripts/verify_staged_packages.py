@@ -19,9 +19,9 @@ so both packages must bring their include paths and the Slang toolchain whicheve
 and a PBR material shader that tests the packaged headers' shader API version and names a deprecated
 shim: its build must warn at that name with the replacement, and its reflection record the version.
 It also builds a PBR surface shader, which the PBR package's build targets generate every pass's
-program from.
+program from; it has a binding of its own, so it gets a generated parameters type too.
 A custom material program marked MaterialParameters="true" must get its generated parameters type
-(from the PBR package's analyzer), which the consumer's C# sets.
+(from the PBR package's analyzer), which the consumer's C# sets, as it sets the surface's and loads it.
 """
 
 from __future__ import annotations
@@ -116,7 +116,7 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 }
 """, encoding="utf-8")
     (work / "consumerPbr.slang").write_text("""#include "Common/pbrCore.slang"
-#if !defined(PARADISE_PBR_SHADER_API) || PARADISE_PBR_SHADER_API < 3
+#if !defined(PARADISE_PBR_SHADER_API) || PARADISE_PBR_SHADER_API < 4
 #error "The packaged PBR headers define no shader API version"
 #endif
 
@@ -135,6 +135,13 @@ float4 fragmentMain(FragmentInput input) : SV_Target
 }
 """, encoding="utf-8")
     (work / "consumerSurface.slang").write_text("""#include "Common/surfaceShader.slang"
+#include "Common/materialParameters.slang"
+
+struct Ripple
+{
+    [Range(0.0, 1.0)] [Default(0.05)] float height;
+};
+[[vk::binding(7, 2)]] ConstantBuffer<Ripple> ripple;
 
 void surface(SurfaceInput input, inout PbrSurface s)
 {
@@ -144,7 +151,7 @@ void surface(SurfaceInput input, inout PbrSurface s)
 
 void displace(inout SurfaceVertex v)
 {
-    v.position.y += sin(v.time + v.position.x) * 0.05;
+    v.position.y += sin(v.time + v.position.x) * ripple.height;
 }
 """, encoding="utf-8")
     (work / "lava.slang").write_text("""#include "Common/pbrCore.slang"
@@ -172,12 +179,16 @@ float4 fragmentMain(FragmentInput input) : SV_Target
     return shadeSurface(input, surface);
 }
 """, encoding="utf-8")
-    # Compiles only if the package's targets passed the reflection to its generator.
+    # Compiles only if the package's targets passed the reflections to its generator.
     (work / "Lava.cs").write_text("""namespace StagedConsumer;
 
 public static class LavaUse
 {
     public static LavaParameters Make() => new() { Tint = new System.Numerics.Vector3(1, 0, 0), Flow = 0.5f };
+
+    public static ConsumerSurfaceParameters MakeSurface() => new() { Height = 0.1f };
+
+    public static Paradise.Rendering.Pbr.PbrSurfaceShader LoadSurface() => ConsumerSurfaceParameters.LoadSurfaceShader();
 }
 """, encoding="utf-8")
     project = work / "StagedConsumer.csproj"

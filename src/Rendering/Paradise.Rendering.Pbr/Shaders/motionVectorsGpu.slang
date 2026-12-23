@@ -6,7 +6,8 @@
 struct MotionView
 {
     float4x4 previousViewProj;
-    uint4 frame; // x: the current frame, y: whether the previous frame's history is usable
+    uint frame;        // the current frame
+    uint historyReady; // whether the previous frame's history is usable
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MotionView> motionView;
@@ -40,7 +41,7 @@ Varyings vertexMain(VertexInput input, uint instanceId : SV_InstanceID)
     output.currentClip = mul(instanceDraws[slot].mvp, position);
     output.previousClip = mul(motionView.previousViewProj, mul(previousModels[slot], position));
     output.position = output.currentClip;
-    output.valid = motionView.frame.y != 0 && instances[slot].firstFrame < motionView.frame.x ? 1 : 0;
+    output.valid = motionView.historyReady != 0 && instances[slot].firstFrame < motionView.frame ? 1 : 0;
     return output;
 }
 

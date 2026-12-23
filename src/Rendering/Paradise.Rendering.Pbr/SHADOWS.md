@@ -202,7 +202,7 @@ reaches a froxel, directional ones included, its slots below 64 as two mask word
 16-bit slots in ascending order, read through `froxelAt(pixel, viewDepth)`, `froxelLightCount(f)` and
 `froxelLight(f, n)` (`Shaders/Common/froxelLights.slang`). The scene pass walks its froxel's set lowest slot
 first, so it sums in the order the masks' bits gave, and finds the sun (the lowest directional slot) in
-`frame.lightSets.x`. A
+`frame.lightSets.sun`. A
 custom shader that calls `shadePbrCore` is unaffected; one that read `clusterMasks` or `frame.lightMasks`
-itself builds with shader API 3's deprecation warnings, and should move to those accessors
+itself builds with shader API 4's deprecation warnings, and should move to those accessors
 (`Shaders/SHADER_API.md`).

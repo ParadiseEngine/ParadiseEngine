@@ -23,6 +23,15 @@ struct SceneLight
     float4 sizeParams;            // x: LIGHT_PARAM_SIZE (directional: precomputed 1−cos(angular); point/spot: world radius), y: shadow texel world size (directional: metres; point/spot: metres per metre of receiver distance), z: indirect energy (how much of the light the probes bounce), w: PCSS world radius or tan(angular radius)
 };
 
+// What the frame's light sets (froxelLights.slang) hold beyond the lights.
+struct FrameLightSets
+{
+    uint sun;        // the lowest directional slot, whose direction the sky's reflection takes; 0xffffffff without a directional light
+    uint lists;      // nonzero where a froxel's set may hold a list, zero where every set is its masks: it spares a fragment the list's two words
+    uint everyFirst; // the list positions of the live slots past the masks, which shade without clustering: the first,
+    uint everyEnd;   // and one past the last, both zero for 64 lights or fewer
+};
+
 struct FrameUniforms
 {
     float4   cameraPos;      // World-space camera position (xyz), w unused
@@ -48,11 +57,7 @@ struct FrameUniforms
     float4x4 invViewProj;
     float4x4 viewProj;
     float4 contactShadowSettings; // x length, y thickness, z steps, w strength (zero disables)
-    // x: the sun, the lowest directional slot, whose direction the sky's reflection takes
-    // (0xffffffff without a directional light); y: nonzero where a froxel's set may hold a list
-    // (froxelLights.slang), zero where every set is its masks; zw: the list positions of the live
-    // slots past the masks, which shade without clustering (zero for 64 lights or fewer).
-    uint4 lightSets;
+    FrameLightSets lightSets;
 };
 
 [[vk::binding(0, 1)]]
@@ -114,13 +119,13 @@ float4 shadowViewData(int view) { return frameLights[shadowViewElement(view)].wo
 /// xy light near/far, z perspective flag, w viewport resolution.
 float4 shadowViewDepth(int view) { return frameLights[shadowViewElement(view)].words[6]; }
 
-// Shader API 3 shim (SHADER_API.md): the slot masks #553 removed from the frame uniforms, kept as a
+// Shader API 4 shim (SHADER_API.md): the slot masks #553 removed from the frame uniforms, kept as a
 // property of FrameUniforms that builds them from the lights, so a game shader that still names
-// them compiles with a warning that names the replacement. It holds no data. Shader API 4 removes it.
+// them compiles with a warning that names the replacement. It holds no data. Shader API 5 removes it.
 extension FrameUniforms
 {
     // xy: the directional slots, zw: every live slot; word i >> 5, bit i & 31 for slot i, below 64.
-    [deprecated("shader API 3: frame.lightMasks is the slots below sceneLightCount(), directional where sceneLight(i).positionAndType.w < 0.5")]
+    [deprecated("shader API 4: frame.lightMasks is the slots below sceneLightCount(), directional where sceneLight(i).positionAndType.w < 0.5")]
     property uint4 lightMasks
     {
         get

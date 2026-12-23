@@ -63,11 +63,12 @@ struct SdfFrameUniforms
 [[vk::binding(7, 0)]] StructuredBuffer<SdfLight> sdfLights;
 
 // The bounding hierarchy a ray walks to select its shapes (SdfHierarchy.cs), depth first: an inner
-// node's first child follows it, and link.x is the node after its subtree, -1 after the last.
+// node's first child follows it, and next is the node after its subtree, -1 after the last.
 struct SdfBvhNode
 {
     float4 sphere; // a leaf: its shape's bounds; an inner node: a sphere holding every shape below with its margin
-    int4 link;     // x the node after this subtree, y the leaf's shape or -1
+    int next;      // the node after this subtree
+    int shape;     // the leaf's shape, or -1
 };
 #ifndef SDF_GRID
 [[vk::binding(8, 0)]] StructuredBuffer<SdfBvhNode> sdfBvh;
@@ -330,20 +331,20 @@ void sdfSelectCandidates(float3 origin, float3 direction, float reach, float pad
     for (int visit = 0; visit < 2 * count && node >= 0; visit++)
     {
         float4 sphere = sdfBvh[node].sphere;
-        int4 link = sdfBvh[node].link;
+        int next = sdfBvh[node].next;
         float3 toCenter = sphere.xyz - origin;
         float along = clamp(dot(toCenter, direction), 0.0, reach);
         float away = length(toCenter - direction * along);
-        int i = link.y;
+        int i = sdfBvh[node].shape;
         if (i < 0)
         {
             // The distance to the ray segment and the clamped way along it change no faster than
             // the point does, so a shape within sphere.w of the center, its margin included, misses
             // the cone by at least what the center does less sphere.w * (1 + slope).
-            node = away * narrow - slope * along - pad >= sphere.w * (1.0 + slope) ? link.x : node + 1;
+            node = away * narrow - slope * along - pad >= sphere.w * (1.0 + slope) ? next : node + 1;
             continue;
         }
-        node = link.x;
+        node = next;
         float4 cull = sdfShapes[i].cull;
         if (cull.y < 0.5 && away * narrow - sphere.w >= cull.x + pad + slope * along) continue;
         if (selected == SDF_MAX_CANDIDATES)

@@ -25,9 +25,26 @@ public class MaterialParametersGeneratorTests
         }
         """;
 
-    private static string LavaReflection()
+    private const string SurfaceCode = """
+        namespace Game;
+
+        public static class Waves
+        {
+            public static int Register(Paradise.Rendering.Pbr.PbrRenderer pbr) =>
+                pbr.RegisterSurfaceShader(WaveSurfaceParameters.LoadSurfaceShader());
+
+            public static void Animate(WaveSurfaceParameters wave, float time)
+            {
+                wave.Rise = time % 1;
+            }
+        }
+        """;
+
+    private static string LavaReflection() => EmbeddedReflection("lavaFixture");
+
+    private static string EmbeddedReflection(string program)
     {
-        using var stream = typeof(MaterialParametersGeneratorTests).Assembly.GetManifestResourceStream("Shaders.lavaFixture.raw-reflection.json")!;
+        using var stream = typeof(MaterialParametersGeneratorTests).Assembly.GetManifestResourceStream($"Shaders.{program}.raw-reflection.json")!;
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }
@@ -65,6 +82,56 @@ public class MaterialParametersGeneratorTests
     }
 
     [Test]
+    public async Task a_surface_shader_gets_a_type_that_loads_its_programs()
+    {
+        var (run, compilation) = Compile(EmbeddedReflection("waveSurface"), SurfaceCode, kind: MaterialParametersGenerator.SurfaceValue,
+            program: "waveSurface");
+        await Assert.That(run.Diagnostics).IsEmpty();
+        var generated = run.GeneratedTrees.Single();
+        await Assert.That(generated.FilePath).EndsWith("WaveSurfaceParameters.g.cs");
+        await Assert.That(generated.ToString()).Contains("PbrSurfaceShader.Load(typeof(WaveSurfaceParameters).Assembly, ProgramName)");
+        await Assert.That(generated.ToString()).DoesNotContain("LoadProgram");
+        await Assert.That(Errors(compilation)).IsEmpty();
+    }
+
+    [Test]
+    public async Task renaming_a_field_in_a_surfaces_block_fails_the_build_of_the_code_that_sets_it()
+    {
+        var renamed = Regex.Replace(EmbeddedReflection("waveSurface"), "\"name\":\\s*\"rise\"", "\"name\": \"speed\"");
+        var (run, compilation) = Compile(renamed, SurfaceCode, kind: MaterialParametersGenerator.SurfaceValue, program: "waveSurface");
+        await Assert.That(run.Diagnostics).IsEmpty();
+        var error = Errors(compilation).Single();
+        await Assert.That(error.Id).IsEqualTo("CS1061");
+        await Assert.That(error.GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("'Rise'");
+        await Assert.That(error.Location.SourceTree!.GetText().Lines[error.Location.GetLineSpan().StartLinePosition.Line].ToString())
+            .Contains("wave.Rise = time % 1;");
+    }
+
+    [Test]
+    public async Task a_surface_without_bindings_of_its_own_generates_nothing()
+    {
+        var reflection = EmbeddedReflection("plainSurface");
+        var (surface, _) = Compile(reflection, "namespace Game;", kind: MaterialParametersGenerator.SurfaceValue, program: "plainSurface");
+        await Assert.That(surface.Diagnostics).IsEmpty();
+        await Assert.That(surface.GeneratedTrees).IsEmpty();
+
+        // A whole program marked by hand still gets its (empty) type, as before.
+        var (program, _) = Compile(reflection, "namespace Game;", program: "plainSurface");
+        await Assert.That(program.GeneratedTrees.Single().FilePath).EndsWith("PlainSurfaceParameters.g.cs");
+    }
+
+    [Test]
+    public async Task a_surface_binding_with_no_generated_form_names_the_way_out()
+    {
+        var field = $$"""{ "name": "cells", "type": {{Bool3}}, "binding": { "kind": "uniform", "offset": 0, "size": 12 } }""";
+        var (run, _) = Compile(Reflection(field, 16), "namespace Game;", kind: MaterialParametersGenerator.SurfaceValue);
+        var diagnostic = run.Diagnostics.Single();
+        await Assert.That(diagnostic.Id).IsEqualTo("PMP001");
+        await Assert.That(diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture))
+            .Contains("field 'custom.cells' is a bool3").And.Contains("MaterialParameters=\"false\" on its SlangSurfaceShader item");
+    }
+
+    [Test]
     public async Task unreadable_reflection_is_an_error_naming_the_shader()
     {
         var (run, _) = Compile("{ \"parameters\": [", "namespace Game;");
@@ -75,10 +142,11 @@ public class MaterialParametersGeneratorTests
     }
 
     private const string Int3 = """{ "kind": "vector", "elementCount": 3, "elementType": { "kind": "scalar", "scalarType": "int32" } }""";
+    private const string Bool3 = """{ "kind": "vector", "elementCount": 3, "elementType": { "kind": "scalar", "scalarType": "bool" } }""";
     private const string Float3 = """{ "kind": "vector", "elementCount": 3, "elementType": { "kind": "scalar", "scalarType": "float32" } }""";
 
     [Test]
-    [Arguments("cells", Int3, 12u, "", "field 'custom.cells' is a int3")]
+    [Arguments("cells", Bool3, 12u, "", "field 'custom.cells' is a bool3")]
     [Arguments("rotation", """{ "kind": "matrix", "rowCount": 3, "columnCount": 3, "elementType": { "kind": "scalar", "scalarType": "float32" } }""", 48u, "",
         "field 'custom.rotation' is a float3x3")]
     [Arguments("half", """{ "kind": "scalar", "scalarType": "float16" }""", 2u, "", "field 'custom.half' is a float16")]
@@ -146,9 +214,23 @@ public class MaterialParametersGeneratorTests
     }
 
     [Test]
+    public async Task an_integer_vector_is_a_property_with_its_declared_default()
+    {
+        var field = $$"""
+            { "name": "cells", "type": {{Int3}}, "binding": { "kind": "uniform", "offset": 0, "size": 12 },
+              "userAttribs": [{ "name": "Default3", "arguments": [4, -2, 1] }] }
+            """;
+        const string Code = "namespace Game; public static class Grid { public static int Of(LavaFixtureParameters lava) => (lava.Cells = new(1, 2, 3)).X; }";
+        var (run, compilation) = Compile(Reflection(field, 16), Code);
+        await Assert.That(run.Diagnostics).IsEmpty();
+        await Assert.That(run.GeneratedTrees.Single().ToString()).Contains("_custom.Cells = new global::Paradise.Rendering.Int3(4, -2, 1);");
+        await Assert.That(Errors(compilation)).IsEmpty();
+    }
+
+    [Test]
     public async Task a_refused_field_fails_the_build_with_an_error_at_the_reflection()
     {
-        var field = $$"""{ "name": "cells", "type": {{Int3}}, "binding": { "kind": "uniform", "offset": 0, "size": 12 } }""";
+        var field = $$"""{ "name": "cells", "type": {{Bool3}}, "binding": { "kind": "uniform", "offset": 0, "size": 12 } }""";
         var (run, _) = Compile(Reflection(field, 16), "namespace Game;");
         var diagnostic = run.Diagnostics.Single();
         await Assert.That(diagnostic.Id).IsEqualTo("PMP001");
@@ -177,7 +259,7 @@ public class MaterialParametersGeneratorTests
         [.. compilation.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)];
 
     private static (GeneratorDriverRunResult Run, Compilation Compilation) Compile(string reflection, string code,
-        bool marked = true, string rootNamespace = "Game")
+        bool marked = true, string rootNamespace = "Game", string kind = "true", string program = "lavaFixture")
     {
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)
@@ -185,11 +267,11 @@ public class MaterialParametersGeneratorTests
             .Select(path => MetadataReference.CreateFromFile(path));
         var compilation = CSharpCompilation.Create("Game", [CSharpSyntaxTree.ParseText(code, path: "Game.cs")], references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
-        var text = new Text("obj/shaders/lavaFixture.reflection.json", reflection);
+        var text = new Text($"obj/shaders/{program}.reflection.json", reflection);
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             [new MaterialParametersGenerator().AsSourceGenerator()],
             [text],
-            optionsProvider: new Options(rootNamespace, marked));
+            optionsProvider: new Options(rootNamespace, marked ? kind : null));
         driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
         return (driver.GetRunResult(), output);
     }
@@ -200,15 +282,16 @@ public class MaterialParametersGeneratorTests
         public override SourceText GetText(CancellationToken cancellationToken = default) => SourceText.From(content);
     }
 
-    private sealed class Options(string rootNamespace, bool marked) : AnalyzerConfigOptionsProvider
+    /// <param name="marking">The reflection's ParadiseMaterialParameters metadata, or null for none.</param>
+    private sealed class Options(string rootNamespace, string? marking) : AnalyzerConfigOptionsProvider
     {
         public override AnalyzerConfigOptions GlobalOptions { get; } = new Values(ImmutableDictionary<string, string>.Empty
             .Add("build_property.RootNamespace", rootNamespace));
 
         public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
 
-        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Values(marked
-            ? ImmutableDictionary<string, string>.Empty.Add(MaterialParametersGenerator.MetadataKey, "true")
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Values(marking is not null
+            ? ImmutableDictionary<string, string>.Empty.Add(MaterialParametersGenerator.MetadataKey, marking)
             : ImmutableDictionary<string, string>.Empty);
     }
 

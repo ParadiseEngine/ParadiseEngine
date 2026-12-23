@@ -1452,7 +1452,7 @@ path, ms. Vulkan figures are against `main` in the same sitting, as they drift b
 
 The kept walk reads the masks as `main` did, takes each slot from them in a loop that differs from `main`'s by one add,
 and, only once the masks are spent, moves the list's next slots within 64 of the lowest into the mask and goes round
-again. Its list words are read only in a frame that lists anything (`frame.lightSets.y`). The register count is
+again. Its list words are read only in a frame that lists anything (`frame.lightSets.lists`). The register count is
 sensitive to where values are computed: the fragment's view depth is computed under the test for clustering, and the
 slots past the masks that shade without clustering come from the frame uniforms (computed in the shader they took
 131-132 live VGPRs, which was not timed).

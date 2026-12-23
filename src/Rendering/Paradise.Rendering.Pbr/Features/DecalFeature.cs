@@ -10,7 +10,7 @@ namespace Paradise.Rendering.Pbr;
 public sealed class DecalFeature : IRenderFeature
 {
     private readonly PbrContext _ctx;
-    private readonly DecalGpu[] _decals = new DecalGpu[PbrDecals.MaxDecals];
+    private readonly DecalDataGpu[] _decals = new DecalDataGpu[PbrDecals.MaxDecals];
     private readonly List<(PbrDecal Decal, int Index)> _ordered = [];
     private readonly List<PbrDecalMaterial> _materials = [];
     private readonly List<PbrDecalMaterial> _nextMaterials = [];
@@ -33,21 +33,8 @@ public sealed class DecalFeature : IRenderFeature
 
     private static void ValidateLayout(ShaderProgramDesc program)
     {
-        var settings = default(Vector4);
-        ShaderMirror.Uniform(program, "decalFrame", ref settings).Field("settings", ref settings).End();
-
-        var decal = default(DecalGpu);
-        ShaderMirror.Storage(program, "decals", ref decal)
-            .Field("worldToLocal", ref decal.WorldToLocal)
-            .Field("projectionNormal", ref decal.ProjectionNormal)
-            .Field("tangent", ref decal.Tangent)
-            .Field("color", ref decal.Color)
-            .Field("emission", ref decal.Emission)
-            .Field("factors", ref decal.Factors)
-            .Field("weights", ref decal.Weights)
-            .Field("projection", ref decal.Projection)
-            .Field("atlas", ref decal.Atlas)
-            .End();
+        ShaderStruct.VerifyUniform<DecalUniformsGpu>(program, "decalFrame");
+        ShaderStruct.VerifyStorage<DecalDataGpu>(program, "decals");
     }
 
     public FeatureDefinition Definition => PbrFeatures.Decals;
@@ -61,7 +48,7 @@ public sealed class DecalFeature : IRenderFeature
     public uint TextureHeight { get; private set; }
     internal BufferHandle UniformBuffer { get; }
     internal BufferHandle DecalBuffer { get; }
-    internal static ulong DecalBufferBytes => (ulong)(PbrDecals.MaxDecals * Unsafe.SizeOf<DecalGpu>());
+    internal static ulong DecalBufferBytes => (ulong)(PbrDecals.MaxDecals * Unsafe.SizeOf<DecalDataGpu>());
     internal TextureViewHandle TextureView { get; private set; }
     internal SamplerHandle Sampler { get; }
 
@@ -107,7 +94,7 @@ public sealed class DecalFeature : IRenderFeature
         var changed = settings.TextureSize != _textureSize || _nextMaterials.Count != _materials.Count;
         for (var i = 0; !changed && i < _materials.Count; i++) changed = !ReferenceEquals(_nextMaterials[i], _materials[i]);
         if (changed) RebuildAtlas(settings.TextureSize);
-        if (_ordered.Count > 0) _ctx.Renderer.UpdateBuffer<DecalGpu>(DecalBuffer, 0, _decals.AsSpan(0, _ordered.Count));
+        if (_ordered.Count > 0) _ctx.Renderer.UpdateBuffer<DecalDataGpu>(DecalBuffer, 0, _decals.AsSpan(0, _ordered.Count));
         UploadCount(_ordered.Count);
         if (_ordered.Count > 0)
             frame.Blackboard.Publish(DecalFrameData.Key,

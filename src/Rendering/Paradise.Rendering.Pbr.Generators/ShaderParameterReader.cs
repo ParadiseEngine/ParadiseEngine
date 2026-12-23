@@ -118,20 +118,22 @@ internal static class ShaderParameterReader
     private static void ReadBlock(ShaderParameters result, string name, uint binding, Dictionary<string, object?> type)
     {
         var element = Object(type, "elementType");
-        var size = Object(type, "elementVarLayout") is { } layout && Object(layout, "binding") is { } layoutBinding
-            ? Number(layoutBinding, "size")
-            : null;
+        var size = ConstantBufferSize(type);
         if (element is null || Text(element, "kind") != "struct" || size is null)
         {
             result.Problems.Add($"constant buffer '{name}' (binding {binding}) reflects no struct layout");
             return;
         }
 
-        if (ReadStruct(result, name, element, (uint)size.Value, topLevel: true) is { } blockType)
+        if (ReadStruct(result, name, element, size.Value, topLevel: true) is { } blockType)
             result.Blocks.Add(new ShaderBlock { Name = name, Binding = binding, Type = blockType });
     }
 
-    private static ShaderType? ReadStruct(ShaderParameters result, string where, Dictionary<string, object?> type, uint size, bool topLevel)
+    /// <summary>A constant buffer's size, or null for another type.</summary>
+    internal static uint? ConstantBufferSize(Dictionary<string, object?> type) =>
+        Object(type, "elementVarLayout") is { } layout && Object(layout, "binding") is { } binding ? (uint?)Number(binding, "size") : null;
+
+    internal static ShaderType? ReadStruct(ShaderParameters result, string where, Dictionary<string, object?> type, uint size, bool topLevel)
     {
         var name = Text(type, "name") ?? where.Replace('.', '_');
         if (result.Structs.FirstOrDefault(known => known.StructName == name) is { } known)
@@ -197,16 +199,16 @@ internal static class ShaderParameterReader
                     // Slang emits a uniform bool as a WGSL bool, which WGSL refuses in a uniform buffer: the program would not compile.
                     result.Problems.Add(scalar == "bool"
                         ? $"field '{where}' is a bool, which WGSL cannot hold in a uniform buffer; declare it uint"
-                        : $"field '{where}' is a {scalar}; generated parameters mirror float, int and uint scalars");
+                        : $"field '{where}' is a {scalar}; generated structs mirror float, int and uint scalars");
                     return null;
                 }
             case "vector":
                 {
                     var count = (int)(Number(type, "elementCount") ?? 0);
                     var scalar = Object(type, "elementType") is { } element ? Text(element, "scalarType") : null;
-                    if (scalar == "float32" && count is >= 2 and <= 4)
+                    if (scalar is "float32" or "int32" or "uint32" && count is >= 2 and <= 4)
                         return new ShaderType { Kind = ShaderTypeKind.Vector, Scalar = scalar, Components = count };
-                    result.Problems.Add($"field '{where}' is a {Spelling(scalar)}{count}; generated parameters mirror float2, float3 and float4 vectors");
+                    result.Problems.Add($"field '{where}' is a {Spelling(scalar)}{count}; generated structs mirror float, int and uint vectors of 2 to 4");
                     return null;
                 }
             case "matrix":
@@ -216,7 +218,7 @@ internal static class ShaderParameterReader
                     var scalar = Object(type, "elementType") is { } element ? Text(element, "scalarType") : null;
                     if (scalar == "float32" && rows == 4 && columns == 4 && size == 64)
                         return new ShaderType { Kind = ShaderTypeKind.Matrix, Scalar = scalar, Components = 16 };
-                    result.Problems.Add($"field '{where}' is a {Spelling(scalar)}{rows}x{columns}; generated parameters mirror float4x4 matrices only");
+                    result.Problems.Add($"field '{where}' is a {Spelling(scalar)}{rows}x{columns}; generated structs mirror float4x4 matrices only");
                     return null;
                 }
             case "struct":
@@ -233,7 +235,7 @@ internal static class ShaderParameterReader
 
                     if (Object(type, "elementType") is not { } elementNode || Text(elementNode, "kind") == "array")
                     {
-                        result.Problems.Add($"field '{where}' is an array of arrays; generated parameters mirror one dimension");
+                        result.Problems.Add($"field '{where}' is an array of arrays; generated structs mirror one dimension");
                         return null;
                     }
 
@@ -241,7 +243,7 @@ internal static class ShaderParameterReader
                     return element is null ? null : new ShaderType { Kind = ShaderTypeKind.Array, Element = element, Count = count, Stride = stride };
                 }
             default:
-                result.Problems.Add($"field '{where}' is a {Text(type, "kind")}, which generated parameters do not mirror");
+                result.Problems.Add($"field '{where}' is a {Text(type, "kind")}, which generated structs do not mirror");
                 return null;
         }
     }
@@ -294,9 +296,9 @@ internal static class ShaderParameterReader
                 var components = type.Kind is ShaderTypeKind.Scalar or ShaderTypeKind.Vector ? type.Components : 0;
                 if (components == 0 || values.Length != components)
                     result.Problems.Add($"field '{where}' has a [{name}] of {values.Length} value(s) for {components} component(s)");
-                else if (scalar && type.Scalar is "int32" or "uint32" && Math.Floor(values[0]) != values[0])
+                else if (type.Scalar is "int32" or "uint32" && values.Any(value => Math.Floor(value) != value))
                     result.Problems.Add($"field '{where}' is an integer with a fractional [{name}]");
-                else if (scalar && type.Scalar == "uint32" && values[0] < 0)
+                else if (type.Scalar == "uint32" && values.Any(value => value < 0))
                     result.Problems.Add($"field '{where}' is a uint with a negative [{name}]");
                 else
                     mirrored.Default = values;
@@ -304,15 +306,15 @@ internal static class ShaderParameterReader
         }
     }
 
-    private static Dictionary<string, object?>? Object(Dictionary<string, object?> node, string key) =>
+    internal static Dictionary<string, object?>? Object(Dictionary<string, object?> node, string key) =>
         node.TryGetValue(key, out var value) ? value as Dictionary<string, object?> : null;
 
-    private static List<object?>? List(Dictionary<string, object?> node, string key) =>
+    internal static List<object?>? List(Dictionary<string, object?> node, string key) =>
         node.TryGetValue(key, out var value) ? value as List<object?> : null;
 
-    private static string? Text(Dictionary<string, object?> node, string key) =>
+    internal static string? Text(Dictionary<string, object?> node, string key) =>
         node.TryGetValue(key, out var value) ? value as string : null;
 
-    private static double? Number(Dictionary<string, object?> node, string key) =>
+    internal static double? Number(Dictionary<string, object?> node, string key) =>
         node.TryGetValue(key, out var value) ? value as double? : null;
 }

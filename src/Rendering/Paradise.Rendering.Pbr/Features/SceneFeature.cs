@@ -8,7 +8,7 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>Renders sky, opaque and blended geometry into linear HDR targets.</summary>
 /// <remarks>Owns frame resources and reads shadow, SSAO and Forward+ results. SceneColorCapture
 /// moves blended geometry to the Transparent stage after capture.</remarks>
-public sealed partial class SceneFeature : IRenderFeature
+public sealed partial class SceneFeature : IRenderFeature, IEngineProgramUser
 {
     private readonly PbrContext _ctx;
     private VisibilityFrameData _frustum;

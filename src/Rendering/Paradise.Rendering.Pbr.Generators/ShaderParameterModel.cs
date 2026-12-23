@@ -9,7 +9,7 @@ internal enum ShaderTypeKind
     Array,
 }
 
-/// <summary>A field type the generator can mirror: float, int and uint scalars, float vectors, float4x4,
+/// <summary>A field type the generator can mirror: float, int and uint scalars and vectors, float4x4,
 /// structs of these and arrays of any of them.</summary>
 internal sealed class ShaderType
 {
@@ -54,6 +54,17 @@ internal sealed class ShaderResource
     public string Type = "";
 }
 
+/// <summary>What the marked reflection belongs to, which decides how the generated type loads it.</summary>
+internal enum ProgramKind
+{
+    /// <summary>A whole material program: the type's <c>LoadProgram()</c> loads it for <c>RegisterMaterialProgram</c>.</summary>
+    Program,
+
+    /// <summary>A surface shader's main program: the type's <c>LoadSurfaceShader()</c> loads the surface's programs for
+    /// <c>RegisterSurfaceShader</c>, and a surface without bindings of its own gets no type.</summary>
+    Surface,
+}
+
 internal sealed class ShaderParameters
 {
     public List<ShaderBlock> Blocks = [];
@@ -63,4 +74,7 @@ internal sealed class ShaderParameters
     public List<ShaderType> Structs = [];
     /// <summary>Why a binding or field could not be mirrored, each naming it.</summary>
     public List<string> Problems = [];
+
+    /// <summary>Whether the program has no binding of its own to mirror, nor one it could not.</summary>
+    public bool IsEmpty => Blocks.Count == 0 && Textures.Count == 0 && Samplers.Count == 0 && Problems.Count == 0;
 }

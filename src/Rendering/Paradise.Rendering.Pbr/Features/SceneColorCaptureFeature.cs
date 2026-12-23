@@ -6,8 +6,10 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>Captures opaque scene color for screen-space refraction.</summary>
 /// <remarks>SceneColorCapture requirements split opaque and blended rendering. Capture costs one
 /// HDR blit and a color/depth reload per enabled frame.</remarks>
-public sealed class SceneColorCaptureFeature : IRenderFeature
+public sealed class SceneColorCaptureFeature : IRenderFeature, IEngineProgramUser
 {
+    private const string Program = "Shaders.blit";
+
     private readonly PbrContext _ctx;
     private PipelineHandle _pipeline;
     private BindGroupLayoutDesc? _groupLayout;
@@ -71,7 +73,7 @@ public sealed class SceneColorCaptureFeature : IRenderFeature
         if (_pipeline.IsValid) return;
         // One-time: the blit program/pipeline survive capture toggles (pipelines are cheap to
         // keep, expensive to churn).
-        var program = ShaderPrograms.Load("Shaders.blit");
+        var program = _ctx.Shaders.Load(Program);
         _groupLayout = ShaderPrograms.FindGroup(program, 0);
         _pipeline = _ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat); // linear HDR, no depth
     }
@@ -100,6 +102,12 @@ public sealed class SceneColorCaptureFeature : IRenderFeature
 
     private static void RecordBlit(SceneColorCaptureFeature self, ref PassRecording pass, int _) =>
         Fullscreen.Record(ref pass, self._pipeline);
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != Program || !_pipeline.IsValid) return;
+        EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, _ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat));
+    }
 
     public void Dispose()
     {

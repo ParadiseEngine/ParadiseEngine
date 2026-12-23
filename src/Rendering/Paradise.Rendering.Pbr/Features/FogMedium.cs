@@ -5,33 +5,6 @@ using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
 
-/// <summary>Mirror of <c>FogUniforms</c> in Common/fogUniforms.slang, shared by both fog integrations.</summary>
-[StructLayout(LayoutKind.Sequential)]
-internal struct FogUniformsGpu
-{
-    public Vector4 ColorDensity;
-    public Vector4 HeightDistance;
-    public Vector4 Scattering;
-    public Vector4 Albedo;
-    public Vector4 Floor;
-    public Vector4 Froxels;
-    public Vector4 Jitter;
-    public Vector4 Screen;
-    public Vector4 CameraPos;
-    public Vector4 PreviousCameraPos;
-    public Matrix4x4 InvViewProj;
-    public Matrix4x4 PreviousViewProj;
-    public Matrix4x4 PreviousInvViewProj;
-}
-
-/// <summary>Mirror of <c>FogVolume</c> in Common/fogMedium.slang.</summary>
-[StructLayout(LayoutKind.Sequential)]
-internal struct FogVolumeGpu
-{
-    public Matrix4x4 InverseTransform;
-    public Vector4 AlbedoDensity;
-}
-
 /// <summary>What a fog integration needs from the frame before it declares a pass.</summary>
 internal readonly record struct FogInputs(
     PbrFog Settings, GraphTexture Source, FrameLightingData Lighting, ShadowFrameData Shadows, LightGridFrameData LightGrid);
@@ -112,33 +85,14 @@ internal sealed class FogMedium(PbrContext ctx) : IDisposable
     }
 
     /// <summary>Loads a fog program and checks the CPU mirrors against its reflection.</summary>
-    public static ShaderProgramDesc Load(string name, bool volumes)
+    public static ShaderProgramDesc Load(EnginePrograms shaders, string name, bool volumes)
     {
-        var program = ShaderPrograms.Load(name);
-        var uniforms = default(FogUniformsGpu);
-        ShaderMirror.Uniform(program, "fog", ref uniforms)
-            .Field("colorDensity", ref uniforms.ColorDensity)
-            .Field("heightDistance", ref uniforms.HeightDistance)
-            .Field("scattering", ref uniforms.Scattering)
-            .Field("albedo", ref uniforms.Albedo)
-            .Field("floor", ref uniforms.Floor)
-            .Field("froxels", ref uniforms.Froxels)
-            .Field("jitter", ref uniforms.Jitter)
-            .Field("screen", ref uniforms.Screen)
-            .Field("cameraPos", ref uniforms.CameraPos)
-            .Field("previousCameraPos", ref uniforms.PreviousCameraPos)
-            .Field("invViewProj", ref uniforms.InvViewProj)
-            .Field("previousViewProj", ref uniforms.PreviousViewProj)
-            .Field("previousInvViewProj", ref uniforms.PreviousInvViewProj)
-            .End();
+        var program = shaders.Load(name);
+        ShaderStruct.VerifyUniform<FogUniformsGpu>(program, "fog");
         if (!volumes) return program;
         // Common/fogMedium.slang declares the volumes and lights them with the frame's lights.
         UniformLayoutValidator.ValidateFrame(program);
-        var volume = default(FogVolumeGpu);
-        ShaderMirror.Storage(program, "fogVolumes", ref volume)
-            .Field("inverseTransform", ref volume.InverseTransform)
-            .Field("albedoDensity", ref volume.AlbedoDensity)
-            .End();
+        ShaderStruct.VerifyStorage<FogVolumeGpu>(program, "fogVolumes");
         return program;
     }
 

@@ -27,11 +27,15 @@ uniforms.slang: struct VertexOutput { float4 position; float3 worldPos; float3 w
 uniforms.slang: struct FragmentInput { float4 position; float3 worldPos; float3 worldNormal; float2 texcoord; float4 worldTangent; float4 instanceHighlight; float3 objectPos; bool isFrontFace; }
 uniforms.slang: struct DrawUniforms { float4x4 mvp; float4x4 model; float4x4 normalMatrix; float4 highlight; }
 uniforms.slang: binding(0, 0) ConstantBuffer<DrawUniforms> draw
-froxelLights.slang: binding(3, 1) StructuredBuffer<uint> froxelLights
-froxelLights.slang: uint froxelAt(float2, float)
-froxelLights.slang: uint froxelLightCount(uint)
-froxelLights.slang: uint froxelLight(uint, uint)
-material.slang: struct MaterialUniforms { float4 baseColorFactor; float metallicFactor; float roughnessFactor; float normalScale; float occlusionStrength; float4 emissiveFactor; float4 uvOffsetScale; float4 uvRotation; float4 procColorA; float4 procColorB; float4 procParams; }
+uniforms.slang: binding(3, 1) StructuredBuffer<uint> clusterMasks
+material.slang: struct UvTransform { float4 u; float4 v; }
+material.slang: static const uint MaterialClearcoat
+material.slang: static const uint MaterialSheen
+material.slang: static const uint MaterialAnisotropy
+material.slang: static const uint MaterialSpecular
+material.slang: static const uint MaterialIor
+material.slang: static const uint MaterialIridescence
+material.slang: struct MaterialUniforms { float4 baseColorFactor; float metallicFactor; float roughnessFactor; float normalScale; float occlusionStrength; float3 emissiveFactor; float transmissionFactor; float alphaCutoff; uint alphaMasked; uint extensions; float ior; UvTransform baseColorUv; UvTransform metallicRoughnessUv; UvTransform normalUv; UvTransform occlusionUv; UvTransform emissiveUv; float4 procColorA; float4 procColorB; float4 procParams; float3 sheenColorFactor; float sheenRoughnessFactor; float3 specularColorFactor; float specularFactor; float clearcoatFactor; float clearcoatRoughnessFactor; float clearcoatNormalScale; float anisotropyStrength; float anisotropyRotation; float iridescenceFactor; float iridescenceIor; float iridescenceThicknessMinimum; float iridescenceThicknessMaximum; }
 material.slang: binding(0, 2) ConstantBuffer<MaterialUniforms> material
 material.slang: binding(1, 2) Texture2D<float4> baseColorTexture
 material.slang: binding(2, 2) SamplerState baseColorSampler
@@ -39,16 +43,20 @@ material.slang: binding(3, 2) Texture2D<float4> metallicRoughnessTexture
 material.slang: binding(4, 2) Texture2D<float4> normalTexture
 material.slang: binding(5, 2) Texture2D<float4> occlusionTexture
 material.slang: binding(6, 2) Texture2D<float4> emissiveTexture
+material.slang: float2 transformUv(UvTransform, float2)
 material.slang: float2 transformBaseColorUv(float2)
+material.slang: float2 transformMetallicRoughnessUv(float2)
+material.slang: float2 transformNormalUv(float2)
+material.slang: float2 transformOcclusionUv(float2)
+material.slang: float2 transformEmissiveUv(float2)
 material.slang: bool materialCovers(float)
 material.slang: float materialCoverageAlpha(float2)
 lighting.slang: static const float PI
 lighting.slang: static const int MaxSceneLights
 lighting.slang: static const int MaxShadowViews
 lighting.slang: struct SceneLight { float4 positionAndType; float4 directionAndRange; float4 colorAndIntensity; float4 spotAngles; float4 shadowAtlas; float4 sizeParams; }
-lighting.slang: struct FrameUniforms { float4 cameraPos; float4 ambient; float4 ambientEquator; float4 ambientGround; float4 aaSettings; float4 ambientSh[9]; float4 cameraForward; float4 clusterParams; float4 shadowSettings; float4 time; float4 shadowFilter; float4x4 invViewProj; float4x4 viewProj; float4 contactShadowSettings; uint4 lightSets; }
+lighting.slang: struct FrameUniforms { float4 cameraPos; float4 ambient; float4 ambientEquator; float4 ambientGround; float4 aaSettings; float4 ambientSh[9]; float4 cameraForward; float4 clusterParams; float4 shadowSettings; float4 time; float4 shadowFilter; float4x4 invViewProj; float4x4 viewProj; float4 contactShadowSettings; uint4 lightMasks; }
 lighting.slang: binding(0, 1) ConstantBuffer<FrameUniforms> frame
-lighting.slang: int sceneLightCount()
 lighting.slang: SceneLight sceneLight(int)
 lighting.slang: float4 shadowViewClip(int, float3)
 lighting.slang: float4 shadowViewRect(int)

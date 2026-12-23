@@ -1,5 +1,5 @@
 // Forward+ binning: each thread tests light spheres against one view-space froxel and writes that froxel's light
-// set into froxelLightsOut (Common/froxelLights.slang's layout): the lights before cull.lists.y as bits of two mask
+// set into froxelLightsOut (Common/froxelLights.slang's layout): the lights before cull.firstListed as bits of two mask
 // words, which it owns, needing no atomics; the lights from there on, whose slots are past every masked one, as a
 // list of their slots in ascending order. For the list a thread counts its lights, its workgroup adds the counts up and
 // reserves the group's words with one atomic add on listCursor, and the thread fills its own run: no two threads
@@ -8,14 +8,15 @@
 // Upload compact light centers, radii and scene slots; lighting.slang would add unused mandatory bindings.
 // Upload CPU slice boundaries too: WGSL pow rounding can differ from MathF.Pow and change a froxel's lights.
 
-struct CullUniforms
+struct LightCullUniforms
 {
     float4 origin; // xy: NDC scale, zw: offset
     float4 depth;  // xy: NDC scale per view depth, zw: offset per view depth
     float4 params;  // x: near, y: far, z: tile size in pixels, w: light count in cullLights
     float4 screen;  // x: width, y: height, z: tilesX, w: tilesY
     float4 grid;    // x: zSlices, y: froxel count, zw unused
-    uint4 lists;    // x: words froxelLightsOut holds, y: the first light of cullLights a list holds rather than a mask, zw unused
+    uint listWords;   // words froxelLightsOut holds
+    uint firstListed; // the first light of cullLights a list holds rather than a mask
     uint4 unbounded; // record 0, the point and spot lights of no range, which the CPU builds and the first thread writes
 };
 
@@ -25,11 +26,11 @@ struct CullUniforms
 struct CullLight
 {
     float4 viewPositionRange; // xyz: view-space centre, w: range
-    uint4 slot;               // x: scene light slot (frameLights), the one the lists name
+    uint slot;                // scene light slot (frameLights): what a froxel's set names this light by
 };
 
 [[vk::binding(0, 0)]]
-ConstantBuffer<CullUniforms> cull;
+ConstantBuffer<LightCullUniforms> cull;
 
 // In ascending slot order, so each list comes out sorted.
 [[vk::binding(1, 0)]]
@@ -116,7 +117,7 @@ void lightCullMain(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID)
     uint froxel = id.x;
     bool inGrid = froxel < (uint)cull.grid.y;
     int lightCount = (int)cull.params.w;
-    int firstListed = (int)cull.lists.y;
+    int firstListed = (int)cull.firstListed;
     float3 aabbMin = float3(0.0, 0.0, 0.0);
     float3 aabbMax = float3(0.0, 0.0, 0.0);
     uint2 mask = uint2(0u, 0u);
@@ -128,7 +129,7 @@ void lightCullMain(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID)
             CullLight light = cullLights[i];
             float range = light.viewPositionRange.w;
             if (distanceSquared(light, aabbMin, aabbMax) > range * range) continue;
-            uint bit = light.slot.x;
+            uint bit = light.slot;
             if (bit < 32u) mask.x |= 1u << bit;
             else mask.y |= 1u << (bit - 32u);
         }
@@ -169,7 +170,7 @@ void lightCullMain(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID)
 
         first = s_groupFirst + s_words[local.x] - words;
         // The CPU's bound makes this unreachable; it keeps a wrong bound from writing past the buffer.
-        uint capacity = cull.lists.x;
+        uint capacity = cull.listWords;
         uint room = inGrid && first + words <= capacity ? reserved : 0;
         uint pending = 0;
         for (int i = firstListed; i < lightCount && count < room; i++)
@@ -177,7 +178,7 @@ void lightCullMain(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID)
             CullLight light = cullLights[i];
             float range = light.viewPositionRange.w;
             if (distanceSquared(light, aabbMin, aabbMax) > range * range) continue;
-            uint slot = light.slot.x & 0xffffu;
+            uint slot = light.slot & 0xffffu;
             if ((count & 1u) == 0u) pending = slot;
             else froxelLightsOut[first + count / 2] = pending | (slot << 16);
             count++;

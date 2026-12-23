@@ -12,7 +12,7 @@
 // the set holds below binning's mask limit, MaskedSlots at most), the first word of its list and how many slots the
 // list holds: the set's slots from that limit up, 16 bits each, two a word, the lower first, in ascending order. Every
 // masked slot is below every listed one, so the mask's bits, lowest first, then the list are the set in ascending
-// order. A frame of no more lights than the limit lists none (frame.lightSets.y is zero). Record 0 holds the point and
+// order. A frame of no more lights than the limit lists none (frame.lightSets.lists is zero). Record 0 holds the point and
 // spot lights of no range, which the fog shades wherever it is, and record 1 + f every light that reaches froxel f,
 // directional ones included. Binned conservatively (a light's sphere against the froxel's bounding box), so a set may
 // hold a light that adds nothing there (its attenuation is zero), never miss one that adds something: the sets cull
@@ -132,7 +132,7 @@ struct LightSet
     }
 };
 
-/// A record's set. Its list is read only where frame.lightSets.y says the frame lists any slot, so that a frame of no
+/// A record's set. Its list is read only where frame.lightSets.lists says the frame lists any slot, so that a frame of no
 /// more lights than the masks hold costs a fragment the two words the masks did.
 LightSet lightRecord(uint record)
 {
@@ -141,7 +141,7 @@ LightSet lightRecord(uint record)
     set.mask = uint2(froxelLights[at], froxelLights[at + 1u]);
     set.base = 0u;
     set.list = uint2(0u, 0u);
-    if (frame.lightSets.y != 0u)
+    if (frame.lightSets.lists != 0u)
     {
         uint first = froxelLights[at + 2u] * 2u;
         set.list = uint2(first, first + froxelLights[at + 3u]);
@@ -159,7 +159,7 @@ LightSet everySceneLight()
     set.mask.x = count >= 32u ? 0xffffffffu : (1u << count) - 1u;
     set.mask.y = count >= MaskedSlots ? 0xffffffffu : count > 32u ? (1u << (count - 32u)) - 1u : 0u;
     set.base = 0u;
-    set.list = frame.lightSets.zw;
+    set.list = uint2(frame.lightSets.everyFirst, frame.lightSets.everyEnd);
     return set;
 }
 

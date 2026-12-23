@@ -13,16 +13,10 @@ namespace Paradise.Rendering.Pbr;
 /// and their slots are listed, in order, from the run's first slot on. With occlusion culling active and <see cref="IRenderer.SupportsIndirectFirstInstance"/>,
 /// opaque batches stay batched: a compute pass lists each batch's surviving slots in a culled visible
 /// list and counts them into the batch's indirect draw.</remarks>
-public sealed class InstancingFeature : IRenderFeature
+public sealed class InstancingFeature : IRenderFeature, IEngineProgramUser
 {
     private const uint NotBatched = uint.MaxValue;
     private const int IndirectWords = (int)(OcclusionCullingFeature.IndirectStride / sizeof(uint));
-
-    [StructLayout(LayoutKind.Sequential, Size = 16)]
-    private struct CompactUniformsGpu
-    {
-        public uint DrawCount;
-    }
 
     private readonly PbrContext _ctx;
     private int _capacity;
@@ -272,8 +266,8 @@ public sealed class InstancingFeature : IRenderFeature
             first += count;
         }
         _compactDraws = draws;
-        var uniforms = new CompactUniformsGpu { DrawCount = (uint)draws };
-        _ctx.Renderer.UpdateBuffer<CompactUniformsGpu>(_compactUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
+        var uniforms = new InstanceCompactUniformsGpu { DrawCount = (uint)draws };
+        _ctx.Renderer.UpdateBuffer<InstanceCompactUniformsGpu>(_compactUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
         _ctx.Renderer.UpdateBuffer<uint>(_batchStarts, 0, starts);
         _ctx.Renderer.UpdateBuffer<uint>(_batchArguments, 0, arguments);
 
@@ -283,7 +277,7 @@ public sealed class InstancingFeature : IRenderFeature
         frame.Graph.AddComputePass("Instancing.CompactCulled", RenderPassEvent.BeforeOpaque, -5)
             .BindGroup(0, "PbrInstanceCompact", _compactGroup!,
             [
-                GraphBinding.Buffer(0, _compactUniforms, 0, (ulong)Unsafe.SizeOf<CompactUniformsGpu>()),
+                GraphBinding.Buffer(0, _compactUniforms, 0, (ulong)Unsafe.SizeOf<InstanceCompactUniformsGpu>()),
                 GraphBinding.Buffer(1, _batchStarts, 0, (ulong)draws * sizeof(uint)),
                 GraphBinding.TrackedBuffer(2, occlusion.Arguments, 0, argumentBytes),
                 GraphBinding.TrackedBuffer(3, batchArguments, 0, argumentBytes, write: true),
@@ -304,17 +298,14 @@ public sealed class InstancingFeature : IRenderFeature
     {
         if (!_compactPipeline.IsValid)
         {
-            var program = ShaderPrograms.Load("Shaders.instanceCompact");
-            var uniforms = default(CompactUniformsGpu);
-            ShaderMirror.Uniform(program, "compact", ref uniforms)
-                .Field("counts", ref uniforms.DrawCount, trailingPadding: 12)
-                .End();
+            var program = _ctx.Shaders.Load(CompactProgram);
+            ShaderStruct.VerifyUniform<InstanceCompactUniformsGpu>(program, "compact");
             _compactGroup = ShaderPrograms.FindGroup(program, 0);
             _compactPipeline = _ctx.Renderer.CreateComputePipeline(program);
         }
         if (!_compactUniforms.IsValid)
             _compactUniforms = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrInstanceCompactUniforms",
-                (ulong)Unsafe.SizeOf<CompactUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+                (ulong)Unsafe.SizeOf<InstanceCompactUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         // The culled group binds the draw ring and matches the instance buffer's capacity, so both
         // are rebuilt whenever EnsureResources rebuilt that buffer.
         if (_culledGroup.IsValid && _culledCapacity == _capacity) return;
@@ -334,6 +325,16 @@ public sealed class InstancingFeature : IRenderFeature
             _batchArgumentData = new uint[capacity * IndirectWords];
         }
         _culledCapacity = capacity;
+    }
+
+    private const string CompactProgram = "Shaders.instanceCompact";
+
+    /// <summary>Destroys the compaction pipeline, which the next frame that culls instances builds from the replacement.</summary>
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != CompactProgram || !_compactPipeline.IsValid) return;
+        _ctx.Renderer.DestroyComputePipeline(_compactPipeline);
+        _compactPipeline = default;
     }
 
     private void DestroyCulledResources()

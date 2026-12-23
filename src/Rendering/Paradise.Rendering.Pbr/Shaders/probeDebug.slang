@@ -1,12 +1,12 @@
 #include "Common/probes.slang"
 
-struct DebugUniforms
+struct ProbeDebugUniforms
 {
     float4x4 viewProjection;
     float4 right;
     float4 up;
 };
-[[vk::binding(0, 0)]] ConstantBuffer<DebugUniforms> debug;
+[[vk::binding(0, 0)]] ConstantBuffer<ProbeDebugUniforms> debug;
 
 struct Varyings
 {

@@ -18,7 +18,7 @@ public sealed record MaterialParameterResource(string Name, string Property, uin
 
 /// <summary>The group-2 layout a generated parameters type was made from, which registration checks against the program.</summary>
 /// <remarks>A generated file older than its shader cannot draw: <see cref="Verify(ShaderProgramDesc)"/> refuses it, naming the
-/// first field, texture or sampler that differs, as <see cref="ShaderMirror"/> does for the engine's own blocks.</remarks>
+/// first field, texture or sampler that differs, as <see cref="ShaderStruct"/> does for the engine's own blocks.</remarks>
 public sealed class MaterialParameterLayout
 {
     public MaterialParameterLayout(string typeName, string programName, IReadOnlyList<MaterialParameterBlock> blocks,
@@ -61,19 +61,35 @@ public sealed class MaterialParameterLayout
     public void Verify(ShaderProgramDesc program)
     {
         ArgumentNullException.ThrowIfNull(program);
+        Verify(program, ProgramName);
+    }
+
+    /// <summary>Checks that every pass's program of <paramref name="surface"/> reflects this layout.</summary>
+    /// <exception cref="InvalidOperationException">Names the program and the first block, field, texture or sampler that differs.</exception>
+    public void Verify(PbrSurfaceShader surface)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        Verify(surface.Main, ProgramName);
+        Verify(surface.Depth, surface.Depth.Name ?? ProgramName + ".depth");
+        Verify(surface.Motion, surface.Motion.Name ?? ProgramName + ".motion");
+    }
+
+    internal void Verify(ShaderProgramDesc program, string programName)
+    {
         var group = Array.Find(program.Layout.Groups, static group => group.GroupIndex == 2)
             ?? new BindGroupLayoutDesc(2, []);
-        Verify(group, program.UniformBlocks);
+        Verify(group, program.UniformBlocks, programName);
     }
 
     /// <summary>Checks the program's group-2 layout and uniform blocks.</summary>
+    /// <param name="programName">The program the errors name; <see cref="ProgramName"/> where null.</param>
     /// <remarks>Every uniform block, sampled texture and sampler the program declares from binding 7 must be this type's:
     /// the generator mirrors all of them, so one it lacks means the shader changed since. Other kinds (storage buffers,
     /// storage textures) are left to extra entries. Texture and sampler kinds follow the loader, which binds a few
     /// well-known names (<c>prepassDepthTexture</c>, <c>shadowSampler</c>) as depth or comparison kinds.</remarks>
-    internal void Verify(BindGroupLayoutDesc group2, IReadOnlyList<UniformBlockDesc> uniformBlocks)
+    internal void Verify(BindGroupLayoutDesc group2, IReadOnlyList<UniformBlockDesc> uniformBlocks, string? programName = null)
     {
-        var stale = $"{TypeName} was generated from an older '{ProgramName}'; rebuild to regenerate it";
+        var stale = $"{TypeName} was generated from an older '{programName ?? ProgramName}'; rebuild to regenerate it";
         foreach (var block in Blocks)
         {
             var reflected = FindBlock(uniformBlocks, block.Binding)

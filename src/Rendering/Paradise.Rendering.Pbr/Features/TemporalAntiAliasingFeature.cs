@@ -7,16 +7,8 @@ using Paradise.Rendering.Graph;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Accumulates jittered HDR color using camera, rigid and skinned motion vectors.</summary>
-public sealed class TemporalAntiAliasingFeature : IRenderFeature
+public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgramUser
 {
-    [StructLayout(LayoutKind.Sequential)]
-    private struct TemporalUniformsGpu
-    {
-        public Vector4 Screen;
-        public Vector4 Parameters;
-        public Matrix4x4 PreviousInverseProjection;
-    }
-
     private static readonly string[] s_historyColor = ["PbrTaaColor0", "PbrTaaColor1"];
     private static readonly string[] s_historyDepth = ["PbrTaaDepth0", "PbrTaaDepth1"];
     private readonly PbrContext _ctx;
@@ -141,13 +133,8 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature
     private void EnsureResources()
     {
         if (_program is not null) return;
-        _program = ShaderPrograms.Load("Shaders.taa");
-        var uniforms = default(TemporalUniformsGpu);
-        ShaderMirror.Uniform(_program, "temporal", ref uniforms)
-            .Field("screen", ref uniforms.Screen)
-            .Field("parameters", ref uniforms.Parameters)
-            .Field("previousInverseProjection", ref uniforms.PreviousInverseProjection)
-            .End();
+        _program = _ctx.Shaders.Load(Program);
+        ShaderStruct.VerifyUniform<TemporalUniformsGpu>(_program, "temporal");
         _layout = ShaderPrograms.FindGroup(_program, 0);
         _resolvePipeline = _ctx.Renderer.CreateComputePipeline(_program);
         _uniformBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrTaaUniforms",
@@ -170,6 +157,15 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature
         _historyValid = true;
         _sample = (_sample + 1) % AntiAliasingMath.SampleCount;
         _writeIndex = 1 - _writeIndex;
+    }
+
+    private const string Program = "Shaders.taa";
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != Program || _program is null) return;
+        EnginePrograms.Swap(_ctx.Renderer, ref _resolvePipeline, _ctx.Renderer.CreateComputePipeline(program));
+        _program = program;
     }
 
     public void Dispose()

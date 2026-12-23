@@ -358,9 +358,9 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         // one mip, so the explicit level costs nothing.
         float3 prefiltered = skySpecularLut.SampleLevel(skySpecularSampler, float2(R.y * 0.5 + 0.5, vHalf), 0.0).rgb;
         // The sun is the lowest directional slot.
-        if (frame.lightSets.x != 0xffffffffu)
+        if (frame.lightSets.sun != 0xffffffffu)
         {
-            float cosToSun = dot(R, normalize(sceneLight((int)frame.lightSets.x).directionAndRange.xyz));
+            float cosToSun = dot(R, normalize(sceneLight((int)frame.lightSets.sun).directionAndRange.xyz));
             prefiltered += skySpecularLut.SampleLevel(skySpecularSampler,
                 float2(cosToSun * 0.5 + 0.5, 0.5 + vHalf), 0.0).rgb * 4.0;
         }
@@ -372,7 +372,7 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     ambient += ssrColor * ssrWeight * energyComp * (F0 * envAb.x + f90i * envAb.y) * occlusion;
 
     float3 color = ambient + Lo;
-    float transmission = saturate(material.emissiveFactor.w);
+    float transmission = saturate(material.transmissionFactor);
     if (transmission > 0.0)
     {
         float fresnel = glassFresnel(N, V);

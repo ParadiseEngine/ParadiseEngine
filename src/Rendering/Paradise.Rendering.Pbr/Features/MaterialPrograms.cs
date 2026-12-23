@@ -4,7 +4,11 @@ namespace Paradise.Rendering.Pbr;
 /// variants built from either: opaque or blend, rigid or skinned.</summary>
 internal sealed partial class MaterialPrograms : IDisposable
 {
+    private const string BuiltInProgram = "Shaders.pbr";
+    private const string InstancedProgram = "Shaders.pbrInstanced";
+
     private readonly IRenderer _renderer;
+    private readonly EnginePrograms _shaders;
     // Cull is part of every key: a single-sided material needs its own back-face-culling variant.
     // Masked too: the built-in opaque pipelines of a material without an alpha cutout use a fragment
     // entry with no discard (UnmaskedEntry).
@@ -29,24 +33,71 @@ internal sealed partial class MaterialPrograms : IDisposable
         public SurfacePrograms? Surface { get; init; }
     }
 
-    public MaterialPrograms(IRenderer renderer)
+    /// <param name="shaders">Where the built-in programs load from; the embedded ones when null.</param>
+    public MaterialPrograms(IRenderer renderer, EnginePrograms? shaders = null)
     {
         _renderer = renderer;
-        var program = ShaderPrograms.Load("Shaders.pbr");
+        _shaders = shaders ?? new EnginePrograms();
+        var program = _shaders.Load(BuiltInProgram);
         UniformLayoutValidator.Validate(program);
         BuiltIn = ShaderPrograms.WithDynamicDrawRing(program);
     }
 
     /// <summary>The built-in program with its draw ring made dynamic-offset: the layout every
     /// pipeline and every engine bind group is created from.</summary>
-    public ShaderProgramDesc BuiltIn { get; }
+    /// <remarks>A replacement (<see cref="PbrRenderer.ReloadEngineProgram"/>) changes its code, never its layout.</remarks>
+    public ShaderProgramDesc BuiltIn { get; private set; }
 
     public ShaderProgramDesc Instanced
     {
         get
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return _instanced ??= ShaderPrograms.Load("Shaders.pbrInstanced");
+            return _instanced ??= _shaders.Load(InstancedProgram);
+        }
+    }
+
+    /// <summary>Destroys the built-in program's pipelines built from a replaced <c>pbr</c> or <c>pbrInstanced</c>, which
+    /// rebuild on their next use; custom programs keep theirs, laid out over the same groups.</summary>
+    public void ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (_disposed) return;
+        if (name == BuiltInProgram)
+        {
+            BuiltIn = ShaderPrograms.WithDynamicDrawRing(program);
+            DestroyBuiltInPipelines(instanced: false);
+        }
+        else if (name == InstancedProgram)
+        {
+            _instanced = program;
+            DestroyBuiltInPipelines(instanced: true);
+        }
+    }
+
+    private void DestroyBuiltInPipelines(bool instanced)
+    {
+        if (!instanced)
+        {
+            foreach (var key in _pipelines.Keys.Where(static key => key.ProgramId == 0).ToArray())
+            {
+                _pipelines.Remove(key, out var pipeline);
+                _renderer.DestroyPipeline(pipeline);
+            }
+            foreach (var pipeline in _skinnedPipelines.Values) _renderer.DestroyPipeline(pipeline);
+            _skinnedPipelines.Clear();
+        }
+        else
+        {
+            foreach (var key in _instancedPipelines.Keys.Where(static key => key.ProgramId == 0).ToArray())
+            {
+                _instancedPipelines.Remove(key, out var pipeline);
+                _renderer.DestroyPipeline(pipeline);
+            }
+        }
+        foreach (var key in _depthPrimePipelines.Keys.Where(key => key.Instanced == instanced).ToArray())
+        {
+            _depthPrimePipelines.Remove(key, out var pipeline);
+            _renderer.DestroyPipeline(pipeline);
         }
     }
 

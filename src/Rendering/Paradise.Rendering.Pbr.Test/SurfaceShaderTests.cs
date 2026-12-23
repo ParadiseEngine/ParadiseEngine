@@ -65,8 +65,11 @@ public class SurfaceShaderTests
         public PbrRenderer Pbr { get; }
         public int ProgramId { get; }
 
-        public int Material(PbrMaterialDesc desc, PbrMaterialTextures textures = default, params BindGroupEntryDesc[] extras) =>
-            Pbr.Materials.AddMaterial(in desc, textures, ProgramId, extras);
+        public int Material(PbrMaterialDesc desc, PbrMaterialTextures textures = default) =>
+            Pbr.Materials.AddMaterial(in desc, textures, ProgramId);
+
+        public int Material(PbrMaterialDesc desc, MaterialParameters parameters) =>
+            Pbr.Materials.AddMaterial(in desc, default, ProgramId, parameters);
 
         /// <summary>Renders frames <paramref name="firstFrame"/> on; the errors are those of the render, and of the
         /// rig's construction for its first.</summary>
@@ -393,10 +396,11 @@ public class SurfaceShaderTests
         }
     }
 
-    internal static (TextureHandle Texture, TextureViewHandle View) Heightfield(IRenderer renderer, float height)
+    internal static (TextureHandle Texture, MaterialTexture Parameter) Heightfield(IRenderer renderer, float height)
     {
-        var texture = renderer.CreateTexture(new TextureDesc("SurfaceHeightfield", 4, 4, 1, 1, 1, TextureDimension.D2,
-            TextureFormat.Rgba16Float, TextureUsage.TextureBinding | TextureUsage.CopyDst));
+        var desc = new TextureDesc("SurfaceHeightfield", 4, 4, 1, 1, 1, TextureDimension.D2,
+            TextureFormat.Rgba16Float, TextureUsage.TextureBinding | TextureUsage.CopyDst);
+        var texture = renderer.CreateTexture(in desc);
         var texels = new Half[4 * 4 * 4];
         for (var i = 0; i < 16; i++)
         {
@@ -404,20 +408,23 @@ public class SurfaceShaderTests
             texels[i * 4 + 3] = (Half)1f;
         }
         renderer.WriteTexture(texture, 0, MemoryMarshal.AsBytes<Half>(texels), 4 * 8, 4, 4, 4);
-        return (texture, renderer.CreateTextureView(new TextureViewDesc("SurfaceHeightfieldView", texture, TextureViewDimension.D2, 0, 1)));
+        return (texture, MaterialTexture.Of(texture, in desc));
     }
 
     /// <summary>One cube on a slab, drawn either by the wave surface, lifted by its heightfield and rising at
-    /// <paramref name="speed"/> metres a second, or by the stock material, its model lifted by as much; skinned, it
-    /// turns on its one joint.</summary>
+    /// <paramref name="speed"/> metres a second, both set through its generated parameters, or by the stock material,
+    /// its model lifted by as much; skinned, it turns on its one joint.</summary>
     private static Passes RenderLifted(IReadbackRenderer backend, bool surface, float lift, float speed, out int depthPipelines,
         bool skinned = false)
     {
-        using var rig = new Rig(backend, surface ? Surface("waveSurface") : null);
+        using var rig = new Rig(backend, surface ? WaveSurfaceParameters.LoadSurfaceShader() : null);
         var (vertices, indices) = Procedural.UnitCube();
-        var (texture, view) = Heightfield(backend, lift);
-        var desc = new PbrMaterialDesc { BaseColorFactor = new Vector4(0.8f, 0.5f, 0.3f, 1), RoughnessFactor = 0.5f, ProcColorB = new Vector3(speed, 0, 0) };
-        var material = surface ? rig.Material(desc, default, BindGroupEntryDesc.ForTextureView(7, view)) : rig.Material(desc);
+        var (texture, heightfield) = Heightfield(backend, lift);
+        var desc = new PbrMaterialDesc { BaseColorFactor = new Vector4(0.8f, 0.5f, 0.3f, 1), RoughnessFactor = 0.5f };
+        var wave = new WaveSurfaceParameters { HeightfieldTexture = heightfield };
+        var material = surface ? rig.Material(desc, wave) : rig.Material(desc);
+        // Set once the material exists, so the depth, shadow and motion passes see it through the upload.
+        wave.Rise = speed;
         var slab = rig.Pbr.Materials.AddDefaultMaterial(new Vector4(0.5f, 0.5f, 0.5f, 1));
         var eye = new Vector3(0, 2.2f, 3.2f);
         var scene = new PbrScene
@@ -451,7 +458,6 @@ public class SurfaceShaderTests
             if (skinned) rig.Pbr.SetJointPalette(0, [Matrix4x4.CreateRotationY(frame * 0.3f)]);
         });
         depthPipelines = rig.Pbr.SurfacePipelineCountForTest(SurfacePass.Prepass) + rig.Pbr.SurfacePipelineCountForTest(SurfacePass.Shadow);
-        backend.DestroyTextureView(view);
         backend.DestroyTexture(texture);
         return passes;
     }
@@ -596,6 +602,7 @@ public class SurfaceShaderTests
         await Assert.That(Surface("plainSurface").Displaces).IsFalse();
         await Assert.That(Surface("tintSurface").Displaces).IsFalse();
         await Assert.That(Surface("dissolveSurface").Displaces).IsFalse();
+        await Assert.That(Surface("rawSurface").Displaces).IsFalse();
         await Assert.That(Surface("waveSurface").Displaces).IsTrue();
     }
 
@@ -611,11 +618,11 @@ public class SurfaceShaderTests
     {
         var backend = new ResourceTrackingRenderer();
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
-        var programId = pbr.RegisterSurfaceShader(Surface("waveSurface"));
+        var programId = pbr.RegisterSurfaceShader(WaveSurfaceParameters.LoadSurfaceShader());
         var desc = new PbrMaterialDesc { BaseColorFactor = Vector4.One };
         await Assert.That(() => pbr.Materials.AddMaterial(in desc, default, programId)).Throws<ArgumentException>();
-        var (texture, view) = Heightfield(backend, 0.25f);
-        var material = pbr.Materials.AddMaterial(in desc, default, programId, [BindGroupEntryDesc.ForTextureView(7, view)]);
+        var (texture, heightfield) = Heightfield(backend, 0.25f);
+        var material = pbr.Materials.AddMaterial(in desc, default, programId, new WaveSurfaceParameters { HeightfieldTexture = heightfield });
         var (vertices, indices) = Procedural.UnitCube();
         var joints = new float[vertices.Length / 12 * 8];
         for (var i = 0; i < joints.Length; i += 8) joints[i + 4] = 1;
@@ -642,7 +649,69 @@ public class SurfaceShaderTests
         await Assert.That(pbr.ReleaseMaterialProgram(programId)).IsTrue();
         foreach (var pass in Enum.GetValues<SurfacePass>())
             await Assert.That(pbr.SurfacePipelineCountForTest(pass)).IsEqualTo(0);
-        backend.DestroyTextureView(view);
+        backend.DestroyTexture(texture);
+    }
+
+    /// <summary>A surface with bindings of its own gets its parameters type from its main program's reflection, which
+    /// loads its three programs; one without gets none.</summary>
+    [Test]
+    public async Task a_surface_gets_its_parameters_type_only_where_it_has_bindings_of_its_own()
+    {
+        var surface = WaveSurfaceParameters.LoadSurfaceShader();
+        await Assert.That(surface.Displaces).IsTrue();
+        await Assert.That(surface.Main.Name).IsEqualTo(WaveSurfaceParameters.ProgramName);
+        WaveSurfaceParameters.ParameterLayout.Verify(surface);
+        await Assert.That(WaveSurfaceParameters.ParameterLayout.Blocks.Single().Binding).IsEqualTo(8u);
+        await Assert.That(WaveSurfaceParameters.ParameterLayout.Textures.Single().Binding).IsEqualTo(7u);
+
+        var assembly = typeof(SurfaceShaderTests).Assembly;
+        foreach (var name in new[] { "PlainSurfaceParameters", "TintSurfaceParameters", "DissolveSurfaceParameters" })
+            await Assert.That(assembly.GetType("Paradise.Rendering.Pbr.Test." + name)).IsNull();
+
+        // Opted out with MaterialParameters="false": its binding, which the generator would refuse, is left to extraEntries.
+        await Assert.That(assembly.GetType("Paradise.Rendering.Pbr.Test.RawSurfaceParameters")).IsNull();
+        var raw = Surface("rawSurface");
+        await Assert.That(ShaderPrograms.FindGroup(raw.Main, 2).Entries.Any(static entry => entry.Binding == 7)).IsTrue();
+    }
+
+    /// <summary>The depth and motion programs bind the material's group, so a material made from the surface's parameters
+    /// binds its block and texture there too, and is checked against what those programs reflect.</summary>
+    [Test]
+    public async Task a_surface_material_binds_its_parameters_in_every_pass_and_is_checked_against_each()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var surface = WaveSurfaceParameters.LoadSurfaceShader();
+        var programId = pbr.RegisterSurfaceShader(surface);
+        var desc = new PbrMaterialDesc { BaseColorFactor = Vector4.One };
+        var (texture, heightfield) = Heightfield(backend, 0.25f);
+        var wave = new WaveSurfaceParameters { HeightfieldTexture = heightfield, Rise = 0.5f };
+        var material = pbr.Materials.AddMaterial(in desc, default, programId, wave);
+
+        var entries = backend.BindGroups[pbr.Materials.GetBindGroup(material)].Entries.ToArray();
+        await Assert.That(entries[7].Texture).IsEqualTo(texture);
+        await Assert.That(entries[8].Binding).IsEqualTo(8u);
+        await Assert.That(BitConverter.ToSingle(backend.BufferData[entries[8].Buffer], 0)).IsEqualTo(0.5f);
+        // The prepass, the shadow casters and the motion vectors draw it with its own programs, under this group.
+        await Assert.That(pbr.Materials.SurfaceDepthProgram(material)).IsEqualTo(programId);
+        await Assert.That(pbr.Materials.Displaces(material)).IsTrue();
+        pbr.Materials.ReleaseMaterial(material);
+
+        // A depth program whose block no longer matches the type is refused by name, as the main program's would be.
+        var moved = surface with
+        {
+            Depth = surface.Depth with
+            {
+                UniformBlocks = [.. surface.Depth.UniformBlocks.Select(block => block.Group == 2 && block.Binding == 8
+                    ? block with { Fields = [.. block.Fields.Select(field => field with { Name = "lift" })] } : block)],
+            },
+        };
+        await Assert.That(() => WaveSurfaceParameters.ParameterLayout.Verify(moved))
+            .Throws<InvalidOperationException>().WithMessageContaining("'Shaders.waveSurface.depth'");
+        var stale = pbr.RegisterSurfaceShader(moved);
+        await Assert.That(() => pbr.Materials.AddMaterial(in desc, default, stale, new WaveSurfaceParameters { HeightfieldTexture = heightfield }))
+            .Throws<InvalidOperationException>().WithMessageContaining("field 'lift'");
+        await Assert.That(pbr.Materials.MaterialCount).IsEqualTo(0);
         backend.DestroyTexture(texture);
     }
 

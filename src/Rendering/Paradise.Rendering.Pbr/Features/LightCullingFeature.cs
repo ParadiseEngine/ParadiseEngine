@@ -11,47 +11,19 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>One compute thread handles each 32x32-pixel tile and logarithmic depth slice and writes that froxel's
 /// light set: its slots below <see cref="MaskedSlots"/> as mask bits, the rest as a list. Conservative inclusion prevents missing lights; disabling culling shades all lights with the
 /// same output.</remarks>
-public sealed partial class LightCullingFeature : IRenderFeature
+public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgramUser
 {
     /// <summary>The most the list buffer may take: WebGPU's default <c>maxStorageBufferBindingSize</c>, the limit the
     /// renderer's devices run at. A frame whose lists could take more (64 lights that each reach most froxels of an
     /// 8K frame) is not binned: every live slot shades it, as one whose projection binning does not support.</summary>
     internal const long MaxListBytes = 128L << 20;
 
-    /// <summary>Mirror of <c>CullUniforms</c> in lightCull.slang.</summary>
-    [StructLayout(LayoutKind.Sequential, Size = 112)]
-    private struct CullUniformsGpu
-    {
-        public Vector4 Origin; // xy NDC scale, zw offset
-        public Vector4 Depth;  // xy NDC scale per view depth, zw offset per view depth
-        public Vector4 Params; // x near, y far, z tile size px, w light count
-        public Vector4 Screen; // x width, y height, z tilesX, w tilesY
-        public Vector4 Grid;   // x zSlices, y froxel count, zw unused
-        public ListParams Lists;
-        public UnboundedRecord Unbounded; // record 0, which the pass writes
-    }
-
-    [StructLayout(LayoutKind.Sequential, Size = 16)]
-    private struct ListParams
-    {
-        public uint Words;       // the words the list buffer holds
-        public uint FirstListed; // the first light a list holds rather than a mask
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct UnboundedRecord
-    {
-        public uint Mask0;
-        public uint Mask1;
-        public uint FirstWord;
-        public uint Count;
-    }
-
     private const int SliceDepthCount = ClusterBinning.ZSlices + 1;
     private const uint CullWorkgroup = 64;
+    private const string Program = "Shaders.lightCull";
 
     private readonly PbrContext _ctx;
-    private readonly ComputePipelineHandle _pipeline;
+    private ComputePipelineHandle _pipeline;
     private readonly BindGroupLayoutDesc _group0;
     private readonly BufferHandle _uniformBuffer;
     private readonly BufferHandle _lightBuffer;
@@ -85,26 +57,13 @@ public sealed partial class LightCullingFeature : IRenderFeature
     internal LightCullingFeature(PbrContext ctx)
     {
         _ctx = ctx;
-        var program = ShaderPrograms.Load("Shaders.lightCull");
-        var uniforms = default(CullUniformsGpu);
-        ShaderMirror.Uniform(program, "cull", ref uniforms)
-            .Field("origin", ref uniforms.Origin)
-            .Field("depth", ref uniforms.Depth)
-            .Field("params", ref uniforms.Params)
-            .Field("screen", ref uniforms.Screen)
-            .Field("grid", ref uniforms.Grid)
-            .Field("lists", ref uniforms.Lists)
-            .Field("unbounded", ref uniforms.Unbounded)
-            .End();
-        var light = default(CullLightGpu);
-        ShaderMirror.Storage(program, "cullLights", ref light)
-            .Field("viewPositionRange", ref light.ViewPositionRange)
-            .Field("slot", ref light.Slot, trailingPadding: 3 * sizeof(uint))
-            .End();
+        var program = ctx.Shaders.Load(Program);
+        ShaderStruct.VerifyUniform<LightCullUniformsGpu>(program, "cull");
+        ShaderStruct.VerifyStorage<CullLightGpu>(program, "cullLights");
         _pipeline = ctx.Renderer.CreateComputePipeline(program);
         _group0 = ShaderPrograms.FindGroup(program, 0);
         _uniformBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
-            "PbrLightCullUniforms", (ulong)Unsafe.SizeOf<CullUniformsGpu>(),
+            "PbrLightCullUniforms", (ulong)Unsafe.SizeOf<LightCullUniformsGpu>(),
             BufferUsage.Uniform | BufferUsage.CopyDst));
         _lightBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
             "PbrLightCullLights", (ulong)(_lights.Length * Unsafe.SizeOf<CullLightGpu>()),
@@ -218,23 +177,18 @@ public sealed partial class LightCullingFeature : IRenderFeature
         EnsureListCapacity(words);
         UploadFrameList(froxels);
 
-        var uniforms = new CullUniformsGpu
+        var uniforms = new LightCullUniformsGpu
         {
             Origin = new Vector4(_mapping.OriginScale.X, _mapping.OriginScale.Y, _mapping.OriginOffset.X, _mapping.OriginOffset.Y),
             Depth = new Vector4(_mapping.DepthScale.X, _mapping.DepthScale.Y, _mapping.DepthOffset.X, _mapping.DepthOffset.Y),
             Params = new Vector4(_near, _far, ClusterBinning.TileSize, _lightCount),
             Screen = new Vector4(_ctx.Width, _ctx.Height, _tilesX, _tilesY),
             Grid = new Vector4(ClusterBinning.ZSlices, froxels, 0f, 0f),
-            Lists = new ListParams { Words = (uint)_listWords, FirstListed = (uint)_firstListed },
-            Unbounded = new UnboundedRecord
-            {
-                Mask0 = _frameRecord[0],
-                Mask1 = _frameRecord[1],
-                FirstWord = _frameRecord[2],
-                Count = _frameRecord[3],
-            },
+            ListWords = (uint)_listWords,
+            FirstListed = (uint)_firstListed,
+            Unbounded = new UInt4(_frameRecord[0], _frameRecord[1], _frameRecord[2], _frameRecord[3]),
         };
-        _ctx.Renderer.UpdateBuffer<CullUniformsGpu>(_uniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
+        _ctx.Renderer.UpdateBuffer<LightCullUniformsGpu>(_uniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
 
         var lists = frame.Graph.ImportBuffer(_listBuffer, GraphResourceScope.GraphOnly);
         frame.Blackboard.Publish(LightGridFrameData.Key, new LightGridFrameData(
@@ -246,7 +200,7 @@ public sealed partial class LightCullingFeature : IRenderFeature
         if (asyncBinning) bin = bin.AsyncCompute();
         bin.BindGroup(0, "PbrLightCullGroup", _group0,
             [
-                GraphBinding.Buffer(0, _uniformBuffer, 0, (ulong)Unsafe.SizeOf<CullUniformsGpu>()),
+                GraphBinding.Buffer(0, _uniformBuffer, 0, (ulong)Unsafe.SizeOf<LightCullUniformsGpu>()),
                 GraphBinding.Buffer(1, _lightBuffer, 0, (ulong)(_lights.Length * Unsafe.SizeOf<CullLightGpu>())),
                 GraphBinding.TrackedBuffer(2, lists, 0, ListBufferBytes, write: true),
                 GraphBinding.Buffer(3, _sliceDepthBuffer, 0, SliceDepthCount * sizeof(float)),
@@ -321,6 +275,11 @@ public sealed partial class LightCullingFeature : IRenderFeature
     [LoggerMessage(EventId = 96, Level = LogLevel.Warning,
         Message = "The froxel light lists of a {Width}x{Height} frame of {Lights} lights could take {Bytes} bytes, past the {Limit} a storage binding holds; frames like it shade every light everywhere until they fit.")]
     private static partial void LogListsTooLarge(ILogger logger, uint width, uint height, int lights, long bytes, long limit);
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name == Program) EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, _ctx.Renderer.CreateComputePipeline(program));
+    }
 
     public void Dispose()
     {

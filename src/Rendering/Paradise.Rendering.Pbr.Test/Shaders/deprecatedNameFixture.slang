@@ -1,5 +1,5 @@
-// deprecatedNameFixture.slang: a game shader written against shader API 2, which still reads the
-// light masks #553 replaced with lists. API 3 keeps them as deprecated shims (SHADER_API.md), so it
+// deprecatedNameFixture.slang: a game shader written against shader API 3, which still reads the
+// light masks #553 replaced with lists. API 4 keeps them as deprecated shims (SHADER_API.md), so it
 // compiles with a warning naming each replacement; fragmentReplacement reads the same sets through
 // the replacements. ShaderApiTests.cs checks that the two draw the same image, and
 // tools/slang/test_shader_diagnostics.py that the build warns at each old name.
@@ -27,7 +27,7 @@ float4 fragmentMain(FragmentInput input) : SV_Target
     uint2 froxelSet = uint2(0u, 0u);
     if (frame.clusterParams.x >= 1.0)
     {
-        // The froxel lookup an API 2 shader made itself.
+        // The froxel lookup an API 3 shader made itself.
         int tilesX = (int)frame.clusterParams.x;
         int tilesY = (int)frame.clusterParams.y;
         int zSlices = (int)frame.clusterParams.z;

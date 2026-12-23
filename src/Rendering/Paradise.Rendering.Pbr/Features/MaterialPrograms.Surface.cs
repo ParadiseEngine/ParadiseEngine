@@ -47,7 +47,7 @@ internal sealed partial class MaterialPrograms
     /// <summary>Group 0 of a surface's single motion draws: its record in a ring at a dynamic offset, at binding 3.</summary>
     internal static BindGroupLayoutDesc SurfaceMotionDrawGroup { get; } =
         new(0, [new BindGroupLayoutEntryDesc(3, RasterStages, BindingResourceType.UniformBuffer,
-            MinBufferSize: (ulong)System.Runtime.CompilerServices.Unsafe.SizeOf<MotionVectorsFeature.MotionDrawGpu>(), HasDynamicOffset: true)]);
+            MinBufferSize: (ulong)System.Runtime.CompilerServices.Unsafe.SizeOf<MotionDrawGpu>(), HasDynamicOffset: true)]);
 
     /// <summary>Group 0 of a surface's instanced motion draws, at binding 4.</summary>
     internal static BindGroupLayoutDesc SurfaceMotionInstancesGroup { get; } =
@@ -85,7 +85,7 @@ internal sealed partial class MaterialPrograms
             var custom = _customPrograms[programId - 1]!;
             var material = ShaderPrograms.FindGroup(custom.Program, 2);
             _customPrograms[programId - 1] = custom with { Surface = SurfaceProgramsOf(surface, material) };
-            materials.RegisterSurfaceProgram(programId, surface.Displaces);
+            materials.RegisterSurfaceProgram(programId, surface.Displaces, [surface.Depth, surface.Motion]);
         }
         catch
         {
@@ -118,6 +118,10 @@ internal sealed partial class MaterialPrograms
             ValidateEntry(surface.Main, entry, stage);
         var main = Prepare(surface.Main, current.VertexEntry, current.FragmentEntry, materials.ProgramOptions(programId));
         var replacement = main with { Surface = SurfaceProgramsOf(surface, ShaderPrograms.FindGroup(main.Program, 2)) };
+        // Material parameters are checked against the depth and motion programs registered (MaterialResourceCache), which
+        // a replacement stands in for only while their fields are the same, as Replace requires of the main program's.
+        MaterialProgramReplacement.RequireSameParameterFields(programId, registered.Depth, surface.Depth);
+        MaterialProgramReplacement.RequireSameParameterFields(programId, registered.Motion, surface.Motion);
         Replace(materials, programId, replacement);
     }
 

@@ -10,8 +10,14 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>Publish prepass targets when SSAO or DepthNormalPrepass is required; otherwise bind
 /// black and let the graph cull the pass. Set SSAO intensity to zero whenever SSAO is
 /// off.</remarks>
-public sealed class PrepassFeature : IRenderFeature
+public sealed class PrepassFeature : IRenderFeature, IEngineProgramUser
 {
+    private const string Program = "Shaders.depthNormalPrepass";
+    private const string InstancedProgram = "Shaders.depthNormalPrepassInstanced";
+    private const string CutoutProgram = "Shaders.depthNormalPrepassCutout";
+    private const string CutoutInstancedProgram = "Shaders.depthNormalPrepassCutoutInstanced";
+    private const string GpuProgram = "Shaders.depthNormalPrepassGpu";
+
     private readonly PbrContext _ctx;
     private VisibilityFrameData _visibility;
     private readonly DepthBatching _batches = new();
@@ -31,7 +37,7 @@ public sealed class PrepassFeature : IRenderFeature
     private GpuDrivenFrameData _gpu;
     private FrameBlackboard? _frameBlackboard;
     private SsaoUniformsGpu _uniforms;
-    private readonly ShaderProgramDesc _program;
+    private ShaderProgramDesc _program;
     private readonly PipelineHandle[] _pipelines = new PipelineHandle[PipelineVariants.Count];
     private readonly JointBinding _jointGroup;
 
@@ -43,14 +49,9 @@ public sealed class PrepassFeature : IRenderFeature
 
         // Reuses the main draw ring/group (its group 0 is the same DrawUniforms, made
         // dynamic-offset). Reflection declares the full stream while this pass reads position and normal.
-        _program = ShaderPrograms.WithDynamicDrawRing(ShaderPrograms.Load("Shaders.depthNormalPrepass"));
+        _program = ShaderPrograms.WithDynamicDrawRing(ctx.Shaders.Load(Program));
         UniformLayoutValidator.ValidateDraw(_program);
-        var ssao = default(SsaoUniformsGpu);
-        ShaderMirror.Uniform(ctx.Programs.BuiltIn, "ssao", ref ssao)
-            .Field("params", ref ssao.Params)
-            .Field("screen", ref ssao.Screen)
-            .Field("rtao", ref ssao.Rtao)
-            .End();
+        ShaderStruct.VerifyUniform<SsaoUniformsGpu>(ctx.Programs.BuiltIn, "ssao");
         _pipelines[PipelineVariants.Index(skinned: false, default)] = CreateVariant(_program, skinned: false, default);
         _jointGroup = new JointBinding(ctx, "PbrPrepassJointGroup", ShaderPrograms.FindGroup(_program, 1));
         SsaoUniformBuffer = renderer.CreateBuffer(new BufferDesc(
@@ -119,7 +120,7 @@ public sealed class PrepassFeature : IRenderFeature
             .Depth(depth, LoadOp.Clear, clear: PbrTargets.FarDepth);
         if (_gpu.Active)
         {
-            _gpuProgram ??= ShaderPrograms.Load("Shaders.depthNormalPrepassGpu");
+            _gpuProgram ??= _ctx.Shaders.Load(GpuProgram);
             prepass.Reads(_gpu.Arguments)
                 .BindGroup(0, "PbrGpuPrepass", ShaderPrograms.FindGroup(_gpuProgram, 0),
                 [
@@ -205,7 +206,7 @@ public sealed class PrepassFeature : IRenderFeature
     {
         if (_instancedProgram is null)
         {
-            _instancedProgram = ShaderPrograms.Load("Shaders.depthNormalPrepassInstanced");
+            _instancedProgram = _ctx.Shaders.Load(InstancedProgram);
             UniformLayoutValidator.ValidateInstanceDraws(_instancedProgram, "instances");
         }
         _instances.EnsureCapacity(_ctx.Opaque.Count, _instancedProgram);
@@ -293,8 +294,7 @@ public sealed class PrepassFeature : IRenderFeature
 
     private PipelineHandle CutoutPipeline(int variant)
     {
-        _cutoutProgram ??= ShaderPrograms.WithMaterialGroup(
-            ShaderPrograms.WithDynamicDrawRing(ShaderPrograms.Load("Shaders.depthNormalPrepassCutout")), _ctx.Programs.Group(2));
+        _cutoutProgram ??= CutoutLayout(_ctx.Shaders.Load(CutoutProgram));
         ref var pipeline = ref _cutoutPipelines[variant];
         if (!pipeline.IsValid) pipeline = CreateVariant(_cutoutProgram, PipelineVariants.IsSkinned(variant), PipelineVariants.Facing(variant));
         return pipeline;
@@ -302,8 +302,7 @@ public sealed class PrepassFeature : IRenderFeature
 
     private PipelineHandle CutoutInstancedPipeline(int variant)
     {
-        _cutoutInstancedProgram ??= ShaderPrograms.WithMaterialGroup(
-            ShaderPrograms.Load("Shaders.depthNormalPrepassCutoutInstanced"), _ctx.Programs.Group(2));
+        _cutoutInstancedProgram ??= ShaderPrograms.WithMaterialGroup(_ctx.Shaders.Load(CutoutInstancedProgram), _ctx.Programs.Group(2));
         ref var pipeline = ref _cutoutInstancedPipelines[variant];
         if (!pipeline.IsValid) pipeline = CreateVariant(_cutoutInstancedProgram, PipelineVariants.IsSkinned(variant), PipelineVariants.Facing(variant));
         return pipeline;
@@ -319,21 +318,60 @@ public sealed class PrepassFeature : IRenderFeature
             cullMode: facing.Cull,
             frontFace: facing.FrontFace);
 
+    private ShaderProgramDesc CutoutLayout(ShaderProgramDesc program) =>
+        ShaderPrograms.WithMaterialGroup(ShaderPrograms.WithDynamicDrawRing(program), _ctx.Programs.Group(2));
+
+    /// <summary>Destroys the pipelines built from a replaced program, which rebuild from it on their next use, but for
+    /// the one the constructor builds ahead of its use, which it builds again now.</summary>
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        switch (name)
+        {
+            case Program:
+                var laidOut = ShaderPrograms.WithDynamicDrawRing(program);
+                var warmed = PipelineVariants.Index(skinned: false, default);
+                EnginePrograms.Swap(_ctx.Renderer, ref _pipelines[warmed], CreateVariant(laidOut, skinned: false, default));
+                _program = laidOut;
+                DestroyPipelines(_pipelines, keep: warmed);
+                break;
+            case InstancedProgram when _instancedProgram is not null:
+                _instancedProgram = program;
+                DestroyPipelines(_instancedPipelines);
+                break;
+            case CutoutProgram when _cutoutProgram is not null:
+                _cutoutProgram = CutoutLayout(program);
+                DestroyPipelines(_cutoutPipelines);
+                break;
+            case CutoutInstancedProgram when _cutoutInstancedProgram is not null:
+                _cutoutInstancedProgram = ShaderPrograms.WithMaterialGroup(program, _ctx.Programs.Group(2));
+                DestroyPipelines(_cutoutInstancedPipelines);
+                break;
+            case GpuProgram when _gpuProgram is not null:
+                _gpuProgram = program;
+                DestroyPipelines(_gpuPipelines);
+                break;
+        }
+    }
+
+    private void DestroyPipelines(PipelineHandle[] pipelines, int keep = -1)
+    {
+        for (var i = 0; i < pipelines.Length; i++)
+        {
+            if (i == keep) continue;
+            if (pipelines[i].IsValid) _ctx.Renderer.DestroyPipeline(pipelines[i]);
+            pipelines[i] = default;
+        }
+    }
+
     public void Dispose()
     {
-        var renderer = _ctx.Renderer;
-        foreach (var pipeline in _instancedPipelines)
-            if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
-        foreach (var pipeline in _cutoutPipelines)
-            if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
-        foreach (var pipeline in _cutoutInstancedPipelines)
-            if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
-        foreach (var pipeline in _gpuPipelines)
-            if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
+        DestroyPipelines(_instancedPipelines);
+        DestroyPipelines(_cutoutPipelines);
+        DestroyPipelines(_cutoutInstancedPipelines);
+        DestroyPipelines(_gpuPipelines);
         _instances.Dispose();
-        foreach (var pipeline in _pipelines)
-            if (pipeline.IsValid) renderer.DestroyPipeline(pipeline);
+        DestroyPipelines(_pipelines);
         _jointGroup.Dispose();
-        renderer.DestroyBuffer(SsaoUniformBuffer);
+        _ctx.Renderer.DestroyBuffer(SsaoUniformBuffer);
     }
 }

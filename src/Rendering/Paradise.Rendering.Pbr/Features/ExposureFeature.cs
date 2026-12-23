@@ -8,23 +8,16 @@ using static Paradise.Rendering.Pbr.PbrPostMath;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>GPU log-luminance metering, bounded temporal EV adaptation and HDR exposure.</summary>
-public sealed class ExposureFeature : IRenderFeature
+public sealed class ExposureFeature : IRenderFeature, IEngineProgramUser
 {
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ExposureUniformsGpu
-    {
-        public Vector4 Limits;
-        public Vector4 Adaptation;
-        public Vector4 Mode;
-    }
-
     private const string Output = "PbrExposedColor";
+    private const string Program = "Shaders.exposure";
     private static readonly string[] s_history = ["PbrExposure0", "PbrExposure1"];
     private readonly PbrContext _ctx;
-    private readonly PipelineHandle _logPipeline;
-    private readonly PipelineHandle _reducePipeline;
-    private readonly PipelineHandle _adaptPipeline;
-    private readonly PipelineHandle _applyPipeline;
+    private PipelineHandle _logPipeline;
+    private PipelineHandle _reducePipeline;
+    private PipelineHandle _adaptPipeline;
+    private PipelineHandle _applyPipeline;
     private readonly BindGroupLayoutDesc _layout;
     private readonly BufferHandle _uniforms;
     private readonly List<string> _levels = [];
@@ -38,20 +31,34 @@ public sealed class ExposureFeature : IRenderFeature
     internal ExposureFeature(PbrContext ctx)
     {
         _ctx = ctx;
-        var program = ShaderPrograms.Load("Shaders.exposure");
-        var uniforms = default(ExposureUniformsGpu);
-        ShaderMirror.Uniform(program, "exposure", ref uniforms)
-            .Field("limits", ref uniforms.Limits)
-            .Field("adaptation", ref uniforms.Adaptation)
-            .Field("mode", ref uniforms.Mode)
-            .End();
+        var program = ctx.Shaders.Load(Program);
+        ShaderStruct.VerifyUniform<ExposureUniformsGpu>(program, "exposure");
         _layout = ShaderPrograms.FindGroup(program, 0);
-        _logPipeline = ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "logLuminanceFragment");
-        _reducePipeline = ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "reduceLuminanceFragment");
-        _adaptPipeline = ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "adaptExposureFragment");
-        _applyPipeline = ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "applyExposureFragment");
+        CreatePipelines(program);
         _uniforms = ctx.Renderer.CreateBuffer(new BufferDesc("PbrExposureUniforms",
             (ulong)Unsafe.SizeOf<ExposureUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+    }
+
+    private void CreatePipelines(ShaderProgramDesc program)
+    {
+        var renderer = _ctx.Renderer;
+        EnginePrograms.Swap(renderer, ref _logPipeline, renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "logLuminanceFragment"));
+        EnginePrograms.Swap(renderer, ref _reducePipeline, renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "reduceLuminanceFragment"));
+        EnginePrograms.Swap(renderer, ref _adaptPipeline, renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "adaptExposureFragment"));
+        EnginePrograms.Swap(renderer, ref _applyPipeline, renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "applyExposureFragment"));
+    }
+
+    private void DestroyPipelines()
+    {
+        _ctx.Renderer.DestroyPipeline(_logPipeline);
+        _ctx.Renderer.DestroyPipeline(_reducePipeline);
+        _ctx.Renderer.DestroyPipeline(_adaptPipeline);
+        _ctx.Renderer.DestroyPipeline(_applyPipeline);
+    }
+
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name == Program) CreatePipelines(program);
     }
 
     public FeatureDefinition Definition => PbrFeatures.Exposure;
@@ -170,10 +177,7 @@ public sealed class ExposureFeature : IRenderFeature
     public void Dispose()
     {
         Release();
-        _ctx.Renderer.DestroyPipeline(_logPipeline);
-        _ctx.Renderer.DestroyPipeline(_reducePipeline);
-        _ctx.Renderer.DestroyPipeline(_adaptPipeline);
-        _ctx.Renderer.DestroyPipeline(_applyPipeline);
+        DestroyPipelines();
         _ctx.Renderer.DestroyBuffer(_uniforms);
     }
 }

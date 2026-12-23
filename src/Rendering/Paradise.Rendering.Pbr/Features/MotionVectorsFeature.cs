@@ -13,24 +13,8 @@ namespace Paradise.Rendering.Pbr;
 /// history. Blended geometry conservatively rejects history over its full visible triangles.
 /// CPU-deformed vertices and custom vertex displacement need their own motion pass. CPU-path draws the
 /// camera's frustum culled are not drawn: they cover no texel. History is still kept for every opaque draw.</remarks>
-public sealed class MotionVectorsFeature : IRenderFeature
+public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
 {
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct MotionDrawGpu
-    {
-        public Matrix4x4 CurrentMvp;
-        public Matrix4x4 PreviousMvp;
-        public Vector4 Params;
-    }
-
-    [StructLayout(LayoutKind.Sequential, Size = 80)]
-    private struct MotionViewGpu
-    {
-        public Matrix4x4 PreviousViewProj;
-        public uint Frame;
-        public uint HistoryReady;
-    }
-
     private readonly PbrContext _ctx;
     private readonly MotionHistory _history = new();
     private ShaderProgramDesc? _gpuProgram;
@@ -155,12 +139,8 @@ public sealed class MotionVectorsFeature : IRenderFeature
     {
         if (_gpuProgram is null)
         {
-            _gpuProgram = ShaderPrograms.Load("Shaders.motionVectorsGpu");
-            var view = default(MotionViewGpu);
-            ShaderMirror.Uniform(_gpuProgram, "motionView", ref view)
-                .Field("previousViewProj", ref view.PreviousViewProj)
-                .Field("frame", ref view.Frame, trailingPadding: 12)
-                .End();
+            _gpuProgram = _ctx.Shaders.Load(GpuProgram);
+            ShaderStruct.VerifyUniform<MotionViewGpu>(_gpuProgram, "motionView");
             _gpuView = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuMotionView", (ulong)Unsafe.SizeOf<MotionViewGpu>(),
                 BufferUsage.Uniform | BufferUsage.CopyDst));
         }
@@ -211,9 +191,8 @@ public sealed class MotionVectorsFeature : IRenderFeature
     {
         if (_program is not null) return;
         var renderer = _ctx.Renderer;
-        _program = ShaderPrograms.WithDynamicDrawRing(ShaderPrograms.Load("Shaders.motionVectors"));
-        var draw = default(MotionDrawGpu);
-        MotionFields(ShaderMirror.Uniform(_program, "motion", ref draw), ref draw);
+        _program = ShaderPrograms.WithDynamicDrawRing(_ctx.Shaders.Load(Program));
+        ShaderStruct.VerifyUniform<MotionDrawGpu>(_program, "motion");
         _pipelines[PipelineVariants.Index(skinned: false, default)] = CreatePipeline(skinned: false, default);
         _drawRing = new DrawRing(renderer, "PbrMotionDrawRing", ShaderPrograms.FindGroup(_program, 0),
             (uint)Unsafe.SizeOf<MotionDrawGpu>());
@@ -240,8 +219,10 @@ public sealed class MotionVectorsFeature : IRenderFeature
         _history.Reset();
     }
 
-    private PipelineHandle CreatePipeline(bool skinned, Facing facing) => _ctx.Renderer.CreatePipeline(
-        _program!, TextureFormat.Rgba16Float, depthStencilFormat: TextureFormat.Depth32Float,
+    private PipelineHandle CreatePipeline(bool skinned, Facing facing) => CreatePipeline(_program!, skinned, facing);
+
+    private PipelineHandle CreatePipeline(ShaderProgramDesc program, bool skinned, Facing facing) => _ctx.Renderer.CreatePipeline(
+        program, TextureFormat.Rgba16Float, depthStencilFormat: TextureFormat.Depth32Float,
         depthWriteEnabled: true, depthCompare: PbrTargets.NearerDepth,
         vertexEntryPoint: skinned ? "vertexMainSkinned" : "vertexMain", cullMode: facing.Cull, frontFace: facing.FrontFace);
 
@@ -419,24 +400,16 @@ public sealed class MotionVectorsFeature : IRenderFeature
     private void EnsureInstancedProgram()
     {
         if (_instancedProgram is not null) return;
-        _instancedProgram = ShaderPrograms.Load("Shaders.motionVectorsInstanced");
-        var draw = default(MotionDrawGpu);
-        MotionFields(ShaderMirror.Storage(_instancedProgram, "instances", ref draw), ref draw);
+        _instancedProgram = _ctx.Shaders.Load(InstancedProgram);
+        ShaderStruct.VerifyStorage<MotionDrawGpu>(_instancedProgram, "instances");
     }
 
     /// <summary>Checks a surface shader's motion program's draw records, single and instanced, against their mirror.</summary>
     internal static void ValidateSurfaceMotion(ShaderProgramDesc program)
     {
-        var draw = default(MotionDrawGpu);
-        MotionFields(ShaderMirror.Uniform(program, "surfaceMotion", ref draw), ref draw);
-        MotionFields(ShaderMirror.Storage(program, "surfaceMotionDraws", ref draw), ref draw);
+        ShaderStruct.VerifyUniform<MotionDrawGpu>(program, "surfaceMotion");
+        ShaderStruct.VerifyStorage<MotionDrawGpu>(program, "surfaceMotionDraws");
     }
-
-    private static void MotionFields(ShaderMirror<MotionDrawGpu> mirror, ref MotionDrawGpu draw) => mirror
-        .Field("currentMvp", ref draw.CurrentMvp)
-        .Field("previousMvp", ref draw.PreviousMvp)
-        .Field("params", ref draw.Params)
-        .End();
 
     private PipelineHandle InstancedPipeline(bool skinned, Facing facing)
     {
@@ -479,17 +452,52 @@ public sealed class MotionVectorsFeature : IRenderFeature
         _historyTime = _ctx.Scene.ElapsedSeconds;
     }
 
+    private const string Program = "Shaders.motionVectors";
+    private const string InstancedProgram = "Shaders.motionVectorsInstanced";
+    private const string GpuProgram = "Shaders.motionVectorsGpu";
+
+    /// <summary>Destroys the pipelines built from a replaced program, which rebuild from it on their next use, but for
+    /// the one <see cref="EnsureResources"/> builds ahead of its use, which it builds again now.</summary>
+    void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        switch (name)
+        {
+            case Program when _program is not null:
+                var laidOut = ShaderPrograms.WithDynamicDrawRing(program);
+                var warmed = PipelineVariants.Index(skinned: false, default);
+                EnginePrograms.Swap(_ctx.Renderer, ref _pipelines[warmed], CreatePipeline(laidOut, skinned: false, default));
+                _program = laidOut;
+                DestroyPipelines(_pipelines, keep: warmed);
+                break;
+            case InstancedProgram when _instancedProgram is not null:
+                _instancedProgram = program;
+                DestroyPipelines(_instancedPipelines);
+                break;
+            case GpuProgram when _gpuProgram is not null:
+                _gpuProgram = program;
+                DestroyPipelines(_gpuPipelines);
+                break;
+        }
+    }
+
+    private void DestroyPipelines(PipelineHandle[] pipelines, int keep = -1)
+    {
+        for (var i = 0; i < pipelines.Length; i++)
+        {
+            if (i == keep) continue;
+            if (pipelines[i].IsValid) _ctx.Renderer.DestroyPipeline(pipelines[i]);
+            pipelines[i] = default;
+        }
+    }
+
     public void Dispose()
     {
-        foreach (var pipeline in _gpuPipelines)
-            if (pipeline.IsValid) _ctx.Renderer.DestroyPipeline(pipeline);
+        DestroyPipelines(_gpuPipelines);
         if (_gpuView.IsValid) _ctx.Renderer.DestroyBuffer(_gpuView);
-        foreach (var pipeline in _instancedPipelines)
-            if (pipeline.IsValid) _ctx.Renderer.DestroyPipeline(pipeline);
+        DestroyPipelines(_instancedPipelines);
         _instances.Dispose();
         if (_program is null) return;
-        foreach (var pipeline in _pipelines)
-            if (pipeline.IsValid) _ctx.Renderer.DestroyPipeline(pipeline);
+        DestroyPipelines(_pipelines);
         _drawRing?.Dispose();
         _surfaceDraws?.Dispose();
         _surfaceFrame?.Dispose();
