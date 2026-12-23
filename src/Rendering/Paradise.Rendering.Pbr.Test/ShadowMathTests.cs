@@ -137,6 +137,92 @@ public class ShadowMathTests
         await Assert.That(allocator.Tiles(5000).IsEmpty).IsTrue();
     }
 
+    private static ShadowAtlasRequest[] Shared(IEnumerable<ShadowAtlasRequest> requests, bool share) =>
+        [.. requests.Select(request => request with { Shares = share && request.Views != 4 })];
+
+    /// <summary>A sun and forty point lights that ask for more than the atlas holds: in turn, the first take it all and the
+    /// rest get nothing; sharing, every one is admitted, under one ceiling, and the sun is as sharp.</summary>
+    [Test]
+    public async Task sharing_lights_are_lowered_together_before_any_is_dropped()
+    {
+        var requests = new List<ShadowAtlasRequest> { new(0, 4, 1024, 0) };
+        for (var light = 1; light <= 40; light++) requests.Add(new(light, 6, light <= 10 ? 512u : 256u, 0));
+
+        var inTurn = Admit(new ShadowAtlasAllocator(), 4096, Shared(requests, share: false));
+        var shared = Admit(new ShadowAtlasAllocator(), 4096, Shared(requests, share: true));
+
+        await Assert.That(inTurn.Count).IsLessThan(15);
+        await Assert.That(inTurn[1][0].Size).IsEqualTo(512u);
+        await Assert.That(shared.Count).IsEqualTo(41);
+        await Assert.That(shared[0].All(tile => tile.Size == 1024)).IsTrue();
+        // 240 tiles of 256 are more than the 12 M texels the sun leaves; of 128, a third of them.
+        await Assert.That(shared.Where(light => light.Key > 0).All(light => light.Value.All(tile => tile.Size == 128))).IsTrue();
+        await CheckTiles(4096, shared.Values.SelectMany(tiles => tiles)).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task sharing_changes_nothing_while_every_light_fits()
+    {
+        ShadowAtlasRequest[] requests = [new(0, 4, 1024, 0), new(1, 6, 512, 0), new(2, 6, 256, 0), new(3, 1, 1024, 0), new(4, 1, 128, 3)];
+        var inTurn = Admit(new ShadowAtlasAllocator(), 4096, Shared(requests, share: false));
+        var shared = Admit(new ShadowAtlasAllocator(), 4096, Shared(requests, share: true));
+        await Assert.That(shared.Count).IsEqualTo(requests.Length);
+        foreach (var (light, tiles) in inTurn)
+            await Assert.That(shared[light].Select(tile => tile.Size)).IsEquivalentTo(tiles.Select(tile => tile.Size));
+    }
+
+    /// <summary>A light asks for less than the ceiling keeps what it asks for; one of a higher priority is no part of the
+    /// group; a lower priority divides what is left.</summary>
+    [Test]
+    public async Task sharing_stays_within_a_priority_and_under_each_lights_own_resolution()
+    {
+        var requests = new List<ShadowAtlasRequest> { new(0, 6, 512, 5) };
+        for (var light = 1; light <= 8; light++) requests.Add(new(light, 1, light == 8 ? 128u : 1024u, 0));
+        for (var light = 9; light <= 12; light++) requests.Add(new(light, 1, 1024, -1));
+        var admitted = Admit(new ShadowAtlasAllocator(), 2048, Shared(requests, share: true));
+        await Assert.That(admitted[0].All(tile => tile.Size == 512)).IsTrue();
+        for (var light = 1; light <= 7; light++) await Assert.That(admitted[light][0].Size).IsEqualTo(512u);
+        await Assert.That(admitted[8][0].Size).IsEqualTo(128u);
+        for (var light = 9; light <= 12; light++) await Assert.That(admitted[light][0].Size).IsEqualTo(256u);
+        await CheckTiles(2048, admitted.Values.SelectMany(tiles => tiles)).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task sharing_drops_the_last_lights_when_not_even_the_smallest_tiles_fit()
+    {
+        var requests = Enumerable.Range(0, 20).Select(light => new ShadowAtlasRequest(light, 1, 512, 0, Shares: true)).ToArray();
+        var admitted = Admit(new ShadowAtlasAllocator(), 512, requests);
+        await Assert.That(admitted.Keys.Order()).IsEquivalentTo(Enumerable.Range(0, 16));
+
+        // The view limit drops the last too, and those it leaves out take no room from the rest.
+        var allocator = new ShadowAtlasAllocator();
+        allocator.Allocate(512, requests, maxViews: 4);
+        for (var light = 0; light < 20; light++)
+            await Assert.That(allocator.Tiles(light).Length).IsEqualTo(light < 4 ? 1 : 0);
+        await Assert.That(allocator.Tiles(0)[0].Size).IsEqualTo(256u);
+    }
+
+    /// <summary>The same lights keep the same tiles from frame to frame, so sharing does not redraw a still scene.</summary>
+    [Test]
+    public async Task sharing_lights_keep_their_tiles_and_plan_without_allocating()
+    {
+        var allocator = new ShadowAtlasAllocator();
+        var requests = Enumerable.Range(0, 60).Select(light => new ShadowAtlasRequest(light, light % 3 == 0 ? 6 : 1, 128u << light % 4, light % 2, Shares: true)).ToArray();
+        var first = Admit(allocator, 2048, requests);
+        var second = Admit(allocator, 2048, requests);
+        var third = Admit(allocator, 2048, [.. requests.Reverse()]);
+        await Assert.That(second.Count).IsEqualTo(first.Count);
+        foreach (var light in first.Keys)
+        {
+            await Assert.That(second[light].SequenceEqual(first[light])).IsTrue();
+            await Assert.That(third[light].SequenceEqual(first[light])).IsTrue();
+        }
+        await CheckTiles(2048, second.Values.SelectMany(tiles => tiles)).ConfigureAwait(false);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        allocator.Allocate(2048, requests);
+        await Assert.That(GC.GetAllocatedBytesForCurrentThread() - before).IsEqualTo(0L);
+    }
+
     [Test]
     public async Task atlas_planning_allocates_nothing_once_warm()
     {

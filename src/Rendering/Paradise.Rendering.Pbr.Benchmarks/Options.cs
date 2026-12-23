@@ -103,6 +103,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>Draws every shadow view every frame, as before local views kept their tiles (#523).</summary>
     public bool ShadowRedraw { get; init; }
 
+    /// <summary><c>ShadowFeature.ShareAtlas</c>.</summary>
+    public bool ShareShadowAtlas { get; init; }
+
     /// <summary>A pass name, or a CPU phase as <c>cpu.Compile</c>, whose time is printed for every measured frame.</summary>
     public string? Series { get; init; }
 
@@ -164,6 +167,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if ((With & SceneFeatures.Gi) != 0) parts.Add(GiProbesPerFrame > 0 ? $"{GiProbesPerFrame} probes a frame" : "whole probe volume each frame");
         if (Features is not null) parts.Add($"switches {Features}");
         if (ShadowRedraw) parts.Add("every shadow view redrawn");
+        if (ShareShadowAtlas) parts.Add("shadow atlas shared");
         if (TraceGeometryAtLoad) parts.Add("trace geometry built at load");
         return parts.Count == 0 ? "one shadowed sun, nothing else" : "one shadowed sun, " + string.Join(", ", parts);
     }
@@ -206,6 +210,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--gi-probes-per-frame" => options with { GiProbesPerFrame = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--passes" => options with { Passes = bool.Parse(value) },
                 "--series" => options with { Series = value },
+                "--share-shadow-atlas" => options with { ShareShadowAtlas = bool.Parse(value) },
                 "--shadow-redraw" => options with { ShadowRedraw = bool.Parse(value) },
                 "--repeat" => options with { Repeat = Math.Max(1, int.Parse(value, CultureInfo.InvariantCulture)) },
                 "--out" => options with { OutDirectory = value },

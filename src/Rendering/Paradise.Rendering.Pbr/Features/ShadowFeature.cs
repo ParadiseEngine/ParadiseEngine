@@ -149,6 +149,20 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
         get => _atlasSize;
         set => _atlasSize = Math.Clamp(ShadowAtlasAllocator.RoundResolution(value), 512u, 8192u);
     }
+    /// <summary>What happens when the point and spot lights of one <see cref="PbrLight.ShadowPriority"/> do not all fit in
+    /// the atlas at the resolutions they ask for. False, the default: each in its turn takes the highest it can get, and
+    /// those the atlas has no room left for cast no shadow. True: all of them are lowered together until they fit, so more lights cast
+    /// shadows, the nearest ones coarser.</summary>
+    /// <remarks>Lights that fit are the same either way. Directional lights never share: they are placed before the
+    /// sharing lights of their priority, as sharp as before. Lights of a higher priority keep taking what they ask for
+    /// first. While sharing, a light that comes or goes can change every sharing light's resolution, and the views it
+    /// changes are redrawn.</remarks>
+    public bool ShareAtlas { get; set; }
+
+    /// <summary>Lights that cast shadows (<see cref="PbrLight.CastsShadows"/>) and had no view in the last frame planned:
+    /// the atlas or the view limit had no room for them.</summary>
+    public int LightsWithoutShadow { get; private set; }
+
     /// <summary>The most recent frame's admitted views, for diagnostics and atlas inspection.</summary>
     public IReadOnlyList<ShadowView> Views => _views;
 
@@ -198,6 +212,7 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     {
         DrawCalls = SavedDrawCalls = CulledDrawCount = 0;
         _cacheStatistics = default;
+        LightsWithoutShadow = 0;
         _views.Clear();
         Array.Fill(_firstView, -1);
         Array.Clear(_viewCount);
@@ -287,7 +302,8 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
                 var distance = MathF.Max(1f, Vector3.Distance(cameraPosition, light.Position));
                 resolution = (uint)Math.Clamp(_mapSize * light.Range / distance, 128f, _mapSize);
             }
-            requests.Add(new ShadowAtlasRequest(i, count, resolution, light.ShadowPriority));
+            requests.Add(new ShadowAtlasRequest(i, count, resolution, light.ShadowPriority,
+                Shares: ShareAtlas && light.Type != PbrLightType.Directional));
         }
         _atlas.Allocate(_atlasSize, CollectionsMarshal.AsSpan(requests), MaxViews);
         var (cameraNear, cameraFar) = CascadedShadowMath.CameraRange(scene.Camera.Projection);
@@ -295,7 +311,11 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
         foreach (var request in requests)
         {
             var lightTiles = _atlas.Tiles(request.Light);
-            if (lightTiles.IsEmpty) continue;
+            if (lightTiles.IsEmpty)
+            {
+                LightsWithoutShadow++;
+                continue;
+            }
             var light = scene.Lights[request.Light];
             _firstView[request.Light] = _views.Count; // matrix/view index, distinct from physical layer
             _viewCount[request.Light] = lightTiles.Length;
