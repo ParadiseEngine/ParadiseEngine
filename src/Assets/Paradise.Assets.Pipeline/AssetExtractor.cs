@@ -825,11 +825,12 @@ public static partial class AssetExtractor
             var minted = new string[count];
             var documents = new CanonicalTomlTable[count];
             var unresolved = new List<string>[count];
+            var foldedTransforms = new List<string>[count];
             for (var i = 0; i < count; i++)
             {
                 var material = asset.Materials[i];
                 minted[i] = names.Mint(material.Name ?? $"material_{i}", i);
-                documents[i] = MaterialDocumentFrom(material, minted[i], TextureAt, out unresolved[i]);
+                documents[i] = MaterialDocumentFrom(material, minted[i], TextureAt, out unresolved[i], out foldedTransforms[i]);
             }
 
             // A name identifies a material only when it is the material's own, occurs once in the
@@ -870,6 +871,7 @@ public static partial class AssetExtractor
             {
                 var path = paths[i] ?? FreeMaterialPath(directory, stem, minted[i], claimed);
                 foreach (var missing in unresolved[i]) _warnings.Add($"{index.Relative(path)}: {missing} names an image with no identity; the slot was left empty");
+                foreach (var folded in foldedTransforms[i]) _warnings.Add($"{index.Relative(path)}: {folded}");
                 result.Add((i, minted[i], Material(index, path, documents[i], pairing[i])));
             }
 
@@ -1032,12 +1034,19 @@ public static partial class AssetExtractor
             "OcclusionUvOffset", "OcclusionUvScale", "OcclusionUvRotation",
             "EmissiveUvOffset", "EmissiveUvScale", "EmissiveUvRotation",
             "ClearcoatFactor", "ClearcoatRoughnessFactor", "ClearcoatNormalScale",
-            "SheenColorFactor", "SheenRoughnessFactor",
-            "AnisotropyStrength", "AnisotropyRotation",
-            "SpecularFactor", "SpecularColorFactor",
+            "ClearcoatUvOffset", "ClearcoatUvScale", "ClearcoatUvRotation",
+            "ClearcoatNormalUvOffset", "ClearcoatNormalUvScale", "ClearcoatNormalUvRotation",
+            "SheenColorFactor", "SheenRoughnessFactor", "SheenUvOffset", "SheenUvScale", "SheenUvRotation",
+            "AnisotropyStrength", "AnisotropyRotation", "AnisotropyUvOffset", "AnisotropyUvScale", "AnisotropyUvRotation",
+            "SpecularFactor", "SpecularColorFactor", "SpecularUvOffset", "SpecularUvScale", "SpecularUvRotation",
             "Ior",
             "IridescenceFactor", "IridescenceIor", "IridescenceThicknessMinimum", "IridescenceThicknessMaximum",
+            "IridescenceUvOffset", "IridescenceUvScale", "IridescenceUvRotation",
+            "TransmissionUvOffset", "TransmissionUvScale", "TransmissionUvRotation",
             "BaseColorTexture", "MetallicRoughnessTexture", "NormalTexture", "OcclusionTexture", "EmissiveTexture",
+            "ClearcoatTexture", "ClearcoatRoughnessTexture", "ClearcoatNormalTexture", "SheenColorTexture", "SheenRoughnessTexture",
+            "AnisotropyTexture", "SpecularColorTexture", "SpecularTexture", "IridescenceTexture", "IridescenceThicknessTexture",
+            "TransmissionTexture",
             "BaseColorFactor", "EmissiveFactor",
         ];
 
@@ -1053,9 +1062,10 @@ public static partial class AssetExtractor
             return subset;
         }
 
-        private static CanonicalTomlTable MaterialDocumentFrom(GltfMaterialData material, string name, Func<int, AssetReference?> textureAt, out List<string> unresolved)
+        private static CanonicalTomlTable MaterialDocumentFrom(GltfMaterialData material, string name, Func<int, AssetReference?> textureAt, out List<string> unresolved, out List<string> foldedTransforms)
         {
             unresolved = [];
+            foldedTransforms = [];
             var table = new CanonicalTomlTable
             {
                 { "Name", name },
@@ -1112,6 +1122,18 @@ public static partial class AssetExtractor
                 table.Add("IridescenceThicknessMaximum", Widen(iridescence.ThicknessMaximum));
             }
 
+            AddPackedUvTransform(table, "Clearcoat", ("ClearcoatTexture", material.Clearcoat?.Texture),
+                ("ClearcoatRoughnessTexture", material.Clearcoat?.RoughnessTexture), foldedTransforms);
+            AddUvTransform(table, "ClearcoatNormal", material.Clearcoat?.NormalTexture?.UvTransform ?? GltfUvTransform.Identity);
+            AddPackedUvTransform(table, "Sheen", ("SheenColorTexture", material.Sheen?.ColorTexture),
+                ("SheenRoughnessTexture", material.Sheen?.RoughnessTexture), foldedTransforms);
+            AddUvTransform(table, "Anisotropy", material.Anisotropy?.Texture?.UvTransform ?? GltfUvTransform.Identity);
+            AddPackedUvTransform(table, "Specular", ("SpecularColorTexture", material.Specular?.ColorTexture),
+                ("SpecularTexture", material.Specular?.Texture), foldedTransforms);
+            AddPackedUvTransform(table, "Iridescence", ("IridescenceTexture", material.Iridescence?.Texture),
+                ("IridescenceThicknessTexture", material.Iridescence?.ThicknessTexture), foldedTransforms);
+            AddUvTransform(table, "Transmission", material.TransmissionTexture?.UvTransform ?? GltfUvTransform.Identity);
+
             foreach (var (key, image) in new[]
             {
                 ("BaseColorTexture", material.BaseColorImage),
@@ -1126,6 +1148,27 @@ public static partial class AssetExtractor
                 table.Add(key, AssetReferenceCodec.Write(reference));
             }
 
+            // Written only where the source has them, as the extensions' factors are.
+            foreach (var (key, use) in new[]
+            {
+                ("ClearcoatTexture", material.Clearcoat?.Texture),
+                ("ClearcoatRoughnessTexture", material.Clearcoat?.RoughnessTexture),
+                ("ClearcoatNormalTexture", material.Clearcoat?.NormalTexture),
+                ("SheenColorTexture", material.Sheen?.ColorTexture),
+                ("SheenRoughnessTexture", material.Sheen?.RoughnessTexture),
+                ("AnisotropyTexture", material.Anisotropy?.Texture),
+                ("SpecularColorTexture", material.Specular?.ColorTexture),
+                ("SpecularTexture", material.Specular?.Texture),
+                ("IridescenceTexture", material.Iridescence?.Texture),
+                ("IridescenceThicknessTexture", material.Iridescence?.ThicknessTexture),
+                ("TransmissionTexture", material.TransmissionTexture),
+            })
+            {
+                if (use is not { } texture) continue;
+                if (textureAt(texture.Image) is { } reference) table.Add(key, AssetReferenceCodec.Write(reference));
+                else unresolved.Add(key);
+            }
+
             table.Add("BaseColorFactor", Colour(material.BaseColorFactor.X, material.BaseColorFactor.Y, material.BaseColorFactor.Z, material.BaseColorFactor.W));
             table.Add("EmissiveFactor", Colour(material.EmissiveFactor.X, material.EmissiveFactor.Y, material.EmissiveFactor.Z, 1f));
             return table;
@@ -1137,6 +1180,16 @@ public static partial class AssetExtractor
             table.Add($"{texture}UvOffset", new List<object> { Widen(transform.Offset.X), Widen(transform.Offset.Y) });
             table.Add($"{texture}UvScale", new List<object> { Widen(transform.Scale.X), Widen(transform.Scale.Y) });
             table.Add($"{texture}UvRotation", Widen(transform.Rotation));
+        }
+
+        /// <summary>The one transform of two textures the build packs into one: the first's, or the second's where there is no first.</summary>
+        private static void AddPackedUvTransform(CanonicalTomlTable table, string texture, (string Key, GltfTextureUse? Use) first,
+            (string Key, GltfTextureUse? Use) second, List<string> folded)
+        {
+            if ((first.Use ?? second.Use) is not { } kept) return;
+            AddUvTransform(table, texture, kept.UvTransform);
+            if (first.Use is not null && second.Use is { } other && other.UvTransform != kept.UvTransform)
+                folded.Add($"{second.Key} has a KHR_texture_transform of its own, but is packed into one texture with {first.Key} and takes its transform");
         }
 
         /// <summary>A linear colour as three numbers, which the document contract reads at full precision, where it reads a

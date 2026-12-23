@@ -89,7 +89,7 @@ public sealed class FrameLightingFeature : IRenderFeature
         frame.Time = new Vector4(scene.ElapsedSeconds, _ctx.TemporalSample, 0f, 0f);
         frame.CameraPos = new Vector4(scene.Camera.Position, 0f);
         frame.Ambient = new Vector4(scene.Ambient.Sky, scene.Ambient.Exposure);
-        frame.AmbientEquator = new Vector4(scene.Ambient.Equator, Math.Min(scene.Lights.Count, FrameUniformsGpu.MaxSceneLights));
+        frame.AmbientEquator = new Vector4(scene.Ambient.Equator, _ctx.LightCount);
         frame.AmbientGround = new Vector4(scene.Ambient.Ground, scene.Ambient.Flat ? 1f : 0f);
         // x: sky-reflection specular enabled (Godot reflected_light_source = Sky).
         frame.AaSettings = new Vector4(
@@ -135,7 +135,7 @@ public sealed class FrameLightingFeature : IRenderFeature
     /// not fit.</summary>
     private void UploadLights(PbrScene scene)
     {
-        var lights = Math.Min(scene.Lights.Count, FrameUniformsGpu.MaxSceneLights);
+        var lights = _ctx.LightCount;
         var views = _shadows.Views.Count;
         _firstView = lights;
         _lightCount = Math.Max(lights + views, 1);

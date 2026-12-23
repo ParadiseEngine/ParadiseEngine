@@ -25,6 +25,15 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// rings must round their per-draw stride up to this.</summary>
     uint UniformBufferOffsetAlignment { get; }
 
+    /// <summary>The most sampled textures a pipeline layout may show one shader stage, counted over all its bind groups.</summary>
+    /// <remarks>WebGPU's <c>maxSampledTexturesPerShaderStage</c>, whose default of 16 every device grants and a backend
+    /// that says nothing keeps. A layout past it fails validation, so a program that needs more is drawn only where
+    /// this allows.</remarks>
+    uint MaxSampledTexturesPerShaderStage => DefaultMaxSampledTexturesPerShaderStage;
+
+    /// <summary>The <see cref="MaxSampledTexturesPerShaderStage"/> every WebGPU device grants.</summary>
+    const uint DefaultMaxSampledTexturesPerShaderStage = 16;
+
     /// <summary>True when an indirect draw honours a non-zero first instance.</summary>
     /// <remarks>WebGPU's optional <c>indirect-first-instance</c> feature: without it such a draw is a
     /// no-op, so GPU-written arguments must keep first instance zero. Backends that cannot grant it

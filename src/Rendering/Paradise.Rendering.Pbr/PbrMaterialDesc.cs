@@ -56,6 +56,10 @@ public sealed record PbrClearcoat
     public float RoughnessFactor { get; init; }
     /// <summary><c>clearcoatNormalTexture.scale</c>.</summary>
     public float NormalScale { get; init; } = 1f;
+    /// <summary>The transform of <see cref="PbrMaterialTextures.Clearcoat"/>.</summary>
+    public PbrUvTransform UvTransform { get; init; } = PbrUvTransform.Identity;
+    /// <summary>The transform of <see cref="PbrMaterialTextures.ClearcoatNormal"/>.</summary>
+    public PbrUvTransform NormalUvTransform { get; init; } = PbrUvTransform.Identity;
 }
 
 /// <summary><c>KHR_materials_sheen</c>'s factors; the defaults are glTF's.</summary>
@@ -64,6 +68,8 @@ public sealed record PbrSheen
     /// <summary>Linear RGB.</summary>
     public Vector3 ColorFactor { get; init; }
     public float RoughnessFactor { get; init; }
+    /// <summary>The transform of <see cref="PbrMaterialTextures.Sheen"/>.</summary>
+    public PbrUvTransform UvTransform { get; init; } = PbrUvTransform.Identity;
 }
 
 /// <summary><c>KHR_materials_anisotropy</c>'s factors; the defaults are glTF's.</summary>
@@ -72,6 +78,8 @@ public sealed record PbrAnisotropy
     public float Strength { get; init; }
     /// <summary>Radians, counter-clockwise from the tangent.</summary>
     public float Rotation { get; init; }
+    /// <summary>The transform of <see cref="PbrMaterialTextures.Anisotropy"/>.</summary>
+    public PbrUvTransform UvTransform { get; init; } = PbrUvTransform.Identity;
 }
 
 /// <summary><c>KHR_materials_specular</c>'s factors; the defaults are glTF's.</summary>
@@ -80,6 +88,8 @@ public sealed record PbrSpecular
     public float Factor { get; init; } = 1f;
     /// <summary>Linear RGB.</summary>
     public Vector3 ColorFactor { get; init; } = Vector3.One;
+    /// <summary>The transform of <see cref="PbrMaterialTextures.Specular"/>.</summary>
+    public PbrUvTransform UvTransform { get; init; } = PbrUvTransform.Identity;
 }
 
 /// <summary><c>KHR_materials_iridescence</c>'s factors; the defaults are glTF's.</summary>
@@ -91,6 +101,39 @@ public sealed record PbrIridescence
     public float ThicknessMinimum { get; init; } = 100f;
     /// <summary>Nanometres.</summary>
     public float ThicknessMaximum { get; init; } = 400f;
+    /// <summary>The transform of <see cref="PbrMaterialTextures.Iridescence"/>.</summary>
+    public PbrUvTransform UvTransform { get; init; } = PbrUvTransform.Identity;
+}
+
+/// <summary>Detail maps: <see cref="PbrMaterialTextures.DetailColor"/> and <see cref="PbrMaterialTextures.DetailNormal"/>, tiled over the
+/// material's own textures. Data only: no stock shading reads it yet.</summary>
+public sealed record PbrDetail
+{
+    /// <summary>The tiling both textures share.</summary>
+    public PbrUvTransform UvTransform { get; init; } = PbrUvTransform.Identity;
+    /// <summary>0 leaves the base color alone, 1 applies the detail color whole.</summary>
+    public float ColorStrength { get; init; } = 1f;
+    /// <summary>0 leaves the normal alone, 1 applies the detail normal whole.</summary>
+    public float NormalStrength { get; init; } = 1f;
+}
+
+/// <summary>A height map for parallax mapping, <see cref="PbrMaterialTextures.Height"/>. Data only: no stock shading reads it yet.</summary>
+public sealed record PbrHeight
+{
+    /// <summary>The map's depth from white to black, in texture-coordinate units.</summary>
+    public float Scale { get; init; } = 0.05f;
+    /// <summary>Steps of the parallax search.</summary>
+    public int Steps { get; init; } = 16;
+    public PbrUvTransform UvTransform { get; init; } = PbrUvTransform.Identity;
+}
+
+/// <summary>Triplanar mapping: the material's textures projected along the world's axes. Data only: no stock shading reads it yet.</summary>
+public sealed record PbrTriplanar
+{
+    /// <summary>Texture repeats a world unit.</summary>
+    public float Scale { get; init; } = 1f;
+    /// <summary>The exponent of the blend between the three projections: higher is sharper.</summary>
+    public float Sharpness { get; init; } = 4f;
 }
 
 /// <summary>Renderer-owned material parameters, independent of source containers and asset documents.</summary>
@@ -115,6 +158,8 @@ public sealed record PbrMaterialDesc
     public float NormalScale { get; init; } = 1f;
     public float OcclusionStrength { get; init; } = 1f;
     public float TransmissionFactor { get; init; }
+    /// <summary>The transform of <see cref="PbrMaterialTextures.Transmission"/>.</summary>
+    public PbrUvTransform TransmissionUvTransform { get; init; } = PbrUvTransform.Identity;
     public PbrAlphaMode AlphaMode { get; init; }
 
     /// <summary>The base-color alpha below which a <see cref="PbrAlphaMode.Mask"/> material is cut out.</summary>
@@ -140,6 +185,12 @@ public sealed record PbrMaterialDesc
 
     public PbrIridescence? Iridescence { get; init; }
 
+    // The material features, null where the material does not use one. One that does draws through its program's extended
+    // variant (PbrRenderer.SupportsExtendedMaterials), as one with an extension texture does.
+    public PbrDetail? Detail { get; init; }
+    public PbrHeight? Height { get; init; }
+    public PbrTriplanar? Triplanar { get; init; }
+
     /// <summary>The extensions whose members are set.</summary>
     public PbrMaterialExtensions Extensions =>
         (Clearcoat is null ? 0 : PbrMaterialExtensions.Clearcoat)
@@ -157,14 +208,18 @@ public sealed record PbrMaterialDesc
     public Vector3 ProcColorB { get; init; }
 }
 
-/// <summary>Independently resolved, upload-ready payloads for the five standard material texture slots.</summary>
+/// <summary>Independently resolved, upload-ready payloads for a material's texture slots: the five standard ones, and those of
+/// the glTF material extensions and the material features.</summary>
 /// <remarks>Null, or an empty payload, selects the slot's default texture. Each payload must be in a
 /// format this renderer's device accepts (<see cref="IRenderer.SupportedTextureCompression"/>) and in
 /// its slot's colour space: sRGB for base color and emissive, a normal-map layout for normal, linear
 /// data otherwise. AddMaterial uploads the payloads synchronously and retains none of them. Uploaded
 /// textures are shared by format and content until their last material is released.
 /// <para>The renderer reads no texture file format. Asset paths, identities, I/O and decoding belong
-/// to the runtime loader, which decodes off the render thread.</para></remarks>
+/// to the runtime loader, which decodes off the render thread.</para>
+/// <para>A material with any slot from <see cref="Clearcoat"/> on draws through its program's extended variant where the device
+/// binds enough textures (<see cref="PbrRenderer.SupportsExtendedMaterials"/>); elsewhere those slots are not uploaded and it
+/// draws from its factors.</para></remarks>
 public readonly record struct PbrMaterialTextures
 {
     public CompressedTextureData? BaseColor { get; init; }
@@ -172,4 +227,58 @@ public readonly record struct PbrMaterialTextures
     public CompressedTextureData? Normal { get; init; }
     public CompressedTextureData? Occlusion { get; init; }
     public CompressedTextureData? Emissive { get; init; }
+
+    /// <summary>Clearcoat (red) and its roughness (green); linear.</summary>
+    public CompressedTextureData? Clearcoat { get; init; }
+    /// <summary>A normal-map layout.</summary>
+    public CompressedTextureData? ClearcoatNormal { get; init; }
+    /// <summary>Sheen color (RGB, sRGB) and roughness (alpha, linear).</summary>
+    public CompressedTextureData? Sheen { get; init; }
+    /// <summary>Direction in tangent space (red, green) and strength (blue); linear.</summary>
+    public CompressedTextureData? Anisotropy { get; init; }
+    /// <summary>Specular color (RGB, sRGB) and strength (alpha, linear).</summary>
+    public CompressedTextureData? Specular { get; init; }
+    /// <summary>Iridescence (red) and thickness (green); linear.</summary>
+    public CompressedTextureData? Iridescence { get; init; }
+    /// <summary>Transmission (red); linear.</summary>
+    public CompressedTextureData? Transmission { get; init; }
+    /// <summary>sRGB.</summary>
+    public CompressedTextureData? DetailColor { get; init; }
+    /// <summary>A normal-map layout.</summary>
+    public CompressedTextureData? DetailNormal { get; init; }
+    /// <summary>Height (red), white the highest; linear.</summary>
+    public CompressedTextureData? Height { get; init; }
+
+    internal const int ExtendedSlotCount = 10;
+
+    /// <summary>The slots from <see cref="Clearcoat"/> on, in the order of their bindings and of their bits in
+    /// <c>ExtendedMaterialUniforms.textures</c>.</summary>
+    internal CompressedTextureData? Extended(int slot) => slot switch
+    {
+        0 => Clearcoat,
+        1 => ClearcoatNormal,
+        2 => Sheen,
+        3 => Anisotropy,
+        4 => Specular,
+        5 => Iridescence,
+        6 => Transmission,
+        7 => DetailColor,
+        8 => DetailNormal,
+        9 => Height,
+        _ => throw new ArgumentOutOfRangeException(nameof(slot)),
+    };
+
+    internal static bool IsExtendedNormal(int slot) => slot is 1 or 8;
+
+    /// <summary>A bit for each extended slot that has a payload.</summary>
+    internal uint ExtendedSlots
+    {
+        get
+        {
+            var slots = 0u;
+            for (var slot = 0; slot < ExtendedSlotCount; slot++)
+                if (Extended(slot) is { IsEmpty: false }) slots |= 1u << slot;
+            return slots;
+        }
+    }
 }

@@ -86,7 +86,7 @@ public class LightGridOccupancyTests
     public async Task lights_past_the_frame_limit_are_counted()
     {
         // More lights than a frame shades, all on one spot: every froxel that one reaches, all of them reach.
-        var lights = FrameUniformsGpu.MaxSceneLights * 4 + 44;
+        var lights = PbrRenderer.DefaultLightBudget + 44;
         var scene = Scene(0, seed: 0, directional: false);
         for (var i = 0; i < lights; i++)
             scene.Lights.Add(new PbrLight { Type = PbrLightType.Point, Position = new Vector3(0, 1, -10), Range = 3f });

@@ -23,7 +23,8 @@ internal static class StressScene
             Name = $"stress{i}",
             BaseColorFactor = new Vector4(0.3f + 0.08f * i, 0.8f - 0.06f * i, 0.4f + (i % 3) * 0.2f, 1f),
             RoughnessFactor = 0.4f + 0.06f * i,
-        })).ToArray();
+            Ior = Ior(options), Specular = Specular(options), Clearcoat = Clearcoat(options),
+        }, Textures(options))).ToArray();
         var meshes = new PbrMesh[options.Meshes];
         for (var m = 0; m < meshes.Length; m++)
         {
@@ -59,6 +60,7 @@ internal static class StressScene
             });
         }
         AddLights(scene, options);
+        pbr.LightBudget = Math.Max(pbr.LightBudget, scene.Lights.Count);
         AddDebris(pbr, scene, options, materials[3]);
         AddTransparent(pbr, scene, options, random);
         var characters = AddCharacters(pbr, scene, options, materials[5]);
@@ -138,6 +140,40 @@ internal static class StressScene
         }
     }
 
+    private static float? Ior(Options options) => (options.With & SceneFeatures.LayeredMaterials) != 0 ? 1.7f : null;
+
+    private static PbrSpecular? Specular(Options options) =>
+        (options.With & SceneFeatures.LayeredMaterials) != 0 ? new PbrSpecular { Factor = 0.8f } : null;
+
+    private static PbrClearcoat? Clearcoat(Options options) =>
+        (options.With & SceneFeatures.CoatedMaterials) != 0 ? new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.1f } : null;
+
+    /// <summary>A small texture in every extension and feature slot with <c>--with extended-materials</c>, none otherwise.</summary>
+    private static PbrMaterialTextures Textures(Options options)
+    {
+        if ((options.With & SceneFeatures.ExtendedMaterials) == 0) return default;
+        static CompressedTextureData Texture(byte seed)
+        {
+            var data = new byte[4 * 4 * 4];
+            for (var i = 0; i < data.Length; i++) data[i] = (byte)(seed + i);
+            return new CompressedTextureData(data, 4, 4, TextureFormat.Rgba8Unorm, 1, 1, 4,
+                [new CompressedTextureMipLevel(4, 4, 0, data.Length, 16, 4, 4, 4)]);
+        }
+        return new PbrMaterialTextures
+        {
+            Clearcoat = Texture(0),
+            ClearcoatNormal = Texture(10),
+            Sheen = Texture(20),
+            Anisotropy = Texture(30),
+            Specular = Texture(40),
+            Iridescence = Texture(50),
+            Transmission = Texture(60),
+            DetailColor = Texture(70),
+            DetailNormal = Texture(80),
+            Height = Texture(90),
+        };
+    }
+
     /// <summary>Alpha-blended spheres in the near field, 30–130 m ahead of the camera, where they overlap each other and the opaque instances.</summary>
     private static void AddTransparent(PbrRenderer pbr, PbrScene scene, Options options, Random random)
     {
@@ -149,8 +185,9 @@ internal static class StressScene
                 Name = $"glass{i}",
                 BaseColorFactor = new Vector4(0.4f + 0.15f * i, 0.7f, 0.9f - 0.15f * i, 0.35f),
                 RoughnessFactor = 0.15f,
+                Ior = Ior(options), Specular = Specular(options), Clearcoat = Clearcoat(options),
                 AlphaMode = PbrAlphaMode.Blend,
-            });
+            }, Textures(options));
             var (vertices, indices) = Sphere(16, 32, new Vector4(2 + i, 1 + i, 0, 0.1f));
             return new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]);
         }).ToArray();

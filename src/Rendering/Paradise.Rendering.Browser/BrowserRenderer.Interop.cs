@@ -36,6 +36,9 @@ public sealed partial class BrowserRenderer
     [JSImport("indirectFirstInstance", ModuleName)]
     private static partial bool IndirectFirstInstanceJs();
 
+    [JSImport("maxSampledTexturesPerShaderStage", ModuleName)]
+    private static partial int MaxSampledTexturesJs();
+
     [JSImport("adapterInfo", ModuleName)]
     private static partial string AdapterInfoJs();
 

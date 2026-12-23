@@ -219,6 +219,22 @@ public class KtxToolTests
         await Assert.That(Ktx2Header.IsValid(data, out _)).IsTrue();
     }
 
+    /// <summary>What packing two textures reads: the stored values, whatever colour space the image is tagged with (#578).</summary>
+    [Test]
+    public async Task a_decode_returns_the_stored_pixels()
+    {
+        var repoRoot = RepoRootWithKtx();
+        if (repoRoot is null) return;
+        var image = new DecodedImage(3, 2, [.. Enumerable.Range(0, 24).Select(static i => (byte)(i * 10 + 3))]);
+
+        await Assert.That(KtxTool.TryDecode(KtxTool.Find(repoRoot)!, PngImage.Write(image), ".png", out var decoded, out var error)).IsTrue();
+        await Assert.That(error).IsEqualTo("");
+        await Assert.That((decoded.Width, decoded.Height)).IsEqualTo((3, 2));
+        await Assert.That(decoded.Rgba.AsSpan().SequenceEqual(image.Rgba)).IsTrue();
+        await Assert.That(KtxTool.TryDecode(KtxTool.Find(repoRoot)!, [1, 2, 3], ".png", out _, out var problem)).IsFalse();
+        await Assert.That(problem).IsNotEmpty();
+    }
+
     private const byte LinearTransfer = 1;
     private const byte SrgbTransfer = 2;
 

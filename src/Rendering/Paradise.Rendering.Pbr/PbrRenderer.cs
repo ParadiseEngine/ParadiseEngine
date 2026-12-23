@@ -27,6 +27,9 @@ public sealed partial class PbrRenderer : IDisposable
     /// maximum are skipped and logged once per frame.</remarks>
     public const int MaxSkinnedJoints = 1 << 21;
 
+    /// <summary>The scene lights a frame shades until a host sets <see cref="LightBudget"/>.</summary>
+    public const int DefaultLightBudget = 256;
+
     private readonly IRenderer _renderer;
     private readonly ILogger _log;
     private readonly PbrContext _ctx;
@@ -38,6 +41,8 @@ public sealed partial class PbrRenderer : IDisposable
     // Multi-draw draws many primitives per call only from shared buffers, so rigid geometry is pooled
     // when the backend can multi-draw and keeps buffers of its own otherwise.
     private readonly GeometryPool? _pool;
+    // Variants a program's materials wanted and could not have, reported once each.
+    private readonly HashSet<(int ProgramId, PbrMaterialVariant Variant)> _variantUnavailableReported = [];
     private bool _jointOverflowReported;  // report a full palette buffer once, not per instance
     // Palette writes made after extraction posed the frame's boxes wait for the frame to end, so the frame
     // uploads the matrices its culling bounded.
@@ -78,6 +83,7 @@ public sealed partial class PbrRenderer : IDisposable
         Materials = new MaterialResourceCache(renderer, _programs.BuiltIn, maxAnisotropy, _ctx.Targets)
         {
             IsFrameInProgress = () => _rendering,
+            VariantMaterialGroup = VariantMaterialGroup,
         };
         _ctx.Materials = Materials;
 
@@ -86,6 +92,28 @@ public sealed partial class PbrRenderer : IDisposable
     }
 
     public MaterialResourceCache Materials { get; }
+
+    /// <summary>The most scene lights a frame shades, 1 to <see cref="FrameUniformsGpu.MaxSceneLights"/>;
+    /// <see cref="DefaultLightBudget"/> until set.</summary>
+    /// <remarks>A frame shades the first lights of <see cref="PbrScene.Lights"/> up to it and leaves out the rest, which
+    /// <see cref="LastDroppedLights"/> counts and a warning reports. It is a limit, not a reservation: buffers and tables
+    /// follow the lights frames hold. Binning tests every light against every froxel, so its cost grows with the
+    /// lights and with the frame's size.</remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is below 1 or above the maximum.</exception>
+    public int LightBudget
+    {
+        get => _ctx.LightBudget;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, FrameUniformsGpu.MaxSceneLights);
+            if (_rendering) throw new InvalidOperationException("Set the light budget between frames.");
+            _ctx.LightBudget = value;
+        }
+    }
+
+    /// <summary>The scene lights the last <see cref="RenderFrame"/> left out, past <see cref="LightBudget"/>.</summary>
+    public int LastDroppedLights { get; private set; }
 
     /// <summary>CPU time the last <see cref="RenderFrame"/> spent in each of its phases. Filled
     /// only by a build with <c>-p:ParadiseProfiling=true</c>; zero otherwise.</summary>
@@ -176,6 +204,28 @@ public sealed partial class PbrRenderer : IDisposable
         return _programs.RegisterSurface(Materials, surface);
     }
 
+    /// <summary>Whether materials of <paramref name="programId"/>, 0 for the built-in program, draw their extension textures and
+    /// feature data (<see cref="PbrMaterialTextures.Clearcoat"/> and on, <see cref="PbrMaterialDesc.Detail"/>,
+    /// <see cref="PbrMaterialDesc.Height"/>, <see cref="PbrMaterialDesc.Triplanar"/>).</summary>
+    /// <remarks>They need a program that binds more sampled textures a stage than WebGPU's default of 16, so the answer
+    /// follows from <see cref="IRenderer.MaxSampledTexturesPerShaderStage"/> and, for a surface shader, from the textures it
+    /// binds itself. Where false, such a material draws from its factors and the five standard textures, and the renderer
+    /// logs so once a program. A whole material program binds none of them.</remarks>
+    /// <exception cref="ArgumentException">No custom program is registered as <paramref name="programId"/>.</exception>
+    public bool SupportsExtendedMaterials(int programId = 0)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(programId);
+        return _programs.VariantMaterialGroup(programId, PbrMaterialVariant.Extended, out _) is not null;
+    }
+
+    private BindGroupLayoutDesc? VariantMaterialGroup(int programId, PbrMaterialVariant variant, string? material)
+    {
+        var group = _programs.VariantMaterialGroup(programId, variant, out var unavailable);
+        if (unavailable is not null && _variantUnavailableReported.Add((programId, variant)))
+            LogVariantUnavailable(_log, material ?? "(unnamed)", variant, unavailable);
+        return group;
+    }
+
     /// <summary>Releases an unused custom material program and its cached pipelines.</summary>
     public bool ReleaseMaterialProgram(int programId)
     {
@@ -205,7 +255,7 @@ public sealed partial class PbrRenderer : IDisposable
     /// <summary>Replaces a registered surface shader's programs, every pass's, under its ID, keeping its materials and
     /// their bind groups; the next frame draws with them in the main pass, the prepass, the shadow casters and the
     /// motion vectors.</summary>
-    /// <remarks>Call between frames. The three programs are validated as <see cref="RegisterSurfaceShader"/> validates
+    /// <remarks>Call between frames. The programs are validated as <see cref="RegisterSurfaceShader"/> validates
     /// them, the main program's group-2 layout must be the one the surface's materials were built with, and the surface
     /// must keep or lack the vertex hook as the registered one does: whether it displaces decided how every pass draws
     /// the materials made with it. A surface that fails any of these is refused before anything changes, so the
@@ -612,6 +662,7 @@ public sealed partial class PbrRenderer : IDisposable
         _ctx.BeginFrame(scene);
         Pipeline.BeginFrame();
         Pipeline.PrepareFrame();
+        ReportDroppedLights(scene.Lights.Count - _ctx.LightCount);
         ValidateGeometry(scene);
         var gpuPath = !(scene.Visibility.GpuDriven && Pipeline.IsEnabled(PbrFeatures.GpuDriven.Id)) ? PbrPathReason.PathOff
             : !_renderer.SupportsIndirectFirstInstance ? PbrPathReason.NoIndirectFirstInstance
@@ -667,6 +718,14 @@ public sealed partial class PbrRenderer : IDisposable
         return submitted;
     }
 
+    /// <summary>Counts the lights past the budget, and logs them when a frame first leaves any out.</summary>
+    private void ReportDroppedLights(int dropped)
+    {
+        if (dropped > 0 && LastDroppedLights == 0)
+            LogLightsDropped(_log, _ctx.LightCount + dropped, _ctx.LightBudget, dropped, FrameUniformsGpu.MaxSceneLights);
+        LastDroppedLights = dropped;
+    }
+
     /// <summary>Milliseconds since the previous lap; 0 in a build without profiling.</summary>
 #if PARADISE_PROFILING
     private double Lap()
@@ -717,9 +776,19 @@ public sealed partial class PbrRenderer : IDisposable
         cleanup.ThrowIfFailed();
     }
 
+    [LoggerMessage(EventId = 92, Level = LogLevel.Warning,
+        Message = "Material '{Material}' draws without what only the {Variant} variant of its program binds or shades: {Reason}. Reported once a program.")]
+    private static partial void LogVariantUnavailable(ILogger logger, string material, PbrMaterialVariant variant, string reason);
+
     [LoggerMessage(
         EventId = 90,
         Level = LogLevel.Error,
         Message = "Joint palette overflow: {Offset}+{Count} exceeds MaxSkinnedJoints ({Max}). Skinned meshes past this point render in bind pose.")]
     private static partial void LogJointPaletteOverflow(ILogger logger, int offset, int count, int max);
+
+    [LoggerMessage(
+        EventId = 97,
+        Level = LogLevel.Warning,
+        Message = "The scene holds {Lights} lights and the light budget is {Budget}: the last {Dropped} light nothing. Raise PbrRenderer.LightBudget (at most {Max}), or put the lights that matter first.")]
+    private static partial void LogLightsDropped(ILogger logger, int lights, int budget, int dropped, int max);
 }

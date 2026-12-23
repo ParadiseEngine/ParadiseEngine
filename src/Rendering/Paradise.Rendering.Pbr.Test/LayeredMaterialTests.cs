@@ -7,7 +7,8 @@ using Paradise.Rendering.WebGPU;
 namespace Paradise.Rendering.Pbr.Test;
 
 /// <summary>The shading of the glTF material extensions' factors (#579), in programs compiled with
-/// <c>PARADISE_PBR_LAYERED_MATERIAL</c>: a surface shader that names one of the extensions' fields is one.</summary>
+/// <c>PARADISE_PBR_LAYERED_MATERIAL</c>: the variant a material that uses an extension draws through, and a surface shader
+/// that names one of the extensions' fields.</summary>
 [NotInParallel]
 public class LayeredMaterialTests
 {
@@ -202,13 +203,15 @@ public class LayeredMaterialTests
     /// <remarks>Within 1%: the scene target holds 11 bits, and the environment BRDF is read from a 128-texel table. The
     /// normal scale is 0 because the default normal map's 128 of 255 leans the normal by 0.3 degrees.</remarks>
     [Test]
-    public async Task a_lit_surface_is_the_formula_evaluated_in_csharp()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task a_lit_surface_is_the_formula_evaluated_in_csharp(bool stock)
     {
         var backend = TryCreateHeadlessOrSkip();
         if (backend is null) return;
         using (backend)
         {
-            using var rig = new Rig(backend, Layered());
+            using var rig = new Rig(backend, stock ? null : Layered());
             var wrong = new List<string>();
             foreach (var desc in Models().Select(static model => model with { NormalScale = 0f }))
             {
@@ -410,12 +413,17 @@ public class LayeredMaterialTests
         Masked,
     }
 
+    /// <param name="stockProgram">Whether the material draws through the stock program's layered variant, or a surface shader.</param>
     [Test]
-    [Arguments(DrawPath.Instanced)]
-    [Arguments(DrawPath.GpuDriven)]
-    [Arguments(DrawPath.Skinned)]
-    [Arguments(DrawPath.Masked)]
-    public async Task every_path_draws_what_a_plain_draw_does(DrawPath path)
+    [Arguments(DrawPath.Instanced, true)]
+    [Arguments(DrawPath.GpuDriven, true)]
+    [Arguments(DrawPath.Skinned, true)]
+    [Arguments(DrawPath.Masked, true)]
+    [Arguments(DrawPath.Instanced, false)]
+    [Arguments(DrawPath.GpuDriven, false)]
+    [Arguments(DrawPath.Skinned, false)]
+    [Arguments(DrawPath.Masked, false)]
+    public async Task every_path_draws_what_a_plain_draw_does(DrawPath path, bool stockProgram)
     {
         var backend = TryCreateHeadlessOrSkip();
         if (backend is null) return;
@@ -450,7 +458,7 @@ public class LayeredMaterialTests
             }
 
             var plain = Draw(null, desc, out _);
-            var drawn = Draw(path, desc, out var report);
+            var drawn = Draw(path, desc, out var report, stockProgram);
             if (path == DrawPath.GpuDriven) await Assert.That(report.Content(PbrPathReason.None).Instances).IsEqualTo(3);
             await Assert.That(Differing(plain, Draw(null, s_plain, out _), 5e-3f)).IsGreaterThan(100);
             if (path == DrawPath.Masked)
@@ -548,6 +556,79 @@ public class LayeredMaterialTests
             await Assert.That(reflected).IsGreaterThan(0.002f);
             await Assert.That(Floor(Render(false, 1f))).IsLessThan(reflected / 20f);
             await Assert.That(Floor(Render(true, 0f))).IsLessThan(reflected / 20f);
+        }
+    }
+
+    private static PbrMaterialVariant VariantOf(PbrRenderer pbr, PbrMaterialDesc desc, int programId = 0) =>
+        pbr.Materials.VariantOf(pbr.Materials.AddMaterial(in desc, default, programId));
+
+    [Test]
+    [Arguments(48u)]
+    [Arguments(16u)]
+    public async Task each_extension_asks_for_the_layered_variant_which_every_device_offers(uint limit)
+    {
+        var backend = new ResourceTrackingRenderer { MaxSampledTexturesPerShaderStage = limit };
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        await Assert.That(VariantOf(pbr, s_plain)).IsEqualTo(PbrMaterialVariant.Base);
+        PbrMaterialDesc[] uses =
+        [
+            s_plain with { Clearcoat = new PbrClearcoat() }, s_plain with { Sheen = new PbrSheen() }, s_plain with { Anisotropy = new PbrAnisotropy() },
+            s_plain with { Specular = new PbrSpecular() }, s_plain with { Ior = 1.5f }, s_plain with { Iridescence = new PbrIridescence() },
+        ];
+        foreach (var desc in uses) await Assert.That(VariantOf(pbr, desc)).IsEqualTo(PbrMaterialVariant.Layered);
+        // Where the device binds the extension's textures the extended variant draws both, and the layered one elsewhere.
+        await Assert.That(VariantOf(pbr, uses[0] with { Triplanar = new PbrTriplanar() }))
+            .IsEqualTo(limit == 48 ? PbrMaterialVariant.Extended : PbrMaterialVariant.Layered);
+        var surface = pbr.RegisterSurfaceShader(PbrSurfaceShader.Load(typeof(LayeredMaterialTests).Assembly, "Shaders.plainSurface"));
+        await Assert.That(VariantOf(pbr, uses[0], surface)).IsEqualTo(PbrMaterialVariant.Layered);
+        // A whole program shades with the factors itself, or does not.
+        var whole = pbr.RegisterMaterialProgram(ShaderProgramLoader.Load(typeof(LayeredMaterialTests).Assembly, "Shaders.surfaceFixture"));
+        await Assert.That(VariantOf(pbr, uses[0], whole)).IsEqualTo(PbrMaterialVariant.Base);
+    }
+
+    [Test]
+    public async Task a_renderer_builds_no_layered_pipeline_until_a_material_with_an_extension_draws()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        string[] Layered() => [.. backend.Pipelines.Values.Select(static program => program.Name ?? "")
+            .Where(static name => name.Contains("Layered", StringComparison.Ordinal))];
+        var (vertices, indices) = Procedural.UnitCube();
+        var scene = Dark(new Vector3(0f, 1f, 3f));
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddMaterial(s_plain))]) });
+        pbr.RenderFrame(scene);
+        var coated = pbr.Materials.AddMaterial(s_plain with { Clearcoat = new PbrClearcoat { Factor = 1f } });
+        pbr.RenderFrame(scene);
+        await Assert.That(Layered()).IsEmpty();
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, coated)]) });
+        pbr.RenderFrame(scene);
+        await Assert.That(Layered()).IsEquivalentTo(["Shaders.pbrLayered"]);
+    }
+
+    /// <summary>The variants of a surface that names no field, and of the stock program with extended data, shade with the
+    /// material's factors as the stock layered variant does.</summary>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task the_other_programs_variants_shade_as_the_stock_layered_one_does(bool extended)
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        using (backend)
+        {
+            var coated = s_plain with { Ior = 1.8f, Clearcoat = new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.2f } };
+            using var stock = new Rig(backend, null);
+            var expected = stock.Render(Studio(stock, stock.Material(coated)));
+            using var other = new Rig(backend, extended ? null : PbrSurfaceShader.Load(typeof(LayeredMaterialTests).Assembly, "Shaders.plainSurface"));
+            if (extended && !other.Pbr.SupportsExtendedMaterials())
+            {
+                Skip.Test("The device binds too few textures for the extended variant.");
+                return;
+            }
+            var material = other.Material(extended ? coated with { Triplanar = new PbrTriplanar() } : coated);
+            await Assert.That(other.Pbr.Materials.VariantOf(material)).IsEqualTo(extended ? PbrMaterialVariant.Extended : PbrMaterialVariant.Layered);
+            await AssertSame(expected, other.Render(Studio(other, material))).ConfigureAwait(false);
+            await Assert.That(other.Errors()).IsEmpty();
         }
     }
 

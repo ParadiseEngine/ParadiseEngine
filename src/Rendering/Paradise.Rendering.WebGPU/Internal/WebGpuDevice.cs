@@ -104,6 +104,9 @@ internal sealed partial class WebGpuDevice : IDisposable
     /// <summary>True when the adapter granted Dawn's multi-draw indirect, requested only on an instance created with <c>allow_unsafe_apis</c>.</summary>
     public bool SupportsMultiDrawIndirect { get; private set; }
 
+    /// <summary>The sampled textures a shader stage the device was created with: what the adapter offers, or what the host held it to.</summary>
+    public uint MaxSampledTexturesPerShaderStage { get; private set; }
+
     /// <summary>Device-required alignment for dynamic uniform-buffer offsets. Draw-UBO rings
     /// must stride by a multiple of this (WebGPU guarantees ≤ 256; we clamp up to 256 so ring
     /// layouts stay stable across adapters).</summary>
@@ -150,7 +153,7 @@ internal sealed partial class WebGpuDevice : IDisposable
 
     public static WebGpuDevice Create(WgInstance instance, WgSurface? compatibleSurface, ILogger? logger = null,
         WebGpuSharp.BackendType backendType = WebGpuSharp.BackendType.Undefined, bool allowUnsafeApis = false,
-        IWebGpuPipelineCache? pipelineCache = null, bool skipShaderOptimizations = false)
+        IWebGpuPipelineCache? pipelineCache = null, bool skipShaderOptimizations = false, uint? maxSampledTextures = null)
     {
         const ulong AdapterTimeoutNs = 10_000_000_000UL; // 10s — generous for cold first-run on CI
 
@@ -209,7 +212,8 @@ internal sealed partial class WebGpuDevice : IDisposable
         // thread-safe. Each device logs to its own, so each host routes device diagnostics itself.
         var sink = new DawnDevice.Sink(logger ?? NullLogger.Instance, pipelineCache);
         var (device, sinkId) = DawnDevice.Request(instance, adapter, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(features), sink,
-            AdapterTimeoutNs, skipShaderOptimizations);
+            AdapterTimeoutNs,
+            SampledTextureLimit(adapter.GetLimits()?.MaxSampledTexturesPerShaderStage ?? 0, maxSampledTextures), skipShaderOptimizations);
 
         var queue = device.GetQueue();
         var result = new WebGpuDevice(instance, adapter, device, queue, sinkId)
@@ -222,8 +226,14 @@ internal sealed partial class WebGpuDevice : IDisposable
         };
         var limits = device.GetLimits();
         result.UniformBufferOffsetAlignment = Math.Max(256, limits.MinUniformBufferOffsetAlignment);
+        result.MaxSampledTexturesPerShaderStage = limits.MaxSampledTexturesPerShaderStage;
         return result;
     }
+
+    /// <summary>The limit to request: all the adapter offers, or <paramref name="requested"/> where that is less, and
+    /// never below the default every device grants.</summary>
+    internal static uint SampledTextureLimit(uint offered, uint? requested) =>
+        Math.Max(IRenderer.DefaultMaxSampledTexturesPerShaderStage, Math.Min(offered, requested ?? offered));
 
     /// <summary>Creates an uncached native shader module and a fresh public handle from raw WGSL.</summary>
     /// <remarks>Use <see cref="CreateShaderModule"/> for the content-keyed reflected-program path.</remarks>

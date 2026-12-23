@@ -39,7 +39,7 @@ without notice.
 | `shading.slang` | `shadePbrCore`, `shadePbrCoreMasked` |
 | `uniforms.slang` | `VertexInput`, `VertexOutput`, `FragmentInput`, `DrawUniforms` and its binding `draw` |
 | `froxelLights.slang` | The Forward+ light sets (included by `uniforms.slang`) and their binding `froxelLights`: `froxelAt(pixel, viewDepth)`, the froxel a fragment's pixel and view depth fall in; `froxelLightCount(froxel)` and `froxelLight(froxel, n)`, the lights that reach it, directional ones included, in ascending slot order: the lights a fragment there shades. Only while clustering is on (`frame.clusterParams.x >= 1`): without it every slot below `sceneLightCount()` shades |
-| `material.slang` | `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`), `materialCovers`, `materialCoverageAlpha` |
+| `material.slang` | `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`), `materialCovers`, `materialCoverageAlpha`. Under `PARADISE_PBR_EXTENDED_MATERIAL` only, [the extended material](#the-extended-material): `ExtendedMaterialUniforms` and its binding `materialExtended`, the ten `material…Texture` bindings, and the bits of `materialExtended.textures` (`MaterialClearcoatTexture` to `MaterialHeightTexture`) |
 | `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `MaxShadowViews`, `sceneLightCount` |
 | `pbrInstancing.slang` | `instanceDraws`, `visibleInstances`, `InstancedFragmentInput`, `pbrInstanceSlot`, `pbrTransformVertexInstanced`, `pbrInstanceDraw` |
 | `surfaceShader.slang` | The entry point of a surface shader (a `SlangSurfaceShader` item), which includes `pbrCore.slang`: `SurfaceInput`, `SurfaceVertex`. The shader itself defines `void surface(SurfaceInput, inout PbrSurface)` and, optionally, `void displace(inout SurfaceVertex)`, which the generated programs call |
@@ -54,16 +54,59 @@ without notice.
 resolved and shaded by nothing yet. Each arrives as the material's factor. The bindings are the same with the
 define and without.
 
-- A surface shader defines nothing. The build finds that its file names one of the fields and compiles its
-  programs with the define, whatever extensions its materials use.
+- The stock programs' `Layered` and `Extended` variants, and each surface shader's, are compiled with the define. A
+  material that uses an extension draws through one.
+- A surface shader defines nothing. Where its file names one of the fields, the build compiles its other
+  programs with the define too, so its materials are shaded with them whatever extensions they use. A file that
+  names them only under `#ifdef PARADISE_PBR_LAYERED_MATERIAL` reaches them in the variants alone.
 - A whole program defines it before it includes `pbrCore.slang`. `shadePbrCore` then shades with the
   extensions' factors of the material.
 - Without the define a program is what it was, and does not pay for the shading.
 
 A game's own bindings stay in group 2 from binding 7 (`MaterialResourceCache.StandardMaterialEntryCount`)
-up. The record also lists the bindings of groups 0, 1 and 3 that a game program shares with the built-in
+to 31: the engine keeps 32 and up (`MaterialResourceCache.ReservedMaterialBindingStart`), and registration
+refuses a program that binds there. The record also lists the bindings of groups 0, 1 and 3 that a game program shares with the built-in
 one and the structs behind them: a shader should not read those, but a compiled program carries their
 layout, so a change to one is a new version as well.
+
+## The extended material
+
+The textures of the glTF material extensions and of the material features (detail, height, triplanar mapping)
+take a program past WebGPU's default 16 sampled textures a stage, so only a second variant of a program declares
+them, compiled from the same source with `PARADISE_PBR_EXTENDED_MATERIAL` defined. The build makes that variant of
+every surface shader, and a material draws through it where it has such a texture or feature and the device allows
+enough textures (`PbrRenderer.SupportsExtendedMaterials`). A surface shader therefore guards what reads them, and
+draws from the factors otherwise:
+
+```slang
+void surface(SurfaceInput input, inout PbrSurface s)
+{
+    float coat = material.clearcoatFactor;
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+    coat *= materialClearcoatTexture.Sample(baseColorSampler, transformUv(materialExtended.clearcoatUv, input.texcoord)).r;
+#endif
+    // ...
+}
+```
+
+A texture the material lacks is white, or a flat normal map; `materialExtended.textures` says which it has. Only the
+main pass has the variant: the depth, shadow and motion passes compile the surface without the define, so its opacity
+and its `displace` hook must not depend on these names. A surface declares the same bindings of its own in both
+variants. A whole program cannot bind the extended material yet.
+
+| Binding (group 2) | Name | Channels |
+| --- | --- | --- |
+| 32 | `materialExtended` | the textures' transforms and the features' fields |
+| 33 | `materialClearcoatTexture` | r clearcoat, g its roughness |
+| 34 | `materialClearcoatNormalTexture` | rg |
+| 35 | `materialSheenTexture` | rgb color, a roughness |
+| 36 | `materialAnisotropyTexture` | rg direction, b strength |
+| 37 | `materialSpecularTexture` | rgb color, a specular |
+| 38 | `materialIridescenceTexture` | r iridescence, g thickness |
+| 39 | `materialTransmissionTexture` | r |
+| 40 | `materialDetailColorTexture` | rgb |
+| 41 | `materialDetailNormalTexture` | rg |
+| 42 | `materialHeightTexture` | r |
 
 ## Deprecated names
 
@@ -99,8 +142,8 @@ names another version, or when the changelog has no entry for the current versio
 
 ### Version 4
 
-#553, step 2: the Forward+ froxel light sets are exact at any number of lights, not two mask words, at the same
-limit of 64 lights. Programs compiled against version 3 are refused at registration: binding 3 of group 1 holds
+#553, step 2: the Forward+ froxel light sets are exact at any number of lights, not two mask words, and a frame
+shades more than 64. Programs compiled against version 3 are refused at registration: binding 3 of group 1 holds
 records of four words and lists now, and `FrameUniforms` ends in `lightSets` where it held `lightMasks`.
 
 - Group 1, binding 3 is `froxelLights` (`froxelLights.slang`), where it was `clusterMasks`, two mask words a
@@ -114,6 +157,8 @@ records of four words and lists now, and `FrameUniforms` ends in `lightSets` whe
   (`FrameLightSets`) in its place names the lowest directional slot (`sun`), whose direction the sky's reflection
   takes, and says whether a froxel's set may hold a list this frame (`lists`) and where the slots past the masks
   run without clustering (`everyFirst`, `everyEnd`).
+- `MaxSceneLights` is 1,024, where it was 64: the most any frame may shade. A frame's own count is
+  `sceneLightCount()`, up to the host's `PbrRenderer.LightBudget` (256 by default); loop to that.
 - New: `froxelAt`, `froxelLightCount`, `froxelLight` and `sceneLightCount`. A shader that calls `shadePbrCore`
   or `shadeSurface` needs no change.
 - Each old name is a deprecated shim in this version, which builds the old masks (below 64):
@@ -128,6 +173,9 @@ records of four words and lists now, and `FrameUniforms` ends in `lightSets` whe
 - Added since (#579): `PbrSurface`'s fields for the glTF material extensions, under
   `PARADISE_PBR_LAYERED_MATERIAL` ([layered programs](#layered-programs)). A program without the define is compiled
   from the same declarations as before, so this is not a new version.
+- Added since, with no new version: [the extended material](#the-extended-material) (#578). The engine now keeps
+  group 2 from binding 32 up, so a game program that binds there is refused at registration: move its bindings to
+  7 to 31.
 
 ### Version 3
 

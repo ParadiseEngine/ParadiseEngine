@@ -54,8 +54,9 @@ public struct FrameLightGpu
 /// (<see cref="FrameLightGpu"/>); <see cref="ShadowFilter"/>.z says where the views start.</remarks>
 public partial struct FrameUniformsGpu
 {
-    /// <summary>Scene light slots a frame shades: the size of the CPU tables, not of any buffer layout.</summary>
-    public const int MaxSceneLights = 64;
+    /// <summary>The most scene lights any frame shades, whatever its <see cref="PbrRenderer.LightBudget"/>. No table or
+    /// buffer is sized by it: it is as far as binning, which tests every light against every froxel, was measured.</summary>
+    public const int MaxSceneLights = 1024;
 
     /// <summary><see cref="FrameLightSetsGpu.Sun"/> of a frame without a directional light.</summary>
     public const uint NoSunLight = uint.MaxValue;

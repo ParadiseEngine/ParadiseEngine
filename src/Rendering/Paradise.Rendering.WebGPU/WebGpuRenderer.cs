@@ -132,14 +132,14 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         if (surface.Platform == SurfacePlatform.Headless)
         {
             _device = WebGpuDevice.Create(instance, compatibleSurface: null, log, backendType, allowUnsafeApis, pipelineCache,
-                options.SkipShaderOptimizations);
+                options.SkipShaderOptimizations, options.MaxSampledTexturesPerShaderStage);
             _target = new OffscreenTarget(_device, surface.Width, surface.Height);
         }
         else
         {
             var nativeSurface = SurfaceFactory.Create(instance, surface);
             _device = WebGpuDevice.Create(instance, nativeSurface, log, backendType, allowUnsafeApis, pipelineCache,
-                options.SkipShaderOptimizations);
+                options.SkipShaderOptimizations, options.MaxSampledTexturesPerShaderStage);
             _target = new SurfaceTarget(
                 new SurfaceState(_device, nativeSurface, surface.Width, surface.Height, options.AllowCapture));
         }
@@ -370,6 +370,9 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     /// <remarks>Only a renderer created with <see cref="WebGpuRendererOptions.AllowUnsafeApis"/> on an adapter
     /// that offers Dawn's multi-draw indirect.</remarks>
     public bool SupportsMultiDrawIndirect => _device.SupportsMultiDrawIndirect;
+
+    /// <inheritdoc/>
+    public uint MaxSampledTexturesPerShaderStage => _device.MaxSampledTexturesPerShaderStage;
 
     /// <summary>Required stride alignment for dynamic uniform-buffer offsets (≥ 256).</summary>
     public uint UniformBufferOffsetAlignment => _device.UniformBufferOffsetAlignment;

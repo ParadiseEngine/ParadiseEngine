@@ -21,7 +21,19 @@ internal enum SceneFeatures
     /// <summary><c>PbrMotionVectors</c> without a temporal consumer, so the motion pass can be measured alone.</summary>
     MotionVectors = 1 << 10,
 
-    /// <summary>Everything a game ships with; <see cref="Regroup"/> is a draw-order choice, not a feature, and stays out.</summary>
+    /// <summary>Every opaque and transparent material has a texture in each extension and feature slot and draws through the
+    /// extended program (#578).</summary>
+    ExtendedMaterials = 1 << 11,
+
+    /// <summary>Every material has a specular strength and an IOR of its own and draws through the layered program (#579).</summary>
+    LayeredMaterials = 1 << 12,
+
+    /// <summary>Every material has a clear coat and draws through the layered program (#579).</summary>
+    CoatedMaterials = 1 << 13,
+
+    /// <summary>Everything a game ships with; <see cref="Regroup"/> is a draw-order choice, not a feature, and stays out, as
+    /// do <see cref="ExtendedMaterials"/>, <see cref="LayeredMaterials"/> and <see cref="CoatedMaterials"/>, which change the
+    /// scene's materials.</summary>
     All = Ssao | SoftShadows | ContactShadows | Taa | Bloom | Gi | Ssr | RayTracedAo | Fog | MotionVectors,
 }
 
@@ -51,6 +63,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         ("fog", SceneFeatures.Fog),
         ("regroup", SceneFeatures.Regroup),
         ("motion-vectors", SceneFeatures.MotionVectors),
+        ("extended-materials", SceneFeatures.ExtendedMaterials),
+        ("layered-materials", SceneFeatures.LayeredMaterials),
+        ("coated-materials", SceneFeatures.CoatedMaterials),
         ("all", SceneFeatures.All),
     ];
 
@@ -79,7 +94,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     public int ShadowedSpotLights { get; init; }
 
     /// <summary>How far the light grids are grown about their centres, 1 for the fields the scenarios light.
-    /// <see cref="LightGrid"/> grows them to hold more lights at the same spacing; no command-line option sets it.</summary>
+    /// <see cref="LightGrid"/> grows them to hold more lights at the same spacing.</summary>
     public float LightField { get; init; } = 1f;
 
     /// <summary>Skinned characters in the near field, each posed every frame through a palette of its own.</summary>
@@ -156,6 +171,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (PointLights > 0) parts.Add($"{PointLights} point lights in view{(ShadowedLights > 0 ? $" ({ShadowedLights} shadowed)" : "")}");
         if (OffScreenLights > 0) parts.Add($"{OffScreenLights} point lights off screen");
         if (SpotLights > 0) parts.Add($"{SpotLights} spot lights in view{(ShadowedSpotLights > 0 ? $" ({ShadowedSpotLights} shadowed)" : "")}");
+        if (LightField != 1f) parts.Add(FormattableString.Invariant($"light grids grown {LightField}x"));
         if (Skinned > 0) parts.Add($"{Skinned} skinned characters of {StressScene.CharacterJoints} joints"
             + (SkinnedOffView > 0 ? $" ({SkinnedOffView}% out of view)" : ""));
         if (Transparent > 0) parts.Add($"{Transparent} transparent instances");
@@ -197,6 +213,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--shadowed-lights" => options with { ShadowedLights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--spot-lights" => options with { SpotLights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--shadowed-spot-lights" => options with { ShadowedSpotLights = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--light-field" => options with { LightField = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--skinned" => options with { Skinned = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--skinned-off-view" => options with { SkinnedOffView = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--transparent" => options with { Transparent = int.Parse(value, CultureInfo.InvariantCulture) },
@@ -252,6 +269,8 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
             throw new ArgumentException("--skinned-off-view is a percentage, 0 to 100.");
         if (options.ShadowedSpotLights > options.SpotLights)
             throw new ArgumentException("--shadowed-spot-lights counts among --spot-lights, so it cannot exceed them.");
+        if (!(options.LightField >= 1f))
+            throw new ArgumentException("--light-field grows the light grids, so it is at least 1.");
         // The sun takes one of the scene's light slots.
         if (1 + options.PointLights + options.OffScreenLights + options.SpotLights > FrameUniformsGpu.MaxSceneLights)
             throw new ArgumentException($"At most {FrameUniformsGpu.MaxSceneLights - 1} point and spot lights fit beside the sun.");

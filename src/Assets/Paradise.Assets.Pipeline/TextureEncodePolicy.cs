@@ -62,6 +62,11 @@ public static class TextureEncodePolicy
         return string.Join(" ", arguments);
     }
 
+    /// <summary>Arguments that decode an image to an uncompressed level: tagged linear, so that no channel is converted.</summary>
+    internal static string DecodeArguments(string outputPath, string sourcePath) => string.Join(" ",
+        "create", "--format", "R8G8B8A8_UNORM", "--assign-tf", "linear",
+        ProcessTools.QuoteArgument(sourcePath), ProcessTools.QuoteArgument(outputPath));
+
     /// <summary>The preset each image gets from the material slots that bind it; an image bound to nothing is absent, and the caller falls back to its name.</summary>
     public static Dictionary<int, TextureEncodingPreset> MaterialPresets(JsonObject gltf)
     {
@@ -83,19 +88,44 @@ public static class TextureEncodePolicy
             Bind(pbr?["metallicRoughnessTexture"], TextureEncodingPreset.UastcDataLinear);
             Bind(material["normalTexture"], TextureEncodingPreset.UastcNormalLinear);
             Bind(material["occlusionTexture"], TextureEncodingPreset.UastcDataLinear);
+
+            var extensions = material["extensions"] as JsonObject;
+            var clearcoat = extensions?["KHR_materials_clearcoat"];
+            Bind(clearcoat?["clearcoatTexture"], TextureEncodingPreset.UastcDataLinear);
+            Bind(clearcoat?["clearcoatRoughnessTexture"], TextureEncodingPreset.UastcDataLinear);
+            Bind(clearcoat?["clearcoatNormalTexture"], TextureEncodingPreset.UastcNormalLinear);
+            var sheen = extensions?["KHR_materials_sheen"];
+            BindColorAndAlpha(sheen?["sheenColorTexture"], sheen?["sheenRoughnessTexture"]);
+            var specular = extensions?["KHR_materials_specular"];
+            BindColorAndAlpha(specular?["specularColorTexture"], specular?["specularTexture"]);
+            Bind(extensions?["KHR_materials_anisotropy"]?["anisotropyTexture"], TextureEncodingPreset.UastcDataLinear);
+            var iridescence = extensions?["KHR_materials_iridescence"];
+            Bind(iridescence?["iridescenceTexture"], TextureEncodingPreset.UastcDataLinear);
+            Bind(iridescence?["iridescenceThicknessTexture"], TextureEncodingPreset.UastcDataLinear);
+            Bind(extensions?["KHR_materials_transmission"]?["transmissionTexture"], TextureEncodingPreset.UastcDataLinear);
         }
 
         return presets;
 
+        // A factor in the alpha of the colour's own image leaves it sRGB, whose alpha is linear all the same.
+        void BindColorAndAlpha(JsonNode? color, JsonNode? alpha)
+        {
+            Bind(color, TextureEncodingPreset.UastcColorSrgb);
+            if (color is null || ImageOf(color) != ImageOf(alpha)) Bind(alpha, TextureEncodingPreset.UastcDataLinear);
+        }
+
         void Bind(JsonNode? textureInfo, TextureEncodingPreset preset)
         {
+            if (ImageOf(textureInfo) is { } image) presets[image] = presets.TryGetValue(image, out var existing) ? Merge(existing, preset) : preset;
+        }
+
+        int? ImageOf(JsonNode? textureInfo)
+        {
             var textureIndex = textureInfo?["index"]?.GetValue<int>();
-            if (textureIndex is not { } t || t < 0 || t >= textures.Count || textures[t] is not JsonObject texture) return;
+            if (textureIndex is not { } t || t < 0 || t >= textures.Count || textures[t] is not JsonObject texture) return null;
 
             var imageIndex = texture["source"]?.GetValue<int>();
-            if (imageIndex is not { } i || i < 0 || i >= images.Count) return;
-
-            presets[i] = presets.TryGetValue(i, out var existing) ? Merge(existing, preset) : preset;
+            return imageIndex is { } i && i >= 0 && i < images.Count ? i : null;
         }
     }
 

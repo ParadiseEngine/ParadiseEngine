@@ -142,6 +142,16 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
 
     public uint UniformBufferOffsetAlignment => Math.Max(256u, (uint)_device.Limits.minUniformBufferOffsetAlignment);
 
+    /// <remarks>The device's per-stage limit, or its per-set one where that is less, since one group may hold them all.</remarks>
+    public uint MaxSampledTexturesPerShaderStage
+    {
+        get
+        {
+            var offered = Math.Min(_device.Limits.maxPerStageDescriptorSampledImages, _device.Limits.maxDescriptorSetSampledImages);
+            return Math.Max(IRenderer.DefaultMaxSampledTexturesPerShaderStage, Math.Min(offered, _options.MaxSampledTexturesPerShaderStage ?? offered));
+        }
+    }
+
     public bool SupportsIndirectFirstInstance => _device.Features.IndirectFirstInstance;
 
     public bool SupportsMultiDrawIndirect => _device.Features.MultiDrawIndirect;

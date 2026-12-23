@@ -81,7 +81,9 @@ public class ShadowLayerTests
     }
 
     [Test]
-    public async Task a_caster_at_a_non_zero_light_index_shadows_exactly_as_it_does_at_zero()
+    [Arguments(3)]
+    [Arguments(150)]
+    public async Task a_caster_at_a_non_zero_light_index_shadows_exactly_as_it_does_at_zero(int index)
     {
         var backend = TryCreateHeadlessOrSkip();
         if (backend is null) return;
@@ -91,22 +93,22 @@ public class ShadowLayerTests
         first.RenderFrame(BuildScene(first, quietLightsFirst: 0));
         var atZero = (byte[])backend.ReadbackColor(out var width, out var height).Clone();
 
-        // Light index 3 still starts at shadow view 0; indexing by lightIndex * 6 would read an unwritten matrix.
+        // A later light index still starts at shadow view 0; indexing by lightIndex * 6 would read an unwritten matrix.
         using var moved = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
-        moved.RenderFrame(BuildScene(moved, quietLightsFirst: 3));
-        var atThree = (byte[])backend.ReadbackColor(out var movedWidth, out var movedHeight).Clone();
+        moved.RenderFrame(BuildScene(moved, quietLightsFirst: index));
+        var atIndex = (byte[])backend.ReadbackColor(out var movedWidth, out var movedHeight).Clone();
 
         await Assert.That((width, height)).IsEqualTo((movedWidth, movedHeight));
         for (var i = 0; i < atZero.Length; i++)
         {
-            if (atZero[i] == atThree[i]) continue;
+            if (atZero[i] == atIndex[i]) continue;
             throw new InvalidOperationException(
-                $"Byte {i} (pixel {i / 4}, channel {i % 4}) differs: caster at index 0 {atZero[i]}, at index 3 {atThree[i]}.");
+                $"Byte {i} (pixel {i / 4}, channel {i % 4}) differs: caster at index 0 {atZero[i]}, at index {index} {atIndex[i]}.");
         }
 
         // And not vacuously: the scene is lit, and the block actually casts something.
         using var unshadowed = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
-        unshadowed.RenderFrame(BuildScene(unshadowed, quietLightsFirst: 3, casts: false));
+        unshadowed.RenderFrame(BuildScene(unshadowed, quietLightsFirst: index, casts: false));
         var withoutShadow = Brightness(backend);
         var withShadow = Brightness(atZero);
         await Assert.That(withShadow).IsGreaterThan(1.0);

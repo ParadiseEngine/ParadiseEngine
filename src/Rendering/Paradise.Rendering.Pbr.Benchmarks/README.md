@@ -28,13 +28,14 @@ Options:
 | `--size` | Resolution, `WxH` | `1280x720` |
 | `--only` | Run only configurations whose name contains this text | all |
 | `--backend` | Comma-separated backends: `dawn` (Dawn's default API), `dawn-vulkan`, `dawn-d3d12`, `dawn-metal`, `vulkan` (the native backend) | `dawn` |
-| `--with` | Comma-separated scene features to turn on: `ssao`, `soft-shadows`, `contact-shadows`, `taa`, `bloom`, `gi`, `ssr`, `rtao`, `fog`, `regroup` (`PbrInstancing.PackAndRegroup`), or `all`, which is every one but `regroup`. May be given more than once | none |
+| `--with` | Comma-separated scene features to turn on: `ssao`, `soft-shadows`, `contact-shadows`, `taa`, `bloom`, `gi`, `ssr`, `rtao`, `fog`, `motion-vectors`, `regroup` (`PbrInstancing.PackAndRegroup`), `extended-materials` (a texture in every extension and feature slot, drawn through the extended programs, #578), `layered-materials` (a specular strength and an IOR on every material) and `coated-materials` (a clear coat), both drawn through the layered programs (#579), or `all`, which is every one but the last four. May be given more than once | none |
 | `--depth-priming` | `PbrVisibility.DepthPrimingEnabled` | `true` |
 | `--point-lights` | Point lights reaching the visible field, on a grid 20–100 m ahead of the camera | `0` |
 | `--shadowed-lights` | How many of `--point-lights` cast shadows | `0` |
 | `--off-screen-lights` | Point lights behind the camera, whose range reaches no visible pixel | `0` |
 | `--spot-lights` | Spot lights 6 m above the field, 25–95 m ahead of the camera, pointing down | `0` |
 | `--shadowed-spot-lights` | How many of `--spot-lights` cast shadows | `0` |
+| `--light-field` | How many times larger each side of the point and spot lights' grids is, at least 1 | `1` |
 | `--skinned` | Skinned characters 30–130 m ahead of the camera: 4,753 vertices and 16 joints each, every one posed each frame through a palette of its own | `0` |
 | `--skinned-off-view` | The percentage of `--skinned` that stands out of the camera's view, spread evenly through the grid: in turn 15–55 m behind the camera and 150–190 m beside the field (#541) | `0` |
 | `--transparent` | Alpha-blended spheres 30–130 m ahead of the camera | `0` |
@@ -481,7 +482,8 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 
 | Scenario | #517 items | Workload | Read |
 |---|---|---|---|
-| `lights` | Lights beyond 64 (#369) | 12,500 instances, 40 point and 8 spot lights in view, 15 off screen: the 64-light cap today | `Main`, `LightCull.Bin`, `cpu.Setup` |
+| `lights` | Lights (#369) | 12,500 instances, 40 point and 8 spot lights in view, 15 off screen: 64 with the sun, what the froxel masks hold | `Main`, `LightCull.Bin`, `cpu.Setup` |
+| `lights-256`, `lights-1024` | Lights beyond 64 (#553) | as `lights`, with 256 and 1,024 lights in the same proportions on the same field; `--light-field 2` and `4` keep the scenario's spacing instead | as `lights` |
 | `shadows` | Shadow caching, shadow update budget, caster culling by receivers | 12,500 static instances, the sun, 8 shadowed point and 8 shadowed spot lights | `Shadow.Atlas`, Shadow calls, `cpu.Compile` |
 | `shadows-moving` | Shadow caching, shadow update budget | `shadows` with 500 instances moving every frame | as `shadows` |
 | `culling` | Spatial index for CPU culling, screen-size culling | 50,000 instances, 1,000 of them moving, and 50,000 pieces of debris | `cpu.Partition`, `cpu.Compile`, `Main`, Scene calls |
@@ -1287,8 +1289,8 @@ is the ray rotation under a hysteresis of 0.97.
 
 ### Lights beyond 64: what the froxels would hold (#553)
 
-A frame shades 64 lights, and each froxel of the light grid (a 32 px tile in one of 32 depth slices) keeps its lights as
-two mask words. Before the masks become lists, `--light-grid` counts what the lists would hold: every point and spot
+When this was measured a frame shaded 64 lights, and each froxel of the light grid (a 32 px tile in one of 32 depth
+slices) kept its lights as two mask words. Before the masks become lists, `--light-grid` counts what the lists would hold: every point and spot
 light of a scene, binned on the CPU by the reference the shader is tested against (`LightGridOccupancy`). It draws
 nothing and needs no GPU, and its figures follow the scene and the frame size alone, so every machine prints these.
 
@@ -1512,6 +1514,41 @@ slots past the masks that shade without clustering come from the frame uniforms 
   largest difference is 0) in `--scenario lights`, `--scenario shadows`, the fog and `--with all` rows above, and
   `--instances 50000 --only "GPU-driven, multi-draw" --frames 5 --point-lights 40 --spot-lights 8 --shadowed-lights 4
   --shadowed-spot-lights 4`.
+
+#### Step 3: up to 1,024 lights
+
+`PbrRenderer.LightBudget` replaces the limit of 64: 256 lights by default, 1,024 at most. Measured on the RX 6900 XT
+of step 2, `CPU path`, ms, D3D12 (whose timer steps by 0.066 ms) / Vulkan, two runs each, the first shown (the second is
+within a timer step on D3D12 and 0.02 ms on Vulkan). **Dense** is every light on the `lights` scenario's field, **spread**
+the field grown to keep its spacing:
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario lights,lights-256,lights-1024 --only "CPU path" --backend dawn-d3d12,vulkan --size 1920x1080
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --scenario lights-1024 --light-field 4 --only "CPU path" --backend dawn-d3d12,vulkan --size 1920x1080
+```
+
+| Lights | `Main`, 1280x720 | 1920x1080 | 3840x2160 | `LightCull.Bin`, 1280x720 | 1920x1080 | 3840x2160 |
+|---|---:|---:|---:|---:|---:|---:|
+| 64 | 0.918 / 0.802 | 1.114 / 0.981 | 1.901 / 1.616 | 0.000 / 0.007 | 0.000 / 0.008 | 0.066 / 0.023 |
+| 256 spread | 1.245 / 0.983 | 1.507 / 1.207 | 2.621 / 2.174 | 0.066 / 0.041 | 0.066 / 0.043 | 0.131 / 0.097 |
+| 256 dense | 1.966 / 1.531 | 2.294 / 1.849 | 4.063 / 3.297 | 0.066 / 0.043 | 0.066 / 0.043 | 0.131 / 0.094 |
+| 1,024 spread | 1.769 / 1.438 | 2.097 / 1.698 | 3.932 / 3.108 | 0.197 / 0.162 | 0.328 / 0.193 | 0.852 / 0.533 |
+| 1,024 dense | 6.554 / 5.015 | 7.537 / 5.933 | 13.304 / 10.931 | 0.197 / 0.165 | 0.262 / 0.168 | 0.590 / 0.381 |
+
+- **Shading is what lights cost**, by how many overlap a pixel: 1,024 at the scenario's spacing about double `Main`,
+  crowded on its field they take about seven times as long. Binning stays under 1 ms, so a coarser first level
+  (#553, point 6) was not built.
+- **256 as the default holds**: 0.4 to 1.2 ms of `Main` more than 64 lights at 1920x1080 on D3D12.
+- **At 64 lights nothing moves**, against `main` at b92c12a, interleaved, four runs a side: `Main` 0.918 at 1280x720 and
+  1.901 at 3840x2160 on both sides on D3D12, 0.799-0.802 against 0.796-0.806 and 1.615-1.621 against 1.614-1.619 on
+  Vulkan. `LightCull.Bin` is the same.
+- **Probe GI** (`--with gi --warmup 60 --trace-geometry load`, 1280x720, the `lights` scenario's lights): `Gi.Trace` went from
+  7.209-7.274 to 6.554-6.619 ms on D3D12, and is the same on Vulkan (2.454-2.485 against 2.462-2.474): the walk
+  shades at the leaves it reaches instead of collecting a mask, and reads its nodes from a storage buffer. With 256 and 1,024
+  lights it is 6.619 and 6.881 on D3D12, 2.500 and 2.582 on Vulkan.
+- **Images**, `--out` then `--diff` against b92c12a on both backends: no pixel differs in `--scenario lights`, `--scenario
+  shadows`, the fog and `--with all` rows of step 2, the GI row above, and 50,000 GPU-driven multi-draw instances with
+  lights. The probes sum a hit's lights in another order now, which could move last bits; it moved none here.
 
 ## Results
 

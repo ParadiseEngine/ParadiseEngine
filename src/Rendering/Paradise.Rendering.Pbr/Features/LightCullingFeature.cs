@@ -14,11 +14,12 @@ namespace Paradise.Rendering.Pbr;
 public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgramUser
 {
     /// <summary>The most the list buffer may take: WebGPU's default <c>maxStorageBufferBindingSize</c>, the limit the
-    /// renderer's devices run at. A frame whose lists could take more (64 lights that each reach most froxels of an
-    /// 8K frame) is not binned: every live slot shades it, as one whose projection binning does not support.</summary>
+    /// renderer's devices run at. A frame whose lists could take more (256 lights past the masks that each reach
+    /// every froxel of a 4K frame) is not binned: every live slot shades it, as one whose projection binning does not support.</summary>
     internal const long MaxListBytes = 128L << 20;
 
     private const int SliceDepthCount = ClusterBinning.ZSlices + 1;
+    private const int InitialLightCapacity = 64;
     private const uint CullWorkgroup = 64;
     private const string Program = "Shaders.lightCull";
 
@@ -26,14 +27,15 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
     private ComputePipelineHandle _pipeline;
     private readonly BindGroupLayoutDesc _group0;
     private readonly BufferHandle _uniformBuffer;
-    private readonly BufferHandle _lightBuffer;
+    private BufferHandle _lightBuffer;
     private readonly BufferHandle _sliceDepthBuffer;
     private readonly BufferHandle _cursorBuffer;
-    private readonly CullLightGpu[] _lights = new CullLightGpu[FrameUniformsGpu.MaxSceneLights];
-    private readonly ushort[] _unbounded = new ushort[FrameUniformsGpu.MaxSceneLights];
+    // Each holds the frame's lights, or some of them: they grow together (EnsureLightCapacity).
+    private CullLightGpu[] _lights = new CullLightGpu[InitialLightCapacity];
+    private ushort[] _unbounded = new ushort[InitialLightCapacity];
     private readonly uint[] _frameRecord = new uint[FroxelLightLayout.RecordWords];
-    private readonly uint[] _frameSlots = new uint[FroxelLightLayout.SlotWords(FrameUniformsGpu.MaxSceneLights)];
-    private readonly ushort[] _unboundedListed = new ushort[FrameUniformsGpu.MaxSceneLights];
+    private uint[] _frameSlots = new uint[FroxelLightLayout.SlotWords(InitialLightCapacity)];
+    private ushort[] _unboundedListed = new ushort[InitialLightCapacity];
     private readonly float[] _sliceDepths = new float[SliceDepthCount];
 
     private BufferHandle _listBuffer;
@@ -65,9 +67,7 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
         _uniformBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
             "PbrLightCullUniforms", (ulong)Unsafe.SizeOf<LightCullUniformsGpu>(),
             BufferUsage.Uniform | BufferUsage.CopyDst));
-        _lightBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
-            "PbrLightCullLights", (ulong)(_lights.Length * Unsafe.SizeOf<CullLightGpu>()),
-            BufferUsage.Storage | BufferUsage.CopyDst));
+        _lightBuffer = CreateLightBuffer();
         _sliceDepthBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
             "PbrLightCullSliceDepths", SliceDepthCount * sizeof(float),
             BufferUsage.Storage | BufferUsage.CopyDst));
@@ -134,6 +134,28 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
     {
         _tilesX = ClusterBinning.TilesFor(_ctx.Width);
         _tilesY = ClusterBinning.TilesFor(_ctx.Height);
+    }
+
+    /// <summary>Lights the tables hold; they grow, never shrink.</summary>
+    internal int LightCapacity => _lights.Length;
+
+    private BufferHandle CreateLightBuffer() => _ctx.Renderer.CreateBuffer(new BufferDesc(
+        "PbrLightCullLights", (ulong)(_lights.Length * Unsafe.SizeOf<CullLightGpu>()),
+        BufferUsage.Storage | BufferUsage.CopyDst));
+
+    /// <summary>Doubles the light tables and buffer until they hold <paramref name="lights"/>, before the frame fills
+    /// them and any pass of it binds the buffer.</summary>
+    private void EnsureLightCapacity(int lights)
+    {
+        if (lights <= _lights.Length) return;
+        var capacity = _lights.Length;
+        while (capacity < lights) capacity *= 2;
+        _lights = new CullLightGpu[capacity];
+        _unbounded = new ushort[capacity];
+        _unboundedListed = new ushort[capacity];
+        _frameSlots = new uint[FroxelLightLayout.SlotWords(capacity)];
+        _ctx.Renderer.DestroyBuffer(_lightBuffer);
+        _lightBuffer = CreateLightBuffer();
     }
 
     /// <summary>Grows the list buffer to at least <paramref name="words"/>, doubling up to the binding limit, before any
@@ -215,10 +237,12 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
     private void UploadLights(PbrScene scene)
     {
         var view = _ctx.View;
+        var lights = _ctx.LightCount;
+        EnsureLightCapacity(lights);
         _lightCount = 0;
         _firstListed = 0;
         _unboundedCount = 0;
-        for (var i = 0; i < scene.Lights.Count && i < FrameUniformsGpu.MaxSceneLights; i++)
+        for (var i = 0; i < lights; i++)
         {
             var light = scene.Lights[i];
             _lights[_lightCount++] = ClusterBinning.CullLight(light, view, i);

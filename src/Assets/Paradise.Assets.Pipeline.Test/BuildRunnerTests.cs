@@ -37,6 +37,37 @@ public class BuildRunnerTests
             error = "";
             return true;
         }
+
+        public int Decodes;
+
+        /// <summary>Reads what <see cref="PngImage"/> writes: one unfiltered RGBA8 IDAT.</summary>
+        public bool TryDecode(byte[] source, string sourceExtension, out DecodedImage image, out string error)
+        {
+            Decodes++;
+            image = ReadPng(source);
+            error = "";
+            return true;
+        }
+    }
+
+    internal static DecodedImage ReadPng(byte[] png)
+    {
+        var width = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16));
+        var height = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20));
+        var length = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(33));
+        using var inflate = new System.IO.Compression.ZLibStream(new MemoryStream(png, 41, length), System.IO.Compression.CompressionMode.Decompress);
+        using var rows = new MemoryStream();
+        inflate.CopyTo(rows);
+        var rgba = new byte[width * height * 4];
+        for (var y = 0; y < height; y++) rows.GetBuffer().AsSpan(y * (width * 4 + 1) + 1, width * 4).CopyTo(rgba.AsSpan(y * width * 4));
+        return new DecodedImage(width, height, rgba);
+    }
+
+    /// <summary>The preset and pixels a <see cref="FakeEncoder"/> output was encoded from.</summary>
+    internal static (string Preset, DecodedImage Image) ReadFake(byte[] ktx2)
+    {
+        var parts = Encoding.UTF8.GetString(ktx2).Split(':');
+        return (parts[1], ReadPng(Convert.FromHexString(parts[2])));
     }
 
     [Test]

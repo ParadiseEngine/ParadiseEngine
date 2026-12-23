@@ -37,7 +37,7 @@ public class ShadowViewCacheTests
         }
     }
 
-    private static ShadowRedrawCause? Frame(ShadowViewCache cache, World world, bool submitted = true)
+    private static ShadowRedrawCause? Frame(ShadowViewCache cache, World world, bool submitted = true, int light = 0)
     {
         cache.BeginPlan();
         var tracked = true;
@@ -61,7 +61,8 @@ public class ShadowViewCacheTests
             }
             cache.EndCasters();
         }
-        var cause = cache.Plan(in Spot, 0, gpuReaches: false);
+        var view = Spot with { LightIndex = light };
+        var cause = cache.Plan(in view, 0, gpuReaches: false);
         cache.ResolveCasters();
         if (cause is null && !cache.Keeps(0, out _)) cause = ShadowRedrawCause.Casters;
         cache.EndPlan();
@@ -89,6 +90,20 @@ public class ShadowViewCacheTests
         world.Models[0] = Matrix4x4.CreateTranslation(0, 0, 50);
         await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Casters);
         await Assert.That(Frame(cache, world)).IsNull();
+    }
+
+    /// <summary>The cache makes room for a light slot the first time it has a view, and keeps what it held.</summary>
+    [Test]
+    public async Task a_light_far_down_the_scene_keeps_its_view()
+    {
+        var cache = new ShadowViewCache();
+        var world = new World();
+        const int far = FrameUniformsGpu.MaxSceneLights - 1;
+        await Assert.That(Frame(cache, world)).IsEqualTo(ShadowRedrawCause.Unkept);
+        await Assert.That(Frame(cache, world, light: far)).IsEqualTo(ShadowRedrawCause.Unkept);
+        await Assert.That(Frame(cache, world, light: far)).IsNull();
+        world.Models[0] *= Matrix4x4.CreateTranslation(0, 0, 1);
+        await Assert.That(Frame(cache, world, light: far)).IsEqualTo(ShadowRedrawCause.Casters);
     }
 
     [Test]

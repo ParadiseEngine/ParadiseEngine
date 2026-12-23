@@ -9,7 +9,7 @@ public enum PbrLightType : byte
     Spot = 2,
 }
 
-/// <summary>One punctual light (up to <see cref="FrameUniformsGpu.MaxSceneLights"/> per frame).
+/// <summary>One punctual light (up to <see cref="PbrRenderer.LightBudget"/> per frame).
 /// Color is LINEAR. For directionals, <see cref="Direction"/> points FROM the surface TOWARD
 /// the light (the shader's L convention).</summary>
 /// <remarks>The renderer reads <see cref="PbrScene.Lights"/> every frame and retains no light, so a

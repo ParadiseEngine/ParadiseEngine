@@ -133,9 +133,10 @@ public class FogTests
     private static float ToSrgb(float value) => value <= 0.0031308f ? value * 12.92f : 1.055f * MathF.Pow(value, 1f / 2.4f) - 0.055f;
 
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task clustered_scattering_matches_all_lights_across_slices_and_outside_camera_depth(bool perspective)
+    [Arguments(false, 33)]
+    [Arguments(true, 33)]
+    [Arguments(true, 90)]
+    public async Task clustered_scattering_matches_all_lights_across_slices_and_outside_camera_depth(bool perspective, int slotsBefore)
     {
         using var backend = Backend();
         if (backend is null) return;
@@ -168,7 +169,7 @@ public class FogTests
         {
             Type = PbrLightType.Point, Position = new Vector3(0.75f, 0, -0.5f), Range = 1f, Intensity = 4f,
         });
-        while (scene.Lights.Count < 33)
+        while (scene.Lights.Count < slotsBefore)
             scene.Lights.Add(new PbrLight { Type = PbrLightType.Point, Position = new Vector3(100), Range = 0.1f });
         scene.Lights.Add(new PbrLight
         {

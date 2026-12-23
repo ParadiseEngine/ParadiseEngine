@@ -175,12 +175,50 @@ public class GltfMaterialAndImageTests
         await Assert.That(m.NormalScale).IsEqualTo(0.5f);
         await Assert.That(m.OcclusionStrength).IsEqualTo(0.75f);
 
-        await Assert.That(m.Clearcoat).IsEqualTo(new GltfClearcoat(0.7f, 0.15f, 0.65f));
+        await Assert.That(m.Clearcoat).IsEqualTo(new GltfClearcoat(0.7f, 0.15f, 0.65f) { NormalTexture = new GltfTextureUse(0, GltfUvTransform.Identity) });
         await Assert.That(m.Sheen).IsEqualTo(new GltfSheen(new Vector3(0.2f, 0.3f, 0.4f), 0.45f));
         await Assert.That(m.Anisotropy).IsEqualTo(new GltfAnisotropy(0.55f, 1.1f));
         await Assert.That(m.Specular).IsEqualTo(new GltfSpecular(0.35f, new Vector3(0.9f, 0.85f, 0.8f)));
         await Assert.That(m.Ior).IsEqualTo(1.45f);
         await Assert.That(m.Iridescence).IsEqualTo(new GltfIridescence(0.25f, 1.6f, 150f, 450f));
+    }
+
+    /// <summary>Every texture of the extensions is read as its image and its own transform (#578).</summary>
+    [Test]
+    public async Task every_extension_texture_is_read_with_its_image_and_its_transform()
+    {
+        var b = new GlbTestBuilder();
+        var textures = Enumerable.Range(0, 11).Select(i => b.AddTexture(source: b.AddImage(Ktx2Payload((byte)(i + 1))))).ToArray();
+        JsonObject Slot(int i) => Transformed(textures[i], i / 16.0);
+        static GltfTextureUse Expected(int i) => new(i, new GltfUvTransform(new Vector2(i / 16f, i / 16f + 0.5f), new Vector2(2f, 4f), i / 8f));
+        var materialIndex = b.AddMaterial(new JsonObject
+        {
+            ["extensions"] = new JsonObject
+            {
+                ["KHR_materials_clearcoat"] = new JsonObject
+                {
+                    ["clearcoatTexture"] = Slot(0), ["clearcoatRoughnessTexture"] = Slot(1), ["clearcoatNormalTexture"] = Slot(2),
+                },
+                ["KHR_materials_sheen"] = new JsonObject { ["sheenColorTexture"] = Slot(3), ["sheenRoughnessTexture"] = Slot(4) },
+                ["KHR_materials_anisotropy"] = new JsonObject { ["anisotropyTexture"] = Slot(5) },
+                ["KHR_materials_specular"] = new JsonObject { ["specularTexture"] = Slot(6), ["specularColorTexture"] = Slot(7) },
+                ["KHR_materials_iridescence"] = new JsonObject { ["iridescenceTexture"] = Slot(8), ["iridescenceThicknessTexture"] = Slot(9) },
+                ["KHR_materials_transmission"] = new JsonObject { ["transmissionFactor"] = 0.5, ["transmissionTexture"] = Slot(10) },
+            },
+        });
+        var m = GltfSceneReader.Read(b.Build()).Materials[materialIndex];
+
+        await Assert.That(m.Clearcoat!.Texture).IsEqualTo(Expected(0));
+        await Assert.That(m.Clearcoat.RoughnessTexture).IsEqualTo(Expected(1));
+        await Assert.That(m.Clearcoat.NormalTexture).IsEqualTo(Expected(2));
+        await Assert.That(m.Sheen!.ColorTexture).IsEqualTo(Expected(3));
+        await Assert.That(m.Sheen.RoughnessTexture).IsEqualTo(Expected(4));
+        await Assert.That(m.Anisotropy!.Texture).IsEqualTo(Expected(5));
+        await Assert.That(m.Specular!.Texture).IsEqualTo(Expected(6));
+        await Assert.That(m.Specular.ColorTexture).IsEqualTo(Expected(7));
+        await Assert.That(m.Iridescence!.Texture).IsEqualTo(Expected(8));
+        await Assert.That(m.Iridescence.ThicknessTexture).IsEqualTo(Expected(9));
+        await Assert.That(m.TransmissionTexture).IsEqualTo(Expected(10));
     }
 
     /// <summary>An extension present with none of its properties takes glTF's defaults; one absent stays absent.</summary>

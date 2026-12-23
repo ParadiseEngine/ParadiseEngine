@@ -112,4 +112,88 @@ float materialCoverageAlpha(float2 texcoord)
     return baseColorTexture.Sample(baseColorSampler, transformBaseColorUv(texcoord)).a * material.baseColorFactor.a;
 }
 
+// The extended material (#578): the textures of the glTF material extensions and of the material features, and the data
+// that goes with them. Only a program compiled with PARADISE_PBR_EXTENDED_MATERIAL declares them, the variants
+// pbrExtended.slang, pbrInstancedExtended.slang and a surface shader's <name>.extended.slang: they take the program past
+// WebGPU's default 16 sampled textures a stage, so a material draws through a variant only where it needs one and the
+// device allows it. A surface shader guards what reads them with #ifdef PARADISE_PBR_EXTENDED_MATERIAL and draws from
+// the factors otherwise. The engine keeps group 2 from binding 32 up; a game's own bindings are 7 to 31.
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+
+// ExtendedMaterialUniforms.textures: which of the textures below the material has. A clear bit leaves the binding white,
+// or a flat normal map.
+static const uint MaterialClearcoatTexture = 1u;
+static const uint MaterialClearcoatNormalTexture = 2u;
+static const uint MaterialSheenTexture = 4u;
+static const uint MaterialAnisotropyTexture = 8u;
+static const uint MaterialSpecularTexture = 16u;
+static const uint MaterialIridescenceTexture = 32u;
+static const uint MaterialTransmissionTexture = 64u;
+static const uint MaterialDetailColorTexture = 128u;
+static const uint MaterialDetailNormalTexture = 256u;
+static const uint MaterialHeightTexture = 512u;
+
+struct ExtendedMaterialUniforms
+{
+    UvTransform clearcoatUv;
+    UvTransform clearcoatNormalUv;
+    UvTransform sheenUv;
+    UvTransform anisotropyUv;
+    UvTransform specularUv;
+    UvTransform iridescenceUv;
+    UvTransform transmissionUv;
+    UvTransform detailUv;       // both detail textures: their tiling
+    UvTransform heightUv;
+    uint  textures;             // MaterialClearcoatTexture | MaterialClearcoatNormalTexture | ...
+    float detailColorStrength;  // 0 leaves the base color alone, 1 applies the detail whole
+    float detailNormalStrength;
+    float heightScale;          // the height map's depth, in texture-coordinate units
+    uint  heightSteps;          // steps of the parallax search
+    uint  triplanar;            // 1 for a material whose textures are mapped along the world's axes, 0 otherwise
+    float triplanarScale;       // texture repeats a world unit
+    float triplanarSharpness;   // the exponent of the blend between the three axes
+};
+
+[[vk::binding(32, 2)]]
+ConstantBuffer<ExtendedMaterialUniforms> materialExtended;
+
+// r clearcoat, g clearcoat roughness
+[[vk::binding(33, 2)]]
+Texture2D<float4> materialClearcoatTexture;
+
+[[vk::binding(34, 2)]]
+Texture2D<float4> materialClearcoatNormalTexture;
+
+// rgb sheen color, a sheen roughness
+[[vk::binding(35, 2)]]
+Texture2D<float4> materialSheenTexture;
+
+// rg direction in tangent space, b strength
+[[vk::binding(36, 2)]]
+Texture2D<float4> materialAnisotropyTexture;
+
+// rgb specular color, a specular
+[[vk::binding(37, 2)]]
+Texture2D<float4> materialSpecularTexture;
+
+// r iridescence, g thickness
+[[vk::binding(38, 2)]]
+Texture2D<float4> materialIridescenceTexture;
+
+// r transmission
+[[vk::binding(39, 2)]]
+Texture2D<float4> materialTransmissionTexture;
+
+[[vk::binding(40, 2)]]
+Texture2D<float4> materialDetailColorTexture;
+
+[[vk::binding(41, 2)]]
+Texture2D<float4> materialDetailNormalTexture;
+
+// r height
+[[vk::binding(42, 2)]]
+Texture2D<float4> materialHeightTexture;
+
+#endif // PARADISE_PBR_EXTENDED_MATERIAL
+
 #endif // PARADISE_PBR_MATERIAL_SLANG

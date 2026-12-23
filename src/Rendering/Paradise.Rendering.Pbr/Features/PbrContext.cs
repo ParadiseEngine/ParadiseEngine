@@ -129,6 +129,13 @@ internal sealed class PbrContext : IDisposable
     public BufferHandle FrameUniformBuffer { get; }
     public static ulong FrameUniformBytes => (ulong)Unsafe.SizeOf<FrameUniformsGpu>();
 
+    /// <summary><see cref="PbrRenderer.LightBudget"/>.</summary>
+    public int LightBudget { get; set; } = PbrRenderer.DefaultLightBudget;
+
+    /// <summary>The scene lights the frame shades, the first of <see cref="PbrScene.Lights"/>: every feature takes the
+    /// same ones, so a light's slot means the same to all of them.</summary>
+    public int LightCount => Math.Min(Scene.Lights.Count, LightBudget);
+
     // Frame-local: set by RenderFrame before any feature runs, read by every recorder.
     public PbrScene Scene { get; private set; } = null!;
     public Matrix4x4 View { get; private set; }

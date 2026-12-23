@@ -10,6 +10,7 @@ const G = {
     format: 'bgra8unorm',
     textureCompression: 0, // TextureCompressionFormats bits
     indirectFirstInstance: false,
+    maxSampledTextures: 16,
     adapterInfo: '',
     buffers: [],
     textures: [],       // { texture, view } - view is the default full view
@@ -85,6 +86,9 @@ const COMPRESSION_FEATURES = [
     ['texture-compression-astc', 4],
 ];
 
+// WebGPU's default maxSampledTexturesPerShaderStage, which every device grants.
+const DEFAULT_MAX_SAMPLED_TEXTURES = 16;
+
 export async function init(canvasSelector, width, height) {
     if (G.sessionActive) {
         throw new Error('A Paradise WebGPU session is already active on this page; dispose it before initializing another.');
@@ -105,9 +109,16 @@ export async function init(canvasSelector, width, height) {
         const indirectFirstInstance = adapter.features.has('indirect-first-instance');
         const requiredFeatures = compression.map(([feature]) => feature);
         if (indirectFirstInstance) requiredFeatures.push('indirect-first-instance');
+        // The one limit raised over WebGPU's defaults, to what the adapter offers and no more: asking for more
+        // than that would refuse the device.
+        const maxSampledTextures = Math.max(DEFAULT_MAX_SAMPLED_TEXTURES,
+            adapter.limits?.maxSampledTexturesPerShaderStage ?? DEFAULT_MAX_SAMPLED_TEXTURES);
+        const requiredLimits = maxSampledTextures > DEFAULT_MAX_SAMPLED_TEXTURES
+            ? { maxSampledTexturesPerShaderStage: maxSampledTextures } : {};
         device = await adapter.requestDevice({
             label: 'Paradise.Rendering.Browser',
             requiredFeatures,
+            requiredLimits,
         });
         if (disposedWhileWaiting()) throw new Error('The WebGPU session was disposed while it was initializing.');
         G.device = device;
@@ -140,6 +151,7 @@ export async function init(canvasSelector, width, height) {
         const info = adapter.info;
         G.textureCompression = compression.reduce((bits, [, bit]) => bits | bit, 0);
         G.indirectFirstInstance = indirectFirstInstance;
+        G.maxSampledTextures = maxSampledTextures;
         G.adapterInfo = info ? [info.vendor, info.architecture, info.device].filter(Boolean).join(' ') : 'adapter-info-unavailable';
         return G.format;
     } catch (error) {
@@ -162,6 +174,10 @@ export function textureCompression() {
 
 export function indirectFirstInstance() {
     return G.indirectFirstInstance === true;
+}
+
+export function maxSampledTexturesPerShaderStage() {
+    return G.maxSampledTextures;
 }
 
 export function adapterInfo() {
@@ -199,6 +215,7 @@ export function dispose() {
     G.adapterInfo = '';
     G.textureCompression = 0;
     G.indirectFirstInstance = false;
+    G.maxSampledTextures = DEFAULT_MAX_SAMPLED_TEXTURES;
     G.sessionActive = false;
     G.generation++;
     try { if (context) context.unconfigure(); }

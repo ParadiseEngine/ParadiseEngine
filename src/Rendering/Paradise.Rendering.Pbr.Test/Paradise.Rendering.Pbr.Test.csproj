@@ -22,6 +22,9 @@
     <!-- Track shared includes so changes rebuild fixtures against the current layout. -->
     <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/Common/**/*.slang" />
     <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/Surface/**/*.slang" />
+    <!-- The extended probes include the engine's entry files over a header of this project's. -->
+    <SlangShaderInclude Include="Shaders/Include/*.slang" />
+    <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/pbr.slang;$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/pbrInstanced.slang" />
     <!-- Surface shaders: every pass's program is generated from each at build time, and the parameters type of
          each with bindings of its own; rawSurface opts out, for a binding the generator would refuse. -->
     <SlangSurfaceShader Include="Shaders/Surfaces/*.slang" />

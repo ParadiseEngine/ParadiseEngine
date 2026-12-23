@@ -26,6 +26,12 @@ public sealed record VulkanRendererOptions
     /// or test can exercise the fallback path on capable hardware.</summary>
     public VulkanFeatures DisabledFeatures { get; init; }
 
+    /// <summary>Holds <see cref="IRenderer.MaxSampledTexturesPerShaderStage"/> to this value where the device has more;
+    /// null, the default, reports what the device has. Values below 16, WebGPU's default, are raised to it.</summary>
+    /// <remarks>A host sets 16 to run on capable hardware as on the least WebGPU device. It limits what the renderer
+    /// reports, not what the device accepts.</remarks>
+    public uint? MaxSampledTexturesPerShaderStage { get; init; }
+
     /// <summary>Runs as on a Vulkan 1.2 device, with dynamic rendering and synchronization2 through their extensions,
     /// even where the device has Vulkan 1.3: the path Mesa's Dozen takes under WSL2.</summary>
     /// <remarks>Defaults to the <c>PARADISE_VULKAN_1_2</c> environment variable (<c>1</c> or <c>true</c>).</remarks>
