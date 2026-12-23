@@ -18,7 +18,7 @@ public sealed record MaterialParameterResource(string Name, string Property, uin
 
 /// <summary>The group-2 layout a generated parameters type was made from, which registration checks against the program.</summary>
 /// <remarks>A generated file older than its shader cannot draw: <see cref="Verify(ShaderProgramDesc)"/> refuses it, naming the
-/// first field, texture or sampler that differs, as <see cref="ShaderMirror"/> does for the engine's own blocks.</remarks>
+/// first field, texture or sampler that differs, as <see cref="ShaderStruct"/> does for the engine's own blocks.</remarks>
 public sealed class MaterialParameterLayout
 {
     public MaterialParameterLayout(string typeName, string programName, IReadOnlyList<MaterialParameterBlock> blocks,

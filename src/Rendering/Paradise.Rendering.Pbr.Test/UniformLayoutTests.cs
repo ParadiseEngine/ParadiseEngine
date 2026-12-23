@@ -12,10 +12,10 @@ public class UniformLayoutTests
         ShaderProgramLoader.Load(typeof(PbrRenderer).Assembly, "Shaders.pbr");
 
     [Test]
-    public async Task mirrors_match_the_reflected_layout()
+    public async Task the_program_holds_the_structs_the_engine_writes_it_with()
     {
         var program = LoadProgram();
-        UniformLayoutValidator.Validate(program); // checks reflected fields against the mirror structs' own offsets and sizes
+        UniformLayoutValidator.Validate(program);
         await Assert.That(program.UniformBlocks.Length).IsEqualTo(6); // draw, frame, material, ssao, probeVolume, decalFrame
     }
 

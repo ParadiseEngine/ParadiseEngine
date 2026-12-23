@@ -26,53 +26,14 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
     private const int MaxRaysPerProbe = 256;
     private const int TraceWorkgroup = 64;
 
-    [StructLayout(LayoutKind.Sequential, Size = 16)]
-    private struct Int4
-    {
-        public int X, Y, Z, W;
-    }
-
     private static void ValidateLayout(ShaderProgramDesc trace)
     {
         TraceScene.ValidateLayout(trace);
         UniformLayoutValidator.ValidateFrame(trace);
 
-        var volume = default(ProbeVolumeGpu);
-        ShaderMirror.Uniform(trace, "probeVolume", ref volume)
-            .Field("origin", ref volume.Origin)
-            .Field("spacing", ref volume.Spacing)
-            .Field("counts", ref volume.Counts)
-            .Field("atlas", ref volume.Atlas)
-            .Field("atlas2", ref volume.Atlas2)
-            .Field("params", ref volume.Params)
-            .Field("rotation", ref volume.Rotation)
-            .Field("window", ref volume.Window)
-            .Field("scroll", ref volume.Scroll)
-            .End();
+        ShaderStruct.VerifyUniform<ProbeVolumeGpu>(trace, "probeVolume");
 
-        var tree = default(GiLightTreeGpu);
-        ShaderMirror.Uniform(trace, "giLightTree", ref tree)
-            .Field("nodeCount", ref tree.NodeCount)
-            .Field("globalMask0", ref tree.GlobalMask0)
-            .Field("globalMask1", ref tree.GlobalMask1)
-            .Padding("padding")
-            .Field("nodes", ref tree.Nodes)
-            .End();
-    }
-
-    /// <summary>Mirror of probes.slang <c>ProbeVolume</c> (144 B).</summary>
-    [StructLayout(LayoutKind.Sequential, Size = 144)]
-    private struct ProbeVolumeGpu
-    {
-        public Vector4 Origin;
-        public Vector4 Spacing;
-        public Int4 Counts;
-        public Vector4 Atlas;
-        public Vector4 Atlas2;
-        public Vector4 Params;
-        public Vector4 Rotation;
-        public Int4 Window;
-        public Int4 Scroll;
+        ShaderStruct.VerifyUniform<GiLightTreeGpu>(trace, "giLightTree");
     }
 
     private readonly PbrContext _ctx;

@@ -10,14 +10,6 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>GPU log-luminance metering, bounded temporal EV adaptation and HDR exposure.</summary>
 public sealed class ExposureFeature : IRenderFeature, IEngineProgramUser
 {
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ExposureUniformsGpu
-    {
-        public Vector4 Limits;
-        public Vector4 Adaptation;
-        public Vector4 Mode;
-    }
-
     private const string Output = "PbrExposedColor";
     private const string Program = "Shaders.exposure";
     private static readonly string[] s_history = ["PbrExposure0", "PbrExposure1"];
@@ -40,12 +32,7 @@ public sealed class ExposureFeature : IRenderFeature, IEngineProgramUser
     {
         _ctx = ctx;
         var program = ctx.Shaders.Load(Program);
-        var uniforms = default(ExposureUniformsGpu);
-        ShaderMirror.Uniform(program, "exposure", ref uniforms)
-            .Field("limits", ref uniforms.Limits)
-            .Field("adaptation", ref uniforms.Adaptation)
-            .Field("mode", ref uniforms.Mode)
-            .End();
+        ShaderStruct.VerifyUniform<ExposureUniformsGpu>(program, "exposure");
         _layout = ShaderPrograms.FindGroup(program, 0);
         CreatePipelines(program);
         _uniforms = ctx.Renderer.CreateBuffer(new BufferDesc("PbrExposureUniforms",

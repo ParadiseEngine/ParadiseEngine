@@ -4,7 +4,7 @@
 
 struct TablesFixtureUniforms
 {
-    uint4 tables;
+    GpuTableOffsets tables;
     uint4 counts; // x: meshes, y: levels, z: level groups, w: groups
 };
 

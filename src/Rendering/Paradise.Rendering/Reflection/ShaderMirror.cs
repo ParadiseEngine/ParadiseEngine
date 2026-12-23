@@ -2,8 +2,8 @@ using System.Runtime.CompilerServices;
 
 namespace Paradise.Rendering;
 
-/// <summary>Checks a CPU struct against the layout a shader reflects for the buffer it fills.</summary>
-/// <remarks>Each field's offset and size are measured on the struct itself, so the struct is the only
+/// <summary>Checks a CPU struct written by hand against the layout a shader reflects for the buffer it fills.</summary>
+/// <remarks>A struct generated from the shader (<see cref="IShaderStruct"/>) is checked with <see cref="ShaderStruct"/> instead. Each field's offset and size are measured on the struct itself, so the struct is the only
 /// CPU-side statement of the layout: there is no table of numbers beside it to keep in step. Name the
 /// fields in the shader's order, with <see cref="ShaderMirror{TBlock}.Padding"/> for a shader field
 /// the struct keeps private, then call <see cref="ShaderMirror{TBlock}.End"/>. Nothing here reflects

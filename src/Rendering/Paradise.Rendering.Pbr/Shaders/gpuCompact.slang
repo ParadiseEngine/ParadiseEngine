@@ -3,12 +3,14 @@
 // segment's records that draw instances to its front, in group order, and writes how many there are,
 // so a count draw skips the groups the cull left empty. gpuCull.slang wrote the records.
 
-struct CompactUniforms
+struct GpuCompactUniforms
 {
-    uint4 counts; // x: groups, y: views, z: segments
+    uint groups;
+    uint views;
+    uint segments;
 };
 
-[[vk::binding(0, 0)]] ConstantBuffer<CompactUniforms> compact;
+[[vk::binding(0, 0)]] ConstantBuffer<GpuCompactUniforms> compact;
 // Indexed-indirect records, five words each, view-major: view * groups + group.
 [[vk::binding(1, 0)]] StructuredBuffer<uint> culledArguments;
 // x: a segment's first group, y: its group count.
@@ -22,12 +24,12 @@ struct CompactUniforms
 [numthreads(64, 1, 1)]
 void compactArguments(uint3 id : SV_DispatchThreadID)
 {
-    uint segmentCount = compact.counts.z;
-    if (id.x >= segmentCount * compact.counts.y) return;
+    uint segmentCount = compact.segments;
+    if (id.x >= segmentCount * compact.views) return;
     uint view = id.x / segmentCount;
     uint segment = id.x - view * segmentCount;
     uint2 range = segments[segment];
-    uint first = view * compact.counts.x + range.x;
+    uint first = view * compact.groups + range.x;
     uint kept = 0;
     for (uint i = 0; i < range.y; i++)
     {

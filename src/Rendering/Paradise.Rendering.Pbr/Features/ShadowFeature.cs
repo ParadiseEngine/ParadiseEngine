@@ -103,8 +103,7 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
         // one; the vertex layout reads position from the full interleaved mesh stride (shadow.slang
         // declares only location 0).
         _program = ShaderPrograms.WithDynamicDrawRing(ctx.Shaders.Load(Program));
-        var draw = default(ShadowDrawUniformsGpu);
-        ShadowDrawFields(ShaderMirror.Uniform(_program, "draw", ref draw), ref draw);
+        ShaderStruct.VerifyUniform<ShadowDrawUniformsGpu>(_program, "draw");
         _pipeline = CreatePipeline(_program);
 
         _drawUniforms = new DrawRing(renderer, "PbrShadowDrawRing", ShaderPrograms.FindGroup(_program, 0),
@@ -628,18 +627,12 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
         return visible;
     }
 
-    private static void ShadowDrawFields(ShaderMirror<ShadowDrawUniformsGpu> mirror, ref ShadowDrawUniformsGpu draw) => mirror
-        .Field("lightMvp", ref draw.LightMvp)
-        .Field("params", ref draw.Params)
-        .End();
-
     private void RecordInstanced(ref PassRecording pass, int view)
     {
         if (_instancedProgram is null)
         {
             _instancedProgram = _ctx.Shaders.Load(InstancedProgram);
-            var draw = default(ShadowDrawUniformsGpu);
-            ShadowDrawFields(ShaderMirror.Storage(_instancedProgram, "instances", ref draw), ref draw);
+            ShaderStruct.VerifyStorage<ShadowDrawUniformsGpu>(_instancedProgram, "instances");
         }
         _instances.EnsureCapacity(checked(_views.Count * CasterCount), _instancedProgram);
         _batches.Clear(CasterCount);

@@ -8,18 +8,6 @@ using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
 
-/// <summary>Mirror of bvh.slang <c>TraceInstance</c> (144 B).</summary>
-[StructLayout(LayoutKind.Sequential, Size = 144)]
-public struct TraceInstanceGpu
-{
-    public Matrix4x4 WorldToObject;
-    public Matrix4x4 NormalMatrix;
-    public uint RootNode;
-    public uint Material;
-    public uint Flags;
-    private uint _pad;
-}
-
 /// <summary>Mirror of bvh.slang <c>TraceMaterial</c> (32 B), two elements of <c>traceVertices</c> past
 /// <c>TraceUniforms.materialBase</c>.</summary>
 [StructLayout(LayoutKind.Sequential, Size = 32)]
@@ -27,16 +15,6 @@ public struct TraceMaterialGpu
 {
     public Vector4 BaseColor;
     public Vector4 Emissive;
-}
-
-/// <summary>Mirror of bvh.slang <c>TraceUniforms</c> (16 B).</summary>
-[StructLayout(LayoutKind.Sequential, Size = 16)]
-public struct TraceUniformsGpu
-{
-    public uint TlasRoot;
-    public uint InstanceCount;
-    public uint MaterialBase;
-    private uint _pad1;
 }
 
 /// <summary>One triangle of the merged trace geometry: three absolute vertex indices.</summary>
@@ -78,23 +56,9 @@ internal sealed partial class TraceScene : IDisposable
             .Field("hiZ", ref node.HiZ)
             .End();
 
-        var instance = default(TraceInstanceGpu);
-        ShaderMirror.Storage(program, "traceInstances", ref instance)
-            .Field("worldToObject", ref instance.WorldToObject)
-            .Field("normalMatrix", ref instance.NormalMatrix)
-            .Field("rootNode", ref instance.RootNode)
-            .Field("material", ref instance.Material)
-            .Field("flags", ref instance.Flags)
-            .Padding("pad")
-            .End();
+        ShaderStruct.VerifyStorage<TraceInstanceGpu>(program, "traceInstances");
 
-        var uniforms = default(TraceUniformsGpu);
-        ShaderMirror.Uniform(program, "trace", ref uniforms)
-            .Field("tlasRoot", ref uniforms.TlasRoot)
-            .Field("instanceCount", ref uniforms.InstanceCount)
-            .Field("materialBase", ref uniforms.MaterialBase)
-            .Padding("pad1")
-            .End();
+        ShaderStruct.VerifyUniform<TraceUniformsGpu>(program, "trace");
     }
 
     /// <summary>Triangles of finished builds one frame joins, beyond its first: the bound on what a frame copies into

@@ -6,18 +6,6 @@ using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
 
-[StructLayout(LayoutKind.Sequential)]
-internal struct PostUniformsGpu
-{
-    public Vector4 Screen;
-    public Vector4 A;
-    public Vector4 B;
-    public Vector4 C;
-    public Vector4 D;
-    public Vector4 E;
-    public Matrix4x4 InverseProjection;
-}
-
 /// <summary>Shared resource ownership and explicit color-chain advancement for one post effect.</summary>
 public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
 {
@@ -44,16 +32,7 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
         _event = passEvent;
         _fragment = fragment;
         var program = ctx.Shaders.Load(Program);
-        var uniforms = default(PostUniformsGpu);
-        ShaderMirror.Uniform(program, "post", ref uniforms)
-            .Field("screen", ref uniforms.Screen)
-            .Field("a", ref uniforms.A)
-            .Field("b", ref uniforms.B)
-            .Field("c", ref uniforms.C)
-            .Field("d", ref uniforms.D)
-            .Field("e", ref uniforms.E)
-            .Field("inverseProjection", ref uniforms.InverseProjection)
-            .End();
+        ShaderStruct.VerifyUniform<PostUniformsGpu>(program, "post");
         _layout = ShaderPrograms.FindGroup(program, 0);
         _pipeline = ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: fragment);
         _uniforms = ctx.Renderer.CreateBuffer(new BufferDesc(_target + "Uniforms",

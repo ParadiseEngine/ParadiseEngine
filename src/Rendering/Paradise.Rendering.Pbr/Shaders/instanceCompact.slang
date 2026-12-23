@@ -1,7 +1,7 @@
 // Lists the instances occlusion culling kept in their batch's slice of visibleInstances, so one
 // indexed-indirect draw per batch (firstInstance = the batch's first draw slot) draws exactly the
 // survivors, each reading its own draw slot.
-struct InstanceCompactUniforms { uint4 counts; };
+struct InstanceCompactUniforms { uint drawCount; };
 static const uint NotBatched = 0xFFFFFFFF;
 [[vk::binding(0, 0)]] ConstantBuffer<InstanceCompactUniforms> compact;
 // The first draw slot of the batch each opaque draw belongs to, or NotBatched.
@@ -15,7 +15,7 @@ static const uint NotBatched = 0xFFFFFFFF;
 [numthreads(64, 1, 1)]
 void compactInstances(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= compact.counts.x) return;
+    if (id.x >= compact.drawCount) return;
     uint first = batchStarts[id.x];
     if (first == NotBatched || drawArguments[id.x * 5 + 1] == 0) return;
     uint survivor = batchArguments[first * 5 + 1].add(1);

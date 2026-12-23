@@ -9,23 +9,6 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>Current-frame conservative GPU occlusion using max-depth tiles and indexed indirect draws.</summary>
 public sealed class OcclusionCullingFeature : IRenderFeature, IEngineProgramUser
 {
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct DrawBoundsGpu
-    {
-        public Vector4 Rectangle;
-        public float Nearest;
-        public uint IndexCount;
-        public uint Visible;
-        public uint Projected;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct OcclusionUniformsGpu
-    {
-        public Vector4 Screen;
-        public Vector4 Counts;
-    }
-
     public const uint IndirectStride = 5 * sizeof(uint);
     private const string DepthProgram = "Shaders.occluderDepth";
     private const string ReduceProgram = "Shaders.occlusionDepth";
@@ -73,23 +56,12 @@ public sealed class OcclusionCullingFeature : IRenderFeature, IEngineProgramUser
         ValidateUniforms(reduce);
         ValidateUniforms(cull);
 
-        var bounds = default(DrawBoundsGpu);
-        ShaderMirror.Storage(cull, "bounds", ref bounds)
-            .Field("rectangle", ref bounds.Rectangle)
-            .Field("nearest", ref bounds.Nearest)
-            .Field("indexCount", ref bounds.IndexCount)
-            .Field("visible", ref bounds.Visible)
-            .Field("projected", ref bounds.Projected)
-            .End();
+        ShaderStruct.VerifyStorage<DrawBoundsGpu>(cull, "bounds");
     }
 
     private static void ValidateUniforms(ShaderProgramDesc program)
     {
-        var uniforms = default(OcclusionUniformsGpu);
-        ShaderMirror.Uniform(program, "occlusion", ref uniforms)
-            .Field("screen", ref uniforms.Screen)
-            .Field("counts", ref uniforms.Counts)
-            .End();
+        ShaderStruct.VerifyUniform<OcclusionUniformsGpu>(program, "occlusion");
     }
 
     public FeatureDefinition Definition => PbrFeatures.OcclusionCulling;

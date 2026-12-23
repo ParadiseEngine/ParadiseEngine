@@ -47,7 +47,7 @@ internal sealed partial class MaterialPrograms
     /// <summary>Group 0 of a surface's single motion draws: its record in a ring at a dynamic offset, at binding 3.</summary>
     internal static BindGroupLayoutDesc SurfaceMotionDrawGroup { get; } =
         new(0, [new BindGroupLayoutEntryDesc(3, RasterStages, BindingResourceType.UniformBuffer,
-            MinBufferSize: (ulong)System.Runtime.CompilerServices.Unsafe.SizeOf<MotionVectorsFeature.MotionDrawGpu>(), HasDynamicOffset: true)]);
+            MinBufferSize: (ulong)System.Runtime.CompilerServices.Unsafe.SizeOf<MotionDrawGpu>(), HasDynamicOffset: true)]);
 
     /// <summary>Group 0 of a surface's instanced motion draws, at binding 4.</summary>
     internal static BindGroupLayoutDesc SurfaceMotionInstancesGroup { get; } =

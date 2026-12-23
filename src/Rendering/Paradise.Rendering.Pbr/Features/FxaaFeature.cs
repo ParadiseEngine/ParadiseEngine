@@ -9,13 +9,6 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>Resolves high-contrast edges in display-linear color before final presentation.</summary>
 public sealed class FxaaFeature : IRenderFeature, IEngineProgramUser
 {
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FxaaUniformsGpu
-    {
-        public Vector4 Screen;
-        public Vector4 Parameters;
-    }
-
     private const string Target = "PbrFxaaColor";
     private const string Program = "Shaders.fxaa";
     private readonly PbrContext _ctx;
@@ -61,11 +54,7 @@ public sealed class FxaaFeature : IRenderFeature, IEngineProgramUser
     {
         if (_program is not null) return;
         _program = _ctx.Shaders.Load(Program);
-        var uniforms = default(FxaaUniformsGpu);
-        ShaderMirror.Uniform(_program, "fxaa", ref uniforms)
-            .Field("screen", ref uniforms.Screen)
-            .Field("parameters", ref uniforms.Parameters)
-            .End();
+        ShaderStruct.VerifyUniform<FxaaUniformsGpu>(_program, "fxaa");
         _layout = ShaderPrograms.FindGroup(_program, 0);
         _pipeline = _ctx.Renderer.CreatePipeline(_program, TextureFormat.Rgba16Float);
         _uniformBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrFxaaUniforms", (ulong)Unsafe.SizeOf<FxaaUniformsGpu>(),

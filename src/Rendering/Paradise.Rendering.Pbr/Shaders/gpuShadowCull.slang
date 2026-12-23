@@ -5,9 +5,12 @@
 
 struct ShadowCullUniforms
 {
-    uint4 counts; // x: instance slots, y: groups, z: views, w: visible slots per view
-    uint4 tables; // where gpuTables.slang finds each table
-    uint4 flags;  // x: frustum culling
+    uint slots;           // instance slots
+    uint groups;
+    uint views;
+    uint visibleCapacity; // visible slots per view
+    GpuTableOffsets tables;
+    uint frustumCulling;
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<ShadowCullUniforms> cull;
@@ -26,8 +29,8 @@ struct ShadowCullUniforms
 [numthreads(64, 1, 1)]
 void resetArguments(uint3 id : SV_DispatchThreadID)
 {
-    uint groupCount = cull.counts.y;
-    if (id.x >= groupCount * cull.counts.z) return;
+    uint groupCount = cull.groups;
+    if (id.x >= groupCount * cull.views) return;
     uint view = id.x / groupCount;
     GpuGroup group = gpuGroup(id.x - view * groupCount);
     uint record = id.x * 5;
@@ -35,7 +38,7 @@ void resetArguments(uint3 id : SV_DispatchThreadID)
     arguments[record + 1].store(0);
     arguments[record + 2].store(group.firstIndex);
     arguments[record + 3].store((uint)group.baseVertex);
-    arguments[record + 4].store(view * cull.counts.w + group.visibleOffset);
+    arguments[record + 4].store(view * cull.visibleCapacity + group.visibleOffset);
 }
 
 // One thread per instance slot (x) and shadow view (y).
@@ -45,11 +48,11 @@ void cullShadowViews(uint3 id : SV_DispatchThreadID)
 {
     uint slot = id.x;
     uint view = id.y;
-    if (slot >= cull.counts.x || view >= cull.counts.z) return;
+    if (slot >= cull.slots || view >= cull.views) return;
     GpuInstance instance = instances[slot];
     if ((instance.flags & GpuInstanceLive) == 0) return;
     GpuMesh mesh = gpuMesh(instance.mesh);
-    if (cull.flags.x != 0
+    if (cull.frustumCulling != 0
         && !gpuIntersectsFrustum(mesh.boundsMin.xyz, mesh.boundsMax.xyz, mul(viewProjections[view], instanceDraws[slot].model)))
         return;
     uint level = gpuLodShadow(lodStates[slot]);
@@ -59,7 +62,7 @@ void cullShadowViews(uint3 id : SV_DispatchThreadID)
     for (uint i = 0; i < lod.groupCount; i++)
     {
         uint group = gpuLevelGroup(first + i);
-        uint n = arguments[(view * cull.counts.y + group) * 5 + 1].add(1);
-        visible[view * cull.counts.w + gpuGroup(group).visibleOffset + n] = slot;
+        uint n = arguments[(view * cull.groups + group) * 5 + 1].add(1);
+        visible[view * cull.visibleCapacity + gpuGroup(group).visibleOffset + n] = slot;
     }
 }

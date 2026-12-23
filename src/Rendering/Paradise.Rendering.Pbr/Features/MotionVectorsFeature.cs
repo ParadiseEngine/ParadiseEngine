@@ -15,22 +15,6 @@ namespace Paradise.Rendering.Pbr;
 /// camera's frustum culled are not drawn: they cover no texel. History is still kept for every opaque draw.</remarks>
 public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
 {
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct MotionDrawGpu
-    {
-        public Matrix4x4 CurrentMvp;
-        public Matrix4x4 PreviousMvp;
-        public Vector4 Params;
-    }
-
-    [StructLayout(LayoutKind.Sequential, Size = 80)]
-    private struct MotionViewGpu
-    {
-        public Matrix4x4 PreviousViewProj;
-        public uint Frame;
-        public uint HistoryReady;
-    }
-
     private readonly PbrContext _ctx;
     private readonly MotionHistory _history = new();
     private ShaderProgramDesc? _gpuProgram;
@@ -156,11 +140,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         if (_gpuProgram is null)
         {
             _gpuProgram = _ctx.Shaders.Load(GpuProgram);
-            var view = default(MotionViewGpu);
-            ShaderMirror.Uniform(_gpuProgram, "motionView", ref view)
-                .Field("previousViewProj", ref view.PreviousViewProj)
-                .Field("frame", ref view.Frame, trailingPadding: 12)
-                .End();
+            ShaderStruct.VerifyUniform<MotionViewGpu>(_gpuProgram, "motionView");
             _gpuView = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuMotionView", (ulong)Unsafe.SizeOf<MotionViewGpu>(),
                 BufferUsage.Uniform | BufferUsage.CopyDst));
         }
@@ -212,8 +192,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         if (_program is not null) return;
         var renderer = _ctx.Renderer;
         _program = ShaderPrograms.WithDynamicDrawRing(_ctx.Shaders.Load(Program));
-        var draw = default(MotionDrawGpu);
-        MotionFields(ShaderMirror.Uniform(_program, "motion", ref draw), ref draw);
+        ShaderStruct.VerifyUniform<MotionDrawGpu>(_program, "motion");
         _pipelines[PipelineVariants.Index(skinned: false, default)] = CreatePipeline(skinned: false, default);
         _drawRing = new DrawRing(renderer, "PbrMotionDrawRing", ShaderPrograms.FindGroup(_program, 0),
             (uint)Unsafe.SizeOf<MotionDrawGpu>());
@@ -422,23 +401,15 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
     {
         if (_instancedProgram is not null) return;
         _instancedProgram = _ctx.Shaders.Load(InstancedProgram);
-        var draw = default(MotionDrawGpu);
-        MotionFields(ShaderMirror.Storage(_instancedProgram, "instances", ref draw), ref draw);
+        ShaderStruct.VerifyStorage<MotionDrawGpu>(_instancedProgram, "instances");
     }
 
     /// <summary>Checks a surface shader's motion program's draw records, single and instanced, against their mirror.</summary>
     internal static void ValidateSurfaceMotion(ShaderProgramDesc program)
     {
-        var draw = default(MotionDrawGpu);
-        MotionFields(ShaderMirror.Uniform(program, "surfaceMotion", ref draw), ref draw);
-        MotionFields(ShaderMirror.Storage(program, "surfaceMotionDraws", ref draw), ref draw);
+        ShaderStruct.VerifyUniform<MotionDrawGpu>(program, "surfaceMotion");
+        ShaderStruct.VerifyStorage<MotionDrawGpu>(program, "surfaceMotionDraws");
     }
-
-    private static void MotionFields(ShaderMirror<MotionDrawGpu> mirror, ref MotionDrawGpu draw) => mirror
-        .Field("currentMvp", ref draw.CurrentMvp)
-        .Field("previousMvp", ref draw.PreviousMvp)
-        .Field("params", ref draw.Params)
-        .End();
 
     private PipelineHandle InstancedPipeline(bool skinned, Facing facing)
     {

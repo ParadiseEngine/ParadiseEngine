@@ -16,17 +16,6 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
     private const string Program = "Shaders.ssr";
     private const string HistoryProgram = "Shaders.blit";
 
-    [StructLayout(LayoutKind.Sequential, Size = 240)]
-    private struct SsrUniformsGpu
-    {
-        public Vector4 Params;
-        public Vector4 Screen;
-        public Vector4 Camera;
-        public Matrix4x4 ViewProj;
-        public Matrix4x4 InvViewProj;
-        public Matrix4x4 PrevViewProj;
-    }
-
     private readonly PbrContext _ctx;
     private ComputePipelineHandle _pipeline;
     private readonly BindGroupLayoutDesc _group0;
@@ -45,15 +34,7 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
     {
         _ctx = ctx;
         var program = ctx.Shaders.Load(Program);
-        var uniforms = default(SsrUniformsGpu);
-        ShaderMirror.Uniform(program, "ssrUniforms", ref uniforms)
-            .Field("params", ref uniforms.Params)
-            .Field("screen", ref uniforms.Screen)
-            .Field("camera", ref uniforms.Camera)
-            .Field("viewProj", ref uniforms.ViewProj)
-            .Field("invViewProj", ref uniforms.InvViewProj)
-            .Field("prevViewProj", ref uniforms.PrevViewProj)
-            .End();
+        ShaderStruct.VerifyUniform<SsrUniformsGpu>(program, "ssrUniforms");
         _pipeline = ctx.Renderer.CreateComputePipeline(program);
         _group0 = ShaderPrograms.FindGroup(program, 0);
         var blit = ctx.Shaders.Load(HistoryProgram);

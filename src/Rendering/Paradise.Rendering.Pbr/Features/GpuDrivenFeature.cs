@@ -25,40 +25,12 @@ namespace Paradise.Rendering.Pbr;
 /// views draw each segment with one count draw that skips the groups the cull left empty.</para></remarks>
 public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
 {
-    [StructLayout(LayoutKind.Sequential, Size = 144)]
-    private struct CullUniformsGpu
-    {
-        public Matrix4x4 ViewProj;
-        public uint Slots;
-        public uint Groups;
-        public uint Views;
-        public uint VisibleCapacity;
-        public GpuTableOffsets Tables;
-        public Vector4 Lod;
-        public uint FrustumCulling;
-        public uint ForcedLevel;
-        public uint Occlusion;
-        public uint PyramidLevels;
-        public uint Width;
-        public uint Height;
-        public uint TilesX;
-        public uint TilesY;
-    }
-
-    [StructLayout(LayoutKind.Sequential, Size = 16)]
-    private struct CompactUniformsGpu
-    {
-        public uint Groups;
-        public uint Views;
-        public uint Segments;
-    }
-
     private readonly PbrContext _ctx;
     private readonly GpuScene _scene;
     private BindGroupLayoutDesc? _compactGroup;
     private ComputePipelineHandle _compact;
     private BufferHandle _compactUniforms;
-    private CompactUniformsGpu _compactCounts;
+    private GpuCompactUniformsGpu _compactCounts;
     private GrowableBuffer _countedArguments;
     private GrowableBuffer _drawCounts;
     private GrowableBuffer _segmentTable;
@@ -71,7 +43,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
     private ComputePipelineHandle _cullOcclusion;
     private GpuDepthPyramid? _pyramid;
     private BufferHandle _uniforms;
-    private CullUniformsGpu _cull;
+    private GpuCullUniformsGpu _cull;
     private GrowableBuffer _arguments;
     private GrowableBuffer _visible;
     private bool _wasActive;
@@ -144,7 +116,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
         pyramid.Ensure(_ctx.Width, _ctx.Height);
         var visibleCapacity = Math.Max(1, _scene.VisibleCapacity);
         EnsureOutputs(views * groups, views * visibleCapacity);
-        _cull = new CullUniformsGpu
+        _cull = new GpuCullUniformsGpu
         {
             ViewProj = _ctx.ViewProjection,
             Slots = (uint)_scene.SlotCount,
@@ -162,7 +134,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
             TilesX = pyramid.TilesX,
             TilesY = pyramid.TilesY,
         };
-        _ctx.Renderer.UpdateBuffer<CullUniformsGpu>(_uniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref _cull, 1));
+        _ctx.Renderer.UpdateBuffer<GpuCullUniformsGpu>(_uniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref _cull, 1));
 
         var graph = frame.Graph;
         var arguments = graph.ImportBuffer(_arguments.Buffer, GraphResourceScope.GraphOnly);
@@ -175,7 +147,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
         graph.AddComputePass("GpuDriven.Cull", RenderPassEvent.BeforeShadows)
             .BindGroup(0, "PbrGpuCull", _cullGroup!,
             [
-                GraphBinding.Buffer(0, _uniforms, 0, (ulong)Unsafe.SizeOf<CullUniformsGpu>()),
+                GraphBinding.Buffer(0, _uniforms, 0, (ulong)Unsafe.SizeOf<GpuCullUniformsGpu>()),
                 GraphBinding.Buffer(1, _scene.InstanceBuffer, 0, _scene.InstanceBytes),
                 GraphBinding.Buffer(2, _scene.Tables.Buffer, 0, _scene.Tables.Bytes),
                 GraphBinding.TrackedBuffer(3, draws, 0, _scene.DrawBytes, write: true),
@@ -203,7 +175,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
             graph.AddComputePass("GpuDriven.CullOcclusion", RenderPassEvent.Opaque, PyramidOffset + 1)
                 .BindGroup(0, "PbrGpuCull", _cullGroup!,
                 [
-                    GraphBinding.Buffer(0, _uniforms, 0, (ulong)Unsafe.SizeOf<CullUniformsGpu>()),
+                    GraphBinding.Buffer(0, _uniforms, 0, (ulong)Unsafe.SizeOf<GpuCullUniformsGpu>()),
                     GraphBinding.Buffer(1, _scene.InstanceBuffer, 0, _scene.InstanceBytes),
                     GraphBinding.Buffer(2, _scene.Tables.Buffer, 0, _scene.Tables.Bytes),
                     GraphBinding.TrackedBuffer(3, draws, 0, _scene.DrawBytes),
@@ -239,12 +211,11 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
         if (!_compact.IsValid)
         {
             var program = _ctx.Shaders.Load(CompactProgram);
-            var uniforms = default(CompactUniformsGpu);
-            ShaderMirror.Uniform(program, "compact", ref uniforms).Field("counts", ref uniforms.Groups, trailingPadding: 12).End();
+            ShaderStruct.VerifyUniform<GpuCompactUniformsGpu>(program, "compact");
             _compactGroup = ShaderPrograms.FindGroup(program, 0);
             _compact = _ctx.Renderer.CreateComputePipeline(program, "compactArguments");
             _compactUniforms = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuCountUniforms",
-                (ulong)Unsafe.SizeOf<CompactUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+                (ulong)Unsafe.SizeOf<GpuCompactUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         }
         var order = _scene.DrawOrder.Span;
         if (_groupSegments.Length < groups) _groupSegments = new int[DrawBufferCapacity.Grow(_groupSegments.Length, groups)];
@@ -265,8 +236,8 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
         _segmentStarts[segments] = groups;
         _segmentRanges[segments * 2 - 1] = (uint)(groups - _segmentStarts[segments - 1]);
 
-        _compactCounts = new CompactUniformsGpu { Groups = (uint)groups, Views = (uint)views, Segments = (uint)segments };
-        _ctx.Renderer.UpdateBuffer<CompactUniformsGpu>(_compactUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref _compactCounts, 1));
+        _compactCounts = new GpuCompactUniformsGpu { Groups = (uint)groups, Views = (uint)views, Segments = (uint)segments };
+        _ctx.Renderer.UpdateBuffer<GpuCompactUniformsGpu>(_compactUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref _compactCounts, 1));
         _segmentTable.Write<uint>(_ctx.Renderer, "PbrGpuSegments", _segmentRanges.AsSpan(0, segments * 2));
         _countedArguments.Ensure(_ctx.Renderer, "PbrGpuCountedArguments", (ulong)(views * groups) * OcclusionCullingFeature.IndirectStride,
             BufferUsage.Indirect);
@@ -283,7 +254,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
         graph.AddComputePass(name, when, offset)
             .BindGroup(0, "PbrGpuCount", _compactGroup!,
             [
-                GraphBinding.Buffer(0, _compactUniforms, 0, (ulong)Unsafe.SizeOf<CompactUniformsGpu>()),
+                GraphBinding.Buffer(0, _compactUniforms, 0, (ulong)Unsafe.SizeOf<GpuCompactUniformsGpu>()),
                 GraphBinding.TrackedBuffer(1, arguments, 0, argumentBytes),
                 GraphBinding.Buffer(2, _segmentTable.Buffer, 0, (ulong)_compactCounts.Segments * 8),
                 GraphBinding.TrackedBuffer(3, countedArguments, 0, argumentBytes, write: true),
@@ -333,7 +304,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
         ValidateLayout(program);
         _cullGroup = ShaderPrograms.FindGroup(program, 0);
         _uniforms = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuCullUniforms",
-            (ulong)Unsafe.SizeOf<CullUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+            (ulong)Unsafe.SizeOf<GpuCullUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         CreateCullPipelines(program);
         _pyramid = new GpuDepthPyramid(_ctx.Renderer, _ctx.Shaders);
     }
@@ -362,15 +333,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
 
     private static void ValidateLayout(ShaderProgramDesc program)
     {
-        var uniforms = default(CullUniformsGpu);
-        ShaderMirror.Uniform(program, "cull", ref uniforms)
-            .Field("viewProj", ref uniforms.ViewProj)
-            .Field("counts", ref uniforms.Slots, trailingPadding: 12)
-            .Field("tables", ref uniforms.Tables)
-            .Field("lod", ref uniforms.Lod)
-            .Field("flags", ref uniforms.FrustumCulling, trailingPadding: 12)
-            .Field("screen", ref uniforms.Width, trailingPadding: 12)
-            .End();
+        ShaderStruct.VerifyUniform<GpuCullUniformsGpu>(program, "cull");
         ValidateInstances(program);
     }
 
@@ -378,13 +341,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
     /// <remarks>The packed tables have no reflected layout; <c>GpuTablesTests</c> decodes them on the GPU.</remarks>
     internal static void ValidateInstances(ShaderProgramDesc program)
     {
-        var instance = default(GpuInstanceGpu);
-        ShaderMirror.Storage(program, "instances", ref instance)
-            .Field("mesh", ref instance.Mesh)
-            .Field("flags", ref instance.Flags)
-            .Field("lodBias", ref instance.LodBias)
-            .Field("firstFrame", ref instance.FirstFrame)
-            .End();
+        ShaderStruct.VerifyStorage<GpuInstanceGpu>(program, "instances");
         UniformLayoutValidator.ValidateInstanceDraws(program, "instanceDraws");
     }
 

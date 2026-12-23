@@ -4,7 +4,7 @@
 // Upload CPU slice boundaries too: WGSL pow rounding can differ from MathF.Pow and change boundary
 // masks.
 
-struct CullUniforms
+struct LightCullUniforms
 {
     float4 origin; // xy: NDC scale, zw: offset
     float4 depth;  // xy: NDC scale per view depth, zw: offset per view depth
@@ -18,11 +18,11 @@ struct CullUniforms
 struct CullLight
 {
     float4 viewPositionRange; // xyz: view-space centre, w: range
-    uint4 slot;               // x: scene light slot (frameLights) — the bit this light owns
+    uint slot;                // scene light slot (frameLights) — the bit this light owns
 };
 
 [[vk::binding(0, 0)]]
-ConstantBuffer<CullUniforms> cull;
+ConstantBuffer<LightCullUniforms> cull;
 
 [[vk::binding(1, 0)]]
 StructuredBuffer<CullLight> cullLights;
@@ -92,7 +92,7 @@ void lightCullMain(uint3 id: SV_DispatchThreadID)
         float3 delta = light.viewPositionRange.xyz - closest;
         float range = light.viewPositionRange.w;
         if (dot(delta, delta) > range * range) continue;
-        uint bit = light.slot.x;
+        uint bit = light.slot;
         if (bit < 32u) mask0 |= 1u << bit;
         else mask1 |= 1u << (bit - 32u);
     }

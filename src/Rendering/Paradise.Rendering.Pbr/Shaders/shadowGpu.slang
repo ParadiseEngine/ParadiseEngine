@@ -2,14 +2,14 @@
 // list, projected by the light view the pass binds at a dynamic offset.
 #include "Common/gpuDriven.slang"
 
-struct ShadowView
+struct ShadowCasterView
 {
     float4x4 viewProj;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<GpuInstanceDraw> instanceDraws;
 [[vk::binding(1, 0)]] StructuredBuffer<uint> visibleInstances;
-[[vk::binding(2, 0)]] ConstantBuffer<ShadowView> shadowView;
+[[vk::binding(2, 0)]] ConstantBuffer<ShadowCasterView> shadowView;
 
 struct VertexInput
 {

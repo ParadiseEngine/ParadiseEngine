@@ -544,12 +544,21 @@ bounds. This uses WebGPU compute, without baking or hardware ray tracing:
 
 Preserve these contracts:
 
-- A CPU struct uploaded to a uniform or storage buffer is checked against the program's reflection
-  when the program loads: `ShaderMirror.Uniform` or `ShaderMirror.Storage` (`Paradise.Rendering`),
-  one `Field` per shader field in order, `Padding` for a lane the struct keeps private, then `End`.
-  Offsets and sizes are measured on the struct, so there is no table of numbers to keep in step, and
-  a storage element's stride is derived from WGSL alignment. Add the check beside the
-  `ShaderPrograms.Load` of any new buffer; `TraceScene.ValidateLayout` covers `Common/bvh.slang`.
+- The C# struct of a uniform block or a structured buffer's element is generated from the shader's, never
+  written by hand: `Paradise.Rendering.Pbr` and `Paradise.Rendering.Sdf` set `SlangShaderStructs`, and
+  `ShaderStructsGenerator` turns every struct their programs lay out in a buffer into one of the same name
+  with `Gpu` appended (`FrameUniforms` gives `FrameUniformsGpu`), fields at the reflected offsets under the
+  shader's names. So a field is added, moved or renamed in the shader alone, and is documented there; give
+  each lane C# writes a name of its own (`uint slots; uint groups;`) rather than packing a `uint4`. One
+  name is one struct: two shaders that lay a name out differently fail the build (`PSS001`).
+- A generated struct is `partial` and internal. Declare a part of it to make it public or to add members
+  (`UvTransformGpu.From`). A struct the shader cannot describe is written by hand and named in
+  `SlangShaderStructsExclude`: `FrameLight`, a union of a light and a shadow view, and `BvhNode`, which
+  `Paradise.Geometry` owns.
+- When a program loads, `ShaderStruct.VerifyUniform<T>` or `VerifyStorage<T>` (`Paradise.Rendering`) checks
+  that a buffer of it holds the generated struct written there. Add the check beside the program's load:
+  it catches the wrong struct for a buffer, and a game's program compiled against other headers. A
+  hand-written struct is checked field by field with `ShaderMirror` instead.
 - Slang retains unused globals from includes. Compute shaders should include `Common/lighting.slang`
   rather than raster `pbrCore.slang`; inspect `obj/…/shaders/<name>.reflection.json` bind groups.
 - Layout entries must include compute visibility. Name-based overrides inherit the file default.

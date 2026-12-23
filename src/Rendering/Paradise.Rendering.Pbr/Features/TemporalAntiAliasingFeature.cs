@@ -9,14 +9,6 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>Accumulates jittered HDR color using camera, rigid and skinned motion vectors.</summary>
 public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgramUser
 {
-    [StructLayout(LayoutKind.Sequential)]
-    private struct TemporalUniformsGpu
-    {
-        public Vector4 Screen;
-        public Vector4 Parameters;
-        public Matrix4x4 PreviousInverseProjection;
-    }
-
     private static readonly string[] s_historyColor = ["PbrTaaColor0", "PbrTaaColor1"];
     private static readonly string[] s_historyDepth = ["PbrTaaDepth0", "PbrTaaDepth1"];
     private readonly PbrContext _ctx;
@@ -142,12 +134,7 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
     {
         if (_program is not null) return;
         _program = _ctx.Shaders.Load(Program);
-        var uniforms = default(TemporalUniformsGpu);
-        ShaderMirror.Uniform(_program, "temporal", ref uniforms)
-            .Field("screen", ref uniforms.Screen)
-            .Field("parameters", ref uniforms.Parameters)
-            .Field("previousInverseProjection", ref uniforms.PreviousInverseProjection)
-            .End();
+        ShaderStruct.VerifyUniform<TemporalUniformsGpu>(_program, "temporal");
         _layout = ShaderPrograms.FindGroup(_program, 0);
         _resolvePipeline = _ctx.Renderer.CreateComputePipeline(_program);
         _uniformBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrTaaUniforms",

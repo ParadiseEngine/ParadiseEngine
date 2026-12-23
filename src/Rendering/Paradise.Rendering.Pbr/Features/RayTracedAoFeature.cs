@@ -15,14 +15,6 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
     private const string Program = "Shaders.rtao";
     private const string RayQueryProgram = "Shaders.rtaoRayQuery";
 
-    [StructLayout(LayoutKind.Sequential, Size = 96)]
-    private struct RtaoUniformsGpu
-    {
-        public Vector4 Params;
-        public Vector4 Screen;
-        public Matrix4x4 InvViewProj;
-    }
-
     private readonly PbrContext _ctx;
     private ComputePipelineHandle _pipeline;
     private readonly BindGroupLayoutDesc _group0;
@@ -42,24 +34,14 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
         _ctx = ctx;
         var program = ctx.Shaders.Load(Program);
         TraceScene.ValidateLayout(program);
-        var uniforms = default(RtaoUniformsGpu);
-        ShaderMirror.Uniform(program, "rtao", ref uniforms)
-            .Field("params", ref uniforms.Params)
-            .Field("screen", ref uniforms.Screen)
-            .Field("invViewProj", ref uniforms.InvViewProj)
-            .End();
+        ShaderStruct.VerifyUniform<RtaoUniformsGpu>(program, "rtao");
         _pipeline = ctx.Renderer.CreateComputePipeline(program);
         _group0 = ShaderPrograms.FindGroup(program, 0);
         _traceGroup = ShaderPrograms.FindGroup(program, 1);
         if (ctx.Renderer.SupportsRayQuery)
         {
             var rayQuery = ctx.Shaders.Load(RayQueryProgram);
-            var mirrored = default(RtaoUniformsGpu);
-            ShaderMirror.Uniform(rayQuery, "rtao", ref mirrored)
-                .Field("params", ref mirrored.Params)
-                .Field("screen", ref mirrored.Screen)
-                .Field("invViewProj", ref mirrored.InvViewProj)
-                .End();
+            ShaderStruct.VerifyUniform<RtaoUniformsGpu>(rayQuery, "rtao");
             _rayQueryPipeline = ctx.Renderer.CreateComputePipeline(rayQuery);
             _rayQueryGroup0 = ShaderPrograms.FindGroup(rayQuery, 0);
             _rayQueryTraceGroup = ShaderPrograms.FindGroup(rayQuery, 1);

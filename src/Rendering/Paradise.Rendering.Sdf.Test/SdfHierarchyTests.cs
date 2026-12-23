@@ -31,7 +31,7 @@ public class SdfHierarchyTests
         for (; visits < 2 * shapes.Length && node >= 0; visits++)
         {
             var sphere = nodes[node].Sphere;
-            var link = nodes[node].Link;
+            var link = nodes[node];
             if (link.Shape < 0)
             {
                 var (along, away) = Approach(sphere, origin, direction, reach);
@@ -185,10 +185,10 @@ public class SdfHierarchyTests
         field.Set([SdfShape.Plane(), SdfShape.Plane(2f) with { Operation = SdfOperation.Subtraction }]);
         field.BuildHierarchy();
         await Assert.That(field.HierarchyCount).IsEqualTo(2);
-        await Assert.That(field.Hierarchy[0].Link.Shape).IsEqualTo(0);
-        await Assert.That(field.Hierarchy[0].Link.Next).IsEqualTo(1);
-        await Assert.That(field.Hierarchy[1].Link.Shape).IsEqualTo(1);
-        await Assert.That(field.Hierarchy[1].Link.Next).IsEqualTo(-1);
+        await Assert.That(field.Hierarchy[0].Shape).IsEqualTo(0);
+        await Assert.That(field.Hierarchy[0].Next).IsEqualTo(1);
+        await Assert.That(field.Hierarchy[1].Shape).IsEqualTo(1);
+        await Assert.That(field.Hierarchy[1].Next).IsEqualTo(-1);
 
         field.Set([]);
         field.BuildHierarchy();
