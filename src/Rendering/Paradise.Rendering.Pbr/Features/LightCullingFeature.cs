@@ -2,16 +2,22 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Paradise.Features;
+using Microsoft.Extensions.Logging;
 using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Bins point and spot lights into Forward+ froxels before opaque rendering.</summary>
-/// <remarks>One compute thread handles each 32x32-pixel tile and logarithmic depth slice.
-/// Conservative inclusion prevents missing lights; disabling culling shades all lights with the
+/// <remarks>One compute thread handles each 32x32-pixel tile and logarithmic depth slice and writes that froxel's
+/// light set: its slots below <see cref="MaskedSlots"/> as mask bits, the rest as a list. Conservative inclusion prevents missing lights; disabling culling shades all lights with the
 /// same output.</remarks>
-public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
+public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgramUser
 {
+    /// <summary>The most the list buffer may take: WebGPU's default <c>maxStorageBufferBindingSize</c>, the limit the
+    /// renderer's devices run at. A frame whose lists could take more (64 lights that each reach most froxels of an
+    /// 8K frame) is not binned: every live slot shades it, as one whose projection binning does not support.</summary>
+    internal const long MaxListBytes = 128L << 20;
+
     private const int SliceDepthCount = ClusterBinning.ZSlices + 1;
     private const uint CullWorkgroup = 64;
     private const string Program = "Shaders.lightCull";
@@ -22,16 +28,26 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
     private readonly BufferHandle _uniformBuffer;
     private readonly BufferHandle _lightBuffer;
     private readonly BufferHandle _sliceDepthBuffer;
+    private readonly BufferHandle _cursorBuffer;
     private readonly CullLightGpu[] _lights = new CullLightGpu[FrameUniformsGpu.MaxSceneLights];
+    private readonly ushort[] _unbounded = new ushort[FrameUniformsGpu.MaxSceneLights];
+    private readonly uint[] _frameRecord = new uint[FroxelLightLayout.RecordWords];
+    private readonly uint[] _frameSlots = new uint[FroxelLightLayout.SlotWords(FrameUniformsGpu.MaxSceneLights)];
+    private readonly ushort[] _unboundedListed = new ushort[FrameUniformsGpu.MaxSceneLights];
     private readonly float[] _sliceDepths = new float[SliceDepthCount];
 
-    private BufferHandle _clusterBuffer;
-    private int _clusterWords;
+    private BufferHandle _listBuffer;
+    private int _listWords;
     private int _tilesX;
     private int _tilesY;
     private int _lightCount;
+    private int _firstListed;
+    private int _unboundedCount;
+    private int _unboundedListedCount;
+    private int _firstFroxelSlotWord;
     private bool _enabled = true;
     private bool _validProjection = true;
+    private bool _listsFit = true;
     private ViewDepthMapping _mapping;
     // Defaults matter: they are what the frame uniforms carry until the first Setup extracts the
     // real pair from a projection, and a zero near would divide by zero in the slice depths.
@@ -49,30 +65,59 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
         _uniformBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
             "PbrLightCullUniforms", (ulong)Unsafe.SizeOf<LightCullUniformsGpu>(),
             BufferUsage.Uniform | BufferUsage.CopyDst));
-        // Fixed size: the light budget is the mask width, so this array never grows.
         _lightBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
             "PbrLightCullLights", (ulong)(_lights.Length * Unsafe.SizeOf<CullLightGpu>()),
             BufferUsage.Storage | BufferUsage.CopyDst));
         _sliceDepthBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
             "PbrLightCullSliceDepths", SliceDepthCount * sizeof(float),
             BufferUsage.Storage | BufferUsage.CopyDst));
-        EnsureClusterBuffer();
+        // CopySrc so a test can read how many words the lists took.
+        _cursorBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
+            "PbrLightCullCursor", sizeof(uint), BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc));
+        UpdateGrid();
+        // Room for the records and a light in every froxel to start with; Setup grows it to what a frame needs.
+        EnsureListCapacity(FroxelLightLayout.RecordsWords(FroxelCount) + _frameSlots.Length + FroxelCount);
     }
 
     public FeatureDefinition Definition => PbrFeatures.LightCulling;
     public FrameRequirements Requires => FrameRequirements.None;
 
-    /// <summary>Whether the masks in <see cref="ClusterBuffer"/> describe this frame.</summary>
-    internal bool Active => _enabled && _validProjection;
+    /// <summary>Whether the lists in <see cref="ListBuffer"/> describe this frame.</summary>
+    internal bool Active => _enabled && _validProjection && _listsFit;
 
-    /// <summary>The froxel mask buffer retained for GPU readback diagnostics.</summary>
-    internal BufferHandle ClusterBuffer => _clusterBuffer;
+    /// <summary><see cref="MaxListBytes"/>, unless a test lowers it.</summary>
+    internal long ListBytesLimit { get; set; } = MaxListBytes;
 
-    internal ulong ClusterBufferBytes => (ulong)_clusterWords * sizeof(uint);
+    /// <summary>The slots below which a froxel's set is mask bits, above which a list:
+    /// <see cref="FroxelLightLayout.MaskedSlots"/>, unless a test lowers it to make lists of fewer lights.</summary>
+    internal int MaskedSlots
+    {
+        get => _maskedSlots;
+        set => _maskedSlots = Math.Clamp(value, 0, FroxelLightLayout.MaskedSlots);
+    }
+
+    private int _maskedSlots = FroxelLightLayout.MaskedSlots;
+
+    /// <summary>The froxel light lists, retained for GPU readback diagnostics.</summary>
+    internal BufferHandle ListBuffer => _listBuffer;
+
+    internal ulong ListBufferBytes => (ulong)_listWords * sizeof(uint);
+
+    /// <summary>The words the list buffer holds; it grows, never shrinks.</summary>
+    internal int ListWords => _listWords;
+
+    /// <summary>The word holding the next free slot word after binning: where the froxels' lists began until binning
+    /// ran, and how far they reach after it.</summary>
+    internal BufferHandle CursorBuffer => _cursorBuffer;
+
+    /// <summary>The first word the froxels' lists may take: past the records and the frame's own lists.</summary>
+    internal int FirstFroxelSlotWord => _firstFroxelSlotWord;
 
     internal int TilesX => _tilesX;
     internal int TilesY => _tilesY;
     internal static int ZSlices => ClusterBinning.ZSlices;
+
+    private int FroxelCount => _tilesX * _tilesY * ClusterBinning.ZSlices;
 
     /// <summary>The camera near and far the slices span, extracted from the frame's projection.
     /// The fragment shader slices with the same pair, so they ride the frame uniforms.</summary>
@@ -80,31 +125,37 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
 
     internal float Far => _far;
 
-    public void Resize(uint width, uint height) => EnsureClusterBuffer();
+    public void Resize(uint width, uint height) => UpdateGrid();
 
     /// <summary>Keeps retained diagnostics in sync when the feature stops publishing its grid.</summary>
     public void OnEnabledChanged(bool enabled) => _enabled = enabled;
 
-    private void EnsureClusterBuffer()
+    private void UpdateGrid()
     {
-        var tilesX = ClusterBinning.TilesFor(_ctx.Width);
-        var tilesY = ClusterBinning.TilesFor(_ctx.Height);
-        if (tilesX == _tilesX && tilesY == _tilesY && _clusterBuffer.IsValid) return;
-        if (_clusterBuffer.IsValid) _ctx.Renderer.DestroyBuffer(_clusterBuffer);
-        _tilesX = tilesX;
-        _tilesY = tilesY;
-        _clusterWords = tilesX * tilesY * ClusterBinning.ZSlices * ClusterBinning.MaskWordsPerFroxel;
-        // CopySrc so a test can read the masks back and compare them with ClusterBinning — the
+        _tilesX = ClusterBinning.TilesFor(_ctx.Width);
+        _tilesY = ClusterBinning.TilesFor(_ctx.Height);
+    }
+
+    /// <summary>Grows the list buffer to at least <paramref name="words"/>, doubling up to the binding limit, before any
+    /// pass of the frame binds it; work already submitted keeps the old one alive.</summary>
+    private void EnsureListCapacity(long words)
+    {
+        if (words <= _listWords && _listBuffer.IsValid) return;
+        var capacity = Math.Max((long)_listWords, 1024);
+        while (capacity < words) capacity *= 2;
+        capacity = Math.Max(Math.Min(capacity, ListBytesLimit / sizeof(uint)), words);
+        if (_listBuffer.IsValid) _ctx.Renderer.DestroyBuffer(_listBuffer);
+        _listWords = (int)capacity;
+        // CopySrc so a test can read the lists back and compare them with ClusterBinning: the
         // agreement that keeps the shader and its CPU twin one algorithm.
-        _clusterBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc(
-            "PbrClusterMasks", (ulong)_clusterWords * sizeof(uint),
-            BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc));
+        _listBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc(
+            "PbrFroxelLights", ListBufferBytes, BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc));
     }
 
     public void Setup(in FrameContext frame)
     {
         var scene = _ctx.Scene;
-        EnsureClusterBuffer();
+        UpdateGrid();
         _validProjection = ViewDepthMapping.TryCreate(_ctx.Projection, out _mapping, out var near, out var far);
         if (!_validProjection) return;
         _near = near;
@@ -114,7 +165,18 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
         ClusterBinning.FillSliceDepths(_near, _far, _sliceDepths);
         _ctx.Renderer.UpdateBuffer<float>(_sliceDepthBuffer, 0, _sliceDepths);
 
-        var froxels = _tilesX * _tilesY * ClusterBinning.ZSlices;
+        var froxels = FroxelCount;
+        _firstFroxelSlotWord = FroxelLightLayout.RecordsWords(froxels) + FroxelLightLayout.SlotWords(_unboundedListedCount);
+        var slotBound = ClusterBinning.SlotBound(Grid, _sliceDepths, _lights.AsSpan(_firstListed, _lightCount - _firstListed));
+        var words = _firstFroxelSlotWord + FroxelLightLayout.SlotWordsBound(slotBound, froxels);
+        var fit = words * sizeof(uint) <= ListBytesLimit;
+        if (!fit && _listsFit)
+            LogListsTooLarge(_ctx.Log, _ctx.Width, _ctx.Height, _lightCount, words * sizeof(uint), ListBytesLimit);
+        _listsFit = fit;
+        if (!fit) return;
+        EnsureListCapacity(words);
+        UploadFrameList(froxels);
+
         var uniforms = new LightCullUniformsGpu
         {
             Origin = new Vector4(_mapping.OriginScale.X, _mapping.OriginScale.Y, _mapping.OriginOffset.X, _mapping.OriginOffset.Y),
@@ -122,14 +184,17 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
             Params = new Vector4(_near, _far, ClusterBinning.TileSize, _lightCount),
             Screen = new Vector4(_ctx.Width, _ctx.Height, _tilesX, _tilesY),
             Grid = new Vector4(ClusterBinning.ZSlices, froxels, 0f, 0f),
+            ListWords = (uint)_listWords,
+            FirstListed = (uint)_firstListed,
+            Unbounded = new UInt4(_frameRecord[0], _frameRecord[1], _frameRecord[2], _frameRecord[3]),
         };
         _ctx.Renderer.UpdateBuffer<LightCullUniformsGpu>(_uniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
 
-        var masks = frame.Graph.ImportBuffer(_clusterBuffer, GraphResourceScope.GraphOnly);
+        var lists = frame.Graph.ImportBuffer(_listBuffer, GraphResourceScope.GraphOnly);
         frame.Blackboard.Publish(LightGridFrameData.Key, new LightGridFrameData(
-            masks, ClusterBufferBytes, _tilesX, _tilesY, ClusterBinning.ZSlices, _near, _far));
+            lists, ListBufferBytes, _tilesX, _tilesY, ClusterBinning.ZSlices, _near, _far, HasLists));
         // Binning reads only uploaded data, so where the backend has an async compute queue it starts before the
-        // shadow maps and overlaps them and the prepass; the opaque pass that reads the masks waits for it.
+        // shadow maps and overlaps them and the prepass; the opaque pass that reads the lists waits for it.
         var asyncBinning = _ctx.Renderer.SupportsAsyncCompute;
         var bin = frame.Graph.AddComputePass("LightCull.Bin", asyncBinning ? RenderPassEvent.BeforeShadows : RenderPassEvent.BeforeOpaque);
         if (asyncBinning) bin = bin.AsyncCompute();
@@ -137,33 +202,67 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
             [
                 GraphBinding.Buffer(0, _uniformBuffer, 0, (ulong)Unsafe.SizeOf<LightCullUniformsGpu>()),
                 GraphBinding.Buffer(1, _lightBuffer, 0, (ulong)(_lights.Length * Unsafe.SizeOf<CullLightGpu>())),
-                GraphBinding.TrackedBuffer(2, masks, 0, ClusterBufferBytes, write: true),
+                GraphBinding.TrackedBuffer(2, lists, 0, ListBufferBytes, write: true),
                 GraphBinding.Buffer(3, _sliceDepthBuffer, 0, SliceDepthCount * sizeof(float)),
+                GraphBinding.Buffer(4, _cursorBuffer, 0, sizeof(uint)),
             ])
             .Record(this, Record, froxels);
     }
 
-    /// <summary>Packs the frame's point and spot lights into view space. Directional lights are
-    /// left out rather than skipped in the shader: they reach every froxel, so binning them would
-    /// only cost every thread a branch and every mask a bit that is always set.</summary>
+    /// <summary>Packs the frame's lights into view space, in slot order, and finds the point and spot lights of no
+    /// range. A directional light is binned too, with a range that reaches every froxel: every set holds it in its
+    /// place, so a fragment walks one set.</summary>
     private void UploadLights(PbrScene scene)
     {
         var view = _ctx.View;
         _lightCount = 0;
+        _firstListed = 0;
+        _unboundedCount = 0;
         for (var i = 0; i < scene.Lights.Count && i < FrameUniformsGpu.MaxSceneLights; i++)
         {
             var light = scene.Lights[i];
-            if (light.Type == PbrLightType.Directional) continue;
             _lights[_lightCount++] = ClusterBinning.CullLight(light, view, i);
+            if (i < _maskedSlots) _firstListed = _lightCount;
+            // fogMedium.slang's own test for a light that a range bounds.
+            if (light.Type != PbrLightType.Directional && !(light.Range > 0f)) _unbounded[_unboundedCount++] = (ushort)i;
         }
+        _unboundedListedCount = 0;
+        foreach (var slot in _unbounded.AsSpan(0, _unboundedCount))
+            if (slot >= _maskedSlots) _unboundedListed[_unboundedListedCount++] = slot;
         if (_lightCount > 0) _ctx.Renderer.UpdateBuffer<CullLightGpu>(_lightBuffer, 0, _lights.AsSpan(0, _lightCount));
     }
 
+    /// <summary>Builds the frame's own record, the point and spot lights of no range, which binning writes, and uploads
+    /// its list just past every froxel's record; where the frame has lights past the masks, starts the cursor binning
+    /// reserves the froxels' words from just past it. A frame of no more lights than the masks hold uploads nothing
+    /// here.</summary>
+    private void UploadFrameList(int froxels)
+    {
+        var first = FroxelLightLayout.RecordsWords(froxels);
+        FroxelLightLayout.WriteRecord(_frameRecord, _unbounded.AsSpan(0, _unboundedCount), _maskedSlots, first, out _);
+        var words = FroxelLightLayout.SlotWords(_unboundedListedCount);
+        if (words > 0)
+        {
+            FroxelLightLayout.PackSlots(_frameSlots, _unboundedListed.AsSpan(0, _unboundedListedCount));
+            _ctx.Renderer.UpdateBuffer<uint>(_listBuffer, (ulong)first * sizeof(uint), _frameSlots.AsSpan(0, words));
+        }
+        if (_firstListed == _lightCount) return;
+        var cursor = (uint)_firstFroxelSlotWord;
+        _ctx.Renderer.UpdateBuffer<uint>(_cursorBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref cursor, 1));
+    }
+
     /// <summary>The lights this frame binned, in the layout the shader read them — what a test
-    /// hands <see cref="ClusterBinning.Bin"/> to reproduce the masks.</summary>
+    /// hands <see cref="ClusterBinning.Bin"/> to reproduce the lists.</summary>
     internal ReadOnlySpan<CullLightGpu> LightsForTest => _lights.AsSpan(0, _lightCount);
 
-    internal ClusterGrid GridForTest =>
+    /// <summary>Record 0 as this frame's binning writes it: the point and spot lights of no range.</summary>
+    internal ReadOnlySpan<uint> UnboundedRecordForTest => _frameRecord;
+
+    /// <summary>Whether this frame's sets hold lists: it has lights past <see cref="MaskedSlots"/>.</summary>
+    internal bool HasLists => _firstListed < _lightCount;
+
+    /// <summary>The grid this frame bins against.</summary>
+    internal ClusterGrid Grid =>
         new(_mapping, _ctx.Width, _ctx.Height, _tilesX, _tilesY, _near, _far);
 
     private static void Record(LightCullingFeature self, ref PassRecording pass, int froxels)
@@ -172,6 +271,10 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
         pass.SetBindGroup(0);
         pass.Encoder.Dispatch(new DispatchCommand(((uint)froxels + CullWorkgroup - 1) / CullWorkgroup, 1, 1));
     }
+
+    [LoggerMessage(EventId = 96, Level = LogLevel.Warning,
+        Message = "The froxel light lists of a {Width}x{Height} frame of {Lights} lights could take {Bytes} bytes, past the {Limit} a storage binding holds; frames like it shade every light everywhere until they fit.")]
+    private static partial void LogListsTooLarge(ILogger logger, uint width, uint height, int lights, long bytes, long limit);
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
@@ -185,6 +288,7 @@ public sealed class LightCullingFeature : IRenderFeature, IEngineProgramUser
         renderer.DestroyBuffer(_uniformBuffer);
         renderer.DestroyBuffer(_lightBuffer);
         renderer.DestroyBuffer(_sliceDepthBuffer);
-        if (_clusterBuffer.IsValid) renderer.DestroyBuffer(_clusterBuffer);
+        renderer.DestroyBuffer(_cursorBuffer);
+        if (_listBuffer.IsValid) renderer.DestroyBuffer(_listBuffer);
     }
 }

@@ -37,9 +37,10 @@ without notice.
 | `pbrCore.slang` | The entry point to include. `pbrTransformVertex` (from a `VertexInput` and an object-space offset, or from explicit components, optionally with a `DrawUniforms`), `shadePbr`, `shadePbrUnmasked` |
 | `surface.slang` | `PbrSurface`, `resolvePbrSurface`, `resolvePbrSurfaceUnmasked`, `shadeSurface`, `shadeSurfaceMasked`, `sampleNormal` |
 | `shading.slang` | `shadePbrCore`, `shadePbrCoreMasked` |
-| `uniforms.slang` | `VertexInput`, `VertexOutput`, `FragmentInput`, `DrawUniforms` and its binding `draw`, `clusterMasks` |
+| `uniforms.slang` | `VertexInput`, `VertexOutput`, `FragmentInput`, `DrawUniforms` and its binding `draw` |
+| `froxelLights.slang` | The Forward+ light sets (included by `uniforms.slang`) and their binding `froxelLights`: `froxelAt(pixel, viewDepth)`, the froxel a fragment's pixel and view depth fall in; `froxelLightCount(froxel)` and `froxelLight(froxel, n)`, the lights that reach it, directional ones included, in ascending slot order: the lights a fragment there shades. Only while clustering is on (`frame.clusterParams.x >= 1`): without it every slot below `sceneLightCount()` shades |
 | `material.slang` | `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`), `materialCovers`, `materialCoverageAlpha` |
-| `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `MaxShadowViews` |
+| `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `MaxShadowViews`, `sceneLightCount` |
 | `pbrInstancing.slang` | `instanceDraws`, `visibleInstances`, `InstancedFragmentInput`, `pbrInstanceSlot`, `pbrTransformVertexInstanced`, `pbrInstanceDraw` |
 | `surfaceShader.slang` | The entry point of a surface shader (a `SlangSurfaceShader` item), which includes `pbrCore.slang`: `SurfaceInput`, `SurfaceVertex`. The shader itself defines `void surface(SurfaceInput, inout PbrSurface)` and, optionally, `void displace(inout SurfaceVertex)`, which the generated programs call |
 | `materialParameters.slang` | The annotations a generated parameters type reads from a game's own uniform fields: `[Range(min, max)]`, `[Default(x)]` to `[Default4(x, y, z, w)]` (`RangeAttribute`, `DefaultAttribute` to `Default4Attribute`) |
@@ -57,7 +58,7 @@ version removes it. A shader that uses one compiles, draws what its replacement 
 warning at the use's file, line and column that names the replacement:
 
 ```
-Shaders/water.slang(25,33,25,46): Slang warning SLANG31200: use of deprecated declaration: uvOffsetScale has been deprecated: shader API 3: material.uvOffsetScale is material.baseColorUv, applied by transformBaseColorUv(uv)
+Shaders/water.slang(25,30,25,40): Slang warning SLANG31200: use of deprecated declaration: lightMasks has been deprecated: shader API 4: frame.lightMasks is the slots below sceneLightCount(), directional where sceneLight(i).positionAndType.w < 0.5
 ```
 
 The package's Slang build reports every Slang diagnostic this way, as `SLANG<number>` (it used to print
@@ -80,6 +81,35 @@ the current record. `ShaderApiTests` fails when a header no longer declares the 
 names another version, or when the changelog has no entry for the current version.
 
 ## Changelog
+
+### Version 4
+
+#553, step 2: the Forward+ froxel light sets are exact at any number of lights, not two mask words, at the same
+limit of 64 lights. Programs compiled against version 3 are refused at registration: binding 3 of group 1 holds
+records of four words and lists now, and `FrameUniforms` ends in `lightSets` where it held `lightMasks`.
+
+- Group 1, binding 3 is `froxelLights` (`froxelLights.slang`), where it was `clusterMasks`, two mask words a
+  froxel. It holds a record for each froxel (two mask words for its slots below 64, then where the list of its
+  slots from 64 up starts, and how many it holds), then the lists, 16-bit light slots in ascending order; read it
+  through the accessors, as its layout may change again when the limit rises. It is still one storage buffer, so
+  no program's count changes.
+- A froxel's set holds every light a fragment in it shades: its point and spot lights and every directional
+  light, which the masks left out and `frame.lightMasks` added.
+- `FrameUniforms.lightMasks` (the directional and the live slots, 64 bits each) is gone. `lightSets`
+  (`FrameLightSets`) in its place names the lowest directional slot (`sun`), whose direction the sky's reflection
+  takes, and says whether a froxel's set may hold a list this frame (`lists`) and where the slots past the masks
+  run without clustering (`everyFirst`, `everyEnd`).
+- New: `froxelAt`, `froxelLightCount`, `froxelLight` and `sceneLightCount`. A shader that calls `shadePbrCore`
+  or `shadeSurface` needs no change.
+- Each old name is a deprecated shim in this version, which builds the old masks (below 64):
+
+  | Version 3 | Version 4 |
+  | --- | --- |
+  | `clusterMasks[2 * f + w]` | `froxelLight(f, n)` for n below `froxelLightCount(f)`, f from `froxelAt(pixel, viewDepth)`: the point and spot lights among them |
+  | `frame.lightMasks.xy` | the slots i below `sceneLightCount()` where `sceneLight(i).positionAndType.w < 0.5` |
+  | `frame.lightMasks.zw` | the slots below `sceneLightCount()` |
+
+- The version 3 shims (`material.uvOffsetScale` and `material.uvRotation`) are removed.
 
 ### Version 3
 
