@@ -171,6 +171,57 @@ public class ShadowMathTests
             await Assert.That(shared[light].Select(tile => tile.Size)).IsEquivalentTo(tiles.Select(tile => tile.Size));
     }
 
+    /// <summary>Three spots that ask for larger tiles than the sun's, and fill the atlas with it exactly: placed after the
+    /// sun they would find its cascades across two of the places they need.</summary>
+    [Test]
+    public async Task a_sun_does_not_break_up_the_room_larger_sharing_lights_fit_in()
+    {
+        ShadowAtlasRequest[] requests = [new(0, 4, 1024, 0), new(1, 1, 2048, 0), new(2, 1, 2048, 0), new(3, 1, 2048, 0)];
+        var admitted = Admit(new ShadowAtlasAllocator(), 4096, Shared(requests, share: true));
+        await Assert.That(admitted[0].All(tile => tile.Size == 1024)).IsTrue();
+        for (var light = 1; light <= 3; light++) await Assert.That(admitted[light][0].Size).IsEqualTo(2048u);
+        await CheckTiles(4096, admitted.Values.SelectMany(tiles => tiles)).ConfigureAwait(false);
+    }
+
+    /// <summary>Over many random scenes: where every light fits an empty atlas at what it asks for, sharing gives each the
+    /// same, and a sun is never lowered while it and the smallest tiles of the rest fit. Tiles kept from another scene can
+    /// split the room for a larger light of a lower priority, sharing or not, so there only the tiles are checked.</summary>
+    [Test]
+    public async Task sharing_never_lowers_lights_that_all_fit_nor_a_sun_for_the_others()
+    {
+        var random = new Random(583);
+        var kept = new ShadowAtlasAllocator();
+        var fitted = 0;
+        for (var scene = 0; scene < 400; scene++)
+        {
+            var requests = Enumerable.Range(0, random.Next(1, 24)).Select(light => random.Next(6) == 0
+                ? new ShadowAtlasRequest(light, 4, 256u << random.Next(3), random.Next(2))
+                : new ShadowAtlasRequest(light, random.Next(3) == 0 ? 6 : 1, 128u << random.Next(5), random.Next(2))).ToArray();
+            var texels = requests.Sum(request => (long)request.Views * request.Resolution * request.Resolution);
+            var inTurn = Admit(new ShadowAtlasAllocator(), 4096, requests);
+            var fits = inTurn.Count == requests.Length && requests.All(request => inTurn[request.Light][0].Size == request.Resolution);
+            foreach (var allocator in new[] { new ShadowAtlasAllocator(), kept })
+            {
+                var shared = Admit(allocator, 4096, Shared(requests, share: true));
+                await CheckTiles(4096, shared.Values.SelectMany(tiles => tiles)).ConfigureAwait(false);
+                foreach (var request in requests)
+                {
+                    var size = shared.TryGetValue(request.Light, out var tiles) ? tiles[0].Size : 0;
+                    if (allocator == kept) continue;
+                    if (fits && size != request.Resolution)
+                        throw new InvalidOperationException($"Scene {scene}: {texels} texels fit, but light {request.Light} got {size} of {request.Resolution}.");
+                    var sunsAndSmallest = requests.Where(other => other.Priority >= request.Priority)
+                        .Sum(other => (long)other.Views * (other.Views == 4 ? other.Resolution * other.Resolution : 128 * 128));
+                    if (request.Views == 4 && request.Priority == 1 && sunsAndSmallest <= 4096 * 4096 && size != request.Resolution)
+                        throw new InvalidOperationException($"Scene {scene}: sun {request.Light} got {size} of {request.Resolution}.");
+                }
+            }
+            if (fits) fitted++;
+        }
+        // Not vacuous: scenes that fit and scenes that do not.
+        await Assert.That(fitted).IsGreaterThan(40).And.IsLessThan(360);
+    }
+
     /// <summary>A light asks for less than the ceiling keeps what it asks for; one of a higher priority is no part of the
     /// group; a lower priority divides what is left.</summary>
     [Test]

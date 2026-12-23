@@ -153,8 +153,8 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     /// the atlas at the resolutions they ask for. False, the default: each in its turn takes the highest it can get, and
     /// those the atlas has no room left for cast no shadow. True: all of them are lowered together until they fit, so more lights cast
     /// shadows, the nearest ones coarser.</summary>
-    /// <remarks>Lights that fit are the same either way. Directional lights never share: they are placed before the
-    /// sharing lights of their priority, as sharp as before. Lights of a higher priority keep taking what they ask for
+    /// <remarks>Lights that fit are the same either way. Directional lights never share: they keep the resolution they
+    /// ask for, and the sharing lights of their priority divide what is left. Lights of a higher priority keep taking what they ask for
     /// first. While sharing, a light that comes or goes can change every sharing light's resolution, and the views it
     /// changes are redrawn.</remarks>
     public bool ShareAtlas { get; set; }

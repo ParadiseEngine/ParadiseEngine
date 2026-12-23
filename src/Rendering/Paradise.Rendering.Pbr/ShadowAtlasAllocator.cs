@@ -48,8 +48,9 @@ internal sealed class ShadowAtlasAllocator
     /// ones, not the last in the scene. A light that would pass the view limit is dropped whole, and a later one that
     /// needs fewer views may still fit.
     /// <para>Lights of one priority that share (<see cref="ShadowAtlasRequest.Shares"/>) are placed as a group, at the
-    /// highest ceiling on their resolution, a power of two, under which all of them fit in what is left. Only where they do not all fit
-    /// at <see cref="MinimumResolution"/> are any dropped, the last in admission order.</para></remarks>
+    /// highest ceiling on their resolution, a power of two, under which all of them fit beside the lights of their priority
+    /// that do not share, which keep what they ask for. Only where they do not all fit at
+    /// <see cref="MinimumResolution"/> are any dropped, the last in admission order.</para></remarks>
     public void Allocate(uint size, ReadOnlySpan<ShadowAtlasRequest> requests, int maxViews = int.MaxValue)
     {
         // Refused requests or sizes leave the last result and its retained rectangles as they were.
@@ -86,25 +87,64 @@ internal sealed class ShadowAtlasAllocator
         var views = maxViews;
         for (var first = 0; first < order.Length;)
         {
-            var end = first + 1;
-            if (order[first].Shares)
+            // One priority: the lights that do not share, then those that do.
+            var sharing = first;
+            while (sharing < order.Length && order[sharing].Priority == order[first].Priority && !order[sharing].Shares) sharing++;
+            var end = sharing;
+            while (end < order.Length && order[end].Priority == order[first].Priority) end++;
+            var alone = order[first..sharing];
+            var group = order[sharing..end];
+            if (group.IsEmpty || !TryPlaceAll(alone, group, ref views))
             {
-                // Those that do not share come before, so the rest of the priority is the group.
-                while (end < order.Length && order[end].Priority == order[first].Priority) end++;
-                PlaceTogether(order[first..end], ref views);
-            }
-            else if (order[first].Views <= views)
-            {
-                var request = order[first];
-                for (var resolution = Resolution(request, size); resolution >= MinimumResolution; resolution /= 2)
-                {
-                    if (!TryPlace(request, resolution)) continue;
-                    views -= request.Views;
-                    break;
-                }
+                foreach (var request in alone) PlaceInTurn(request, ref views);
+                if (!group.IsEmpty) PlaceTogether(group, ref views);
             }
             first = end;
         }
+    }
+
+    /// <summary>Places one light at the highest resolution it can get, up to what it asks for.</summary>
+    private void PlaceInTurn(in ShadowAtlasRequest request, ref int views)
+    {
+        if (request.Views > views) return;
+        for (var resolution = Resolution(request, _size); resolution >= MinimumResolution; resolution /= 2)
+        {
+            if (!TryPlace(request, resolution)) continue;
+            views -= request.Views;
+            return;
+        }
+    }
+
+    /// <summary>Places a whole priority, the lights that do not share at what they ask for and the group under the highest
+    /// ceiling that leaves room for all of them, or nothing.</summary>
+    /// <remarks>Larger tiles first, whichever light they are for: power-of-two tiles placed in that order never leave a gap
+    /// a later one needed whole, where a sun's cascades placed first can lie across the room of a larger light.</remarks>
+    private bool TryPlaceAll(ReadOnlySpan<ShadowAtlasRequest> alone, ReadOnlySpan<ShadowAtlasRequest> group, ref int views)
+    {
+        var needed = 0;
+        foreach (var request in alone) needed += request.Views;
+        foreach (var request in group) needed += request.Views;
+        if (needed > views) return false;
+        for (var ceiling = Resolution(group[0], _size); ceiling >= MinimumResolution; ceiling /= 2)
+        {
+            if (Cells(alone, _size, views) + Cells(group, ceiling, views) > _freeCells) continue;
+            int a = 0, g = 0;
+            while (a < alone.Length || g < group.Length)
+            {
+                var single = g == group.Length || (a < alone.Length && Resolution(alone[a], _size) >= Resolution(group[g], ceiling));
+                if (!(single ? TryPlace(alone[a], Resolution(alone[a], _size)) : TryPlace(group[g], Resolution(group[g], ceiling)))) break;
+                if (single) a++;
+                else g++;
+            }
+            if (a == alone.Length && g == group.Length)
+            {
+                views -= needed;
+                return true;
+            }
+            for (var i = 0; i < a; i++) Release(alone[i].Light);
+            for (var i = 0; i < g; i++) Release(group[i].Light);
+        }
+        return false;
     }
 
     /// <summary>Places a group under one ceiling, halved until every light of it fits; at the lowest, those that do.</summary>
