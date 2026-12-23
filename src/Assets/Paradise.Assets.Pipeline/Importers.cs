@@ -985,7 +985,8 @@ public sealed class AnimationImporter : IAssetImporter
 /// The <c>*.material</c> step: a config that references textures. Bakes each texture slot to the
 /// KTX2 the texture step writes for it — by the reference's guid, through <see cref="ImportContext.Resolve"/>,
 /// so a moved texture is a recorded input — and declares those references so the graph, <c>mv</c>,
-/// <c>rm</c> and <c>verify</c> follow them.
+/// <c>rm</c> and <c>verify</c> follow them. The pairs of extension textures the renderer binds as one are
+/// packed into companions of the built material (<see cref="TexturePacking"/>).
 /// </summary>
 public sealed class MaterialImporter : IAssetImporter
 {
@@ -1020,13 +1021,15 @@ public sealed class MaterialImporter : IAssetImporter
         }
 
         var before = errors.Count;
-        var baked = MaterialDocument.Bake(material, reference =>
+        var packed = new Dictionary<string, string>(StringComparer.Ordinal);
+        var baked = MaterialDocument.Bake(TexturePacking.Apply(context, material, packed, errors), reference =>
         {
             var built = context.RequireRuntimeAsset(reference, out var problem);
             if (problem is not null) errors.Add($"{context.Source}: {problem}");
             return built;
         });
         if (errors.Count > before) return true;
+        foreach (var (key, built) in packed) baked.Add(key, built);
 
         var extension = DocumentOutput.MaterialExtension(context.Profile);
         var text = context.Profile.DocumentFormat == DocumentFormat.Json

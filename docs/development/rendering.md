@@ -242,17 +242,18 @@ every pass, a `Blend` one blends by it; the alpha mode stays on `PbrMaterialDesc
 the package's `build/` targets) writes, for each file, wrappers that include it before a template
 under `Shaders/Surface/`, and compiles them as `SlangShader` items: `Shaders.<Name>` (the main
 pass: one draw, instanced, skinned, depth priming, masked and unmasked fragments, under the names
-of `pbr.slang` and `pbrInstanced.slang`), `Shaders.<Name>.depth` (the prepass and the shadow
+of `pbr.slang` and `pbrInstanced.slang`), `Shaders.<Name>.extended` (the same main pass for
+[extended materials](#extended-materials)), `Shaders.<Name>.depth` (the prepass and the shadow
 casters) and `Shaders.<Name>.motion`, with `Shaders.<Name>.surface.json`. Whether the file has the
 vertex hook is found by compiling it before `Surface/surfaceProbe.slang`, never declared; with it,
 every program is compiled with `PARADISE_SURFACE_DISPLACES`, and without it the templates call the
 stock transforms verbatim. `PbrRenderer.RegisterSurfaceShader(PbrSurfaceShader.Load(assembly,
 "Shaders.<Name>"))` returns a program ID that `AddMaterial` takes as a whole program's; its own
-bindings are group-2 bindings from `StandardMaterialEntryCount` (7) up. A surface that declares any
+bindings are group-2 bindings from `StandardMaterialEntryCount` (7) to 31. A surface that declares any
 gets the generated parameters type of a `MaterialParameters="true"` program (#570): the main
 program's item is marked `MaterialParameters="surface"`, so `waveSurface.slang` yields
 `WaveSurfaceParameters` from `Shaders.waveSurface`'s reflection, whose `LoadSurfaceShader()` loads
-the three programs. A surface without bindings of its own generates nothing, and
+the programs. A surface without bindings of its own generates nothing, and
 `MaterialParameters="false"` on its `SlangSurfaceShader` item opts one out, for bindings the
 generator cannot mirror (see [typed material parameters](runtime-render-assets.md#typed-material-parameters)).
 
@@ -277,9 +278,9 @@ Preserve these contracts:
   hook may read the material, `frame` and their inputs, not the lighting bindings, which they do not
   bind. The shadow pass binds the draw uniforms with the light's transform as `mvp`, so the prepass
   and the shadow casters share one vertex path.
-- One parameters type serves the three programs: registration requires their group 2 to be the main
+- One parameters type serves every program: registration requires their group 2 to be the main
   program's, and `AddMaterial` checks the type against the depth and motion programs' uniform blocks
-  as well as the main one's (`MaterialParameterLayout.Verify(PbrSurfaceShader)` does the three), so a
+  as well as the main one's (`MaterialParameterLayout.Verify(PbrSurfaceShader)` checks them all, the extended variant's own bindings too), so a
   material's buffers and textures bind in every pass under the one bind group
   (`SurfaceShaderTests.a_surface_material_binds_its_parameters_in_every_pass_and_is_checked_against_each`;
   `waveSurface`'s hook reads its `wave.rise` in the prepass, the shadow casters and the motion vectors).
@@ -320,12 +321,12 @@ It reloads custom material programs, surface shaders and the engine's own progra
 - Surface shaders. The manifest lists each `SlangSurfaceShader` (`surfaces`: name and file), and
   `MaterialProgramReloader.Watch(programId, name)` watches a surface by its name.
   `SlangCompiler.GenerateSurface` writes what `SlangSurfaceShaders.targets` writes, the probe, the
-  three wrappers and `<name>.surface.json`, byte for byte the build's (`SlangSurfaceCompilerTests`
+  four wrappers and `<name>.surface.json`, byte for byte the build's (`SlangSurfaceCompilerTests`
   holds the files and the compiled programs to the build's); a change to the targets' wrappers or
   probe lands there too. `CompileSurface` runs the probe again, so an edit can add or remove
-  `displace`, then compiles the three programs at once. The watcher keeps the surface's file and
+  `displace`, then compiles the four programs at once. The watcher keeps the surface's file and
   what the programs include as dependencies, not the generated wrappers.
-  `PbrRenderer.ReloadSurfaceShader(programId, surface)` validates the three as `RegisterSurfaceShader`
+  `PbrRenderer.ReloadSurfaceShader(programId, surface)` validates them as `RegisterSurfaceShader`
   does and as a whole program's reload does, then replaces `CustomProgram.Surface` and destroys every
   pass's pipelines of the program (`_surfacePipelines` included), and invalidates the shadow views
   the cache kept, which a masked material of a surface cuts out by its own opacity. An edit that adds
@@ -341,7 +342,7 @@ It reloads custom material programs, surface shaders and the engine's own progra
   entry points, every binding of every group, push constants, vertex inputs, and the fields of its
   uniform and storage blocks), since bind groups, layouts and CPU mirrors were built from the
   embedded program; a refusal names what changed. It then calls `MaterialPrograms.ProgramReplaced`
-  (`pbr`, `pbrInstanced`) and `IEngineProgramUser.ProgramReplaced` on every feature of the pipeline,
+  (`pbr`, `pbrInstanced` and their extended variants) and `IEngineProgramUser.ProgramReplaced` on every feature of the pipeline,
   which destroys what it built from that program and builds it again, now for a pipeline it builds
   ahead of use, or on next use for a lazy one. A feature that adds a program loads it from
   `_ctx.Shaders`, implements `IEngineProgramUser` and rebuilds there;
@@ -378,11 +379,56 @@ Preserve these contracts:
   stay byte-identical, and `deprecatedNameFixture.slang` draws what its replacement draws.
 - Every program a game's shader can include binds at most 15 sampled textures a stage, so that a game's program
   has one of WebGPU's default 16 for itself (`SampledTextureBudgetTests`, beside `StorageBufferBudgetTests`). A
-  new stock texture binding takes that slot from every game: it needs the owner's decision, not a test edit.
+  new stock texture binding takes that slot from every game: it needs the owner's decision, not a test edit. A
+  material's own texture goes in the [extended material](#extended-materials) instead.
 - `Slang.Diagnostics.targets` turns slangc's diagnostics (`-enable-machine-readable-diagnostics`, one
   `obj/…/shaders/<name>.diagnostics` per shader) into MSBuild errors at compile time and warnings on every
   build, coded `SLANG<number>`; `tools/slang/test_shader_diagnostics.py` checks the deprecation warning's
   file, line and replacement, and `verify_staged_packages.py` the same through the packages.
+
+### Extended materials
+
+The textures of glTF's material extensions and of the material features need 25 slots where a device at WebGPU's
+default has 16, so they are bound only by a second variant of the main-pass programs (#578): `pbrExtended`,
+`pbrInstancedExtended` and each surface shader's `.extended`, the base source compiled with
+`PARADISE_PBR_EXTENDED_MATERIAL`. The variant adds group-2 bindings 32 to 42, a second uniform block
+(`ExtendedMaterialUniforms`: the textures' transforms and the features' fields) and ten textures, 25 a stage in all.
+No stock shading reads them yet, so an extended material draws the base material's image.
+
+Every backend reports `IRenderer.MaxSampledTexturesPerShaderStage`. Dawn and the browser backend request all their
+adapter offers of that one limit and no other, never more, so no device that started before fails to start.
+Measured: 48 on Dawn over Dozen (RX 6900 XT) and over lavapipe, 1,000,000 on the Vulkan backend over Dozen, 16 on
+Chromium's software adapter. `WebGpuRendererOptions.MaxSampledTexturesPerShaderStage` and its Vulkan twin hold it
+lower, which is how tests run the fallback.
+
+Preserve these contracts:
+
+- The variants of the main-pass programs are a table, `PbrMaterialVariants.All`, that loading, registration, pipelines,
+  the build and hot reload all go through. To add one: a value of `PbrMaterialVariant` and its entry (name and
+  defines) there, the files `pbr<Name>.slang` and `pbrInstanced<Name>.slang`, a `SlangSurfaceVariant` item of the same
+  name and defines in `SlangSurfaceShaders.targets`, and the materials that want it in
+  `MaterialResourceCache.WantedVariants`. A variant may keep the base layout, and then costs a material no second block
+  or group. `the_build_makes_every_variant_the_engine_lists` and `SlangSurfaceCompilerTests` hold the lists together.
+- `MaterialResourceCache.WantedVariants` alone decides which variants a material asks for, the preferred first: the
+  extended one for an extended texture slot, `Detail`, `Height` or `Triplanar`. The material takes the first that
+  `MaterialPrograms.VariantMaterialGroup` finds in its program and that fits the device, else the base program. A
+  material not drawn extended uploads none of those textures, and the renderer logs why, once a program and variant
+  (`PbrRenderer.SupportsExtendedMaterials` asks beforehand).
+- A material that needs none pays nothing: base programs, layouts and blocks are what they were, the stock
+  variants are loaded when the first such material is made (or a surface shader is registered, whose own variant is
+  checked against them), and pipelines are built when one first draws
+  (`a_renderer_with_no_extended_material_builds_no_extended_pipeline`).
+- A variant is keyed as a program of its own, its base's ID with the variant in the top byte (`GetDrawProgramId`), in the
+  pipeline caches and in the GPU-driven groups' order. `GetProgramId` stays the ID the game registered.
+- Only the main pass has a variant. The prepass, shadow, motion and priming passes bind the base layout, through
+  `GetDepthBindGroup`: an extended material that a surface shader draws, or that is cut out, keeps a second bind group
+  for them, rebuilt with the first when a parameter changes. A new pass that binds a material outside the main pass
+  uses `GetDepthBindGroup` too.
+- Group 2 belongs to a game from binding 7 to 31 and to the engine from 32
+  (`MaterialResourceCache.ReservedMaterialBindingStart`); registration refuses a game program that binds past it.
+- A texture slot's order in `PbrMaterialTextures.Extended` is its binding's and its bit's in
+  `materialExtended.textures`. `ExtendedMaterialTests` reads every slot back from the fragment stage on every path and
+  shows that its own transform moves it and no other.
 
 ### GPU-driven instances
 

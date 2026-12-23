@@ -20,6 +20,9 @@ public static class Ktx2Header
     private const int HeaderLength = 80;
     private const int LevelIndexEntryLength = 24;
 
+    private const uint VkFormatR8G8B8A8Unorm = 37;
+    private const int SupercompressionOffset = 44;
+
     private const byte TransferLinear = 1;
     private const byte TransferSrgb = 2;
 
@@ -103,6 +106,23 @@ public static class Ktx2Header
             return false;
         }
 
+        return true;
+    }
+
+    /// <summary>The first level of an uncompressed <c>R8G8B8A8_UNORM</c> container.</summary>
+    internal static bool TryReadRgba8(byte[] ktx2, out DecodedImage image)
+    {
+        image = default;
+        if (!IsValid(ktx2, out _)
+            || BinaryPrimitives.ReadUInt32LittleEndian(ktx2.AsSpan(VkFormatOffset)) != VkFormatR8G8B8A8Unorm
+            || BinaryPrimitives.ReadUInt32LittleEndian(ktx2.AsSpan(SupercompressionOffset)) != 0) return false;
+
+        var width = BinaryPrimitives.ReadUInt32LittleEndian(ktx2.AsSpan(PixelWidthOffset));
+        var height = BinaryPrimitives.ReadUInt32LittleEndian(ktx2.AsSpan(PixelHeightOffset));
+        var offset = BinaryPrimitives.ReadUInt64LittleEndian(ktx2.AsSpan(HeaderLength));
+        var size = BinaryPrimitives.ReadUInt64LittleEndian(ktx2.AsSpan(HeaderLength + 8));
+        if (size != (ulong)width * height * 4) return false;
+        image = new DecodedImage((int)width, (int)height, ktx2.AsSpan((int)offset, (int)size).ToArray());
         return true;
     }
 

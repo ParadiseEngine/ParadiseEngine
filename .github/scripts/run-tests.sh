@@ -81,6 +81,9 @@ case "$mode" in
     ;;
   gpu)
     status=0
+    # What the suites measured on this lane's device, printed at the end: a passing test's output is not shown.
+    export PARADISE_GPU_REPORT="$PWD/gpu-report.txt"
+    : > "$PARADISE_GPU_REPORT"
     for project in "${gpu_projects[@]}"; do
       name=$(basename "$project" .csproj)
       if ! in_solution "$project"; then
@@ -103,6 +106,7 @@ case "$mode" in
           --maximum-parallel-tests "${GPU_TEST_PARALLELISM:-2}" 2>&1 | tee -a test-output.txt || status=1
       done
     done
+    sort -u "$PARADISE_GPU_REPORT"
     exit $status
     ;;
   *)

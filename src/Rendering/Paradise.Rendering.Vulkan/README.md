@@ -23,6 +23,7 @@ using var headless = VulkanRenderer.CreateHeadless(new VulkanRendererOptions(), 
 | `SupportsIndirectFirstInstance`, `SupportsMultiDrawIndirect` | core `drawIndirectFirstInstance`, `multiDrawIndirect` | PBR GPU-driven path and instancing (as on Dawn) |
 | `SupportsMultiDrawIndirectCount` | 1.2 `drawIndirectCount` | `MultiDrawIndexedIndirectCount`; PBR GPU-driven groups skip empty draws |
 | `SupportsBindless`, `BindlessCapacity` | descriptor indexing: runtime arrays, partially bound, update-after-bind, non-uniform indexing | unbounded `Texture2D t[]` bindings (`BindGroupLayoutEntryDesc.Count == 0`); backend tests |
+| `MaxSampledTexturesPerShaderStage` | `maxPerStageDescriptorSampledImages`, or `maxDescriptorSetSampledImages` where less | PBR extended materials; `VulkanRendererOptions.MaxSampledTexturesPerShaderStage` holds it lower |
 | `SupportsAsyncCompute` | a compute-only queue family | `PassBuilder.AsyncCompute()`; PBR light binning |
 | `SupportsRayQuery` | `VK_KHR_acceleration_structure`, `VK_KHR_ray_query` | acceleration structures; PBR ray-traced AO |
 | `SupportsRayTracingPipeline` | `VK_KHR_ray_tracing_pipeline` | `CreateRayTracingPipeline`, `TraceRays`; backend tests |

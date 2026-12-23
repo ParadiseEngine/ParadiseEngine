@@ -80,7 +80,7 @@ public sealed partial class SceneFeature
                 encoder.SetPipeline(pipeline);
                 activePipeline = pipeline;
             }
-            if (surface != 0) encoder.SetBindGroup(2, materials.GetBindGroup(material));
+            if (surface != 0) encoder.SetBindGroup(2, materials.GetDepthBindGroup(material));
             if (count > 1) encoder.SetBindGroup(0, _instancing.GroupFor(opaque: true));
             else encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(slot * ctx.DrawStride));
             encoder.SetGeometry(primitive);

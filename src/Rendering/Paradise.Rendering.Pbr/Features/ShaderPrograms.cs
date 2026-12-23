@@ -51,6 +51,26 @@ internal static class ShaderPrograms
         return program with { Layout = new PipelineLayoutDesc([.. groups], program.Layout.PushConstants) };
     }
 
+    /// <summary>The sampled textures the program's layout shows the shader stage that sees the most, as WebGPU counts them
+    /// against <see cref="IRenderer.MaxSampledTexturesPerShaderStage"/>: every entry a stage may see, sampled or not.</summary>
+    public static uint SampledTexturesPerStage(ShaderProgramDesc program)
+    {
+        var most = 0u;
+        foreach (var stage in (ReadOnlySpan<ShaderStage>)[ShaderStage.Vertex, ShaderStage.Fragment, ShaderStage.Compute])
+        {
+            var count = 0u;
+            foreach (var group in program.Layout.Groups)
+                foreach (var entry in group.Entries)
+                    if ((entry.Visibility & stage) != 0 && entry.Type is BindingResourceType.SampledTexture
+                            or BindingResourceType.SampledTextureArray or BindingResourceType.SampledTexture3D
+                            or BindingResourceType.UnfilterableFloatTexture or BindingResourceType.DepthTexture
+                            or BindingResourceType.DepthTextureArray or BindingResourceType.MultisampledTexture)
+                        count += Math.Max(entry.Count, 1);
+            most = Math.Max(most, count);
+        }
+        return most;
+    }
+
     public static BindGroupLayoutDesc? FindGroupOrNull(ShaderProgramDesc program, uint groupIndex)
     {
         foreach (var group in program.Layout.Groups)

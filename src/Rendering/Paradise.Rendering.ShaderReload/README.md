@@ -31,7 +31,7 @@ A surface shader (`SlangSurfaceShader`) is watched the same way, by its file nam
 
 ```csharp
 var burn = pbr.RegisterSurfaceShader(PbrSurfaceShader.Load(typeof(Game).Assembly, "Shaders.burn"));
-reload.Watch(burn, "burn");             // a surface's name: its three programs are generated again
+reload.Watch(burn, "burn");             // a surface's name: its programs are generated again
 ```
 
 The engine's own programs (`pbr`, `shadow`, `depthNormalPrepass`, `bloom`, the post effects and the
@@ -63,7 +63,7 @@ or not; nothing in the engine turns it on.
    compiles again to learn whether the file defines `displace`, and the main, depth and motion
    programs' sources are written (byte for byte the build's) and compiled at once. The generated
    sources are not watched; the surface's file and what its programs include are.
-3. `ApplyPending` hands the program to `PbrRenderer.ReloadMaterialProgram`, a surface's three to
+3. `ApplyPending` hands the program to `PbrRenderer.ReloadMaterialProgram`, a surface's to
    `PbrRenderer.ReloadSurfaceShader`, or an engine program to `PbrRenderer.ReloadEngineProgram`
    (which rebuilds every pipeline any part of the renderer built from it), which validates it as registration does and requires the
    group-2 layout the program's materials were built with, then drops the program's cached

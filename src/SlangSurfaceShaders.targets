@@ -8,6 +8,7 @@
     items:
 
       Shaders.<Name>               the main pass (Surface/surfaceMain.slang)
+      Shaders.<Name>.<variant>     the main pass once more for each SlangSurfaceVariant below, under its defines
       Shaders.<Name>.depth         the depth + normal prepass and the shadow casters (surfaceDepth.slang)
       Shaders.<Name>.motion        the motion vectors of a displacing surface (surfaceMotion.slang)
       Shaders.<Name>.surface.json  what the file defines: {"displaces": true|false}
@@ -19,13 +20,19 @@
 
     The main program is marked MaterialParameters="surface" (SlangMaterialParameters.targets): a surface
     with group-2 bindings of its own (7 and up) gets its generated parameters type, <Name>Parameters, whose
-    LoadSurfaceShader() loads the three; one without generates nothing. MaterialParameters="false" on the
+    LoadSurfaceShader() loads them all; one without generates nothing. MaterialParameters="false" on the
     SlangSurfaceShader item leaves its bindings to extraEntries.
   -->
 
   <PropertyGroup>
     <SlangSurfaceShadersImported>true</SlangSurfaceShadersImported>
   </PropertyGroup>
+
+  <!-- The variants of the main pass, each its name and the lines that define it, ';' between them. They are those of
+       PbrMaterialVariants.All (Paradise.Rendering.Pbr), which loads them, in the same order with the same defines. -->
+  <ItemGroup>
+    <SlangSurfaceVariant Include="extended" Lines="#define PARADISE_PBR_EXTENDED_MATERIAL" />
+  </ItemGroup>
 
   <!-- An initial target, so the generated programs are SlangShader items before any target of
        Slang.targets tests their count: a project with surfaces and no other shader still restores slangc.
@@ -35,12 +42,19 @@
     <PropertyGroup>
       <_SlangSurfaceDir>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)surface'))</_SlangSurfaceDir>
     </PropertyGroup>
+    <!-- Every surface with every variant: the metadata's batching makes the product. -->
+    <ItemGroup>
+      <_SlangSurfaceVariantProgram Include="@(SlangSurfaceShader)">
+        <Variant>%(SlangSurfaceVariant.Identity)</Variant>
+      </_SlangSurfaceVariantProgram>
+    </ItemGroup>
     <ItemGroup>
       <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).slang')" MaterialParameters="surface"
                    Condition="'%(SlangSurfaceShader.MaterialParameters)' != 'false'" />
-      <!-- The item's own MaterialParameters never reaches the generated items: the main program's type serves the three. -->
+      <!-- The item's own MaterialParameters never reaches the generated items: the main program's type serves them all. -->
       <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).slang')" MaterialParameters=""
                    Condition="'%(SlangSurfaceShader.MaterialParameters)' == 'false'" />
+      <SlangShader Include="@(_SlangSurfaceVariantProgram-&gt;'$(_SlangSurfaceDir)/%(Filename).%(Variant).slang')" MaterialParameters="" />
       <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).depth.slang')" MaterialParameters="" />
       <SlangShader Include="@(SlangSurfaceShader-&gt;'$(_SlangSurfaceDir)/%(Filename).motion.slang')" MaterialParameters="" />
       <SlangShaderInclude Include="@(SlangSurfaceShader-&gt;'%(FullPath)')" />
@@ -89,6 +103,8 @@
 
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).slang" Overwrite="true" WriteOnlyWhenDifferent="true"
                       Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceMain.slang&quot;" />
+    <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).%(SlangSurfaceVariant.Identity).slang" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);%(SlangSurfaceVariant.Lines);#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceMain.slang&quot;" />
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).depth.slang" Overwrite="true" WriteOnlyWhenDifferent="true"
                       Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceDepth.slang&quot;" />
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).motion.slang" Overwrite="true" WriteOnlyWhenDifferent="true"

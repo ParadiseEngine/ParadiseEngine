@@ -215,6 +215,24 @@ with the project's other `SlangShader` items. See
 [surface shaders](../../../docs/development/rendering.md#surface-shaders) for the contract.
 `RegisterMaterialProgram` still takes a whole program, with today's rules.
 
+## Extended materials
+
+A material with a texture of one of glTF's material extensions (`PbrMaterialTextures.Clearcoat` and on), or with
+`Detail`, `Height` or `Triplanar` data, draws through a variant of its program that binds them:
+
+```csharp
+if (!renderer.SupportsExtendedMaterials()) { /* the device binds too few textures: factors only */ }
+var lacquer = renderer.Materials.AddMaterial(
+    new PbrMaterialDesc { Clearcoat = new PbrClearcoat { Factor = 1 } },
+    new PbrMaterialTextures { Clearcoat = coat, ClearcoatNormal = ripple });
+```
+
+The variant needs 25 sampled textures a shader stage and a device may allow only 16, where the material draws from its
+factors and the renderer logs so once. The stock shading reads none of this data yet; a surface shader can, under
+`PARADISE_PBR_EXTENDED_MATERIAL` ([shader API](Shaders/SHADER_API.md#the-extended-material)). The engine keeps group-2
+bindings from 32 up, so a program's own are 7 to 31. See
+[extended materials](../../../docs/development/rendering.md#extended-materials) for the contract.
+
 ## Resource lifetime
 
 Upload and release resources on the render thread between `RenderFrame` calls. Remove all raster
@@ -248,7 +266,7 @@ upload, texture inputs and downstream migration guidance.
   stay. The replacement must keep the group-2 layout the materials were built with, or it is
   refused and the old program keeps drawing. A surface shader is refused here: its passes' programs
   are replaced together, by the next call.
-- `renderer.ReloadSurfaceShader(id, surface)` replaces a surface shader's three programs and every
+- `renderer.ReloadSurfaceShader(id, surface)` replaces a surface shader's programs and every
   pass's pipelines under its ID, on the same terms, and redraws the shadow views kept from earlier
   frames. An edit that adds or removes `displace` is refused, naming the surface: whether a surface
   displaces decided how every pass draws, culls and caches its materials when they were made, so

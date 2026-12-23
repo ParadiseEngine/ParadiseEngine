@@ -41,12 +41,13 @@ public sealed partial class BrowserRenderer : IRenderer, IDisposable
     private bool _disposed;
 
     private BrowserRenderer(TextureFormat colorFormat, uint uniformAlignment, TextureCompressionFormats compression,
-        bool indirectFirstInstance, string adapterInfo, uint width, uint height)
+        bool indirectFirstInstance, uint maxSampledTextures, string adapterInfo, uint width, uint height)
     {
         ColorFormat = colorFormat;
         UniformBufferOffsetAlignment = uniformAlignment;
         SupportedTextureCompression = compression;
         SupportsIndirectFirstInstance = indirectFirstInstance;
+        MaxSampledTexturesPerShaderStage = maxSampledTextures;
         AdapterInfo = adapterInfo;
         Width = width;
         Height = height;
@@ -87,6 +88,7 @@ public sealed partial class BrowserRenderer : IRenderer, IDisposable
                 Math.Max(256u, (uint)UniformAlignmentJs()),
                 (TextureCompressionFormats)TextureCompressionJs(),
                 IndirectFirstInstanceJs(),
+                (uint)MaxSampledTexturesJs(),
                 AdapterInfoJs(),
                 width,
                 height);
@@ -142,6 +144,9 @@ public sealed partial class BrowserRenderer : IRenderer, IDisposable
 
     /// <summary>Whether the adapter offered <c>indirect-first-instance</c>, which the device then requests.</summary>
     public bool SupportsIndirectFirstInstance { get; }
+
+    /// <summary>What the adapter offered, all of which the device requests; 16 where the browser reports no limit.</summary>
+    public uint MaxSampledTexturesPerShaderStage { get; }
 
     /// <summary>Vendor/architecture/device string from <c>GPUAdapter.info</c>, for logging.</summary>
     public string AdapterInfo { get; }

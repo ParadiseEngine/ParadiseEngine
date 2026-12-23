@@ -523,7 +523,7 @@ internal sealed class GpuScene : IDisposable
                 group = _groups.Count;
                 _groupOf.Add((primitive, mirrored), group);
                 _groups.Add(new GpuDrawGroup(group, primitive, new Facing(materials.CullOf(primitive.MaterialId), mirrored),
-                    materials.GetProgramId(primitive.MaterialId)));
+                    materials.GetDrawProgramId(primitive.MaterialId)));
                 _capacities.Add(0);
             }
             _levelGroups.Add((uint)group);

@@ -14,10 +14,23 @@ public interface ITextureEncoder
 
     bool TryEncode(byte[] source, string sourceExtension, TexturePreset preset, TextureQuality quality, out byte[] ktx2, out string error);
 
+    /// <summary>The pixels of a PNG or JPEG as stored, no colour space converted: what packing two images into one reads.</summary>
+    /// <remarks>An image without alpha reads as opaque, and a grey one as equal red, green and blue. The default decodes
+    /// nothing, which fails only a material whose textures need packing.</remarks>
+    bool TryDecode(byte[] source, string sourceExtension, out DecodedImage image, out string error)
+    {
+        image = default;
+        error = $"{GetType().Name} decodes no images";
+        return false;
+    }
+
     /// <summary>Why <paramref name="ktx2"/> is not output this encoder could have produced, or null; a cache hit is checked with it before it is reused.</summary>
     /// <remarks>The default accepts anything, for encoders whose output has no checkable structure.</remarks>
     string? Problem(byte[] ktx2) => null;
 }
+
+/// <summary>An image's pixels, eight bits a channel, RGBA, rows from the top.</summary>
+public readonly record struct DecodedImage(int Width, int Height, byte[] Rgba);
 
 public sealed class KtxTextureEncoder : ITextureEncoder
 {
@@ -68,6 +81,10 @@ public sealed class KtxTextureEncoder : ITextureEncoder
     /// <inheritdoc />
     public bool TryEncode(byte[] source, string sourceExtension, TexturePreset preset, TextureQuality quality, out byte[] ktx2, out string error)
         => KtxTool.TryEncode(_ktxPath, source, sourceExtension, ToKtxPreset(preset), quality, out ktx2, out error);
+
+    /// <inheritdoc />
+    public bool TryDecode(byte[] source, string sourceExtension, out DecodedImage image, out string error)
+        => KtxTool.TryDecode(_ktxPath, source, sourceExtension, out image, out error);
 
     /// <inheritdoc />
     public string? Problem(byte[] ktx2) => Ktx2Header.IsValid(ktx2, out var error) ? null : error;

@@ -30,6 +30,7 @@ internal sealed class ResourceTrackingRenderer : IRenderer
     public TextureFormat ColorFormat => TextureFormat.Rgba8Unorm;
     public TextureCompressionFormats SupportedTextureCompression => TextureCompressionFormats.None;
     public uint UniformBufferOffsetAlignment => 256;
+    public uint MaxSampledTexturesPerShaderStage { get; init; } = IRenderer.DefaultMaxSampledTexturesPerShaderStage;
     public int ResourceCount => Buffers.Count + Textures.Count + Views.Count + Samplers.Count
         + BindGroups.Count + Pipelines.Count + ComputePipelines.Count;
 

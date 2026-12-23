@@ -82,4 +82,32 @@ public class TextureEncodePolicyTests
         await Assert.That(presets[1]).IsEqualTo(TextureEncodingPreset.UastcDataLinear);
         await Assert.That(presets[2]).IsEqualTo(TextureEncodingPreset.UastcNormalLinear);
     }
+
+    [Test]
+    public async Task an_extensions_colour_keeps_srgb_with_its_factor_in_its_own_alpha_and_a_separate_factor_is_data()
+    {
+        static JsonObject Texture(int index) => new() { ["index"] = index };
+        var gltf = new JsonObject
+        {
+            ["images"] = new JsonArray([.. Enumerable.Range(0, 5).Select(i => (JsonNode)new JsonObject { ["name"] = $"image{i}" })]),
+            ["textures"] = new JsonArray([.. Enumerable.Range(0, 5).Select(i => (JsonNode)new JsonObject { ["source"] = i })]),
+            ["materials"] = new JsonArray(new JsonObject
+            {
+                ["extensions"] = new JsonObject
+                {
+                    ["KHR_materials_sheen"] = new JsonObject { ["sheenColorTexture"] = Texture(0), ["sheenRoughnessTexture"] = Texture(0) },
+                    ["KHR_materials_specular"] = new JsonObject { ["specularColorTexture"] = Texture(1), ["specularTexture"] = Texture(2) },
+                    ["KHR_materials_clearcoat"] = new JsonObject { ["clearcoatTexture"] = Texture(3), ["clearcoatNormalTexture"] = Texture(4) },
+                },
+            }),
+        };
+
+        var presets = TextureEncodePolicy.MaterialPresets(gltf);
+
+        await Assert.That(presets[0]).IsEqualTo(TextureEncodingPreset.UastcColorSrgb);
+        await Assert.That(presets[1]).IsEqualTo(TextureEncodingPreset.UastcColorSrgb);
+        await Assert.That(presets[2]).IsEqualTo(TextureEncodingPreset.UastcDataLinear);
+        await Assert.That(presets[3]).IsEqualTo(TextureEncodingPreset.UastcDataLinear);
+        await Assert.That(presets[4]).IsEqualTo(TextureEncodingPreset.UastcNormalLinear);
+    }
 }

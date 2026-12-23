@@ -57,16 +57,28 @@ identity by default), which the shaders apply as the matrix `PbrUvTransform.ToMa
 description also carries the factors of glTF's material extensions (#571): `Clearcoat`, `Sheen`, `Anisotropy`,
 `Specular`, `Ior` and `Iridescence`, null where a material does not use one, and `Extensions`, which says
 which are set. They reach the material block with glTF's defaults for the ones left null, and no stock shading
-reads them yet; their textures have no slot (the fragment stage binds 15 of the 16 sampled textures WebGPU
-grants by default, and a game's program takes the last).
+reads them yet.
+
+Their textures are further slots of `PbrMaterialTextures` (#578), each with a transform on its extension's record:
+`Clearcoat` (red, its roughness in green), `ClearcoatNormal`, `Sheen` (sRGB color, roughness in alpha),
+`Anisotropy`, `Specular` (sRGB color, strength in alpha), `Iridescence` (red, thickness in green) and `Transmission`
+(red). Beside them are the material features, which glTF has no words for: `Detail` with the `DetailColor` and
+`DetailNormal` slots, `Height` with the `Height` slot, and `Triplanar`. They too are data no stock shading reads yet.
+A material with any of these slots or features draws through its program's extended variant where the device binds
+enough textures, and from its factors elsewhere: see [extended materials](rendering.md#extended-materials).
+
+A built document names each texture by the slot's name with `Texture` appended (`SheenColorTexture` and
+`SpecularColorTexture` for the two colors). An authored one also names the second texture of each of glTF's pairs
+(`ClearcoatRoughnessTexture`, `SheenRoughnessTexture`, `SpecularTexture`, `IridescenceThicknessTexture`), which the
+build folds into the first (see [assets](assets-animation.md)).
 
 `AddMaterial` uploads payloads synchronously without retaining them. Keep them valid and
 unchanged until the call returns; afterwards the loader may release or reuse their memory.
 `PbrMaterialAssetType` transcodes in its worker-side `Decode` and uploads in `Upload`. A host that
 drives the renderer without `Paradise.Runtime.Pbr` calls `Ktx2Transcoder.Transcode` per slot
 (`Paradise.Assets.Textures`), or supplies payloads from any other decoder.
-The cache shares uploads by format and content: base color/emissive are sRGB, metallic-roughness
-and occlusion are linear, and normal maps use the normal-map transcode path, so one KTX2 image
+The cache shares uploads by format and content: base, emissive, sheen, specular and detail colors are sRGB,
+the data slots are linear, and normal maps use the normal-map transcode path, so one KTX2 image
 used in two colour spaces is two textures. Destroying one material does not destroy a texture
 still used by another. A payload that failed to decode is empty and takes the default texture.
 A failed upload releases its partial resources and acquired shares.

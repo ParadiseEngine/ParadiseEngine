@@ -28,6 +28,28 @@ internal static class TestBackend
             ? Vulkan(new VulkanRendererOptions(), width, height, logger)
             : WebGpuRenderer.CreateHeadless(s_webGpu, width, height, logger);
 
+    /// <summary>A headless renderer held to <paramref name="sampledTextures"/> sampled textures a shader stage: on Dawn the
+    /// device itself, which then refuses a layout past it; on Vulkan what the renderer reports.</summary>
+    public static IReadbackRenderer CreateHeadlessWithTextureLimit(uint sampledTextures, uint width, uint height, ILogger? logger = null) =>
+        IsVulkan
+            ? Vulkan(new VulkanRendererOptions { MaxSampledTexturesPerShaderStage = sampledTextures }, width, height, logger)
+            : WebGpuRenderer.CreateHeadless(s_webGpu with { MaxSampledTexturesPerShaderStage = sampledTextures }, width, height, logger);
+
+    /// <summary>The backend and the adapter it runs on, for a measurement's report.</summary>
+    public static string Describe(IReadbackRenderer renderer)
+    {
+        switch (renderer)
+        {
+            case WebGpuRenderer webGpu:
+                webGpu.NativeDevice.GetAdapterInfo(out var info);
+                return $"Dawn on {info.BackendType}, {info.Device} ({info.Description})";
+            case VulkanRenderer vulkan:
+                return $"Vulkan backend, {vulkan.DeviceName}";
+            default:
+                return renderer.GetType().Name;
+        }
+    }
+
     /// <summary>A headless renderer that offers multi-draw indirect where the backend can: Dawn behind its unsafe-API
     /// switch, Vulkan always.</summary>
     public static IReadbackRenderer CreateHeadlessMultiDraw(uint width, uint height, ILogger? logger = null) =>

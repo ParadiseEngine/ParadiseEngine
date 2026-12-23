@@ -21,7 +21,12 @@ internal enum SceneFeatures
     /// <summary><c>PbrMotionVectors</c> without a temporal consumer, so the motion pass can be measured alone.</summary>
     MotionVectors = 1 << 10,
 
-    /// <summary>Everything a game ships with; <see cref="Regroup"/> is a draw-order choice, not a feature, and stays out.</summary>
+    /// <summary>Every opaque and transparent material has a texture in each extension and feature slot and draws through the
+    /// extended program (#578).</summary>
+    ExtendedMaterials = 1 << 11,
+
+    /// <summary>Everything a game ships with; <see cref="Regroup"/> is a draw-order choice, not a feature, and stays out, as
+    /// does <see cref="ExtendedMaterials"/>, which changes the scene's materials.</summary>
     All = Ssao | SoftShadows | ContactShadows | Taa | Bloom | Gi | Ssr | RayTracedAo | Fog | MotionVectors,
 }
 
@@ -51,6 +56,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         ("fog", SceneFeatures.Fog),
         ("regroup", SceneFeatures.Regroup),
         ("motion-vectors", SceneFeatures.MotionVectors),
+        ("extended-materials", SceneFeatures.ExtendedMaterials),
         ("all", SceneFeatures.All),
     ];
 

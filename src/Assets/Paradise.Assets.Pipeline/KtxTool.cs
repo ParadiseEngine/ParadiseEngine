@@ -95,6 +95,27 @@ public static class KtxTool
         TextureQuality quality,
         out byte[] ktx2,
         out string error)
+        => TryCreate(ktxPath, source, sourceExtension,
+            (output, input) => TextureEncodePolicy.CreateArguments(preset, output, input, quality), out ktx2, out error);
+
+    /// <summary>An image's pixels as stored, through an uncompressed one-level KTX2: ktx reads every format the build
+    /// takes textures in.</summary>
+    public static bool TryDecode(string ktxPath, byte[] source, string sourceExtension, out DecodedImage image, out string error)
+    {
+        image = default;
+        if (!TryCreate(ktxPath, source, sourceExtension, TextureEncodePolicy.DecodeArguments, out var ktx2, out error)) return false;
+        if (Ktx2Header.TryReadRgba8(ktx2, out image)) return true;
+        error = "ktx create produced no uncompressed RGBA8 level to read the pixels from.";
+        return false;
+    }
+
+    private static bool TryCreate(
+        string ktxPath,
+        byte[] source,
+        string sourceExtension,
+        Func<string, string, string> arguments,
+        out byte[] ktx2,
+        out string error)
     {
         ArgumentNullException.ThrowIfNull(ktxPath);
         ArgumentNullException.ThrowIfNull(source);
@@ -113,7 +134,7 @@ public static class KtxTool
 
             var run = ProcessTools.Run(
                 ktxPath,
-                TextureEncodePolicy.CreateArguments(preset, outputPath, sourcePath, quality),
+                arguments(outputPath, sourcePath),
                 EncodeTimeoutMilliseconds,
                 LoaderEnvironment(ktxPath));
 

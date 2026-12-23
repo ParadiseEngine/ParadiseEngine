@@ -114,20 +114,53 @@ public readonly record struct GltfUvTransform(Vector2 Offset, Vector2 Scale, flo
     public static readonly GltfUvTransform Identity = new(Vector2.Zero, Vector2.One, 0f);
 }
 
-/// <summary>KHR_materials_clearcoat's factors, glTF's defaults filled in.</summary>
-public sealed record GltfClearcoat(float Factor, float RoughnessFactor, float NormalScale);
+/// <summary>An image a material extension samples, by its index in <see cref="GltfAsset.Images"/>, and its
+/// KHR_texture_transform; null in the extension's record where it has no such texture.</summary>
+public readonly record struct GltfTextureUse(int Image, GltfUvTransform UvTransform);
 
-/// <summary>KHR_materials_sheen's factors, glTF's defaults filled in.</summary>
-public sealed record GltfSheen(Vector3 ColorFactor, float RoughnessFactor);
+/// <summary>KHR_materials_clearcoat's factors, glTF's defaults filled in, and its textures.</summary>
+public sealed record GltfClearcoat(float Factor, float RoughnessFactor, float NormalScale)
+{
+    /// <summary>Red scales the factor.</summary>
+    public GltfTextureUse? Texture { get; init; }
+    /// <summary>Green scales the roughness.</summary>
+    public GltfTextureUse? RoughnessTexture { get; init; }
+    public GltfTextureUse? NormalTexture { get; init; }
+}
 
-/// <summary>KHR_materials_anisotropy's factors, glTF's defaults filled in.</summary>
-public sealed record GltfAnisotropy(float Strength, float Rotation);
+/// <summary>KHR_materials_sheen's factors, glTF's defaults filled in, and its textures.</summary>
+public sealed record GltfSheen(Vector3 ColorFactor, float RoughnessFactor)
+{
+    /// <summary>RGB, sRGB-encoded.</summary>
+    public GltfTextureUse? ColorTexture { get; init; }
+    /// <summary>Alpha scales the roughness.</summary>
+    public GltfTextureUse? RoughnessTexture { get; init; }
+}
 
-/// <summary>KHR_materials_specular's factors, glTF's defaults filled in.</summary>
-public sealed record GltfSpecular(float Factor, Vector3 ColorFactor);
+/// <summary>KHR_materials_anisotropy's factors, glTF's defaults filled in, and its texture.</summary>
+public sealed record GltfAnisotropy(float Strength, float Rotation)
+{
+    /// <summary>Red and green are the direction, blue scales the strength.</summary>
+    public GltfTextureUse? Texture { get; init; }
+}
 
-/// <summary>KHR_materials_iridescence's factors, glTF's defaults filled in.</summary>
-public sealed record GltfIridescence(float Factor, float Ior, float ThicknessMinimum, float ThicknessMaximum);
+/// <summary>KHR_materials_specular's factors, glTF's defaults filled in, and its textures.</summary>
+public sealed record GltfSpecular(float Factor, Vector3 ColorFactor)
+{
+    /// <summary>Alpha scales the factor.</summary>
+    public GltfTextureUse? Texture { get; init; }
+    /// <summary>RGB, sRGB-encoded.</summary>
+    public GltfTextureUse? ColorTexture { get; init; }
+}
+
+/// <summary>KHR_materials_iridescence's factors, glTF's defaults filled in, and its textures.</summary>
+public sealed record GltfIridescence(float Factor, float Ior, float ThicknessMinimum, float ThicknessMaximum)
+{
+    /// <summary>Red scales the factor.</summary>
+    public GltfTextureUse? Texture { get; init; }
+    /// <summary>Green places the thickness between the minimum and the maximum.</summary>
+    public GltfTextureUse? ThicknessTexture { get; init; }
+}
 
 /// <summary>glTF metallic-roughness material mapped onto the export contract's shape. Image
 /// fields index into <see cref="GltfAsset.Images"/>; −1 = not present. KHR_texture_basisu
@@ -156,7 +189,10 @@ public sealed record GltfMaterialData(
     public GltfUvTransform OcclusionUvTransform { get; init; } = GltfUvTransform.Identity;
     public GltfUvTransform EmissiveUvTransform { get; init; } = GltfUvTransform.Identity;
 
-    // The material extensions' factors; null where the material does not carry the extension.
+    /// <summary>KHR_materials_transmission's texture, whose red scales <see cref="TransmissionFactor"/>.</summary>
+    public GltfTextureUse? TransmissionTexture { get; init; }
+
+    // The material extensions; null where the material does not carry the extension.
     public GltfClearcoat? Clearcoat { get; init; }
     public GltfSheen? Sheen { get; init; }
     public GltfAnisotropy? Anisotropy { get; init; }

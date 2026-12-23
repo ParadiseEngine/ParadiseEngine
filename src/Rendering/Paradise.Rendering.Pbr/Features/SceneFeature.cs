@@ -311,7 +311,7 @@ public sealed partial class SceneFeature : IRenderFeature, IEngineProgramUser
             var count = opaque ? OpaqueBatchCount(first, visible) : visible ? batch.Count : 1;
             // Vertex stride follows the uploaded stream even when no palette is assigned.
             var skinned = primitive.Skinned;
-            var programId = materials.GetProgramId(primitive.MaterialId);
+            var programId = materials.GetDrawProgramId(primitive.MaterialId);
             var facing = materials.FacingOf(draw);
             var masked = materials.IsCutout(primitive.MaterialId);
             var pipeline = count > 1 ? batch.Pipeline

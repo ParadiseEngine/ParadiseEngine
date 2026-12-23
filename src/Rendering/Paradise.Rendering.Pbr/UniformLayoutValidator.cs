@@ -14,6 +14,10 @@ public static class UniformLayoutValidator
         ShaderStruct.VerifyUniform<MaterialUniformsGpu>(program, "material");
     }
 
+    /// <summary>Validates the second material block an extended variant declares.</summary>
+    internal static void ValidateExtended(ShaderProgramDesc program) =>
+        ShaderStruct.VerifyUniform<ExtendedMaterialUniformsGpu>(program, "materialExtended");
+
     /// <summary>Validates the frame uniforms and the frame lights of a program that includes <c>Common/lighting.slang</c>.</summary>
     internal static void ValidateFrame(ShaderProgramDesc program)
     {

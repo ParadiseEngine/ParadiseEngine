@@ -176,6 +176,10 @@ public class EngineProgramReloadTests
                 Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, glass)]),
                 Model = Matrix4x4.CreateScale(1.2f, 0.8f, 0.05f) * Matrix4x4.CreateTranslation(0.2f, 0.4f, 1.2f),
             });
+            // Through the extended programs where the device allows them, one draw and a batch.
+            var extended = new PbrMesh([pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddMaterial(new PbrMaterialDesc { Triplanar = new PbrTriplanar() }))]);
+            for (var i = 0; i < 2; i++)
+                _scene.Instances.Add(new PbrInstance { Mesh = extended, Model = Matrix4x4.CreateScale(0.3f) * Matrix4x4.CreateTranslation(-1.4f + i * 0.5f, 0.15f, 1.2f) });
             pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi { Enabled = true, RaysPerProbe = 32, MaxProbes = 64 };
             pbr.BuildTraceGeometry();
         }
@@ -245,10 +249,12 @@ public class EngineProgramReloadTests
         {
             TestBackend.PushValidationScope(backend);
             using var stage = new Stage(backend);
+            // Marked first, each with its own name: two programs may compile to the same code (pbr and pbrExtended).
+            foreach (var name in EngineProgramNames) stage.Pbr.ReloadEngineProgram(name, Marked(ShaderPrograms.Load(name), "first " + name));
             for (var i = 0; i < 3; i++) stage.RenderEveryPath();
             var dawn = backend is WebGpuRenderer;
             var live = dawn ? LiveWgsl(backend) : [];
-            var used = EngineProgramNames.Where(name => ShaderPrograms.Load(name).Modules.Any(module => live.Contains(module.Wgsl))).ToArray();
+            var used = EngineProgramNames.Where(name => live.Any(wgsl => wgsl.EndsWith($"// first {name}\n", StringComparison.Ordinal))).ToArray();
             if (dawn)
                 Console.WriteLine($"Engine programs this scene builds pipelines from ({used.Length} of {EngineProgramNames.Length}): " +
                     $"{string.Join(", ", used)}; not: {string.Join(", ", EngineProgramNames.Except(used))}");
@@ -262,8 +268,7 @@ public class EngineProgramReloadTests
                 stage.RenderEveryPath();
                 if (!dawn || !used.Contains(name)) continue;
                 live = LiveWgsl(backend);
-                var old = program.Modules.Select(static module => module.Wgsl).ToHashSet(StringComparer.Ordinal);
-                if (live.Any(old.Contains)) stale.Add($"{name} still holds its replaced code");
+                if (live.Any(wgsl => wgsl.EndsWith($"// first {name}\n", StringComparison.Ordinal))) stale.Add($"{name} still holds its replaced code");
                 if (!live.Any(wgsl => wgsl.EndsWith($"// {mark}\n", StringComparison.Ordinal))) stale.Add($"{name} was not rebuilt");
             }
 

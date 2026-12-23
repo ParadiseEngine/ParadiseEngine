@@ -13,6 +13,12 @@ namespace Paradise.Rendering.Pbr;
 /// <param name="Displaces">Whether the file defines the vertex hook, as the build found.</param>
 public sealed record PbrSurfaceShader(ShaderProgramDesc Main, ShaderProgramDesc Depth, ShaderProgramDesc Motion, bool Displaces)
 {
+    /// <summary><see cref="Main"/> compiled as each of <see cref="PbrMaterialVariants.All"/>, which draws the surface's materials
+    /// that need it.</summary>
+    /// <remarks>A variant the surface was built without is absent, and its materials draw through another or <see cref="Main"/>.</remarks>
+    public IReadOnlyDictionary<PbrMaterialVariant, ShaderProgramDesc> Variants { get; init; } =
+        new Dictionary<PbrMaterialVariant, ShaderProgramDesc>();
+
     /// <summary>Loads the programs the build embedded under <paramref name="logicalNamePrefix"/>, such as
     /// <c>Shaders.water</c> for a surface file named <c>water.slang</c>.</summary>
     public static PbrSurfaceShader Load(Assembly assembly, string logicalNamePrefix)
@@ -31,6 +37,11 @@ public sealed record PbrSurfaceShader(ShaderProgramDesc Main, ShaderProgramDesc 
             ShaderProgramLoader.Load(assembly, logicalNamePrefix),
             ShaderProgramLoader.Load(assembly, logicalNamePrefix + ".depth"),
             ShaderProgramLoader.Load(assembly, logicalNamePrefix + ".motion"),
-            displaces);
+            displaces)
+        {
+            Variants = PbrMaterialVariants.All
+                .Where(info => assembly.GetManifestResourceInfo(logicalNamePrefix + info.SurfaceSuffix + ".reflection.json") is not null)
+                .ToDictionary(static info => info.Variant, info => ShaderProgramLoader.Load(assembly, logicalNamePrefix + info.SurfaceSuffix)),
+        };
     }
 }
