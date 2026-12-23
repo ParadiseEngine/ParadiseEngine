@@ -197,10 +197,45 @@ public class GiLightHierarchyTests
         await Assert.That(later.SequenceEqual(noBounce)).IsFalse();
     }
 
-    private static byte[] RenderRoom(IReadbackRenderer backend, bool culling, float intensity, int darkLightsFirst = 0)
+    /// <summary>One light makes the buffer the tree shares with the probe updates grow by a few words alone, and a second
+    /// frame's lights by many: it holds what its bindings name either way, or the device refuses the frame.</summary>
+    [Test]
+    public async Task a_tree_of_one_light_or_of_many_fits_the_buffer_it_shares()
+    {
+        IReadbackRenderer backend;
+        try { backend = TestBackend.CreateHeadless(96, 96); }
+        catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
+        {
+            GpuRequirement.Skip($"No WebGPU adapter available: {error.Message}");
+            return;
+        }
+        using var lifetime = backend;
+        var tracked = new ResourceTrackingRenderer();
+        using (var pbr = new PbrRenderer(tracked, new FeatureSwitches(), 96, 96))
+        {
+            var scene = LitRoom(pbr);
+            var others = scene.Lights.Skip(1).ToArray();
+            pbr.BuildTraceGeometry();
+            foreach (var count in (int[])[1, 3, 40, 63])
+            {
+                scene.Lights.RemoveRange(1, scene.Lights.Count - 1);
+                scene.Lights.AddRange(others.Take(count - 1));
+                pbr.RenderFrame(scene);
+                var updates = tracked.Buffers.Values.Single(buffer => buffer.Name == "PbrProbeUpdates");
+                await Assert.That(updates.Size).IsEqualTo(pbr.Pipeline.Find<ProbeGiFeature>()!.UpdateBufferBytes);
+            }
+        }
+        var bounce = RenderRoom(backend, culling: true, intensity: 1, lights: 1);
+        var noBounce = RenderRoom(backend, culling: true, intensity: 0, lights: 1);
+        await Assert.That(bounce.SequenceEqual(noBounce)).IsFalse();
+        await Assert.That(bounce.Where((_, index) => index % 4 != 3).Any(channel => channel > 20)).IsTrue();
+    }
+
+    private static byte[] RenderRoom(IReadbackRenderer backend, bool culling, float intensity, int darkLightsFirst = 0, int lights = 64)
     {
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 96, 96);
         var scene = LitRoom(pbr);
+        scene.Lights.RemoveRange(lights, scene.Lights.Count - lights);
         for (var i = 0; i < darkLightsFirst; i++)
             scene.Lights.Insert(0, new PbrLight { Type = PbrLightType.Point, Position = new Vector3(0, 50, 0), Range = 0.1f, Intensity = 0 });
         var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;

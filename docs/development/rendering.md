@@ -629,13 +629,28 @@ Preserve these contracts:
   which is never below what binning lists. A test holds it light by light; the shader still stops at
   its reservation and the buffer's end, so a wrong bound cannot write past either. A frame whose bound
   passes what a storage binding holds (`LightCullingFeature.MaxListBytes`, WebGPU's default of 128 MiB;
-  64 lights that each reach most froxels of an 8K frame) is not binned: it shades every live slot, as
+  256 lights past the masks that each reach every froxel of a 4K frame) is not binned: it shades every live slot, as
   an unsupported projection does, and the first such frame logs a warning.
 - The scene pass walks its froxel's set lowest slot first; the fog walks its froxel's set and record
   0's as one sequence (`LightWalk`: the masks joined, then the lists merged), a slot both hold once.
   Without clustering both walk every slot below `sceneLightCount()`, as does the fog outside the grid.
   Ascending order keeps the floating-point sum of the loop over every slot the walk replaced, so the
   image does not change. `frame.lightSets.sun` names the lowest directional slot for the sky's reflection.
+- How many lights a frame shades is the host's to say: `PbrRenderer.LightBudget`, 256 by default and at
+  most `FrameUniformsGpu.MaxSceneLights` (1,024, as far as binning was measured; no table or buffer is
+  sized by it). Every feature takes the first `PbrContext.LightCount` lights of the scene, never a
+  count of its own, so a slot means one light to all of them. Lights past the budget are counted in
+  `LastDroppedLights` and logged when a frame first drops any. Per-light tables (binning, the shadow
+  plan, the atlas allocator, the shadow view cache, the probes' light tree) start at 64 and double when a
+  frame holds more. A frame past 64 lights exercises shader paths a smaller one never runs (lists, and
+  without clustering the `EverySlotPosition` slots): test a change to them with more than 64 lights.
+- The probes' light tree (`GiLightHierarchy`, `giLights.slang`) is a preorder array of nodes, first a
+  leaf for each light that reaches everywhere, then a BVH of the rest. `probeTrace` shades at the leaves
+  its walk reaches, so it sums in the tree's order, not by slot: a hit several lights reach may differ
+  from the slot-order sum in its last bits. The nodes lie in `probeUpdates`, after the probes' updates,
+  because `probeTrace` has no storage buffer left. Do not move them to a uniform block: FXC, which
+  compiles Dawn's D3D12 shaders, had not finished after five minutes on a program indexing a uniform array
+  of 2,047 nodes, where 127 took seconds.
 - Lights and shadow views are one storage buffer, `frameLights` (group 1, binding 9, `FrameLightGpu`),
   so they cost one storage buffer a stage: the frame's lights first, slot i at element i, then its
   shadow views from element `frame.shadowFilter.z` (the light count) on. An element is seven

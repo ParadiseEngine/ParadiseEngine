@@ -84,8 +84,8 @@ names another version, or when the changelog has no entry for the current versio
 
 ### Version 4
 
-#553, step 2: the Forward+ froxel light sets are exact at any number of lights, not two mask words, at the same
-limit of 64 lights. Programs compiled against version 3 are refused at registration: binding 3 of group 1 holds
+#553, step 2: the Forward+ froxel light sets are exact at any number of lights, not two mask words, and a frame
+shades more than 64. Programs compiled against version 3 are refused at registration: binding 3 of group 1 holds
 records of four words and lists now, and `FrameUniforms` ends in `lightSets` where it held `lightMasks`.
 
 - Group 1, binding 3 is `froxelLights` (`froxelLights.slang`), where it was `clusterMasks`, two mask words a
@@ -99,6 +99,8 @@ records of four words and lists now, and `FrameUniforms` ends in `lightSets` whe
   (`FrameLightSets`) in its place names the lowest directional slot (`sun`), whose direction the sky's reflection
   takes, and says whether a froxel's set may hold a list this frame (`lists`) and where the slots past the masks
   run without clustering (`everyFirst`, `everyEnd`).
+- `MaxSceneLights` is 1,024, where it was 64: the most any frame may shade. A frame's own count is
+  `sceneLightCount()`, up to the host's `PbrRenderer.LightBudget` (256 by default); loop to that.
 - New: `froxelAt`, `froxelLightCount`, `froxelLight` and `sceneLightCount`. A shader that calls `shadePbrCore`
   or `shadeSurface` needs no change.
 - Each old name is a deprecated shim in this version, which builds the old masks (below 64):

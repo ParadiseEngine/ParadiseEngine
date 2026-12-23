@@ -138,6 +138,9 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
     internal BufferHandle ShadingStateBuffer { get; private set; }
     internal ulong StateBufferBytes => (ulong)_stateCapacity * 16;
 
+    /// <summary>What the passes bind of the buffer that holds the probe updates and the light tree's words: all of it.</summary>
+    internal ulong UpdateBufferBytes => (ulong)_updateCapacity * 8;
+
     internal SamplerHandle Sampler { get; }
 
     /// <summary>Probes in the current volume; 0 while the probes are off.</summary>
@@ -216,7 +219,7 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
         FillVolume(fit, gi, rays, windowCount);
         UploadVolume();
         var probes = new ProbeFrameData(VolumeBuffer, VolumeBufferBytes,
-            ShadingStateBuffer, StateBufferBytes, Sampler, ProbeCount, _updateBuffer, (ulong)_updateCapacity * 8);
+            ShadingStateBuffer, StateBufferBytes, Sampler, ProbeCount, _updateBuffer, UpdateBufferBytes);
 
         var rayBuffer = graph.ImportBuffer(_rayBuffer, GraphResourceScope.GraphOnly);
         var readIrradiance = graph.Texture(PbrTargets.GiIrradiance[_current]);
@@ -654,7 +657,7 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
         if (_updateBuffer.IsValid) _ctx.Renderer.DestroyBuffer(_updateBuffer);
         _updateCapacity = Math.Max(count, _updateCapacity + _updateCapacity / 2);
         _updateBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc(
-            "PbrProbeUpdates", (ulong)count * 8, BufferUsage.Storage | BufferUsage.CopyDst));
+            "PbrProbeUpdates", UpdateBufferBytes, BufferUsage.Storage | BufferUsage.CopyDst));
     }
 
     private void EnsureRayBuffer(int rays)
