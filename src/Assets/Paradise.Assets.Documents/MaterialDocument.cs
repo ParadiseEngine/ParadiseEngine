@@ -4,7 +4,7 @@ using Zio;
 
 namespace Paradise.Assets.Documents;
 
-/// <summary>Reads authored <c>*.material</c> TOML with five texture slots encoded as asset references.</summary>
+/// <summary>Reads authored <c>*.material</c> TOML with its texture slots encoded as asset references.</summary>
 /// <remarks>
 /// The reference-aware importer lets build, verify, move and remove follow texture identities.
 /// Built materials retain their suffix and use the profile's TOML or JSON format;
@@ -22,6 +22,20 @@ public static class MaterialDocument
         "NormalTexture",
         "OcclusionTexture",
         "EmissiveTexture",
+        "ClearcoatTexture",
+        "ClearcoatRoughnessTexture",
+        "ClearcoatNormalTexture",
+        "SheenColorTexture",
+        "SheenRoughnessTexture",
+        "AnisotropyTexture",
+        "SpecularColorTexture",
+        "SpecularTexture",
+        "IridescenceTexture",
+        "IridescenceThicknessTexture",
+        "TransmissionTexture",
+        "DetailColorTexture",
+        "DetailNormalTexture",
+        "HeightTexture",
     ];
 
     public static bool IsMaterialPath(UPath path)

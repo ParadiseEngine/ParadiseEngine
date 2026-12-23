@@ -191,24 +191,50 @@ public static class GltfSceneReader
                 Clearcoat = extensions?.Clearcoat is { } clearcoat
                     ? new GltfClearcoat(clearcoat.ClearcoatFactor ?? 0f, clearcoat.ClearcoatRoughnessFactor ?? 0f,
                         clearcoat.ClearcoatNormalTexture?.Scale ?? 1f)
+                    {
+                        Texture = Use(clearcoat.ClearcoatTexture),
+                        RoughnessTexture = Use(clearcoat.ClearcoatRoughnessTexture),
+                        NormalTexture = UseAt(clearcoat.ClearcoatNormalTexture?.Index, clearcoat.ClearcoatNormalTexture?.Extensions),
+                    }
                     : null,
                 Sheen = extensions?.Sheen is { } sheen
                     ? new GltfSheen(Vector3Or(sheen.SheenColorFactor, Vector3.Zero), sheen.SheenRoughnessFactor ?? 0f)
+                    {
+                        ColorTexture = Use(sheen.SheenColorTexture),
+                        RoughnessTexture = Use(sheen.SheenRoughnessTexture),
+                    }
                     : null,
                 Anisotropy = extensions?.Anisotropy is { } anisotropy
                     ? new GltfAnisotropy(anisotropy.AnisotropyStrength ?? 0f, anisotropy.AnisotropyRotation ?? 0f)
+                    {
+                        Texture = Use(anisotropy.AnisotropyTexture),
+                    }
                     : null,
                 Specular = extensions?.Specular is { } specular
                     ? new GltfSpecular(specular.SpecularFactor ?? 1f, Vector3Or(specular.SpecularColorFactor, Vector3.One))
+                    {
+                        Texture = Use(specular.SpecularTexture),
+                        ColorTexture = Use(specular.SpecularColorTexture),
+                    }
                     : null,
                 Ior = extensions?.Ior is { } ior ? ior.Ior ?? 1.5f : null,
                 Iridescence = extensions?.Iridescence is { } iridescence
                     ? new GltfIridescence(iridescence.IridescenceFactor ?? 0f, iridescence.IridescenceIor ?? 1.3f,
                         iridescence.IridescenceThicknessMinimum ?? 100f, iridescence.IridescenceThicknessMaximum ?? 400f)
+                    {
+                        Texture = Use(iridescence.IridescenceTexture),
+                        ThicknessTexture = Use(iridescence.IridescenceThicknessTexture),
+                    }
                     : null,
+                TransmissionTexture = Use(extensions?.Transmission?.TransmissionTexture),
             };
         }
         return materials;
+
+        GltfTextureUse? Use(GltfTextureRef? texture) => UseAt(texture?.Index, texture?.Extensions);
+
+        GltfTextureUse? UseAt(int? texture, GltfTextureRefExtensions? extensions) =>
+            texture is null ? null : new GltfTextureUse(ResolveImage(root, texture), UvTransform(extensions));
     }
 
     private static GltfUvTransform UvTransform(GltfTextureRefExtensions? extensions) =>

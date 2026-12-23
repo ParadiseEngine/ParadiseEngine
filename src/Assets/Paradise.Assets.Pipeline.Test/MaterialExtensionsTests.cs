@@ -176,6 +176,149 @@ public class MaterialExtensionsTests
         await Assert.That(again.Warnings.Where(w => w.Contains("lacquer", StringComparison.Ordinal))).IsEmpty();
     }
 
+    /// <summary>A flat 2x2 image whose four channels name it.</summary>
+    private static byte[] Png(int seed, int size = 2) => PngImage.Write(new DecodedImage(size, size,
+        [.. Enumerable.Range(0, size * size).SelectMany(_ => new[] { (byte)(seed * 10), (byte)(seed * 10 + 1), (byte)(seed * 10 + 2), (byte)(seed * 10 + 3) })]));
+
+    /// <summary>"glazed": every extension texture, each an image of its own but the sheen's two, which are one, each with a
+    /// transform; the specular colour is absent, and the iridescence thickness's transform is not its partner's.</summary>
+    private static byte[] GlazedGlb()
+    {
+        var b = new GlbTestBuilder();
+        var textures = Enumerable.Range(0, 9).Select(i => b.AddTexture(source: b.AddImage(Png(i + 1, i == 1 ? 1 : 2), "image/png"))).ToArray();
+        b.AddMaterial(new JsonObject
+        {
+            ["name"] = "glazed",
+            ["extensions"] = new JsonObject
+            {
+                ["KHR_materials_clearcoat"] = new JsonObject
+                {
+                    ["clearcoatFactor"] = 1.0,
+                    ["clearcoatTexture"] = Transformed(textures[0], 0.0625),
+                    ["clearcoatRoughnessTexture"] = Transformed(textures[1], 0.0625),
+                    ["clearcoatNormalTexture"] = Transformed(textures[2], 0.125),
+                },
+                ["KHR_materials_sheen"] = new JsonObject { ["sheenColorTexture"] = Transformed(textures[3], 0.1875), ["sheenRoughnessTexture"] = Transformed(textures[3], 0.1875) },
+                ["KHR_materials_anisotropy"] = new JsonObject { ["anisotropyTexture"] = Transformed(textures[4], 0.25) },
+                ["KHR_materials_specular"] = new JsonObject { ["specularTexture"] = Transformed(textures[5], 0.3125) },
+                ["KHR_materials_iridescence"] = new JsonObject { ["iridescenceTexture"] = Transformed(textures[6], 0.375), ["iridescenceThicknessTexture"] = Transformed(textures[7], 0.5) },
+                ["KHR_materials_transmission"] = new JsonObject { ["transmissionFactor"] = 0.5, ["transmissionTexture"] = Transformed(textures[8], 0.4375) },
+            },
+        });
+        var position = b.AddFloatAccessor([0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f], "VEC3");
+        b.SetSceneRoots(b.AddNode(mesh: b.AddMesh(GlbTestBuilder.Primitive(position, material: 0)), name: "Crate"));
+        return b.Build();
+    }
+
+    private static MemoryFileSystem Glazed(out ExtractResult extracted)
+    {
+        var fileSystem = Project();
+        fileSystem.WriteAllBytes(Glb, GlazedGlb());
+        extracted = AssetExtractor.Extract(fileSystem, s_layout, Glb);
+        return fileSystem;
+    }
+
+    /// <summary>Every extension texture and its transform reach the description and the built document, a pair of images packed
+    /// into one, a lone half beside white (#578).</summary>
+    [Test]
+    public async Task every_extension_texture_arrives_with_its_transform_and_pairs_arrive_packed()
+    {
+        using var fileSystem = Glazed(out var extracted);
+        await Assert.That(extracted.Errors).IsEmpty();
+        await Assert.That(extracted.Warnings.Single(static warning => warning.Contains("KHR_texture_transform", StringComparison.Ordinal)))
+            .Contains("IridescenceThicknessTexture has a KHR_texture_transform of its own, but is packed into one texture with IridescenceTexture");
+        await Assert.That(new BuildRunner(fileSystem, s_layout, new BuildRunnerTests.FakeEncoder()).Run().Errors).IsEmpty();
+
+        var glazed = Built(fileSystem, "glazed");
+        await Assert.That(glazed.Clearcoat!.UvTransform).IsEqualTo(Expected(0.0625f));
+        await Assert.That(glazed.Clearcoat.NormalUvTransform).IsEqualTo(Expected(0.125f));
+        await Assert.That(glazed.Sheen!.UvTransform).IsEqualTo(Expected(0.1875f));
+        await Assert.That(glazed.Anisotropy!.UvTransform).IsEqualTo(Expected(0.25f));
+        await Assert.That(glazed.Specular!.UvTransform).IsEqualTo(Expected(0.3125f));
+        await Assert.That(glazed.Iridescence!.UvTransform).IsEqualTo(Expected(0.375f));
+        await Assert.That(glazed.TransmissionUvTransform).IsEqualTo(Expected(0.4375f));
+        await Assert.That(glazed.Detail).IsNull();
+        await Assert.That(glazed.Height).IsNull();
+        await Assert.That(glazed.Triplanar).IsNull();
+
+        var document = ExportDocumentReader.ReadMaterial(fileSystem.ReadAllText("/game/build/models/crate.glazed.material"));
+        await Assert.That(document.ClearcoatTexture).IsEqualTo("models/crate.glazed.clearcoat.ktx2");
+        await Assert.That(document.ClearcoatNormalTexture).IsEqualTo("models/crate_2.ktx2");
+        await Assert.That(document.SheenColorTexture).IsEqualTo("models/crate_3.ktx2").Because("one image already holds both");
+        await Assert.That(document.AnisotropyTexture).IsEqualTo("models/crate_4.ktx2");
+        await Assert.That(document.SpecularColorTexture).IsEqualTo("models/crate.glazed.specular.ktx2");
+        await Assert.That(document.IridescenceTexture).IsEqualTo("models/crate.glazed.iridescence.ktx2");
+        await Assert.That(document.TransmissionTexture).IsEqualTo("models/crate_8.ktx2");
+        var text = fileSystem.ReadAllText("/game/build/models/crate.glazed.material");
+        foreach (var folded in new[] { "ClearcoatRoughnessTexture", "SheenRoughnessTexture", "SpecularTexture", "IridescenceThicknessTexture" })
+            await Assert.That(text).DoesNotContain(folded);
+
+        // Red of image 1 and green of image 2, a smaller one, in a 2x2; white where glTF reads nothing.
+        var (preset, coat) = BuildRunnerTests.ReadFake(fileSystem.ReadAllBytes("/game/build/" + document.ClearcoatTexture));
+        await Assert.That(preset).IsEqualTo("Data");
+        await Assert.That((coat.Width, coat.Height)).IsEqualTo((2, 2));
+        await Assert.That(coat.Rgba[..4]).IsEquivalentTo(new byte[] { 10, 21, 255, 255 });
+        await Assert.That(coat.Rgba[12..]).IsEquivalentTo(new byte[] { 10, 21, 255, 255 });
+        // The specular factor alone is the alpha of a white, sRGB colour.
+        var (specularPreset, specular) = BuildRunnerTests.ReadFake(fileSystem.ReadAllBytes("/game/build/" + document.SpecularColorTexture));
+        await Assert.That(specularPreset).IsEqualTo("Color");
+        await Assert.That(specular.Rgba[..4]).IsEquivalentTo(new byte[] { 255, 255, 255, 63 });
+    }
+
+    [Test]
+    public async Task an_edited_half_packs_again_and_an_unchanged_one_is_reused()
+    {
+        using var fileSystem = Glazed(out _);
+        var encoder = new BuildRunnerTests.FakeEncoder();
+        await Assert.That(new BuildRunner(fileSystem, s_layout, encoder).Run().Errors).IsEmpty();
+        var (encodes, decodes) = (encoder.Encodes, encoder.Decodes);
+        await Assert.That(new BuildRunner(fileSystem, s_layout, encoder).Run().Errors).IsEmpty();
+        await Assert.That((encoder.Encodes, encoder.Decodes)).IsEqualTo((encodes, decodes));
+
+        fileSystem.WriteAllBytes("/game/assets/models/crate_1.png", Png(20));
+        await Assert.That(new BuildRunner(fileSystem, s_layout, encoder).Run().Errors).IsEmpty();
+        var (_, coat) = BuildRunnerTests.ReadFake(fileSystem.ReadAllBytes("/game/build/models/crate.glazed.clearcoat.ktx2"));
+        await Assert.That(coat.Rgba[..4]).IsEquivalentTo(new byte[] { 10, 201, 255, 255 });
+        // The edited image itself, and the one pack that holds it: the others come from the cache.
+        await Assert.That(encoder.Encodes).IsEqualTo(encodes + 2);
+        await Assert.That(encoder.Decodes).IsEqualTo(decodes + 2);
+    }
+
+    /// <summary>The features glTF has no words for are the document's own: a re-export keeps them.</summary>
+    [Test]
+    public async Task detail_height_and_triplanar_data_authored_in_the_document_arrive_and_survive_a_re_export()
+    {
+        using var fileSystem = Project();
+        await Assert.That(AssetExtractor.Extract(fileSystem, s_layout, Glb).Errors).IsEmpty();
+        const string plain = "/game/assets/models/crate.plain.material";
+        var texture = MaterialDocument.Load(fileSystem, "/game/assets/models/crate.lacquer.material").Value("BaseColorTexture")!;
+        var edited = MaterialDocument.Load(fileSystem, plain);
+        edited.Add("DetailNormalTexture", texture);
+        edited.Add("DetailNormalStrength", 0.5);
+        edited.Add("DetailUvScale", new List<object> { 8.0, 8.0 });
+        edited.Add("HeightTexture", texture);
+        edited.Add("HeightScale", 0.02);
+        edited.Add("HeightSteps", 24L);
+        edited.Add("Triplanar", true);
+        edited.Add("TriplanarSharpness", 6.0);
+        fileSystem.WriteAllBytes(plain, CanonicalTomlWriter.WriteBytes(edited));
+
+        fileSystem.WriteAllBytes(Glb, LacquerGlb(extended: false));
+        await Assert.That(AssetExtractor.Extract(fileSystem, s_layout, Glb).Errors).IsEmpty();
+        await Assert.That(new BuildRunner(fileSystem, s_layout, new BuildRunnerTests.FakeEncoder()).Run().Errors).IsEmpty();
+
+        var material = Built(fileSystem, "plain");
+        await Assert.That(material.Detail).IsEqualTo(new PbrDetail
+        {
+            NormalStrength = 0.5f, UvTransform = PbrUvTransform.Identity with { Scale = new Vector2(8f, 8f) },
+        });
+        await Assert.That(material.Height).IsEqualTo(new PbrHeight { Scale = 0.02f, Steps = 24 });
+        await Assert.That(material.Triplanar).IsEqualTo(new PbrTriplanar { Sharpness = 6f });
+        var document = ExportDocumentReader.ReadMaterial(fileSystem.ReadAllText("/game/build/models/crate.plain.material"));
+        await Assert.That(document.DetailNormalTexture).IsEqualTo("models/crate_0.ktx2");
+        await Assert.That(document.HeightTexture).IsEqualTo("models/crate_0.ktx2");
+    }
+
     /// <summary>A material without the extensions or the new transforms extracts to the keys it did before #571, so a
     /// document and its sync fingerprint stay as they were.</summary>
     [Test]

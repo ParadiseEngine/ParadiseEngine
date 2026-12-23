@@ -36,6 +36,10 @@ public class PbrMaterialDocumentTests
         await Assert.That(material.Extensions).IsEqualTo(PbrMaterialExtensions.None);
         await Assert.That(material.Ior).IsNull();
         await Assert.That(material.TransmissionFactor).IsEqualTo(0f);
+        await Assert.That(material.TransmissionUvTransform).IsEqualTo(PbrUvTransform.Identity);
+        await Assert.That(material.Detail).IsNull();
+        await Assert.That(material.Height).IsNull();
+        await Assert.That(material.Triplanar).IsNull();
         foreach (var transform in new[]
         {
             material.MetallicRoughnessUvTransform, material.NormalUvTransform, material.OcclusionUvTransform, material.EmissiveUvTransform,

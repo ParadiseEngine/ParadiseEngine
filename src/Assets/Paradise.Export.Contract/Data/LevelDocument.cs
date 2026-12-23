@@ -257,6 +257,57 @@ namespace Paradise.Export.Data
         public float? IridescenceIor { get; set; }
         public float? IridescenceThicknessMinimum { get; set; }
         public float? IridescenceThicknessMaximum { get; set; }
+        // The extensions' textures and their KHR_texture_transforms (#578), present only where the source has them. The
+        // build packs glTF's pairs: an authored document also names ClearcoatRoughnessTexture, SheenRoughnessTexture,
+        // SpecularTexture and IridescenceThicknessTexture, which a built one holds in these textures' other channels.
+        public string? ClearcoatTexture { get; set; }       // r clearcoat, g roughness
+        public float[] ClearcoatUvOffset { get; set; } = [0f, 0f];
+        public float[] ClearcoatUvScale { get; set; } = [1f, 1f];
+        public float ClearcoatUvRotation { get; set; }
+        public string? ClearcoatNormalTexture { get; set; }
+        public float[] ClearcoatNormalUvOffset { get; set; } = [0f, 0f];
+        public float[] ClearcoatNormalUvScale { get; set; } = [1f, 1f];
+        public float ClearcoatNormalUvRotation { get; set; }
+        public string? SheenColorTexture { get; set; }      // rgb color, a roughness
+        public float[] SheenUvOffset { get; set; } = [0f, 0f];
+        public float[] SheenUvScale { get; set; } = [1f, 1f];
+        public float SheenUvRotation { get; set; }
+        public string? AnisotropyTexture { get; set; }      // rg direction, b strength
+        public float[] AnisotropyUvOffset { get; set; } = [0f, 0f];
+        public float[] AnisotropyUvScale { get; set; } = [1f, 1f];
+        public float AnisotropyUvRotation { get; set; }
+        public string? SpecularColorTexture { get; set; }   // rgb color, a specular
+        public float[] SpecularUvOffset { get; set; } = [0f, 0f];
+        public float[] SpecularUvScale { get; set; } = [1f, 1f];
+        public float SpecularUvRotation { get; set; }
+        public string? IridescenceTexture { get; set; }     // r iridescence, g thickness
+        public float[] IridescenceUvOffset { get; set; } = [0f, 0f];
+        public float[] IridescenceUvScale { get; set; } = [1f, 1f];
+        public float IridescenceUvRotation { get; set; }
+        public string? TransmissionTexture { get; set; }    // r transmission
+        public float[] TransmissionUvOffset { get; set; } = [0f, 0f];
+        public float[] TransmissionUvScale { get; set; } = [1f, 1f];
+        public float TransmissionUvRotation { get; set; }
+        // The material features (#578), which glTF has no words for: authored in the document alone. A feature none of
+        // whose keys is present is one the material does not use.
+        public string? DetailColorTexture { get; set; }
+        public string? DetailNormalTexture { get; set; }
+        public float? DetailColorStrength { get; set; }
+        public float? DetailNormalStrength { get; set; }
+        // The tiling both detail textures share.
+        public float[] DetailUvOffset { get; set; } = [0f, 0f];
+        public float[] DetailUvScale { get; set; } = [1f, 1f];
+        public float DetailUvRotation { get; set; }
+        public string? HeightTexture { get; set; }
+        public float? HeightScale { get; set; }
+        public int? HeightSteps { get; set; }
+        public float[] HeightUvOffset { get; set; } = [0f, 0f];
+        public float[] HeightUvScale { get; set; } = [1f, 1f];
+        public float HeightUvRotation { get; set; }
+        // Maps the material's textures along the world's axes; the other two keys say how where it is true.
+        public bool Triplanar { get; set; }
+        public float? TriplanarScale { get; set; }
+        public float? TriplanarSharpness { get; set; }
         // Procedural animated material (noise recipe in the runtime shader). MaterialKind names the
         // recipe ("lava", "marble", "jade", "ice", "gem", "molten_metal", "obsidian", "amber",
         // "nebula"); "" = a normal PBR material. EmissiveStrength is an UNCLAMPED HDR multiplier on

@@ -133,7 +133,9 @@ public sealed class PbrMeshAssetType(PbrRenderer renderer, Func<UPath, int, int>
     }
 }
 
-/// <summary>Cooked KTX2 payloads for the five standard material texture slots, as a loader read them.</summary>
+/// <summary>Cooked KTX2 payloads for a material's texture slots, as a loader read them: the slots of <see cref="PbrMaterialTextures"/>,
+/// each named in a built document by the same name with <c>Texture</c> appended (<c>SheenColorTexture</c> and
+/// <c>SpecularColorTexture</c> for <see cref="Sheen"/> and <see cref="Specular"/>).</summary>
 /// <remarks>Empty memory leaves its slot on the default texture. The renderer reads no KTX2:
 /// <see cref="Transcode"/> turns these into the upload-ready <see cref="PbrMaterialTextures"/> it takes.</remarks>
 public readonly record struct PbrKtx2Textures
@@ -143,10 +145,20 @@ public readonly record struct PbrKtx2Textures
     public ReadOnlyMemory<byte> Normal { get; init; }
     public ReadOnlyMemory<byte> Occlusion { get; init; }
     public ReadOnlyMemory<byte> Emissive { get; init; }
+    public ReadOnlyMemory<byte> Clearcoat { get; init; }
+    public ReadOnlyMemory<byte> ClearcoatNormal { get; init; }
+    public ReadOnlyMemory<byte> Sheen { get; init; }
+    public ReadOnlyMemory<byte> Anisotropy { get; init; }
+    public ReadOnlyMemory<byte> Specular { get; init; }
+    public ReadOnlyMemory<byte> Iridescence { get; init; }
+    public ReadOnlyMemory<byte> Transmission { get; init; }
+    public ReadOnlyMemory<byte> DetailColor { get; init; }
+    public ReadOnlyMemory<byte> DetailNormal { get; init; }
+    public ReadOnlyMemory<byte> Height { get; init; }
 
     /// <summary>Transcodes every slot for a device granting <paramref name="supported"/>
     /// (<see cref="IRenderer.SupportedTextureCompression"/>), each in its slot's colour space: sRGB for
-    /// base color and emissive, a normal-map layout for normal, linear data otherwise.</summary>
+    /// the base, emissive, sheen, specular and detail colors, a normal-map layout for the normals, linear data otherwise.</summary>
     /// <remarks>Pure CPU work with no renderer access, so any thread may call it; the payloads are read
     /// before it returns and not retained. A payload that transcodes to nothing is dropped, so its slot
     /// takes the default texture.</remarks>
@@ -157,6 +169,16 @@ public readonly record struct PbrKtx2Textures
         Normal = Decode(Normal, CompressedTextureUsage.NormalMap, supported),
         Occlusion = Decode(Occlusion, CompressedTextureUsage.LinearData, supported),
         Emissive = Decode(Emissive, CompressedTextureUsage.ColorSrgb, supported),
+        Clearcoat = Decode(Clearcoat, CompressedTextureUsage.LinearData, supported),
+        ClearcoatNormal = Decode(ClearcoatNormal, CompressedTextureUsage.NormalMap, supported),
+        Sheen = Decode(Sheen, CompressedTextureUsage.ColorSrgb, supported),
+        Anisotropy = Decode(Anisotropy, CompressedTextureUsage.LinearData, supported),
+        Specular = Decode(Specular, CompressedTextureUsage.ColorSrgb, supported),
+        Iridescence = Decode(Iridescence, CompressedTextureUsage.LinearData, supported),
+        Transmission = Decode(Transmission, CompressedTextureUsage.LinearData, supported),
+        DetailColor = Decode(DetailColor, CompressedTextureUsage.ColorSrgb, supported),
+        DetailNormal = Decode(DetailNormal, CompressedTextureUsage.NormalMap, supported),
+        Height = Decode(Height, CompressedTextureUsage.LinearData, supported),
     };
 
     private static CompressedTextureData? Decode(ReadOnlyMemory<byte> ktx2, CompressedTextureUsage usage, TextureCompressionFormats supported)
