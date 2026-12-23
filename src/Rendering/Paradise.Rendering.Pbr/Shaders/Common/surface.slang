@@ -46,7 +46,34 @@ struct PbrSurface
     float  roughness;
     float  occlusion; // baked/texture occlusion, 1 for none (SSAO is applied on top, in shading)
     float3 emissive;  // HDR, added after lighting (blooms in composite)
+    // The glTF material extensions, each defaulted from the material's factors.
+    float  specular;             // KHR_materials_specular: strength of a dielectric's reflection
+    float3 specularColor;        // and its colour at normal incidence
+    float  ior;                  // KHR_materials_ior
+    float  clearcoat;            // KHR_materials_clearcoat: the coat's strength, 0 for none
+    float  clearcoatRoughness;
+    float3 clearcoatNormal;      // world-space unit; the geometric normal, not the normal-mapped one
+    // Resolved, and shaded by nothing yet (#579's second part).
+    float3 sheenColor;           // KHR_materials_sheen
+    float  sheenRoughness;
+    float  anisotropy;           // KHR_materials_anisotropy: strength
+    float2 anisotropyDirection;  // unit, in the tangent frame: x along the tangent, y along the bitangent
+    float  iridescence;          // KHR_materials_iridescence: strength
+    float  iridescenceIor;
+    float  iridescenceThickness; // nanometres
 };
+
+PbrLayers surfaceLayers(PbrSurface surface)
+{
+    PbrLayers layers;
+    layers.specular = surface.specular;
+    layers.specularColor = surface.specularColor;
+    layers.ior = surface.ior;
+    layers.clearcoat = surface.clearcoat;
+    layers.clearcoatRoughness = surface.clearcoatRoughness;
+    layers.clearcoatNormal = surface.clearcoatNormal;
+    return layers;
+}
 
 /// The stock surface path without the alpha-mask cutout: what <c>resolvePbrSurface</c> resolves,
 /// for a material that is not alpha-masked. Its fragment shaders can keep early depth testing,
@@ -89,6 +116,21 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
     surface.emissive = emissiveTexture.Sample(baseColorSampler, transformEmissiveUv(input.texcoord)).rgb * material.emissiveFactor
                      + procEmissive;
 
+    PbrLayers layers = materialLayers(input);
+    surface.specular = layers.specular;
+    surface.specularColor = layers.specularColor;
+    surface.ior = layers.ior;
+    surface.clearcoat = layers.clearcoat;
+    surface.clearcoatRoughness = layers.clearcoatRoughness;
+    surface.clearcoatNormal = layers.clearcoatNormal;
+    surface.sheenColor = material.sheenColorFactor;
+    surface.sheenRoughness = material.sheenRoughnessFactor;
+    surface.anisotropy = material.anisotropyStrength;
+    surface.anisotropyDirection = float2(cos(material.anisotropyRotation), sin(material.anisotropyRotation));
+    surface.iridescence = material.iridescenceFactor;
+    surface.iridescenceIor = material.iridescenceIor;
+    surface.iridescenceThickness = material.iridescenceThicknessMaximum;
+
     return surface;
 }
 
@@ -109,12 +151,15 @@ PbrSurface resolvePbrSurface(FragmentInput input)
     return surface;
 }
 
-/// <c>shadePbrCore</c> over a resolved surface. The struct-shaped call, so a game shader that
-/// modified one field does not have to restate the remaining fields in the right order.
+/// <c>shadePbrCore</c> over a resolved surface, its extensions' fields included. The struct-shaped
+/// call, so a game shader that modified one field does not have to restate the remaining fields in
+/// the right order.
 float4 shadeSurface(FragmentInput input, PbrSurface surface)
 {
-    return shadePbrCore(input, surface.N, surface.baseColor, surface.metallic,
-        surface.roughness, surface.occlusion, surface.emissive);
+    PbrLayers layers = surfaceLayers(surface);
+    preparePbrSurface(input, surface.N, surface.baseColor, surface.metallic, surface.roughness, surface.emissive, layers);
+    return lightPbrSurface(input, surface.N, surface.baseColor, surface.metallic, surface.roughness,
+        surface.occlusion, surface.emissive, layers);
 }
 
 /// shadeSurface over a surface resolved without its cutout (resolvePbrSurfaceUnmasked): an
@@ -122,8 +167,16 @@ float4 shadeSurface(FragmentInput input, PbrSurface surface)
 /// its depth and shadow passes make (see shadePbrCoreMasked).
 float4 shadeSurfaceMasked(FragmentInput input, PbrSurface surface)
 {
-    return shadePbrCoreMasked(input, surface.N, surface.baseColor, surface.metallic,
-        surface.roughness, surface.occlusion, surface.emissive, materialCovers(surface.baseColor.a));
+    bool covered = materialCovers(surface.baseColor.a);
+    PbrLayers layers = surfaceLayers(surface);
+    preparePbrSurface(input, surface.N, surface.baseColor, surface.metallic, surface.roughness, surface.emissive, layers);
+    if (!covered)
+    {
+        discard;
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    return lightPbrSurface(input, surface.N, surface.baseColor, surface.metallic, surface.roughness,
+        surface.occlusion, surface.emissive, layers);
 }
 
 #endif // PARADISE_PBR_SURFACE_SLANG
