@@ -282,19 +282,54 @@ float3 skyReflection(float3 R, float roughness)
     return prefiltered;
 }
 
-/// The environment the clear coat reflects, before the coat's weight: the probes or the sky, and the
-/// screen-space reflection over them. That pass traces about the prepass's normal, the geometric one,
-/// whatever the roughness, so the coat takes from it by its own roughness.
-float3 coatEnvironment(PbrLayers layers, float3 worldPos, float3 V, bool probeLit, float4 ssr)
+/// sampleProbeIrradiancePair with the clear coat's reflected direction in the same pass over the
+/// probes: the weights are the base normal's, which the coat's differs from only by a normal map. A
+/// pass of its own cost a coat another 1.0-1.6 ms at 1080p (RX 6900 XT, Dozen, every feature on).
+bool sampleProbeIrradianceLayered(float3 worldPos, float3 N, float3 R, float3 V, PbrLayers layers,
+                                  out float3 irradianceN, out float3 irradianceR, out float3 irradianceCoat)
+{
+    irradianceN = float3(0.0, 0.0, 0.0);
+    irradianceR = float3(0.0, 0.0, 0.0);
+    irradianceCoat = float3(0.0, 0.0, 0.0);
+    ProbeCell cell;
+    if (!probeCell(worldPos, N, V, cell)) return false;
+    bool coated = layers.clearcoat > 0.0;
+    float2 octN = octEncode(N);
+    float2 octR = octEncode(R);
+    float2 octCoat = octEncode(reflect(-V, layers.clearcoatNormal));
+    float3 sumN = float3(0.0, 0.0, 0.0);
+    float3 sumR = float3(0.0, 0.0, 0.0);
+    float3 sumCoat = float3(0.0, 0.0, 0.0);
+    float weightSum = 0.0;
+    for (int corner = 0; corner < 8; corner++)
+    {
+        int3 coords;
+        float weight = probeCornerWeight(cell, corner, worldPos, N, coords);
+        if (weight < 0.0) continue;
+        sumN += probeIrradianceAt(coords, octN) * weight;
+        sumR += probeIrradianceAt(coords, octR) * weight;
+        if (coated) sumCoat += probeIrradianceAt(coords, octCoat) * weight;
+        weightSum += weight;
+    }
+    if (weightSum <= 0.0) return false;
+    float scale = probeVolume.params.x / weightSum;
+    irradianceN = sumN * scale;
+    irradianceR = sumR * scale;
+    irradianceCoat = sumCoat * scale;
+    return true;
+}
+
+/// The environment the clear coat reflects, before the coat's weight: the probes (`probeReflected`) or
+/// the sky, and the screen-space reflection over them. That pass traces about the prepass's normal, the
+/// geometric one, whatever the roughness, so the coat takes from it by its own roughness.
+float3 coatEnvironment(PbrLayers layers, float3 V, bool probeLit, float3 probeReflected, float4 ssr)
 {
     float3 N = layers.clearcoatNormal;
-    float3 R = reflect(-V, N);
     float3 reflected = float3(0.0, 0.0, 0.0);
-    float3 irradiance;
     if (probeLit)
-        sampleProbeIrradiancePair(worldPos, N, R, V, irradiance, reflected);
+        reflected = probeReflected;
     else if (frame.aaSettings.x > 0.5)
-        reflected = skyReflection(R, layers.clearcoatRoughness);
+        reflected = skyReflection(reflect(-V, N), layers.clearcoatRoughness);
     reflected = lerp(reflected, ssr.rgb, ssr.a * saturate(1.0 - layers.clearcoatRoughness / max(ssao.rtao.z, 1e-3)));
     float2 ab = envBrdfAb(layers.clearcoatRoughness, clamp(dot(N, V), 0.0001, 1.0));
     return reflected * saturate(ab.x + ab.y);
@@ -399,8 +434,14 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     float3 probeReflected;
     float3 R = reflect(-V, N);
     bool probeLit = false;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    float3 probeCoat = float3(0.0, 0.0, 0.0);
+    if (probeVolume.origin.w > 0.5 && input.instanceHighlight.z < 0.5
+        && sampleProbeIrradianceLayered(input.worldPos, N, R, V, layers, probeIrradiance, probeReflected, probeCoat))
+#else
     if (probeVolume.origin.w > 0.5 && input.instanceHighlight.z < 0.5
         && sampleProbeIrradiancePair(input.worldPos, N, R, V, probeIrradiance, probeReflected))
+#endif
     {
         hemisphereColor = probeIrradiance;
         probeLit = true;
@@ -519,7 +560,7 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // The coat lies over all of it, emission included: what it reflects does not get through.
     if (layers.clearcoat > 0.0)
     {
-        coatLight += coatEnvironment(layers, input.worldPos, V, probeLit, float4(ssrColor, ssrConfidence)) * occlusion;
+        coatLight += coatEnvironment(layers, V, probeLit, probeCoat, float4(ssrColor, ssrConfidence)) * occlusion;
         color = lerp(color, coatLight, clearcoatWeight(layers.clearcoat, dot(layers.clearcoatNormal, V)));
     }
 #endif

@@ -313,6 +313,11 @@ Preserve these contracts:
   `MaterialModels.cs` in the tests is their C# twin and `LayeredMaterialTests` compares whole lit pixels with it.
   Change the two together.
 
+What a layered material pays, on the benchmark's stress scene drawn wholly through a layered surface (`Main`
+pass, CPU path, 12,500 instances, 1080p, RX 6900 XT through Dozen, medians against the stock program): with specular
+and IOR 3–4% on Vulkan and 4–8% on Dawn, with a clear coat 7–8% and 10–12%. The coat shares the base layer's walk
+over the probes (`sampleProbeIrradianceLayered`); a walk of its own made it 27–30% with every feature on.
+
 The terms:
 
 - **Specular and IOR.** F0 is `min(((ior - 1) / (ior + 1))² · specularColor, 1) · specular` and f90 is `specular`,
