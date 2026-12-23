@@ -45,14 +45,18 @@ public class ExtendedMaterialTests
         return null;
     }
 
-    /// <summary>What this machine's device grants, printed for the runs whose hardware nobody here has (#578 step 1).</summary>
+    /// <summary>What this machine's device grants, printed, and written where CI prints it (<c>run-tests.sh</c>), for the runs
+    /// whose hardware a developer does not have (#578).</summary>
     [Test]
     public async Task the_device_grants_at_least_the_default_sampled_textures_and_an_option_holds_it_there()
     {
         using var backend = Backend(16, 16);
         if (backend is null) return;
         var granted = backend.MaxSampledTexturesPerShaderStage;
-        Console.WriteLine($"MaxSampledTexturesPerShaderStage: {granted} on {TestBackend.Describe(backend)}");
+        var report = $"MaxSampledTexturesPerShaderStage: {granted} on {TestBackend.Describe(backend)}";
+        Console.WriteLine(report);
+        if (Environment.GetEnvironmentVariable("PARADISE_GPU_REPORT") is { Length: > 0 } file)
+            await File.AppendAllTextAsync(file, report + "\n");
         await Assert.That(granted).IsGreaterThanOrEqualTo(16u);
         if (backend is WebGpuRenderer webGpu)
         {
