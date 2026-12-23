@@ -33,6 +33,14 @@ internal sealed class GpuShadowCasters : IDisposable
 
     public GpuShadowCasters(PbrContext ctx) => _ctx = ctx;
 
+    /// <summary>The most the visible lists may take: WebGPU's default <c>maxStorageBufferBindingSize</c>.</summary>
+    internal const long MaxVisibleBytes = 128L << 20;
+
+    /// <summary>The most views whose visible lists one storage binding holds: each view's has room for every instance at
+    /// every level. A frame that asks for more leaves its least important lights without a shadow.</summary>
+    public static int MaxViews(in GpuDrivenFrameData gpu) =>
+        gpu.Active ? (int)Math.Clamp(MaxVisibleBytes / (sizeof(uint) * Math.Max(1L, gpu.VisibleCapacity)), 1, int.MaxValue) : int.MaxValue;
+
     /// <summary>The indirect records, one per view and group.</summary>
     public BufferHandle ArgumentBuffer => _arguments.Buffer;
 
@@ -147,10 +155,10 @@ internal sealed class GpuShadowCasters : IDisposable
         if (_viewMatrices.Length < count) _viewMatrices = new Matrix4x4[DrawBufferCapacity.Grow(_viewMatrices.Length, count)];
         for (var view = 0; view < count; view++) _viewMatrices[view] = views[view].Vp;
         _viewProjections.Write<Matrix4x4>(renderer, "PbrGpuShadowViewProjections", _viewMatrices.AsSpan(0, count));
-        var argumentBytes = (ulong)(count * _gpu.GroupCount) * OcclusionCullingFeature.IndirectStride;
-        var visibleBytes = (ulong)(count * _gpu.VisibleCapacity) * sizeof(uint);
+        var argumentBytes = (ulong)count * (ulong)_gpu.GroupCount * OcclusionCullingFeature.IndirectStride;
+        var visibleBytes = (ulong)count * (ulong)_gpu.VisibleCapacity * sizeof(uint);
         _arguments.Ensure(renderer, "PbrGpuShadowArguments", argumentBytes, BufferUsage.Indirect);
-        _visible.Ensure(renderer, "PbrGpuShadowVisible", visibleBytes);
+        _visible.Ensure(renderer, "PbrGpuShadowVisible", visibleBytes, most: (ulong)MaxVisibleBytes);
         var arguments = graph.ImportBuffer(_arguments.Buffer, GraphResourceScope.GraphOnly);
         var visible = graph.ImportBuffer(_visible.Buffer, GraphResourceScope.GraphOnly);
         var tables = _gpu.Tables;
