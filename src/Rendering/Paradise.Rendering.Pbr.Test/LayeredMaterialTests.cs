@@ -422,9 +422,9 @@ public class LayeredMaterialTests
         using (backend)
         {
             var desc = s_plain with { Ior = 1.8f, Clearcoat = new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.2f } };
-            Vector4[] Draw(DrawPath? path, PbrMaterialDesc desc, out PbrPathReport report)
+            Vector4[] Draw(DrawPath? path, PbrMaterialDesc desc, out PbrPathReport report, bool stock = false, bool priming = true)
             {
-                using var rig = new Rig(backend, Layered());
+                using var rig = new Rig(backend, stock ? null : Layered());
                 if (path == DrawPath.Masked) desc = desc with { AlphaMode = PbrAlphaMode.Mask };
                 var material = rig.Material(desc);
                 var (vertices, indices) = Sphere(24, 48);
@@ -444,6 +444,7 @@ public class LayeredMaterialTests
                     });
                 scene.Instancing.Enabled = path is DrawPath.Instanced or DrawPath.GpuDriven;
                 scene.Visibility.GpuDriven = path == DrawPath.GpuDriven;
+                scene.Visibility.DepthPrimingEnabled = priming;
                 var image = rig.Render(scene, 2);
                 report = rig.Pbr.LastPathReport;
                 return image;
@@ -453,6 +454,20 @@ public class LayeredMaterialTests
             var drawn = Draw(path, desc, out var report);
             if (path == DrawPath.GpuDriven) await Assert.That(report.Content(PbrPathReason.None).Instances).IsEqualTo(3);
             await Assert.That(Differing(plain, Draw(null, s_plain, out _), 5e-3f)).IsGreaterThan(100);
+            if (path == DrawPath.Masked && Differing(plain, drawn, 2e-3f) > 0)
+            {
+                var worst = Enumerable.Range(0, plain.Length).MaxBy(i => Distance(plain[i], drawn[i]));
+                string Pair(string name, PbrMaterialDesc d, bool stock, bool priming)
+                {
+                    var (o, m) = (Draw(null, d, out _, stock, priming), Draw(path, d, out _, stock, priming));
+                    return $"{name}: at {o[worst]} | {m[worst]}, differing {Differing(o, m, 2e-3f)}, exact {Differing(o, m, 0f)}\n";
+                }
+                Assert.Fail($"texel ({worst % (int)Size}, {worst / (int)Size})\n"
+                    + Pair("stock, no extension", s_plain, true, true) + Pair("stock, no extension, priming off", s_plain, true, false)
+                    + Pair("layered, no extension", s_plain, false, true) + Pair("layered, IOR", s_plain with { Ior = 1.8f }, false, true)
+                    + Pair("layered, coat", desc, false, true) + Pair("layered, coat, priming off", desc, false, false)
+                    + $"neighbours {plain[worst - 1]} {plain[worst + 1]} {plain[worst - (int)Size]} {plain[worst + (int)Size]}, opaque again {Draw(null, desc, out _)[worst]}");
+            }
             await AssertSame(plain, drawn).ConfigureAwait(false);
         }
     }
