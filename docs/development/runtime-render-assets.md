@@ -57,8 +57,8 @@ identity by default), which the shaders apply as the matrix `PbrUvTransform.ToMa
 description also carries the factors of glTF's material extensions (#571): `Clearcoat`, `Sheen`, `Anisotropy`,
 `Specular`, `Ior` and `Iridescence`, null where a material does not use one, and `Extensions`, which says
 which are set. They reach the material block with glTF's defaults for the ones left null. A material that uses an
-extension draws through its program's layered variant, which shades with the specular, IOR and clear coat factors; the
-other extensions are shaded by nothing yet ([layered materials](rendering.md#layered-materials)).
+extension draws through its program's layered variant, which shades with the factors
+([layered materials](rendering.md#layered-materials)).
 
 Their textures are further slots of `PbrMaterialTextures` (#578), each with a transform on its extension's record:
 `Clearcoat` (red, its roughness in green), `ClearcoatNormal`, `Sheen` (sRGB color, roughness in alpha),

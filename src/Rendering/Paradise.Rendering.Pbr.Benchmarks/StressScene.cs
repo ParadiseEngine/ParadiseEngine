@@ -24,6 +24,7 @@ internal static class StressScene
             BaseColorFactor = new Vector4(0.3f + 0.08f * i, 0.8f - 0.06f * i, 0.4f + (i % 3) * 0.2f, 1f),
             RoughnessFactor = 0.4f + 0.06f * i,
             Ior = Ior(options), Specular = Specular(options), Clearcoat = Clearcoat(options),
+            Sheen = Sheen(options), Anisotropy = Anisotropy(options), Iridescence = Iridescence(options),
         }, Textures(options))).ToArray();
         var meshes = new PbrMesh[options.Meshes];
         for (var m = 0; m < meshes.Length; m++)
@@ -148,6 +149,15 @@ internal static class StressScene
     private static PbrClearcoat? Clearcoat(Options options) =>
         (options.With & SceneFeatures.CoatedMaterials) != 0 ? new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.1f } : null;
 
+    private static PbrSheen? Sheen(Options options) =>
+        (options.With & SceneFeatures.SheenMaterials) != 0 ? new PbrSheen { ColorFactor = new Vector3(0.5f), RoughnessFactor = 0.4f } : null;
+
+    private static PbrAnisotropy? Anisotropy(Options options) =>
+        (options.With & SceneFeatures.AnisotropicMaterials) != 0 ? new PbrAnisotropy { Strength = 0.7f, Rotation = 0.5f } : null;
+
+    private static PbrIridescence? Iridescence(Options options) =>
+        (options.With & SceneFeatures.IridescentMaterials) != 0 ? new PbrIridescence { Factor = 1f } : null;
+
     /// <summary>A small texture in every extension and feature slot with <c>--with extended-materials</c>, none otherwise.</summary>
     private static PbrMaterialTextures Textures(Options options)
     {
@@ -186,6 +196,7 @@ internal static class StressScene
                 BaseColorFactor = new Vector4(0.4f + 0.15f * i, 0.7f, 0.9f - 0.15f * i, 0.35f),
                 RoughnessFactor = 0.15f,
                 Ior = Ior(options), Specular = Specular(options), Clearcoat = Clearcoat(options),
+                Sheen = Sheen(options), Anisotropy = Anisotropy(options), Iridescence = Iridescence(options),
                 AlphaMode = PbrAlphaMode.Blend,
             }, Textures(options));
             var (vertices, indices) = Sphere(16, 32, new Vector4(2 + i, 1 + i, 0, 0.1f));
