@@ -68,8 +68,7 @@ struct PbrSurface
     float  clearcoat;            // KHR_materials_clearcoat: the coat's strength, 0 for none
     float  clearcoatRoughness;
     float3 clearcoatNormal;      // world-space unit: the geometric normal, not the normal-mapped N
-    // Resolved, and shaded by nothing yet (#579's second part).
-    float3 sheenColor;           // KHR_materials_sheen
+    float3 sheenColor;           // KHR_materials_sheen, black for none
     float  sheenRoughness;
     float  anisotropy;           // KHR_materials_anisotropy: its strength
     float2 anisotropyDirection;  // unit, x along the tangent and y along the bitangent
@@ -87,6 +86,13 @@ PbrLayers surfaceLayers(PbrSurface surface)
     layers.clearcoat = surface.clearcoat;
     layers.clearcoatRoughness = surface.clearcoatRoughness;
     layers.clearcoatNormal = surface.clearcoatNormal;
+    layers.sheenColor = surface.sheenColor;
+    layers.sheenRoughness = surface.sheenRoughness;
+    layers.anisotropy = surface.anisotropy;
+    layers.anisotropyDirection = surface.anisotropyDirection;
+    layers.iridescence = surface.iridescence;
+    layers.iridescenceIor = surface.iridescenceIor;
+    layers.iridescenceThickness = surface.iridescenceThickness;
     return layers;
 }
 #endif
@@ -140,14 +146,13 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
     surface.clearcoat = layers.clearcoat;
     surface.clearcoatRoughness = layers.clearcoatRoughness;
     surface.clearcoatNormal = layers.clearcoatNormal;
-    surface.sheenColor = material.sheenColorFactor;
-    surface.sheenRoughness = material.sheenRoughnessFactor;
-    surface.anisotropy = material.anisotropyStrength;
-    surface.anisotropyDirection = float2(cos(material.anisotropyRotation), sin(material.anisotropyRotation));
-    surface.iridescence = material.iridescenceFactor;
-    surface.iridescenceIor = material.iridescenceIor;
-    // Without a thickness texture, the maximum: KHR_materials_iridescence.
-    surface.iridescenceThickness = material.iridescenceThicknessMaximum;
+    surface.sheenColor = layers.sheenColor;
+    surface.sheenRoughness = layers.sheenRoughness;
+    surface.anisotropy = layers.anisotropy;
+    surface.anisotropyDirection = layers.anisotropyDirection;
+    surface.iridescence = layers.iridescence;
+    surface.iridescenceIor = layers.iridescenceIor;
+    surface.iridescenceThickness = layers.iridescenceThickness;
 #endif
 
     return surface;

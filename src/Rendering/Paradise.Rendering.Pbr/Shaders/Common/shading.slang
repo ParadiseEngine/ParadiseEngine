@@ -24,6 +24,15 @@ struct PbrLayers
     float  clearcoat;
     float  clearcoatRoughness;
     float3 clearcoatNormal;
+    float3 sheenColor;
+    float  sheenRoughness;
+    float  anisotropy;
+    float2 anisotropyDirection;
+    float  iridescence;
+    float  iridescenceIor;
+    float  iridescenceThickness;
+
+    bool hasSheen() { return any(sheenColor > float3(0.0, 0.0, 0.0)); }
 
     /// Whether the dielectric reflectance is another than glTF's default, the 0.04 of an IOR of 1.5.
     bool hasDielectric() { return ior != 1.5 || specular != 1.0 || any(specularColor != float3(1.0, 1.0, 1.0)); }
@@ -39,8 +48,25 @@ PbrLayers materialLayers(FragmentInput input)
     layers.clearcoat = material.clearcoatFactor;
     layers.clearcoatRoughness = material.clearcoatRoughnessFactor;
     layers.clearcoatNormal = normalize(input.isFrontFace ? input.worldNormal : -input.worldNormal);
+    layers.sheenColor = material.sheenColorFactor;
+    layers.sheenRoughness = material.sheenRoughnessFactor;
+    layers.anisotropy = material.anisotropyStrength;
+    layers.anisotropyDirection = float2(cos(material.anisotropyRotation), sin(material.anisotropyRotation));
+    layers.iridescence = material.iridescenceFactor;
+    layers.iridescenceIor = material.iridescenceIor;
+    // Without a thickness texture, the maximum: KHR_materials_iridescence.
+    layers.iridescenceThickness = material.iridescenceThicknessMaximum;
     return layers;
 }
+
+/// What the lighting works out of the layers once a fragment, for every light.
+struct PbrLayerTerms
+{
+    float3 anisotropicT;      // the direction an anisotropic surface is rough along, unit, in the shading plane
+    float3 anisotropicB;
+    float3 iridescentFresnel; // the thin film's reflectance at the view angle
+    float  sheenScale;        // what the sheen leaves the layers under it at the view angle
+};
 #endif
 
 // --- PBR helper functions ---
@@ -101,6 +127,7 @@ float3 evaluateDirectLight(
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
     float f90,
     PbrLayers layers,
+    PbrLayerTerms terms,
     inout float3 coatLight, // what the light gives the clear coat, before the coat's weight
 #endif
     float2 fragCoord)
@@ -165,12 +192,38 @@ float3 evaluateDirectLight(
     float m2 = m * m;
     float3 F = F0 + (f90 - F0) * (m2 * m2 * m);
     float specularAmount = light.shadowAtlas.z;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    if (layers.iridescence > 0.0)
+        F = lerp(F, terms.iridescentFresnel, layers.iridescence);
+#endif
     // energyComp: Filament/Godot multiscatter compensation (computed once per fragment).
     float3 specular = D * Vis * F * (PI * specularAmount) * energyComp;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    if (layers.anisotropy > 0.0)
+    {
+        // The light's size widened N.H above: H leans toward N by as much.
+        float3 h = float3(dot(terms.anisotropicT, H), dot(terms.anisotropicB, H), cNdotH);
+        h.xy *= sqrt(max(1.0 - cNdotH * cNdotH, 0.0) / max(dot(h.xy, h.xy), 1e-12));
+        float lobe = ggxAnisotropicLobe(
+            float3(dot(terms.anisotropicT, L), dot(terms.anisotropicB, L), NdotL),
+            float3(dot(terms.anisotropicT, V), dot(terms.anisotropicB, V), NdotV), h, roughness, layers.anisotropy);
+        specular = lobe * F * specularAmount * energyComp;
+    }
+#endif
     // Godot's default Lambert has NO (1-F) energy split against the specular lobe — only the
     // metallic suppression. Matching that (dropping the (1-F)) restores grazing-angle diffuse.
     float3 kD = float3(1.0 - metallic, 1.0 - metallic, 1.0 - metallic);
     float3 diffuse = kD * baseColor;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    float3 sheen = float3(0.0, 0.0, 0.0);
+    if (layers.hasSheen())
+    {
+        float scale = min(terms.sheenScale, 1.0 - max3(layers.sheenColor) * sheenAlbedo(NdotL, layers.sheenRoughness));
+        diffuse *= scale;
+        specular *= scale;
+        sheen = layers.sheenColor * (sheenLobe(NdotL, NdotV, cNdotH, layers.sheenRoughness) * specularAmount);
+    }
+#endif
     float3 radiance = light.colorAndIntensity.rgb * light.colorAndIntensity.w * attenuation;
     float shadow = sampleSceneLightShadow(light, lightIndex, worldPos, geoN, L, fragCoord);
     // Contact shadows cannot further darken a fully shadowed light.
@@ -183,8 +236,10 @@ float3 evaluateDirectLight(
             saturate(sizeA + dot(layers.clearcoatNormal, H)), layers.clearcoatRoughness);
         coatLight += lobe * specularAmount * radiance * coatNdotL * shadow;
     }
-#endif
+    return (diffuse + specular + sheen) * radiance * NdotL * shadow;
+#else
     return (diffuse + specular) * radiance * NdotL * shadow;
+#endif
 }
 
 // Widen roughness based on how fast the shading normal changes across the screen.
@@ -261,10 +316,44 @@ void preparePbrSurface(FragmentInput input, inout float3 N, inout float4 baseCol
 void preparePbrLayers(inout PbrLayers layers)
 {
     layers.clearcoatRoughness = max(layers.clearcoatRoughness, 0.04);
+    // sheenAlbedo's range; a smoother sheen lies within four degrees of grazing.
+    layers.sheenRoughness = clamp(layers.sheenRoughness, 0.07, 1.0);
+    layers.sheenColor = saturate(layers.sheenColor);
+    layers.anisotropy = saturate(layers.anisotropy);
     // By the material's bit, not the surface's value: WGSL takes derivatives only in uniform control
     // flow. A surface that coats a material without the extension keeps the roughness it set.
     if ((material.extensions & MaterialClearcoat) != 0u)
         layers.clearcoatRoughness = applySpecularAntiAliasing(layers.clearcoatRoughness, layers.clearcoatNormal);
+}
+
+/// The layers' terms for a prepared surface. `F0` is the base layer's, under the film.
+PbrLayerTerms pbrLayerTerms(FragmentInput input, float3 N, float3 V, float3 F0, inout PbrLayers layers)
+{
+    PbrLayerTerms terms;
+    float NdotV = saturate(dot(N, V));
+    terms.anisotropicT = float3(0.0, 0.0, 0.0);
+    terms.anisotropicB = float3(0.0, 0.0, 0.0);
+    if (layers.anisotropy > 0.0)
+    {
+        // sampleNormal's frame, about the shading normal; without a tangent the surface is isotropic.
+        float3 T = input.worldTangent.xyz - N * dot(N, input.worldTangent.xyz);
+        float2 direction = layers.anisotropyDirection;
+        if (dot(T, T) < 1e-8 || dot(direction, direction) < 1e-8)
+        {
+            layers.anisotropy = 0.0;
+        }
+        else
+        {
+            T = normalize(T);
+            terms.anisotropicT = normalize(T * direction.x + cross(N, T) * (input.worldTangent.w * direction.y));
+            terms.anisotropicB = cross(N, terms.anisotropicT);
+        }
+    }
+    terms.iridescentFresnel = layers.iridescence > 0.0
+        ? iridescentFresnel(NdotV, layers.iridescenceIor, layers.iridescenceThickness, F0) : float3(0.0, 0.0, 0.0);
+    terms.sheenScale = layers.hasSheen()
+        ? 1.0 - max3(layers.sheenColor) * sheenAlbedo(NdotV, layers.sheenRoughness) : 1.0;
+    return terms;
 }
 
 /// The sky's prefiltered radiance along a reflected direction, its sun included, as lightPbrSurface
@@ -364,6 +453,11 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         f90i = f90;
     }
     float3 coatLight = float3(0.0, 0.0, 0.0);
+    PbrLayerTerms terms = pbrLayerTerms(input, N, V, F0, layers);
+    // The lights take the film's reflectance itself, the environment the F0 that stands for it.
+    float3 lightF0 = F0;
+    if (layers.iridescence > 0.0)
+        F0 = lerp(F0, schlickF0(terms.iridescentFresnel, saturate(dot(N, V))), layers.iridescence);
 #endif
 
     // Filament/Godot multiscatter energy compensation, computed once per fragment from the
@@ -409,7 +503,11 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
                 N,
                 geoN,
                 V,
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+                lightF0,
+#else
                 F0,
+#endif
                 baseColor.rgb,
                 metallic,
                 roughness,
@@ -417,6 +515,7 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
                 f90,
                 layers,
+                terms,
                 coatLight,
 #endif
                 input.position.xy);
@@ -432,7 +531,12 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     float3 hemisphereColor;
     float3 probeIrradiance;
     float3 probeReflected;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    float3 R = reflect(-V, layers.anisotropy > 0.0
+        ? anisotropicBentNormal(N, terms.anisotropicB, V, roughness, layers.anisotropy) : N);
+#else
     float3 R = reflect(-V, N);
+#endif
     bool probeLit = false;
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
     float3 probeCoat = float3(0.0, 0.0, 0.0);
@@ -542,6 +646,13 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         ambient += prefiltered * energyComp * (F0 * envAb.x + f90i * envAb.y) * occlusion * (1.0 - ssrWeight);
     }
     ambient += ssrColor * ssrWeight * energyComp * (F0 * envAb.x + f90i * envAb.y) * occlusion;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    // The sheen's lobe is as wide as the diffuse one, so it takes the irradiance, not a reflection. Its
+    // albedo is both what it adds and what the layers under it lost: the sum gains no energy.
+    if (layers.hasSheen())
+        ambient = ambient * terms.sheenScale + layers.sheenColor * hemisphereColor
+            * (sheenAlbedo(saturate(dot(N, V)), layers.sheenRoughness) * exposure * occlusion);
+#endif
 
     float3 color = ambient + Lo;
     float transmission = saturate(material.transmissionFactor);
