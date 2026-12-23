@@ -388,8 +388,8 @@ Preserve these contracts:
 
 ### Extended materials
 
-The textures of glTF's material extensions and of the material features need nine slots more than a device at
-WebGPU's default has, so they are bound only by a second variant of the main-pass programs (#578): `pbrExtended`,
+The textures of glTF's material extensions and of the material features need 25 slots where a device at WebGPU's
+default has 16, so they are bound only by a second variant of the main-pass programs (#578): `pbrExtended`,
 `pbrInstancedExtended` and each surface shader's `.extended`, the base source compiled with
 `PARADISE_PBR_EXTENDED_MATERIAL`. The variant adds group-2 bindings 32 to 42, a second uniform block
 (`ExtendedMaterialUniforms`: the textures' transforms and the features' fields) and ten textures, 25 a stage in all.
@@ -408,9 +408,10 @@ Preserve these contracts:
   material takes it where `MaterialPrograms.ExtendedMaterialGroup` finds the variant and its layout fits the device;
   otherwise it draws through the base program, uploads none of those textures, and the renderer logs why, once a
   program (`PbrRenderer.SupportsExtendedMaterials` asks beforehand).
-- A material that needs none pays nothing: base programs, layouts and blocks are what they were, the variant's
-  programs are loaded when the first such material is made, and its pipelines are built when one first draws
-  (`a_renderer_with_no_extended_material_builds_no_extended_pipeline_and_loads_no_extended_program`).
+- A material that needs none pays nothing: base programs, layouts and blocks are what they were, the stock
+  variants are loaded when the first such material is made (or a surface shader is registered, whose own variant is
+  checked against them), and pipelines are built when one first draws
+  (`a_renderer_with_no_extended_material_builds_no_extended_pipeline`).
 - The variant is keyed as a program of its own, the complement of its base's ID (`GetDrawProgramId`), in the pipeline
   caches and in the GPU-driven groups' order. `GetProgramId` stays the ID the game registered.
 - Only the main pass has a variant. The prepass, shadow, motion and priming passes bind the base layout, through

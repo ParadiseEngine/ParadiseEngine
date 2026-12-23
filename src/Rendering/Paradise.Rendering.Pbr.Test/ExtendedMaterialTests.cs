@@ -379,7 +379,7 @@ public class ExtendedMaterialTests
     }
 
     [Test]
-    public async Task a_renderer_with_no_extended_material_builds_no_extended_pipeline_and_loads_no_extended_program()
+    public async Task a_renderer_with_no_extended_material_builds_no_extended_pipeline()
     {
         var backend = new ResourceTrackingRenderer { MaxSampledTexturesPerShaderStage = CapableLimit };
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 32, 32);
