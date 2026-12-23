@@ -20,7 +20,7 @@ namespace Paradise.Rendering.ShaderReload;
 /// pbr.RenderFrame(scene);
 /// </code>
 /// <para>A surface shader (<see cref="PbrRenderer.RegisterSurfaceShader"/>) is watched the same way, by its name: an edit
-/// to its file generates and compiles its four programs again, as the build does, and
+/// to its file generates and compiles its programs again, as the build does, and
 /// <see cref="PbrRenderer.ReloadSurfaceShader"/> replaces them together.</para>
 /// <para>The engine's own programs (<c>pbr</c>, <c>shadow</c>, <c>bloom</c>, …) are watched by name with
 /// <see cref="WatchEngineProgram(string)"/>, or all at once with <see cref="WatchEnginePrograms"/>, and replaced with
@@ -73,7 +73,7 @@ public sealed partial class MaterialProgramReloader : IDisposable
 
     /// <summary>Replaces custom program <paramref name="programId"/> whenever the manifest's shader
     /// <paramref name="shaderName"/>, or a file it includes, changes; where it names a surface shader, the surface's
-    /// four programs whenever its file, or a file they include, changes.</summary>
+    /// programs whenever its file, or a file they include, changes.</summary>
     public void Watch(int programId, string shaderName)
     {
         if (_manifest.FindSurface(shaderName) is { } surface) Watch(programId, surface);

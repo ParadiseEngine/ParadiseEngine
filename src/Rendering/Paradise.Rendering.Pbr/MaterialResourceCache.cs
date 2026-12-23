@@ -62,15 +62,18 @@ public sealed class MaterialResourceCache : IDisposable
     /// cut out by the surface's opacity, or placed by its vertex hook.</param>
     /// <param name="Displaces">Whether its surface shader moves its vertices, in every pass.</param>
     /// <param name="ParameterBuffers">One for each block of <paramref name="Parameters"/>, which the material owns.</param>
-    /// <param name="ExtendedUbo">The second block of a material drawn through its program's extended variant; invalid for
+    /// <param name="Variant">The variant of its program the main pass draws it with.</param>
+    /// <param name="ExtendedUbo">The second block of a material whose variant declares the reserved bindings; invalid for
     /// every other. <paramref name="Group"/> then holds the reserved bindings, and <paramref name="DepthGroup"/> the program's
     /// base layout for the passes that have no variant.</param>
     private sealed record MaterialEntry(BufferHandle Ubo, BindGroupHandle Group, bool Blend, int ProgramId,
         BindGroupEntryDesc[] Entries, BindGroupLayoutDesc Layout, TextureKey[] Textures,
         TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull, bool Cutout,
         BindGroupHandle DepthGroup = default, bool SurfaceDepth = false, bool Displaces = false,
-        MaterialParameters? Parameters = null, BufferHandle[]? ParameterBuffers = null, BufferHandle ExtendedUbo = default)
+        MaterialParameters? Parameters = null, BufferHandle[]? ParameterBuffers = null, BufferHandle ExtendedUbo = default,
+        PbrMaterialVariant Variant = PbrMaterialVariant.Base)
     {
+        /// <summary>Whether <see cref="Group"/> holds the reserved bindings, so that the passes without a variant bind another.</summary>
         public bool Extended => ExtendedUbo.IsValid;
     }
 
@@ -82,9 +85,6 @@ public sealed class MaterialResourceCache : IDisposable
     /// <see cref="StandardMaterialEntryCount"/> to the one before.</summary>
     public const int ReservedMaterialBindingStart = 32;
 
-    /// <summary>The reserved entries of an extended material: its second block and ten textures (bindings 32..42).</summary>
-    private const int ExtendedMaterialEntryCount = 11;
-
     /// <summary>Uploaded textures, each shared by every material slot with its format and content.</summary>
     public int TextureCount => _textureCache.Count;
 
@@ -93,9 +93,9 @@ public sealed class MaterialResourceCache : IDisposable
 
     internal Func<bool>? IsFrameInProgress { private get; init; }
 
-    /// <summary>The group-2 layout of a program's extended variant for a named material that needs it, or null where it draws
-    /// through the base program; a cache without a renderer has no variants.</summary>
-    internal Func<int, string?, BindGroupLayoutDesc?>? ExtendedMaterialGroup { private get; init; }
+    /// <summary>The group-2 layout of a program's variant for a named material that wants it, or null where the program or the
+    /// device does not offer it; a cache without a renderer has no variants.</summary>
+    internal Func<int, PbrMaterialVariant, string?, BindGroupLayoutDesc?>? VariantMaterialGroup { private get; init; }
 
     public MaterialResourceCache(IRenderer renderer, ShaderProgramDesc program, ushort maxAnisotropy = 16)
         : this(renderer, program, maxAnisotropy, registry: null)
@@ -313,9 +313,16 @@ public sealed class MaterialResourceCache : IDisposable
                     "or target supplies it.", nameof(extraEntries));
         }
 
-        var extendedLayout = ExtendedUseOf(material, textures) == ExtendedMaterialUse.None
-            ? null
-            : ExtendedMaterialGroup?.Invoke(programId, material.Name);
+        var variant = PbrMaterialVariant.Base;
+        var variantLayout = layout;
+        foreach (var wanted in WantedVariants(material, textures))
+        {
+            if (VariantMaterialGroup?.Invoke(programId, wanted, material.Name) is not { } offered) continue;
+            (variant, variantLayout) = (wanted, offered);
+            break;
+        }
+        // A variant without the reserved bindings has the base layout, so one group serves every pass.
+        var bindsExtended = variantLayout.Entries.Length > layout.Entries.Length;
 
         var uniforms = Uniforms(material);
         var uboDesc = new BufferDesc($"PbrMaterial[{_materials.Count}]", 0, BufferUsage.Uniform);
@@ -334,7 +341,7 @@ public sealed class MaterialResourceCache : IDisposable
             var emissive = ResolveTexture(textures.Emissive, _defaultWhite, references);
 
             var baseEntryCount = StandardMaterialEntryCount + extraCount;
-            var entries = new BindGroupEntryDesc[baseEntryCount + (extendedLayout is null ? 0 : ExtendedMaterialEntryCount)];
+            var entries = new BindGroupEntryDesc[variantLayout.Entries.Length];
             entries[0] = BindGroupEntryDesc.ForBuffer(0, ubo, 0, (ulong)System.Runtime.CompilerServices.Unsafe.SizeOf<MaterialUniformsGpu>());
             entries[1] = BindGroupEntryDesc.ForTexture(1, baseColor);
             entries[2] = BindGroupEntryDesc.ForSampler(2, _sampler);
@@ -343,14 +350,14 @@ public sealed class MaterialResourceCache : IDisposable
             entries[5] = BindGroupEntryDesc.ForTexture(5, occlusion);
             entries[6] = BindGroupEntryDesc.ForTexture(6, emissive);
             extras.CopyTo(entries, StandardMaterialEntryCount);
-            if (extendedLayout is not null)
+            if (bindsExtended)
             {
                 var extended = ExtendedUniforms(material, textures);
                 extendedUbo = _renderer.CreateBufferWithData(new BufferDesc($"PbrMaterialExtended[{materialId}]", 0, BufferUsage.Uniform),
                     MemoryMarshal.CreateReadOnlySpan(ref extended, 1));
                 WriteExtendedEntries(entries.AsSpan(baseEntryCount), extendedUbo, textures, references);
             }
-            group = _renderer.CreateBindGroup(new BindGroupDesc($"PbrMaterialGroup[{materialId}]", extendedLayout ?? layout, entries));
+            group = _renderer.CreateBindGroup(new BindGroupDesc($"PbrMaterialGroup[{materialId}]", variantLayout, entries));
 
             // Transmission needs the alpha-blend pipeline even for AlphaMode=Opaque materials.
             var blend = material.AlphaMode == PbrAlphaMode.Blend || material.TransmissionFactor > 0f;
@@ -360,7 +367,7 @@ public sealed class MaterialResourceCache : IDisposable
             var surface = _surfaceDisplaces.TryGetValue(programId, out var displaces);
             var cutout = material.AlphaMode == PbrAlphaMode.Mask && !blend
                 && (programId == 0 || surface || _programOptions[programId].StockAlphaCutout);
-            if (extendedLayout is not null)
+            if (bindsExtended)
             {
                 if (surface || cutout) depthGroup = CreateBaseGroup(materialId, layout, entries);
             }
@@ -368,12 +375,12 @@ public sealed class MaterialResourceCache : IDisposable
             {
                 depthGroup = CreateBaseGroup(materialId, _materialGroupLayout, entries);
             }
-            var entry = new MaterialEntry(ubo, group, blend, programId, entries, extendedLayout ?? layout, references.ToArray(),
+            var entry = new MaterialEntry(ubo, group, blend, programId, entries, variantLayout, references.ToArray(),
                 new TraceSurface(material.BaseColorFactor, material.EmissiveFactor, material.MetallicFactor),
                 opaque && (programId == 0 || _programOptions[programId].OpaqueCoverage),
                 opaque && (programId == 0 || _programOptions[programId].AllowsOpaqueReordering),
                 material.DoubleSided ? CullMode.None : CullMode.Back,
-                cutout, depthGroup, surface && (cutout || displaces), displaces, parameters, parameterBuffers, extendedUbo);
+                cutout, depthGroup, surface && (cutout || displaces), displaces, parameters, parameterBuffers, extendedUbo, variant);
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
             _materialCount++;
@@ -399,21 +406,12 @@ public sealed class MaterialResourceCache : IDisposable
         _renderer.CreateBindGroup(new BindGroupDesc($"PbrMaterialDepthGroup[{materialId}]", layout,
             entries.AsMemory(0, layout.Entries.Length)));
 
-    /// <summary>Why a material needs its program's extended variant.</summary>
-    [Flags]
-    internal enum ExtendedMaterialUse
-    {
-        None = 0,
-        /// <summary>It has an extension or feature texture.</summary>
-        Textures = 1,
-        /// <summary>It has feature data: detail, height or triplanar mapping.</summary>
-        Features = 2,
-    }
-
-    /// <summary>The one place that decides whether a material asks for the extended variant.</summary>
-    internal static ExtendedMaterialUse ExtendedUseOf(PbrMaterialDesc material, in PbrMaterialTextures textures) =>
-        (textures.ExtendedSlots == 0 ? 0 : ExtendedMaterialUse.Textures)
-        | (material.Detail is null && material.Height is null && material.Triplanar is null ? 0 : ExtendedMaterialUse.Features);
+    /// <summary>The variants a material asks for, the one that draws the most of it first: it takes the first its program and
+    /// the device offer, and the base program where they offer none. The one place that decides it.</summary>
+    internal static ReadOnlySpan<PbrMaterialVariant> WantedVariants(PbrMaterialDesc material, in PbrMaterialTextures textures) =>
+        textures.ExtendedSlots != 0 || material.Detail is not null || material.Height is not null || material.Triplanar is not null
+            ? [PbrMaterialVariant.Extended]
+            : [];
 
     private void WriteExtendedEntries(Span<BindGroupEntryDesc> entries, BufferHandle ubo, in PbrMaterialTextures textures,
         List<TextureKey> references)
@@ -707,13 +705,16 @@ public sealed class MaterialResourceCache : IDisposable
 
     /// <summary>Whether the material draws through its program's extended variant, with its extension textures and feature
     /// data; see <see cref="PbrRenderer.SupportsExtendedMaterials"/>.</summary>
-    public bool IsExtended(int materialId) => GetMaterial(materialId).Extended;
+    public bool IsExtended(int materialId) => VariantOf(materialId) == PbrMaterialVariant.Extended;
 
-    /// <summary>What the main pass draws the material with: its program, or that program's extended variant.</summary>
+    /// <summary>The variant of its program the main pass draws the material with.</summary>
+    public PbrMaterialVariant VariantOf(int materialId) => GetMaterial(materialId).Variant;
+
+    /// <summary>What the main pass draws the material with: its program, or a variant of it.</summary>
     internal int GetDrawProgramId(int materialId)
     {
         var material = GetMaterial(materialId);
-        return material.Extended ? MaterialPrograms.ExtendedId(material.ProgramId) : material.ProgramId;
+        return MaterialPrograms.VariantId(material.ProgramId, material.Variant);
     }
 
     /// <param name="uniformBlocks">The program's reflected uniform blocks, which material parameters are checked against.</param>

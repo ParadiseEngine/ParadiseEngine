@@ -12,7 +12,7 @@ public sealed partial class SlangCompiler
 
     /// <summary>Writes the files <c>SlangSurfaceShaders.targets</c> generates for <paramref name="surface"/> into
     /// <paramref name="directory"/>, as the build writes them into <c>obj/…/surface/</c>: the probe, which it compiles
-    /// to learn whether the file defines the vertex hook, the four programs' sources and <c>&lt;name&gt;.surface.json</c>.</summary>
+    /// to learn whether the file defines the vertex hook, the programs' sources and <c>&lt;name&gt;.surface.json</c>.</summary>
     /// <remarks>For the same surface file each is byte for byte the build's. Only an undefined <c>displace</c> means the
     /// file has no hook: a file with an error of its own is generated with one, so that its programs report the error.</remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
@@ -40,17 +40,18 @@ public sealed partial class SlangCompiler
         }
 
         var main = Program("", "surfaceMain.slang");
-        var extended = Program(".extended", "surfaceMain.slang", "#define PARADISE_PBR_EXTENDED_MATERIAL");
+        var variants = PbrMaterialVariants.All.ToDictionary(static info => info.Variant,
+            info => Program(info.SurfaceSuffix, "surfaceMain.slang", [.. info.Defines.Select(static define => "#define " + define)]));
         var depth = Program(".depth", "surfaceDepth.slang");
         var motion = Program(".motion", "surfaceMotion.slang");
         var description = Path.Combine(root, surface.Name + ".surface.json");
         WriteLines(description, $"{{ \"displaces\": {(displaces ? "true" : "false")} }}");
-        return new SlangSurfaceGeneration(surface, displaces, main, extended, depth, motion,
-            [probe, main.Path, extended.Path, depth.Path, motion.Path, description]);
+        return new SlangSurfaceGeneration(surface, displaces, main, variants, depth, motion,
+            [probe, main.Path, .. variants.Values.Select(static variant => variant.Path), depth.Path, motion.Path, description]);
     }
 
     /// <summary>Generates <paramref name="surface"/>'s programs as <see cref="GenerateSurface"/> does, under
-    /// <paramref name="outputDirectory"/>'s <c>surface/</c>, and compiles the four into <paramref name="outputDirectory"/>
+    /// <paramref name="outputDirectory"/>'s <c>surface/</c>, and compiles them into <paramref name="outputDirectory"/>
     /// at once, as <see cref="Compile"/> compiles a shader.</summary>
     /// <returns>The programs, or the compiler's diagnostics for those that failed; never throws for a surface that does
     /// not compile.</returns>
@@ -65,7 +66,8 @@ public sealed partial class SlangCompiler
         // slangc reports the files it read with their links resolved: so are the generated sources' paths, which tells
         // them apart from what the surface depends on.
         var generation = GenerateSurface(surface, ResolveLinks(Path.Combine(outputDirectory, "surface")), cancellationToken);
-        var extended = Task.Run(() => Compile(generation.Extended, outputDirectory, cancellationToken), CancellationToken.None);
+        var variants = generation.Variants.ToDictionary(static variant => variant.Key,
+            variant => Task.Run(() => Compile(variant.Value, outputDirectory, cancellationToken), CancellationToken.None));
         var depth = Task.Run(() => Compile(generation.Depth, outputDirectory, cancellationToken), CancellationToken.None);
         var motion = Task.Run(() => Compile(generation.Motion, outputDirectory, cancellationToken), CancellationToken.None);
         SlangCompilation main;
@@ -78,7 +80,7 @@ public sealed partial class SlangCompiler
             // No compiler outlives the call, whichever way it ends.
             try
             {
-                Task.WaitAll(extended, depth, motion);
+                Task.WaitAll([.. variants.Values, depth, motion]);
             }
             catch (AggregateException)
             {
@@ -86,7 +88,8 @@ public sealed partial class SlangCompiler
             }
         }
 
-        return new SlangSurfaceCompilation(generation, main, extended.GetAwaiter().GetResult(), depth.GetAwaiter().GetResult(),
+        return new SlangSurfaceCompilation(generation, main,
+            variants.ToDictionary(static variant => variant.Key, static variant => variant.Value.GetAwaiter().GetResult()), depth.GetAwaiter().GetResult(),
             motion.GetAwaiter().GetResult(), Stopwatch.GetElapsedTime(started));
     }
 
@@ -145,27 +148,27 @@ public sealed partial class SlangCompiler
 /// <param name="Surface">The surface shader they were generated from.</param>
 /// <param name="Displaces">Whether the file defines the vertex hook, as its probe found.</param>
 /// <param name="Main">The main pass's program, <c>Shaders.&lt;name&gt;</c>.</param>
-/// <param name="Extended">The main pass's program for materials with extension textures, <c>Shaders.&lt;name&gt;.extended</c>.</param>
+/// <param name="Variants">The main pass's program as each of <see cref="PbrMaterialVariants.All"/>, <c>Shaders.&lt;name&gt;.extended</c> say.</param>
 /// <param name="Depth">The prepass and shadow casters' program, <c>Shaders.&lt;name&gt;.depth</c>.</param>
 /// <param name="Motion">The motion vectors' program, <c>Shaders.&lt;name&gt;.motion</c>.</param>
-/// <param name="Files">Every file written: the probe, the four programs' sources and the surface's description.</param>
+/// <param name="Files">Every file written: the probe, the programs' sources and the surface's description.</param>
 public sealed record SlangSurfaceGeneration(SlangSurfaceSource Surface, bool Displaces, SlangShaderSource Main,
-    SlangShaderSource Extended, SlangShaderSource Depth, SlangShaderSource Motion, IReadOnlyList<string> Files);
+    IReadOnlyDictionary<PbrMaterialVariant, SlangShaderSource> Variants, SlangShaderSource Depth, SlangShaderSource Motion, IReadOnlyList<string> Files);
 
-/// <summary>The outcome of one <see cref="SlangCompiler.CompileSurface"/>: a surface shader's four programs, or why
+/// <summary>The outcome of one <see cref="SlangCompiler.CompileSurface"/>: a surface shader's programs, or why
 /// some are missing.</summary>
 public sealed class SlangSurfaceCompilation
 {
-    internal SlangSurfaceCompilation(SlangSurfaceGeneration generation, SlangCompilation main, SlangCompilation extended,
-        SlangCompilation depth, SlangCompilation motion, TimeSpan duration)
+    internal SlangSurfaceCompilation(SlangSurfaceGeneration generation, SlangCompilation main,
+        IReadOnlyDictionary<PbrMaterialVariant, SlangCompilation> variants, SlangCompilation depth, SlangCompilation motion, TimeSpan duration)
     {
         Surface = generation.Surface;
         Displaces = generation.Displaces;
         Main = main;
-        Extended = extended;
+        Variants = variants;
         Depth = depth;
         Motion = motion;
-        Programs = [main, extended, depth, motion];
+        Programs = [main, .. variants.Values, depth, motion];
         Duration = duration;
         // The generated sources are the compile's own outputs: what it depends on is the surface's file and what that and
         // the templates include.
@@ -180,16 +183,18 @@ public sealed class SlangSurfaceCompilation
         Dependencies = dependencies;
     }
 
-    /// <summary>A surface whose programs could not be generated: each of the four fails with <paramref name="reason"/>.</summary>
+    /// <summary>A surface whose programs could not be generated: each of them fails with <paramref name="reason"/>.</summary>
     internal static SlangSurfaceCompilation Failed(SlangSurfaceSource surface, string reason)
     {
         var source = Path.GetFullPath(surface.Path);
         SlangCompilation Program(string suffix) =>
             SlangCompilation.Failed(new SlangShaderSource(surface.Name + suffix, source), [source], reason, TimeSpan.Zero);
         var generation = new SlangSurfaceGeneration(surface, false, new SlangShaderSource(surface.Name, source),
-            new SlangShaderSource(surface.Name + ".extended", source), new SlangShaderSource(surface.Name + ".depth", source),
+            PbrMaterialVariants.All.ToDictionary(static info => info.Variant, info => new SlangShaderSource(surface.Name + info.SurfaceSuffix, source)),
+            new SlangShaderSource(surface.Name + ".depth", source),
             new SlangShaderSource(surface.Name + ".motion", source), []);
-        return new SlangSurfaceCompilation(generation, Program(""), Program(".extended"), Program(".depth"), Program(".motion"), TimeSpan.Zero);
+        return new SlangSurfaceCompilation(generation, Program(""),
+            PbrMaterialVariants.All.ToDictionary(static info => info.Variant, info => Program(info.SurfaceSuffix)), Program(".depth"), Program(".motion"), TimeSpan.Zero);
     }
 
     public SlangSurfaceSource Surface { get; }
@@ -198,24 +203,30 @@ public sealed class SlangSurfaceCompilation
     public bool Displaces { get; }
 
     public SlangCompilation Main { get; }
-    public SlangCompilation Extended { get; }
+
+    /// <summary>The main program's variants.</summary>
+    public IReadOnlyDictionary<PbrMaterialVariant, SlangCompilation> Variants { get; }
+
     public SlangCompilation Depth { get; }
     public SlangCompilation Motion { get; }
 
-    /// <summary><see cref="Main"/>, <see cref="Extended"/>, <see cref="Depth"/> and <see cref="Motion"/>, in that order.</summary>
+    /// <summary><see cref="Main"/>, <see cref="Variants"/>, <see cref="Depth"/> and <see cref="Motion"/>, in that order.</summary>
     public IReadOnlyList<SlangCompilation> Programs { get; }
 
-    /// <summary>Whether all four compiled: a surface is replaced with all of them or none.</summary>
-    public bool Succeeded => Main.Succeeded && Extended.Succeeded && Depth.Succeeded && Motion.Succeeded;
+    /// <summary>Whether all of them compiled: a surface is replaced with all of them or none.</summary>
+    public bool Succeeded => Programs.All(static program => program.Succeeded);
 
     /// <summary>The surface's file and every file its programs included, as full paths; not the generated sources.</summary>
     public IReadOnlyList<string> Dependencies { get; }
 
-    /// <summary>The wall time of the generation and the four compiles.</summary>
+    /// <summary>The wall time of the generation and the compiles.</summary>
     public TimeSpan Duration { get; }
 
-    /// <summary>The programs, for <see cref="PbrRenderer.ReloadSurfaceShader"/>; null unless all four compiled.</summary>
+    /// <summary>The programs, for <see cref="PbrRenderer.ReloadSurfaceShader"/>; null unless all of them compiled.</summary>
     public PbrSurfaceShader? Shader => Succeeded
-        ? new PbrSurfaceShader(Main.Program!, Depth.Program!, Motion.Program!, Displaces) { Extended = Extended.Program }
+        ? new PbrSurfaceShader(Main.Program!, Depth.Program!, Motion.Program!, Displaces) 
+        {
+            Variants = Variants.ToDictionary(static variant => variant.Key, static variant => variant.Value.Program!),
+        }
         : null;
 }

@@ -87,7 +87,7 @@ internal sealed partial class MaterialPrograms
             custom = custom with { Surface = SurfaceProgramsOf(surface, material) };
             _customPrograms[programId - 1] = custom with
             {
-                Extended = PrepareExtended(programId, surface, custom, materials.ProgramOptions(programId)),
+                Variants = PrepareVariants(programId, surface, custom, materials.ProgramOptions(programId)),
             };
             materials.RegisterSurfaceProgram(programId, surface.Displaces, [surface.Depth, surface.Motion]);
         }
@@ -121,9 +121,9 @@ internal sealed partial class MaterialPrograms
         foreach (var (entry, stage) in SurfaceMainEntries)
             ValidateEntry(surface.Main, entry, stage);
         var options = materials.ProgramOptions(programId);
-        var main = Prepare(surface.Main, current.VertexEntry, current.FragmentEntry, options, extended: false);
+        var main = Prepare(surface.Main, current.VertexEntry, current.FragmentEntry, options, PbrMaterialVariant.Base);
         main = main with { Surface = SurfaceProgramsOf(surface, ShaderPrograms.FindGroup(main.Program, 2)) };
-        var replacement = main with { Extended = PrepareExtended(programId, surface, main, options) };
+        var replacement = main with { Variants = PrepareVariants(programId, surface, main, options) };
         // Material parameters are checked against the depth and motion programs registered (MaterialResourceCache), which
         // a replacement stands in for only while their fields are the same, as Replace requires of the main program's.
         MaterialProgramReplacement.RequireSameParameterFields(programId, registered.Depth, surface.Depth);
@@ -206,7 +206,7 @@ internal sealed partial class MaterialPrograms
         }
     }
 
-    private SurfacePrograms? SurfaceOf(int programId) => IsBuiltIn(programId) ? null : GetCustom(programId).Surface;
+    private SurfacePrograms? SurfaceOf(int programId) => IsBuiltIn(programId) ? null : GetCustom(BaseId(programId)).Surface;
 
     /// <summary>Whether the program has the opaque fragment entry without the cutout's <c>discard</c>.</summary>
     private bool HasUnmaskedTwin(int programId) => IsBuiltIn(programId) || SurfaceOf(programId) is not null;
@@ -227,7 +227,7 @@ internal sealed partial class MaterialPrograms
         masked |= blend != BlendMode.Opaque;
         var key = (programId, SurfacePass.MainSkinned, false, true, facing, blend, masked);
         if (_surfacePipelines.TryGetValue(key, out var pipeline)) return pipeline;
-        pipeline = _renderer.CreatePipeline(custom?.Program ?? BuiltInExtended, PbrTargets.HdrFormat,
+        pipeline = _renderer.CreatePipeline(custom?.Program ?? BuiltInOf(VariantOf(programId)), PbrTargets.HdrFormat,
             depthStencilFormat: TextureFormat.Depth32Float, blend: blend,
             depthWriteEnabled: blend == BlendMode.Opaque, depthCompare: PbrTargets.NearerDepth,
             fragmentEntryPoint: SurfacePrograms.FragmentEntry(blend, masked), vertexEntryPoint: "vertexMainSkinned",
@@ -334,12 +334,12 @@ internal sealed partial class MaterialPrograms
         yield return ("motion, instanced", surface.MotionInstanced);
     }
 
-    /// <summary>The layouts a surface shader's extended pipelines are built under, as <see cref="SurfaceLayouts"/>.</summary>
-    internal IEnumerable<(string Pass, ShaderProgramDesc Program)> ExtendedSurfaceLayouts(int programId)
+    /// <summary>The layouts the pipelines of a surface shader's <paramref name="variant"/> are built under, as <see cref="SurfaceLayouts"/>.</summary>
+    internal IEnumerable<(string Pass, ShaderProgramDesc Program)> VariantLayouts(int programId, PbrMaterialVariant variant)
     {
-        var extended = GetCustom(ExtendedId(programId));
-        yield return ("extended", extended.Program);
-        yield return ("extended, instanced", extended.InstancedProgram!);
+        var program = GetCustom(VariantId(programId, variant));
+        yield return ($"{variant}", program.Program);
+        yield return ($"{variant}, instanced", program.InstancedProgram!);
     }
 
     /// <summary>Pipelines of surface shaders built so far, for tests that count what a surface adds.</summary>

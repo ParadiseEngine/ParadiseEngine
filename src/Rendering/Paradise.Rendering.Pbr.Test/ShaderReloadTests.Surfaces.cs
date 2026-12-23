@@ -3,7 +3,7 @@ using Paradise.Rendering.ShaderReload;
 
 namespace Paradise.Rendering.Pbr.Test;
 
-/// <summary>Surface shaders reload (#557): an edit to a surface's file generates and compiles its four programs again,
+/// <summary>Surface shaders reload (#557): an edit to a surface's file generates and compiles its programs again,
 /// as the build does, and replaces them together, in every pass they draw.</summary>
 public partial class ShaderReloadTests
 {

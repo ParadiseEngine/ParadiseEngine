@@ -113,7 +113,7 @@ public sealed record SlangShaderManifest(
 public sealed record SlangShaderSource(string Name, string Path, bool SpirvOnly = false);
 
 /// <summary>One surface shader the build generated programs from (<c>SlangSurfaceShaders.targets</c>).</summary>
-/// <param name="Name">Its file name without extension: its programs are <c>Shaders.&lt;name&gt;</c>, <c>.extended</c>, <c>.depth</c> and
+/// <param name="Name">Its file name without extension: its programs are <c>Shaders.&lt;name&gt;</c>, one with each variant's suffix (<c>.extended</c>), <c>.depth</c> and
 /// <c>.motion</c>.</param>
 /// <param name="Path">The game's file, which defines the surface and, optionally, the vertex hook.</param>
 public sealed record SlangSurfaceSource(string Name, string Path);

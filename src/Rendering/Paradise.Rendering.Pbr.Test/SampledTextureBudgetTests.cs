@@ -156,7 +156,7 @@ public class SampledTextureBudgetTests
         {
             var programId = programs.RegisterSurface(materials, PbrSurfaceShader.Load(assembly, name));
             var own = SampledTextures(programs.SurfaceLayouts(programId).First().Program, ShaderStage.Fragment) - (DefaultLimit - 1);
-            foreach (var (pass, program) in programs.ExtendedSurfaceLayouts(programId))
+            foreach (var (pass, program) in programs.VariantLayouts(programId, PbrMaterialVariant.Extended))
                 foreach (var stage in new[] { ShaderStage.Vertex, ShaderStage.Fragment })
                     await Assert.That(SampledTextures(program, stage)).IsEqualTo(ExtendedTextures + own).Because($"{name} {pass}");
         }

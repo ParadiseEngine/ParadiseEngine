@@ -32,7 +32,7 @@ public sealed class ShaderReloadResult
     /// <summary>The key it was watched under.</summary>
     public int Key { get; }
 
-    /// <summary>One compile per shader it was watched with, in that order; a surface shader's four programs, as
+    /// <summary>One compile per shader it was watched with, in that order; a surface shader's programs, as
     /// <see cref="SlangSurfaceCompilation.Programs"/> lists them.</summary>
     public IReadOnlyList<SlangCompilation> Compilations { get; }
 
@@ -156,7 +156,7 @@ public sealed partial class ShaderWatcher : IDisposable
     }
 
     /// <summary>Watches the programs <paramref name="surface"/> generates under <paramref name="key"/>, replacing what
-    /// it watched before: an edit to its file, or to a file its programs include, generates and compiles all four
+    /// it watched before: an edit to its file, or to a file its programs include, generates and compiles all of them
     /// again. Like <see cref="Watch(int, IReadOnlyList{SlangShaderSource})"/>, it compiles once in the background to
     /// learn what they include, and that compile hands nothing over.</summary>
     public void Watch(int key, SlangSurfaceSource surface)

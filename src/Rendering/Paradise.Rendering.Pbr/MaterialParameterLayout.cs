@@ -70,7 +70,8 @@ public sealed class MaterialParameterLayout
     {
         ArgumentNullException.ThrowIfNull(surface);
         Verify(surface.Main, ProgramName);
-        if (surface.Extended is { } extended) Verify(extended, extended.Name ?? ProgramName + ".extended");
+        foreach (var (variant, program) in surface.Variants)
+            Verify(program, program.Name ?? ProgramName + PbrMaterialVariants.Of(variant).SurfaceSuffix);
         Verify(surface.Depth, surface.Depth.Name ?? ProgramName + ".depth");
         Verify(surface.Motion, surface.Motion.Name ?? ProgramName + ".motion");
     }

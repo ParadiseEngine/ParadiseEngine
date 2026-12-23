@@ -38,8 +38,8 @@ public sealed partial class PbrRenderer : IDisposable
     // Multi-draw draws many primitives per call only from shared buffers, so rigid geometry is pooled
     // when the backend can multi-draw and keeps buffers of its own otherwise.
     private readonly GeometryPool? _pool;
-    // Programs whose materials' extension textures were left out, reported once each.
-    private readonly HashSet<int> _extendedUnavailableReported = [];
+    // Variants a program's materials wanted and could not have, reported once each.
+    private readonly HashSet<(int ProgramId, PbrMaterialVariant Variant)> _variantUnavailableReported = [];
     private bool _jointOverflowReported;  // report a full palette buffer once, not per instance
     // Palette writes made after extraction posed the frame's boxes wait for the frame to end, so the frame
     // uploads the matrices its culling bounded.
@@ -80,7 +80,7 @@ public sealed partial class PbrRenderer : IDisposable
         Materials = new MaterialResourceCache(renderer, _programs.BuiltIn, maxAnisotropy, _ctx.Targets)
         {
             IsFrameInProgress = () => _rendering,
-            ExtendedMaterialGroup = ExtendedMaterialGroup,
+            VariantMaterialGroup = VariantMaterialGroup,
         };
         _ctx.Materials = Materials;
 
@@ -190,14 +190,14 @@ public sealed partial class PbrRenderer : IDisposable
     public bool SupportsExtendedMaterials(int programId = 0)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(programId);
-        return _programs.ExtendedMaterialGroup(programId, out _) is not null;
+        return _programs.VariantMaterialGroup(programId, PbrMaterialVariant.Extended, out _) is not null;
     }
 
-    private BindGroupLayoutDesc? ExtendedMaterialGroup(int programId, string? material)
+    private BindGroupLayoutDesc? VariantMaterialGroup(int programId, PbrMaterialVariant variant, string? material)
     {
-        var group = _programs.ExtendedMaterialGroup(programId, out var unavailable);
-        if (group is null && _extendedUnavailableReported.Add(programId))
-            LogExtendedMaterialUnavailable(_log, material ?? "(unnamed)", unavailable!);
+        var group = _programs.VariantMaterialGroup(programId, variant, out var unavailable);
+        if (group is null && _variantUnavailableReported.Add((programId, variant)))
+            LogVariantUnavailable(_log, material ?? "(unnamed)", variant, unavailable!);
         return group;
     }
 
@@ -743,8 +743,8 @@ public sealed partial class PbrRenderer : IDisposable
     }
 
     [LoggerMessage(EventId = 92, Level = LogLevel.Warning,
-        Message = "Material '{Material}' draws without its extension textures and feature data, from its factors and standard textures: {Reason}. Reported once a program.")]
-    private static partial void LogExtendedMaterialUnavailable(ILogger logger, string material, string reason);
+        Message = "Material '{Material}' draws without what only the {Variant} variant of its program binds, from its factors and standard textures: {Reason}. Reported once a program.")]
+    private static partial void LogVariantUnavailable(ILogger logger, string material, PbrMaterialVariant variant, string reason);
 
     [LoggerMessage(
         EventId = 90,

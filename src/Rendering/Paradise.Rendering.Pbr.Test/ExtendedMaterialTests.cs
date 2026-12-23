@@ -351,7 +351,7 @@ public class ExtendedMaterialTests
         await Assert.That(extended.Image.AsSpan().SequenceEqual(factors.Image)).IsTrue();
         await Assert.That(extended.Errors).IsEmpty();
         await Assert.That(extended.Programs.Where(static name => name.Contains("Extended", StringComparison.Ordinal))).IsEmpty();
-        var reported = log.Entries.Where(static entry => entry.Message.Contains("extension textures", StringComparison.Ordinal)).ToArray();
+        var reported = log.Entries.Where(static entry => entry.Message.Contains("Extended variant", StringComparison.Ordinal)).ToArray();
         await Assert.That(reported.Length).IsEqualTo(1);
         await Assert.That(reported[0].Level).IsEqualTo(LogLevel.Warning);
         await Assert.That(reported[0].Message).Contains("'ground'");
@@ -490,6 +490,23 @@ public class ExtendedMaterialTests
         await Assert.That(pbr.CustomProgramCountForTest).IsEqualTo(0);
     }
 
+    private static readonly Dictionary<PbrMaterialVariant, ShaderProgramDesc> s_noVariants = [];
+
+    /// <summary>Each variant the engine lists is one the build made: its two stock programs, and a program of every surface
+    /// shader under the same defines (<c>SlangSurfaceVariant</c>).</summary>
+    [Test]
+    public async Task the_build_makes_every_variant_the_engine_lists()
+    {
+        var surface = PbrSurfaceShader.Load(typeof(ExtendedMaterialTests).Assembly, "Shaders.plainSurface");
+        await Assert.That(surface.Variants.Keys).IsEquivalentTo(PbrMaterialVariants.All.Select(static info => info.Variant));
+        foreach (var info in PbrMaterialVariants.All)
+        {
+            await Assert.That(ShaderPrograms.Load(info.Program).Modules).IsNotEmpty();
+            await Assert.That(ShaderPrograms.Load(info.InstancedProgram).Modules).IsNotEmpty();
+            await Assert.That(surface.Variants[info.Variant].Name).IsEqualTo("Shaders.plainSurface" + info.SurfaceSuffix);
+        }
+    }
+
     /// <summary>A surface built before the variant existed registers and draws through its base program; one whose materials may
     /// draw through a variant is not replaced by one without.</summary>
     [Test]
@@ -499,7 +516,7 @@ public class ExtendedMaterialTests
         var backend = new ResourceTrackingRenderer { MaxSampledTexturesPerShaderStage = CapableLimit };
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16, logger: log);
         var surface = PbrSurfaceShader.Load(typeof(ExtendedMaterialTests).Assembly, "Shaders.plainSurface");
-        var bare = pbr.RegisterSurfaceShader(surface with { Extended = null });
+        var bare = pbr.RegisterSurfaceShader(surface with { Variants = s_noVariants });
         await Assert.That(pbr.SupportsExtendedMaterials(bare)).IsFalse();
         await Assert.That(pbr.Materials.IsExtended(pbr.Materials.AddMaterial(new PbrMaterialDesc { Height = new PbrHeight() }, default, bare))).IsFalse();
         await Assert.That(log.Entries.Single().Message).Contains("built without its extended variant");
@@ -507,8 +524,8 @@ public class ExtendedMaterialTests
         await Assert.That(pbr.SupportsExtendedMaterials(bare)).IsTrue();
 
         var whole = pbr.RegisterSurfaceShader(surface);
-        await Assert.That(() => pbr.ReloadSurfaceShader(whole, surface with { Extended = null }))
-            .Throws<InvalidOperationException>().WithMessageContaining("without the extended variant");
+        await Assert.That(() => pbr.ReloadSurfaceShader(whole, surface with { Variants = s_noVariants }))
+            .Throws<InvalidOperationException>().WithMessageContaining("without the Extended variant");
         await Assert.That(pbr.SupportsExtendedMaterials(whole)).IsTrue();
     }
 
