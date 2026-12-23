@@ -207,7 +207,9 @@ float3 evaluateDirectLight(
         float lobe = ggxAnisotropicLobe(
             float3(dot(terms.anisotropicT, L), dot(terms.anisotropicB, L), NdotL),
             float3(dot(terms.anisotropicT, V), dot(terms.anisotropicB, V), NdotV), h, roughness, layers.anisotropy);
-        specular = lobe * F * specularAmount * energyComp;
+        // The isotropic lobe above floors its denominator, which dims a smooth surface's highlight, and has another
+        // visibility term: a strength fading to 0 passes from one to the other without a step.
+        specular = lerp(specular, lobe * F * specularAmount * energyComp, saturate(layers.anisotropy * 20.0));
     }
 #endif
     // Godot's default Lambert has NO (1-F) energy split against the specular lobe — only the
@@ -335,7 +337,7 @@ PbrLayerTerms pbrLayerTerms(FragmentInput input, float3 N, float3 V, float3 F0, 
     terms.anisotropicB = float3(0.0, 0.0, 0.0);
     if (layers.anisotropy > 0.0)
     {
-        // sampleNormal's frame, about the shading normal; without a tangent the surface is isotropic.
+        // sampleNormal's frame, about the shading normal; a mesh whose tangents are zero is isotropic.
         float3 T = input.worldTangent.xyz - N * dot(N, input.worldTangent.xyz);
         float2 direction = layers.anisotropyDirection;
         if (dot(T, T) < 1e-8 || dot(direction, direction) < 1e-8)

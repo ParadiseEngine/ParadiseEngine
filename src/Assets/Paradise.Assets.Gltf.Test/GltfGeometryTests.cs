@@ -1,4 +1,5 @@
 using TUnit.Assertions.Enums;
+using System.Text.Json.Nodes;
 using System.IO;
 
 namespace Paradise.Assets.Gltf.Test;
@@ -67,6 +68,35 @@ public class GltfGeometryTests
         var v0 = primitive.Vertices.AsSpan(0, GltfPrimitive.FloatsPerVertex).ToArray();
         // pos (0,0,0), default normal +Y, uv zero, default tangent (1,0,0,+1).
         await Assert.That(v0).IsEquivalentTo(new float[] { 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1 }, CollectionOrdering.Matching);
+    }
+
+    /// <summary>An anisotropic highlight would follow the default tangent, so a mesh without tangents gets none where the
+    /// material is anisotropic: the shader draws it isotropic. A normal map needs a frame, so beside one the default stays.</summary>
+    [Test]
+    [Arguments(true, false, false, 0f)]
+    [Arguments(true, true, false, 1f)]
+    [Arguments(false, false, false, 1f)]
+    [Arguments(true, false, true, 0.6f)]
+    public async Task an_anisotropic_mesh_without_tangents_is_left_without_one(bool anisotropic, bool normalMapped, bool tangents, float expected)
+    {
+        var b = new GlbTestBuilder();
+        var position = b.AddFloatAccessor([0, 0, 0, 1, 0, 0, 0, 1, 0], "VEC3");
+        int? tangent = tangents ? b.AddFloatAccessor([0.6f, 0.8f, 0, 1, 0.6f, 0.8f, 0, 1, 0.6f, 0.8f, 0, 1], "VEC4") : null;
+        var material = new JsonObject
+        {
+            ["extensions"] = anisotropic
+                ? new JsonObject { ["KHR_materials_anisotropy"] = new JsonObject { ["anisotropyStrength"] = 0.5 } }
+                : new JsonObject(),
+        };
+        if (normalMapped) material["normalTexture"] = new JsonObject { ["index"] = b.AddTexture(b.AddImage([1, 2, 3, 4])) };
+        var primitive = GlbTestBuilder.Primitive(position, tangent: tangent);
+        primitive["material"] = b.AddMaterial(material);
+        b.SetSceneRoots(b.AddNode(mesh: b.AddMesh(primitive)));
+
+        var read = GltfSceneReader.ReadGeometry(b.Build()).Meshes[0].Primitives[0];
+        await Assert.That(read.HasTangents).IsEqualTo(tangents);
+        await Assert.That(read.Vertices[8]).IsEqualTo(expected);
+        await Assert.That(read.Vertices[11]).IsEqualTo(1f);
     }
 
     [Test]

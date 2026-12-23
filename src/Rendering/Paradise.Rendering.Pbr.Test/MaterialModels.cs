@@ -242,7 +242,8 @@ internal static class MaterialModels
                 var lean = Local(h) with { Z = 0f };
                 var half = lean.Length() < 1e-6f ? Vector3.UnitZ
                     : Vector3.Normalize(lean) * MathF.Sqrt(1f - ndh * ndh) + ndh * Vector3.UnitZ;
-                lobe = GgxAnisotropicLobe(Local(l) with { Z = ndl }, Local(v), half, roughness, anisotropy.Strength) * light.Specular;
+                lobe = float.Lerp(lobe, GgxAnisotropicLobe(Local(l) with { Z = ndl }, Local(v), half, roughness, anisotropy.Strength) * light.Specular,
+                    Math.Clamp(anisotropy.Strength * 20f, 0f, 1f));
             }
             var sheen = sheenMost == 0f || ndl == 0f ? Vector3.Zero
                 : sheenColor * SheenLobe(ndl, ndv, ndh, sheenRoughness) * light.Specular;

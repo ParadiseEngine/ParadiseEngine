@@ -345,7 +345,11 @@ The terms:
 - **Anisotropy.** GGX with the squared roughness raised to `mix(α, 1, strength²)` along the direction, with the
   exact Smith visibility where the isotropic lobe has Hammon's approximation. The environment is one lookup at
   the base roughness about a normal bent toward the view, as the extension suggests. The direction is in
-  `sampleNormal`'s tangent frame; a mesh without tangents draws isotropic.
+  `sampleNormal`'s tangent frame, and zero tangents draw isotropic. `GltfSceneReader` writes those where glTF has none
+  and the material is anisotropic without a normal map. Elsewhere it writes +X, since a zero tangent also turns the
+  normal map off; an anisotropy that meets it, beside a normal map or set later in the material document, stretches its
+  highlights along +X. Below a strength of 0.05 the lobe blends
+  into the isotropic one, whose floored denominator dims smooth highlights.
 - **Iridescence.** Belcour and Barla's thin film, evaluated once a fragment at the view angle. For the lights it
   replaces the Fresnel term, by its strength; for the environment it becomes the F0 whose Schlick curve passes through it. It
   is cut to 0–1, since Rec. 709 cannot hold every interference color.

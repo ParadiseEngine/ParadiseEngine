@@ -200,6 +200,7 @@ public class LayeredMaterialTests
         s_plain with { Sheen = new PbrSheen { ColorFactor = Vector3.One } },
         s_plain with { MetallicFactor = 1f, RoughnessFactor = 0.3f, Anisotropy = new PbrAnisotropy { Strength = 0.7f } },
         s_plain with { RoughnessFactor = 0.4f, Anisotropy = new PbrAnisotropy { Strength = 1f, Rotation = 0.9f } },
+        s_plain with { RoughnessFactor = 0.2f, Anisotropy = new PbrAnisotropy { Strength = 0.02f } },
         s_plain with { RoughnessFactor = 0.3f, Iridescence = new PbrIridescence { Factor = 1f } },
         s_plain with { MetallicFactor = 1f, RoughnessFactor = 0.3f, Iridescence = new PbrIridescence { Factor = 0.7f, Ior = 1.8f, ThicknessMaximum = 550f } },
         s_plain with
@@ -543,6 +544,37 @@ public class LayeredMaterialTests
                 await Assert.That(Differing(stock, stockMasked, 0f)).IsLessThan(40);
             }
             await AssertSame(plain, drawn).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>A strength fading to 0 ends in the isotropic highlight, without a step; and a mesh whose tangents are zero, as
+    /// the glTF reader leaves an anisotropic one without any, has that highlight at any strength.</summary>
+    [Test]
+    public async Task no_strength_and_no_tangents_both_draw_the_isotropic_highlight()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        using (backend)
+        {
+            using var rig = new Rig(backend, null);
+            var smooth = s_plain with { MetallicFactor = 1f, RoughnessFactor = 0.2f };
+            var (vertices, indices) = Sphere();
+            var untangented = (float[])vertices.Clone();
+            for (var i = 0; i < untangented.Length; i += 12) untangented.AsSpan(i + 8, 3).Clear();
+            Vector4[] Render(float? strength, float[] mesh)
+            {
+                var scene = Studio(rig, rig.Material(smooth with { Anisotropy = strength is { } s ? new PbrAnisotropy { Strength = s } : null }));
+                var material = scene.Instances[0].Mesh.Primitives[0].MaterialId;
+                scene.Instances.Clear();
+                scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([rig.Pbr.UploadPrimitive(mesh, indices, material)]) });
+                return rig.Render(scene);
+            }
+
+            var isotropic = Render(null, vertices);
+            await Assert.That(Differing(isotropic, Render(1e-5f, vertices), 0.02f)).IsEqualTo(0);
+            await Assert.That(Differing(isotropic, Render(0.8f, vertices), 0.02f)).IsGreaterThan(50);
+            // Against the same mesh, since without a tangent the default normal map no longer leans the normal.
+            await AssertSame(Render(null, untangented), Render(0.8f, untangented)).ConfigureAwait(false);
         }
     }
 
