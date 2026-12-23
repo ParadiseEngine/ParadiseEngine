@@ -22,7 +22,8 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
 
     private readonly PbrContext _ctx;
     private readonly DepthBatching _batches = new();
-    private readonly DepthInstanceBuffer<ShadowDrawUniformsGpu> _instances;
+    private readonly InstancePages<ShadowDrawUniformsGpu> _instances;
+    private BindGroupLayoutDesc? _instancesGroup;
     private ShaderProgramDesc? _instancedProgram;
     private PipelineHandle _instancedPipeline;
     private PipelineHandle _instancedSkinnedPipeline;
@@ -33,20 +34,18 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     private ShaderProgramDesc? _cutoutProgram;
     private ShaderProgramDesc? _cutoutInstancedProgram;
     private readonly PipelineHandle[] _cutoutPipelines = new PipelineHandle[4];
-    private readonly DrawRing _drawUniforms;
+    private readonly DrawRingPages _drawUniforms;
     private readonly JointBinding _jointGroup;
     // Casters a surface shader places or cuts out, drawn by its depth program: the main pass's draw uniforms with the
     // light's transform for mvp, one draw at a time (ring) or a batch's in a row (instances, at binding 3).
-    private DrawRing? _surfaceDraws;
-    private int _stagedSurfaceDraws;
-    private readonly DepthInstanceBuffer<DrawUniformsGpu> _surfaceInstances;
+    private DrawRingPages? _surfaceDraws;
+    private readonly InstancePages<DrawUniformsGpu> _surfaceInstances;
     private uint _mapSize = DefaultMapSize;
     private float _blurTexels = 3f;
     private uint _allocatedAtlasSize;
     private uint _atlasSize = 4096;
     private readonly ShadowAtlasAllocator _atlas = new();
     private readonly List<ShadowAtlasRequest> _requests = [];
-    private int _stagedDraws;
 
     private readonly List<ShadowView> _views = [];
     private GpuDrivenFrameData _gpu;
@@ -82,8 +81,8 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     {
         _ctx = ctx;
         var renderer = ctx.Renderer;
-        _instances = new DepthInstanceBuffer<ShadowDrawUniformsGpu>(renderer, "PbrShadowInstances");
-        _surfaceInstances = new DepthInstanceBuffer<DrawUniformsGpu>(renderer, "PbrShadowSurfaceInstances");
+        _instances = new InstancePages<ShadowDrawUniformsGpu>(renderer, "PbrShadowInstances");
+        _surfaceInstances = new InstancePages<DrawUniformsGpu>(renderer, "PbrShadowSurfaceInstances");
         _gpuCasters = new GpuShadowCasters(ctx);
 
         // Shader taps clamp to tile texel centers before hardware comparison filtering.
@@ -107,7 +106,7 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
         ShaderStruct.VerifyUniform<ShadowDrawUniformsGpu>(_program, "draw");
         _pipeline = CreatePipeline(_program);
 
-        _drawUniforms = new DrawRing(renderer, "PbrShadowDrawRing", ShaderPrograms.FindGroup(_program, 0),
+        _drawUniforms = new DrawRingPages(renderer, "PbrShadowDrawRing", ShaderPrograms.FindGroup(_program, 0),
             (uint)Unsafe.SizeOf<ShadowDrawUniformsGpu>());
         _jointGroup = new JointBinding(ctx, "PbrShadowJointGroup", ShaderPrograms.FindGroup(_program, 1));
     }
@@ -209,10 +208,10 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
         Plan(_ctx.Scene, _ctx.View);
         if (EnsureAtlas()) _cache.Invalidate();
 
-        _stagedDraws = 0;
-        _instances.Count = 0;
-        _stagedSurfaceDraws = 0;
-        _surfaceInstances.Count = 0;
+        _drawUniforms.Clear();
+        _instances.Clear();
+        _surfaceDraws?.Clear();
+        _surfaceInstances.Clear();
         _listedLight = -1;
         _casterBoundsReady = false;
         _atlasRecorded = false;
@@ -242,10 +241,8 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     {
         _instances.Upload();
         _surfaceInstances.Upload();
-        if (_stagedDraws > 0)
-            _ctx.Renderer.UpdateBuffer<byte>(_drawUniforms.Buffer, 0, _drawUniforms.Staging.AsSpan(0, _stagedDraws * (int)_ctx.DrawStride));
-        if (_stagedSurfaceDraws > 0)
-            _ctx.Renderer.UpdateBuffer<byte>(_surfaceDraws!.Buffer, 0, _surfaceDraws.Staging.AsSpan(0, _stagedSurfaceDraws * (int)_ctx.DrawStride));
+        _drawUniforms.Upload();
+        _surfaceDraws?.Upload();
     }
 
     /// <summary>Doubles the per-light tables until they hold <paramref name="lights"/>; <see cref="ClearPlan"/> fills them.</summary>
@@ -289,7 +286,7 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
             }
             requests.Add(new ShadowAtlasRequest(i, count, resolution, light.ShadowPriority));
         }
-        _atlas.Allocate(_atlasSize, CollectionsMarshal.AsSpan(requests), MaxViews);
+        _atlas.Allocate(_atlasSize, CollectionsMarshal.AsSpan(requests), Math.Min(MaxViews, GpuShadowCasters.MaxViews(_gpu)));
         var (cameraNear, cameraFar) = CascadedShadowMath.CameraRange(scene.Camera.Projection);
         var shadowFar = MathF.Max(cameraNear + 0.01f, MathF.Min(cameraFar, MathF.Max(MaxDistance, cameraNear + 0.01f)));
         foreach (var request in requests)
@@ -437,16 +434,6 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     private static void RecordAtlas(ShadowFeature self, ref PassRecording pass, int _)
     {
         self._atlasRecorded = true;
-        if (!self._ctx.Frame.InstancingEnabled)
-        {
-            self._drawUniforms.EnsureCapacity(checked(self._views.Count * self.CasterCount));
-            if (self._ctx.Materials.HasSurfaceShaders)
-            {
-                self._surfaceDraws ??= new DrawRing(self._ctx.Renderer, "PbrShadowSurfaceDrawRing", self._ctx.Programs.Group(0),
-                    (uint)Unsafe.SizeOf<DrawUniformsGpu>());
-                self._surfaceDraws.EnsureCapacity(checked(self._views.Count * self.CasterCount));
-            }
-        }
         for (var view = 0; view < self._views.Count; view++)
         {
             if (!self._redraw[view]) continue;
@@ -526,16 +513,15 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
             }
             if (surface != 0)
             {
-                var surfaceSlot = _stagedSurfaceDraws++;
+                _surfaceDraws ??= NewSurfaceDraws();
                 var caster = data with { Mvp = data.Model * vp };
-                MemoryMarshal.Write(_surfaceDraws!.Staging.AsSpan(surfaceSlot * (int)_ctx.DrawStride), in caster);
-                encoder.SetBindGroup(0, _surfaceDraws.Group, dynamicOffset: (uint)(surfaceSlot * _ctx.DrawStride));
+                MemoryMarshal.Write(_surfaceDraws.Take(out var surfaceGroup, out var surfaceOffset), in caster);
+                encoder.SetBindGroup(0, surfaceGroup, dynamicOffset: surfaceOffset);
                 encoder.SetGeometry(primitive);
                 encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
                 DrawCalls++;
                 continue;
             }
-            // RecordAtlas reserves every view's worst-case ring space before encoding.
             var uniforms = new ShadowDrawUniformsGpu
             {
                 LightMvp = data.Model * vp,
@@ -543,12 +529,10 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
                 // tracks the animation instead of staying in bind pose.
                 Params = new Vector4(skinned ? data.Highlight.Y : -1f, 0f, 0f, 0f),
             };
-            var slot = _stagedDraws;
-            MemoryMarshal.Write(_drawUniforms.Staging.AsSpan(slot * (int)_ctx.DrawStride), in uniforms);
-            encoder.SetBindGroup(0, _drawUniforms.Group, dynamicOffset: (uint)(slot * _ctx.DrawStride));
+            MemoryMarshal.Write(_drawUniforms.Take(out var drawGroup, out var offset), in uniforms);
+            encoder.SetBindGroup(0, drawGroup, dynamicOffset: offset);
             encoder.SetGeometry(primitive);
             encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
-            _stagedDraws++;
             DrawCalls++;
         }
     }
@@ -647,7 +631,8 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
             _instancedProgram = _ctx.Shaders.Load(InstancedProgram);
             ShaderStruct.VerifyStorage<ShadowDrawUniformsGpu>(_instancedProgram, "instances");
         }
-        _instances.EnsureCapacity(checked(_views.Count * CasterCount), _instancedProgram);
+        // Kept through a replacement of the program, which has the same groups.
+        _instancesGroup ??= ShaderPrograms.FindGroup(_instancedProgram, 0);
         _batches.Clear(CasterCount);
         var item = _views[view];
         var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
@@ -695,21 +680,27 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
                 RecordSurfaceBatch(ref encoder, batch, item.Vp, objects);
                 continue;
             }
-            var first = _instances.Count;
-            for (var index = batch.First; index >= 0; index = _batches.Next(index))
+            // One draw, unless the batch is longer than a page may be.
+            var index = batch.First;
+            for (var left = batch.Count; left > 0;)
             {
-                ref readonly var data = ref objects[Caster(index).ObjectIndex];
-                _instances.Staging[_instances.Count++] = new ShadowDrawUniformsGpu
+                var rows = _instances.Take(left, out var first);
+                for (var row = 0; row < rows.Length; row++, index = _batches.Next(index))
                 {
-                    LightMvp = data.Model * item.Vp,
-                    Params = new Vector4(geometry.Skinned ? data.Highlight.Y : -1f, 0f, 0f, 0f),
-                };
+                    ref readonly var data = ref objects[Caster(index).ObjectIndex];
+                    rows[row] = new ShadowDrawUniformsGpu
+                    {
+                        LightMvp = data.Model * item.Vp,
+                        Params = new Vector4(geometry.Skinned ? data.Highlight.Y : -1f, 0f, 0f, 0f),
+                    };
+                }
+                encoder.SetBindGroup(0, _instances.Group(_instancesGroup));
+                encoder.SetGeometry(geometry);
+                encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)rows.Length, 0, 0, (uint)first));
+                DrawCalls++;
+                SavedDrawCalls += rows.Length - 1;
+                left -= rows.Length;
             }
-            encoder.SetBindGroup(0, _instances.Group);
-            encoder.SetGeometry(geometry);
-            encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)batch.Count, 0, 0, (uint)first));
-            DrawCalls++;
-            SavedDrawCalls += batch.Count - 1;
         }
     }
 
@@ -718,20 +709,49 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     private void RecordSurfaceBatch(ref RenderCommandEncoder encoder, in DepthBatch batch, in Matrix4x4 vp,
         ReadOnlySpan<DrawUniformsGpu> objects)
     {
-        // Sized like the stock instances, for every view's casters, so a later view never replaces this one's rows.
-        _surfaceInstances.EnsureCapacity(checked(_views.Count * CasterCount), program: null);
-        var first = _surfaceInstances.Count;
-        for (var index = batch.First; index >= 0; index = _batches.Next(index))
-        {
-            ref readonly var data = ref objects[Caster(index).ObjectIndex];
-            _surfaceInstances.Staging[_surfaceInstances.Count++] = data with { Mvp = data.Model * vp };
-        }
         var geometry = batch.Geometry;
-        encoder.SetBindGroup(0, _surfaceInstances.GroupFor(MaterialPrograms.SurfaceDepthInstancesGroup));
-        encoder.SetGeometry(geometry);
-        encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)batch.Count, 0, 0, (uint)first));
-        DrawCalls++;
-        SavedDrawCalls += batch.Count - 1;
+        var index = batch.First;
+        for (var left = batch.Count; left > 0;)
+        {
+            var rows = _surfaceInstances.Take(left, out var first);
+            for (var row = 0; row < rows.Length; row++, index = _batches.Next(index))
+            {
+                ref readonly var data = ref objects[Caster(index).ObjectIndex];
+                rows[row] = data with { Mvp = data.Model * vp };
+            }
+            encoder.SetBindGroup(0, _surfaceInstances.Group(MaterialPrograms.SurfaceDepthInstancesGroup));
+            encoder.SetGeometry(geometry);
+            encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)rows.Length, 0, 0, (uint)first));
+            DrawCalls++;
+            SavedDrawCalls += rows.Length - 1;
+            left -= rows.Length;
+        }
+    }
+
+    private int _pageLimit;
+
+    /// <summary>For tests: the most instances, or draws made one at a time, a page of either holds. Set before the
+    /// first frame.</summary>
+    internal int PageLimitForTest
+    {
+        set
+        {
+            _pageLimit = value;
+            _instances.PageBytes = (long)value * Unsafe.SizeOf<ShadowDrawUniformsGpu>();
+            _surfaceInstances.PageBytes = (long)value * Unsafe.SizeOf<DrawUniformsGpu>();
+            _drawUniforms.PageSlots = value;
+        }
+    }
+
+    /// <summary>For tests: pages the casters' instances and draws take.</summary>
+    internal int PageCountForTest =>
+        _instances.PageCount + _surfaceInstances.PageCount + _drawUniforms.PageCount + (_surfaceDraws?.PageCount ?? 0);
+
+    private DrawRingPages NewSurfaceDraws()
+    {
+        var draws = new DrawRingPages(_ctx.Renderer, "PbrShadowSurfaceDrawRing", _ctx.Programs.Group(0), (uint)Unsafe.SizeOf<DrawUniformsGpu>());
+        if (_pageLimit > 0) draws.PageSlots = _pageLimit;
+        return draws;
     }
 
     private PipelineHandle InstancedPipeline(bool skinned)

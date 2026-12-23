@@ -71,8 +71,14 @@ Every tile has a cleared one-texel border. Rasterization uses its inset viewport
 blocker-search or comparison tap clamps to that viewport's texel centers. This prevents hardware
 bilinear comparisons from sampling neighboring lights. A frame has at most 384 views, which 64 point
 lights take; they are given out in the admission order above, each light whole, so past that it is the
-least important lights that go without a shadow, not the last in the scene. The shadow draw ring grows geometrically before recording to fit admitted views
-multiplied by opaque casters, independently of the main draw ring, and retains its capacity.
+least important lights that go without a shadow, not the last in the scene. Casters' instances and draws are staged in pages
+(`InstancePages`, `DrawRingPages`) that grow with what the frame draws and are kept; no page passes the
+128 MiB a storage binding holds by WebGPU's default. They are not sized for every caster in every view: that
+passed the limit at 70 views of the benchmark's 12,500 instances, and Dawn refused the frame (#583).
+
+GPU-driven casters list what each view keeps in one buffer with room for every instance at every level in
+every view. Where that would pass 128 MiB (about 220 views of 50,000 instances with three levels), the frame has
+fewer views than 384, and the least important lights go without a shadow.
 
 On the CPU path each view tests every caster's bounds against its frustum (`CasterCullingEnabled`):
 a rigid caster's uploaded bounds, a skinned one's box of its pose this frame (#541). Dynamic casters,
