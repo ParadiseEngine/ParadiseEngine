@@ -307,15 +307,29 @@ public class LayeredMaterialTests
         return scene;
     }
 
-    private static int Differing(Vector4[] a, Vector4[] b, float tolerance = 0f)
+    /// <summary>How far apart two texels are, relative to the brighter where that is above 1: a highlight's step in the
+    /// fp16 scene target grows with it.</summary>
+    private static float Distance(Vector4 a, Vector4 b)
+    {
+        var d = Vector4.Abs(a - b);
+        var brightest = Vector4.Max(Vector4.Abs(a), Vector4.Abs(b));
+        return MathF.Max(MathF.Max(d.X, d.Y), d.Z) / MathF.Max(MathF.Max(MathF.Max(brightest.X, brightest.Y), brightest.Z), 1f);
+    }
+
+    private static int Differing(Vector4[] a, Vector4[] b, float tolerance)
     {
         var differing = 0;
         for (var i = 0; i < a.Length; i++)
-        {
-            var d = Vector4.Abs(a[i] - b[i]);
-            if (!(MathF.Max(MathF.Max(d.X, d.Y), d.Z) <= tolerance)) differing++;
-        }
+            if (!(Distance(a[i], b[i]) <= tolerance)) differing++;
         return differing;
+    }
+
+    /// <summary>Two images of programs a compiler may round differently: within two steps of the 11-bit target.</summary>
+    private static async Task AssertSame(Vector4[] expected, Vector4[] actual)
+    {
+        var worst = Enumerable.Range(0, expected.Length).MaxBy(i => Distance(expected[i], actual[i]));
+        await Assert.That(Differing(expected, actual, 2e-3f)).IsEqualTo(0)
+            .Because($"texel ({worst % (int)Size}, {worst / (int)Size}) is {actual[worst]}, expected {expected[worst]}");
     }
 
     [Test]
@@ -329,9 +343,8 @@ public class LayeredMaterialTests
             var expected = stock.Render(Studio(stock, stock.Material(s_plain)));
             using var layered = new Rig(backend, Layered());
             var actual = layered.Render(Studio(layered, layered.Material(s_plain)));
-            // Another program, whose compiler may round otherwise: within two steps of the 11-bit target.
             await Assert.That(expected.Any(static c => c.Y > 0.1f)).IsTrue();
-            await Assert.That(Differing(expected, actual, 2e-3f)).IsEqualTo(0);
+            await AssertSame(expected, actual).ConfigureAwait(false);
         }
     }
 
@@ -379,13 +392,13 @@ public class LayeredMaterialTests
             var with = RenderFields(PbrAlphaMode.Opaque);
             await Assert.That(Differing(without, with, 5e-3f)).IsGreaterThan(50);
             // An alpha-masked material draws through an entry of its own.
-            await Assert.That(Differing(RenderFields(PbrAlphaMode.Mask), with, 2e-3f)).IsEqualTo(0);
+            await AssertSame(with, RenderFields(PbrAlphaMode.Mask)).ConfigureAwait(false);
             if (after is null) return;
 
             using var material = new Rig(backend, Layered());
             material.Pbr.Pipeline.Find<SceneFeature>()!.SetSpecularAa(0f, 0f);
             var factors = material.Render(Studio(material, material.Material(after)));
-            await Assert.That(Differing(factors, with, 2e-3f)).IsEqualTo(0);
+            await AssertSame(factors, with).ConfigureAwait(false);
         }
     }
 
@@ -440,7 +453,7 @@ public class LayeredMaterialTests
             var drawn = Draw(path, desc, out var report);
             if (path == DrawPath.GpuDriven) await Assert.That(report.Content(PbrPathReason.None).Instances).IsEqualTo(3);
             await Assert.That(Differing(plain, Draw(null, s_plain, out _), 5e-3f)).IsGreaterThan(100);
-            await Assert.That(Differing(plain, drawn, 2e-3f)).IsEqualTo(0);
+            await AssertSame(plain, drawn).ConfigureAwait(false);
         }
     }
 
