@@ -1,15 +1,32 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace Paradise.Rendering.Pbr;
 
+/// <summary>One node of the probes' light tree, as <c>nextGiLight</c> (giLights.slang) reads its four <c>int2</c> words.</summary>
+[StructLayout(LayoutKind.Sequential, Size = 32)]
+internal struct GiLightNodeGpu
+{
+    public Vector3 MinBounds;
+
+    /// <summary>The node to go on from when the box does not hold the point.</summary>
+    public uint Escape;
+    public Vector3 MaxBounds;
+
+    /// <summary>A leaf's scene light slot, or <see cref="GiLightHierarchy.Branch"/>.</summary>
+    public uint Light;
+}
+
 /// <summary>Conservatively selects lights for arbitrary world-space GI ray hits.</summary>
 /// <remarks>Directionals and local lights with nonpositive range are unbounded in lighting.slang.
-/// Finite local lights form a balanced BVH; preorder escape links avoid a traversal stack. The
-/// resulting mask retains scene slots so the shader sums contributing lights in original order.</remarks>
+/// Each is a leaf whose box holds every point, ahead of the tree; finite local lights form a balanced BVH;
+/// preorder escape links avoid a traversal stack. A walk names scene slots, in the tree's order.</remarks>
 internal sealed class GiLightHierarchy
 {
-    public const int MaxNodes = FrameUniformsGpu.MaxSceneLights * 2 - 1;
+    /// <summary>The <c>int2</c> words a node takes in the buffer the shader reads.</summary>
+    public const int WordsPerNode = 4;
     public const uint Branch = uint.MaxValue;
+    private const int InitialLights = 64;
 
     private struct LightBounds
     {
@@ -29,18 +46,39 @@ internal sealed class GiLightHierarchy
         return comparison != 0 ? comparison : x.Slot.CompareTo(y.Slot);
     };
 
-    private readonly LightBounds[] _lights = new LightBounds[FrameUniformsGpu.MaxSceneLights];
-    private GiLightTreeGpu _data;
+    private LightBounds[] _lights = new LightBounds[InitialLights];
+    private GiLightNodeGpu[] _nodes = new GiLightNodeGpu[InitialLights * 2 - 1];
+    private int _nodeCount;
 
-    public ref readonly GiLightTreeGpu Data => ref _data;
+    /// <summary>The nodes in use, in preorder.</summary>
+    public ReadOnlySpan<GiLightNodeGpu> Nodes => _nodes.AsSpan(0, _nodeCount);
 
-    public void Build(IReadOnlyList<PbrLight> lights, bool spatialCulling = true)
+    /// <summary>The words <see cref="Upload"/> writes for the tree as it is.</summary>
+    public int Words => _nodeCount * WordsPerNode;
+
+    /// <summary>Writes the nodes in use to <paramref name="words"/>, a buffer of <c>int2</c>s, from
+    /// <paramref name="firstWord"/> on, and where they are to <paramref name="tree"/>, a <c>GiLightTree</c>.</summary>
+    public void Upload(IRenderer renderer, BufferHandle tree, BufferHandle words, int firstWord)
     {
-        _data.NodeCount = 0;
-        _data.GlobalMask0 = 0;
-        _data.GlobalMask1 = 0;
+        var header = new GiLightTreeGpu { NodeCount = (uint)_nodeCount, FirstWord = (uint)firstWord };
+        renderer.UpdateBuffer<GiLightTreeGpu>(tree, 0, MemoryMarshal.CreateReadOnlySpan(ref header, 1));
+        if (_nodeCount > 0) renderer.UpdateBuffer(words, (ulong)firstWord * 8, Nodes);
+    }
+
+    /// <summary>Rebuilds the tree from the first <paramref name="count"/> of <paramref name="lights"/>, at most
+    /// <see cref="FrameUniformsGpu.MaxSceneLights"/>.</summary>
+    public void Build(IReadOnlyList<PbrLight> lights, int count, bool spatialCulling = true)
+    {
+        if (count > _lights.Length)
+        {
+            var capacity = _lights.Length;
+            while (capacity < count) capacity *= 2;
+            _lights = new LightBounds[capacity];
+            _nodes = new GiLightNodeGpu[capacity * 2 - 1];
+        }
+        _nodeCount = 0;
         var bounded = 0;
-        for (var slot = 0; slot < Math.Min(lights.Count, FrameUniformsGpu.MaxSceneLights); slot++)
+        for (var slot = 0; slot < count; slot++)
         {
             var light = lights[slot];
             // ToGpu clamps negative indirect energy to zero. Intensity and colour may be signed;
@@ -49,8 +87,14 @@ internal sealed class GiLightHierarchy
             if (!spatialCulling || light.Type == PbrLightType.Directional || light.Range <= 0f || !float.IsFinite(light.Range)
                 || !Finite(light.Position))
             {
-                if (slot < 32) _data.GlobalMask0 |= 1u << slot;
-                else _data.GlobalMask1 |= 1u << (slot - 32);
+                // Finite, for shader compilers that assume finite arithmetic.
+                _nodes[_nodeCount] = new GiLightNodeGpu
+                {
+                    MinBounds = new Vector3(float.MinValue),
+                    MaxBounds = new Vector3(float.MaxValue),
+                    Escape = (uint)++_nodeCount,
+                    Light = (uint)slot,
+                };
                 continue;
             }
 
@@ -69,9 +113,9 @@ internal sealed class GiLightHierarchy
         if (bounded > 0) BuildNode(_lights.AsSpan(0, bounded));
     }
 
-    private int BuildNode(Span<LightBounds> lights)
+    private void BuildNode(Span<LightBounds> lights)
     {
-        var index = (int)_data.NodeCount++;
+        var index = _nodeCount++;
         var min = lights[0].Min;
         var max = lights[0].Max;
         var centreMin = lights[0].Centre;
@@ -92,25 +136,26 @@ internal sealed class GiLightHierarchy
             BuildNode(lights[..middle]);
             BuildNode(lights[middle..]);
         }
-        _data.Nodes[index] = new GiLightNodeGpu
+        _nodes[index] = new GiLightNodeGpu
         {
             MinBounds = min,
             MaxBounds = max,
-            Escape = _data.NodeCount,
+            Escape = (uint)_nodeCount,
             Light = lights.Length == 1 ? lights[0].Slot : Branch,
         };
-        return index;
     }
 
-    /// <summary>The CPU twin of <c>giLightMask</c>, including the number of bounds inspected.</summary>
-    public ulong Query(Vector3 position, out int visited)
+    /// <summary>The CPU twin of a walk with <c>nextGiLight</c>: fills <paramref name="slots"/> with the lights it finds,
+    /// in the order it finds them.</summary>
+    /// <returns>The number of nodes inspected.</returns>
+    public int Query(Vector3 position, List<int> slots)
     {
-        var mask = (ulong)_data.GlobalMask0 | ((ulong)_data.GlobalMask1 << 32);
+        slots.Clear();
         var index = 0;
-        visited = 0;
-        while (index < _data.NodeCount)
+        var visited = 0;
+        while (index < _nodeCount)
         {
-            ref readonly var node = ref _data.Nodes[index];
+            ref readonly var node = ref _nodes[index];
             visited++;
             if (position.X < node.MinBounds.X || position.Y < node.MinBounds.Y || position.Z < node.MinBounds.Z
                 || position.X > node.MaxBounds.X || position.Y > node.MaxBounds.Y || position.Z > node.MaxBounds.Z)
@@ -118,10 +163,10 @@ internal sealed class GiLightHierarchy
                 index = (int)node.Escape;
                 continue;
             }
-            if (node.Light != Branch) mask |= 1ul << (int)node.Light;
+            if (node.Light != Branch) slots.Add((int)node.Light);
             index++;
         }
-        return mask;
+        return visited;
     }
 
     private static bool Finite(Vector3 value) =>

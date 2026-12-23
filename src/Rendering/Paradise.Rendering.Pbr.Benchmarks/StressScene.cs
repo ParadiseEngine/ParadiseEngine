@@ -59,6 +59,7 @@ internal static class StressScene
             });
         }
         AddLights(scene, options);
+        pbr.LightBudget = Math.Max(pbr.LightBudget, scene.Lights.Count);
         AddDebris(pbr, scene, options, materials[3]);
         AddTransparent(pbr, scene, options, random);
         var characters = AddCharacters(pbr, scene, options, materials[5]);

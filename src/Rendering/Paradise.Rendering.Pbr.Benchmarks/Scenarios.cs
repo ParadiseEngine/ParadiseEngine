@@ -10,9 +10,17 @@ internal static class Scenarios
     public static readonly Scenario[] All =
     [
         new("lights",
-            "lights beyond 64 (#369)",
+            "lights (#369), 64 of them: what the froxel masks hold",
             "Main, LightCull.Bin, cpu.Setup",
             ["--instances", "12500", "--only", "CPU path", "--point-lights", "40", "--spot-lights", "8", "--off-screen-lights", "15", "--passes", "true"]),
+        new("lights-256",
+            "the default light budget (#553)",
+            "as lights, with 256 lights on the same field: 192 of them past the froxel masks, in lists",
+            ["--instances", "12500", "--only", "CPU path", "--point-lights", "162", "--spot-lights", "32", "--off-screen-lights", "61", "--passes", "true"]),
+        new("lights-1024",
+            "the most lights a frame shades (#553)",
+            "as lights, with 1,024 lights on the same field; --light-field 4 spreads them out at the lights scenario's spacing",
+            ["--instances", "12500", "--only", "CPU path", "--point-lights", "649", "--spot-lights", "130", "--off-screen-lights", "244", "--passes", "true"]),
         new("shadows",
             "shadow caching, shadow update budget, caster culling by receivers",
             "Shadow.Atlas, Shadow calls, cpu.Compile; a static scene is what caching saves most on",

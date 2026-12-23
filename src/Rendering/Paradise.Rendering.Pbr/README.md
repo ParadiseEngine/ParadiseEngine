@@ -383,13 +383,29 @@ large selection once. Inactive probes skip traversal but still occupy scheduled 
 compaction and convergence-driven scheduling are future work. This remains one volume, with the
 existing sky fallback outside it; multiple volumes require a separate blending/coverage design.
 
+## How many lights a frame shades
+
+`PbrRenderer.LightBudget` is the most scene lights a frame shades: 256 by default, up to 1,024. It is a
+limit, not a reservation: tables and buffers follow the lights frames hold.
+
+```csharp
+renderer.LightBudget = 1024;
+```
+
+A frame shades the first lights of `scene.Lights`, so put the ones that matter first when a scene may
+hold more. `LastDroppedLights` counts those left out, and the first frame that leaves any out logs a warning.
+What a light costs is mostly the pixels it reaches: on an RX 6900 XT at 1920x1080, 1,024 lights spread over
+the benchmark's field took the main pass from 1.11 to 2.10 ms, and 1,024 crowded on a sixteenth of it to
+7.54 ms (Dawn, D3D12); assigning them to froxels took 0.33 ms or less. Shadows have limits of their own
+([SHADOWS.md](SHADOWS.md)).
+
 ## GI hit-light culling
 
 GI ray hits use a conservative world-space light BVH, independent of camera froxels. Directional
 and unlimited-range lights remain global; zero indirect energy is discarded before shadow work.
-Candidate lights are evaluated in their original scene order, preserving shadow slots and
-floating-point accumulation. `LightCullingEnabled = false` provides an unculled comparison.
-The renderer's existing admission limit remains 64 lights.
+Each light is shaded as the walk reaches it, in the tree's order, so a hit that several lights reach can
+differ from a sum in scene order in its last bits. `LightCullingEnabled = false` provides an unculled
+comparison. The probes take the same lights as the rest of the frame, up to `PbrRenderer.LightBudget`.
 
 An Apple M3 Max fixture with 64 distributed point/spot lights, 405 probes, 128 rays per probe,
 and a 96×96 render measured median `Gi.Trace` at 0.590 ms unculled versus 0.262 ms culled.

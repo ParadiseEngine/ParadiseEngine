@@ -51,10 +51,11 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     private readonly List<ShadowView> _views = [];
     private GpuDrivenFrameData _gpu;
     private readonly GpuShadowCasters _gpuCasters;
-    private readonly int[] _firstView = new int[FrameUniformsGpu.MaxSceneLights];
-    private readonly int[] _viewCount = new int[FrameUniformsGpu.MaxSceneLights];
+    // By light slot, as long as the most lights a frame has held (EnsureLights).
+    private int[] _firstView = new int[64];
+    private int[] _viewCount = new int[64];
     // Retained in the light record for custom shaders; built-ins use per-view texel sizes.
-    private readonly float[] _texelWorld = new float[FrameUniformsGpu.MaxSceneLights];
+    private float[] _texelWorld = new float[64];
 
     // Point lights' casters (#506 item 4). Every face of a point light lies inside the cube of
     // half-size its far plane around the light, so a caster whose world box misses that cube is
@@ -247,9 +248,21 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
             _ctx.Renderer.UpdateBuffer<byte>(_surfaceDraws!.Buffer, 0, _surfaceDraws.Staging.AsSpan(0, _stagedSurfaceDraws * (int)_ctx.DrawStride));
     }
 
+    /// <summary>Doubles the per-light tables until they hold <paramref name="lights"/>; <see cref="ClearPlan"/> fills them.</summary>
+    private void EnsureLights(int lights)
+    {
+        if (lights <= _firstView.Length) return;
+        var capacity = _firstView.Length;
+        while (capacity < lights) capacity *= 2;
+        _firstView = new int[capacity];
+        _viewCount = new int[capacity];
+        _texelWorld = new float[capacity];
+    }
+
     // Matrix indices remain compact regardless of where the allocator places the tiles.
     private void Plan(PbrScene scene, in Matrix4x4 view)
     {
+        EnsureLights(_ctx.LightCount);
         ClearPlan();
         if (CasterCount == 0 && !_gpu.Active) return;
 
@@ -261,7 +274,7 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
         var requests = _requests;
         requests.Clear();
         var cascadeCount = Math.Clamp(CascadeCount, 1, 4);
-        for (var i = 0; i < scene.Lights.Count && i < FrameUniformsGpu.MaxSceneLights; i++)
+        for (var i = 0; i < _ctx.LightCount; i++)
         {
             var light = scene.Lights[i];
             if (!light.CastsShadows) continue;
@@ -276,13 +289,13 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
             }
             requests.Add(new ShadowAtlasRequest(i, count, resolution, light.ShadowPriority));
         }
-        _atlas.Allocate(_atlasSize, CollectionsMarshal.AsSpan(requests));
+        _atlas.Allocate(_atlasSize, CollectionsMarshal.AsSpan(requests), MaxViews);
         var (cameraNear, cameraFar) = CascadedShadowMath.CameraRange(scene.Camera.Projection);
         var shadowFar = MathF.Max(cameraNear + 0.01f, MathF.Min(cameraFar, MathF.Max(MaxDistance, cameraNear + 0.01f)));
         foreach (var request in requests)
         {
             var lightTiles = _atlas.Tiles(request.Light);
-            if (lightTiles.IsEmpty || _views.Count + lightTiles.Length > MaxViews) continue;
+            if (lightTiles.IsEmpty) continue;
             var light = scene.Lights[request.Light];
             _firstView[request.Light] = _views.Count; // matrix/view index, distinct from physical layer
             _viewCount[request.Light] = lightTiles.Length;

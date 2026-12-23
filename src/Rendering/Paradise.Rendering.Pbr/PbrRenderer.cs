@@ -27,6 +27,9 @@ public sealed partial class PbrRenderer : IDisposable
     /// maximum are skipped and logged once per frame.</remarks>
     public const int MaxSkinnedJoints = 1 << 21;
 
+    /// <summary>The scene lights a frame shades until a host sets <see cref="LightBudget"/>.</summary>
+    public const int DefaultLightBudget = 256;
+
     private readonly IRenderer _renderer;
     private readonly ILogger _log;
     private readonly PbrContext _ctx;
@@ -86,6 +89,28 @@ public sealed partial class PbrRenderer : IDisposable
     }
 
     public MaterialResourceCache Materials { get; }
+
+    /// <summary>The most scene lights a frame shades, 1 to <see cref="FrameUniformsGpu.MaxSceneLights"/>;
+    /// <see cref="DefaultLightBudget"/> until set.</summary>
+    /// <remarks>A frame shades the first lights of <see cref="PbrScene.Lights"/> up to it and leaves out the rest, which
+    /// <see cref="LastDroppedLights"/> counts and a warning reports. It is a limit, not a reservation: buffers and tables
+    /// follow the lights frames hold. Binning tests every light against every froxel, so its cost grows with the
+    /// lights and with the frame's size.</remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is below 1 or above the maximum.</exception>
+    public int LightBudget
+    {
+        get => _ctx.LightBudget;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, FrameUniformsGpu.MaxSceneLights);
+            if (_rendering) throw new InvalidOperationException("Set the light budget between frames.");
+            _ctx.LightBudget = value;
+        }
+    }
+
+    /// <summary>The scene lights the last <see cref="RenderFrame"/> left out, past <see cref="LightBudget"/>.</summary>
+    public int LastDroppedLights { get; private set; }
 
     /// <summary>CPU time the last <see cref="RenderFrame"/> spent in each of its phases. Filled
     /// only by a build with <c>-p:ParadiseProfiling=true</c>; zero otherwise.</summary>
@@ -612,6 +637,7 @@ public sealed partial class PbrRenderer : IDisposable
         _ctx.BeginFrame(scene);
         Pipeline.BeginFrame();
         Pipeline.PrepareFrame();
+        ReportDroppedLights(scene.Lights.Count - _ctx.LightCount);
         ValidateGeometry(scene);
         var gpuPath = !(scene.Visibility.GpuDriven && Pipeline.IsEnabled(PbrFeatures.GpuDriven.Id)) ? PbrPathReason.PathOff
             : !_renderer.SupportsIndirectFirstInstance ? PbrPathReason.NoIndirectFirstInstance
@@ -665,6 +691,14 @@ public sealed partial class PbrRenderer : IDisposable
         timings.Submit = Lap();
         LastCpuTimings = timings;
         return submitted;
+    }
+
+    /// <summary>Counts the lights past the budget, and logs them when a frame first leaves any out.</summary>
+    private void ReportDroppedLights(int dropped)
+    {
+        if (dropped > 0 && LastDroppedLights == 0)
+            LogLightsDropped(_log, _ctx.LightCount + dropped, _ctx.LightBudget, dropped, FrameUniformsGpu.MaxSceneLights);
+        LastDroppedLights = dropped;
     }
 
     /// <summary>Milliseconds since the previous lap; 0 in a build without profiling.</summary>
@@ -722,4 +756,10 @@ public sealed partial class PbrRenderer : IDisposable
         Level = LogLevel.Error,
         Message = "Joint palette overflow: {Offset}+{Count} exceeds MaxSkinnedJoints ({Max}). Skinned meshes past this point render in bind pose.")]
     private static partial void LogJointPaletteOverflow(ILogger logger, int offset, int count, int max);
+
+    [LoggerMessage(
+        EventId = 97,
+        Level = LogLevel.Warning,
+        Message = "The scene holds {Lights} lights and the light budget is {Budget}: the last {Dropped} light nothing. Raise PbrRenderer.LightBudget (at most {Max}), or put the lights that matter first.")]
+    private static partial void LogLightsDropped(ILogger logger, int lights, int budget, int dropped, int max);
 }

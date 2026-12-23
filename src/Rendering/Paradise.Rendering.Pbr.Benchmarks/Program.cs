@@ -358,7 +358,7 @@ internal static class Backends
                 HeadlessFramesInFlight = framesInFlight,
             };
             if (pipelineCache is not null) vulkan = vulkan with { PipelineCacheDirectory = off ? null : Path.Combine(pipelineCache, "vulkan") };
-            return VulkanRenderer.CreateHeadless(vulkan, width, height);
+            return VulkanRenderer.CreateHeadless(vulkan, width, height, ErrorLog.Instance);
         }
         var api = backend switch
         {
@@ -376,7 +376,7 @@ internal static class Backends
             SkipShaderOptimizations = skipShaderOptimizations,
         };
         if (pipelineCache is not null) webGpu = webGpu with { PipelineCache = off ? null : WebGpuDiskPipelineCache.For(Path.Combine(pipelineCache, "dawn")) };
-        return WebGpuRenderer.CreateHeadless(webGpu, width, height);
+        return WebGpuRenderer.CreateHeadless(webGpu, width, height, ErrorLog.Instance);
     }
 }
 
