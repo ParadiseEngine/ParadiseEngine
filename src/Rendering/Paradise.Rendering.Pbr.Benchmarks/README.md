@@ -1489,10 +1489,25 @@ slots past the masks that shade without clustering come from the frame uniforms 
 - **Again after merging `main` at 806e25c**, two sets against it, `CPU path`. `main` itself had become slower on D3D12:
   timed commit by commit, `Main` went from 0.918 to 1.049 ms at 1280x720 and from 1.835 to 2.228 ms at 3840x2160 at
   fcd1ab7 (#575, the larger material block) and stayed there. This branch, which holds #575 too, reads 0.918 and 1.901 in
-  all four runs of each size. Why it escapes the rise was not investigated; the scene program's registers were not
-  counted again. Vulkan `Main` is 0.788-0.798 on `main` and 0.791-0.802 here at 1280x720, and 1.598-1.603 and
+  all four runs of each size (the next point says where the rise comes from). Vulkan `Main` is 0.788-0.798 on `main` and 0.791-0.802 here at 1280x720, and 1.598-1.603 and
   1.609-1.616 at 3840x2160, the same 0.01 ms (0.7%) as before. Vulkan `LightCull.Bin` is 0.007 on both sides, and 0.022
   and 0.023. The images below do not differ from `main`'s.
+- **Where #575's rise comes from:** `transformUv` (`material.slang`), which it applies to four more textures, as two
+  `dot`s with `float3(uv, 1)`. On `main` with those four transforms taken out and the 352-byte block kept, D3D12 `Main`
+  is back at 0.918 and 1.769-1.835 ms. It is a cliff, not a cost a transform: the normal, occlusion or emissive one
+  alone brings all of it, and taking any one of the four out wins nothing back. That fits a register limit, as above,
+  but the compiled programs were not inspected. The same transform written `dot(u.xy, uv) + u.z` also removes it on
+  `main`, with the image unchanged in `--scenario lights` and the `--with all` row. Interleaved, `CPU path`, D3D12
+  `Main`, ms (four runs each, two for `--with all`):
+
+  | | `main` | `main`, rewritten | This branch | This branch, rewritten |
+  |---|---|---|---|---|
+  | `lights`, 1280x720 | 1.049 | 0.918 | 0.918 | 0.918 |
+  | `lights`, 3840x2160 | 2.228 | 1.835 | 1.901 | 1.901 |
+  | `--with all`, 1280x720 | 4.981-5.046 | 4.391-4.456 | 4.456 | 4.522 |
+
+  The rewrite wins nothing on this branch, so it is not in it. Against a `main` without the rise, this branch is one
+  step of the timer (0.066 ms) slower at 3840x2160 on D3D12, in every run.
 - **Images:** `--out`, then `--diff`, against `main` at db44284, `--backend dawn-d3d12,vulkan`: no pixel differs (the
   largest difference is 0) in `--scenario lights`, `--scenario shadows`, the fog and `--with all` rows above, and
   `--instances 50000 --only "GPU-driven, multi-draw" --frames 5 --point-lights 40 --spot-lights 8 --shadowed-lights 4
