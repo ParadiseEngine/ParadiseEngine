@@ -16,6 +16,7 @@ shadows.CascadeSplitLambda = 0.65f;
 shadows.MaxDistance = 100f;
 shadows.CascadeBlend = 0.1f;
 shadows.BlurTexels = 16f;
+shadows.ShareAtlas = false;
 
 scene.Lights.Add(new PbrLight
 {
@@ -60,6 +61,26 @@ depth storage, independent of light count. Lights are admitted in descending `Sh
 then requested resolution, then scene order. All views of one light are allocated atomically:
 four directional cascades or six cube faces cannot be partially admitted. Budget pressure halves
 all its tiles down to 128, then leaves the light unshadowed if it still cannot fit.
+
+That lets the first lights fill the atlas at full resolution while the rest go without. `ShareAtlas` chooses the
+other way for point and spot lights of one priority: they are lowered together, all under the highest ceiling at
+which every one of them fits, and only when they do not fit at 128 are the last ones dropped.
+
+| `ShareAtlas` | When the lights do not all fit | Suits |
+| --- | --- | --- |
+| `false` (default) | the first keep their resolution, the last cast no shadow | a few lights that matter; give those a higher `ShadowPriority` |
+| `true` | all cast shadows, coarser near the camera | many lights of equal weight |
+
+Priorities work with both: a higher one takes what it asks for before the lower ones divide what is left. A sun
+never shares, so its cascades stay as sharp. `LightsWithoutShadow` counts the lights left out. While sharing, a
+light that comes or goes can move the ceiling, which changes the resolution of every light at it and
+redraws their kept views once.
+
+What sharing costs is the views it adds, when they are drawn. In the benchmark's 12,500-instance field with 63
+shadowed point lights on an RX 6900 XT, 8 had a shadow in turn and all 63 sharing. While nothing moved
+`Shadow.Atlas` took the same time; with every view redrawn it went from 0.92 to 1.44 ms on Dawn (D3D12) and
+the CPU's recording from 6.5 to 15.2 ms. GPU-driven casters redraw every view they reach every frame, so there
+the cost is paid always.
 
 Local lights may author `ShadowResolution`. Zero selects a power-of-two resolution from light
 range relative to camera distance, capped by `MapSize`. Identical requests keep their tile

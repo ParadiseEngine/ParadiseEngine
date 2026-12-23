@@ -35,6 +35,7 @@ Options:
 | `--off-screen-lights` | Point lights behind the camera, whose range reaches no visible pixel | `0` |
 | `--spot-lights` | Spot lights 6 m above the field, 25–95 m ahead of the camera, pointing down | `0` |
 | `--shadowed-spot-lights` | How many of `--spot-lights` cast shadows | `0` |
+| `--share-shadow-atlas` | `ShadowFeature.ShareAtlas`: lights the atlas has no room for at full resolution are lowered together rather than dropped | `false` |
 | `--light-field` | How many times larger each side of the point and spot lights' grids is, at least 1 | `1` |
 | `--skinned` | Skinned characters 30–130 m ahead of the camera: 4,753 vertices and 16 joints each, every one posed each frame through a palette of its own | `0` |
 | `--skinned-off-view` | The percentage of `--skinned` that stands out of the camera's view, spread evenly through the grid: in turn 15–55 m behind the camera and 150–190 m beside the field (#541) | `0` |

@@ -62,6 +62,40 @@ public class LightBudgetTests
         await Assert.That(log.Warnings.Count).IsEqualTo(2);
     }
 
+    /// <summary><see cref="ShadowFeature.ShareAtlas"/> in a frame: off, some of these lights go without a shadow and are
+    /// counted; on, none does, and the sun's cascades keep their size.</summary>
+    [Test]
+    public async Task sharing_the_atlas_gives_every_light_a_shadow()
+    {
+        using var pbr = new PbrRenderer(new ResourceTrackingRenderer(), new FeatureSwitches(), 16, 16);
+        var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
+        var scene = Scene(40);
+        foreach (var light in scene.Lights)
+        {
+            light.CastsShadows = true;
+            light.Range = 10f;
+        }
+        scene.Lights.Insert(0, new PbrLight { Type = PbrLightType.Directional, CastsShadows = true });
+        var (vertices, indices) = Procedural.UnitCube();
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddDefaultMaterial(System.Numerics.Vector4.One))]) });
+        int Shadowed() => shadows.Views.Select(view => view.LightIndex).Distinct().Count();
+
+        pbr.RenderFrame(scene);
+        await Assert.That(shadows.LightsWithoutShadow).IsGreaterThan(20);
+        await Assert.That(Shadowed() + shadows.LightsWithoutShadow).IsEqualTo(41);
+        var cascade = shadows.Views.First(view => view.LightIndex == 0).Tile.Size;
+
+        shadows.ShareAtlas = true;
+        pbr.RenderFrame(scene);
+        await Assert.That(shadows.LightsWithoutShadow).IsEqualTo(0);
+        await Assert.That(Shadowed()).IsEqualTo(41);
+        await Assert.That(shadows.Views.Where(view => view.LightIndex == 0).All(view => view.Tile.Size == cascade)).IsTrue();
+
+        shadows.ShareAtlas = false;
+        pbr.RenderFrame(scene);
+        await Assert.That(shadows.LightsWithoutShadow).IsGreaterThan(20);
+    }
+
     [Test]
     [Arguments(0)]
     [Arguments(-1)]
