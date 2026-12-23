@@ -196,6 +196,20 @@ public class LayeredMaterialTests
             MetallicFactor = 1f, Clearcoat = new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.15f }, Ior = 1.33f,
             Specular = new PbrSpecular { Factor = 0.8f, ColorFactor = new Vector3(0.2f, 0.9f, 1f) },
         },
+        s_plain with { Sheen = new PbrSheen { ColorFactor = new Vector3(0.9f, 0.5f, 0.2f), RoughnessFactor = 0.4f } },
+        s_plain with { Sheen = new PbrSheen { ColorFactor = Vector3.One } },
+        s_plain with { MetallicFactor = 1f, RoughnessFactor = 0.3f, Anisotropy = new PbrAnisotropy { Strength = 0.7f } },
+        s_plain with { RoughnessFactor = 0.4f, Anisotropy = new PbrAnisotropy { Strength = 1f, Rotation = 0.9f } },
+        s_plain with { RoughnessFactor = 0.3f, Iridescence = new PbrIridescence { Factor = 1f } },
+        s_plain with { MetallicFactor = 1f, RoughnessFactor = 0.3f, Iridescence = new PbrIridescence { Factor = 0.7f, Ior = 1.8f, ThicknessMaximum = 550f } },
+        s_plain with
+        {
+            MetallicFactor = 0.5f, RoughnessFactor = 0.35f, Ior = 1.7f, Clearcoat = new PbrClearcoat { Factor = 0.8f, RoughnessFactor = 0.2f },
+            Specular = new PbrSpecular { Factor = 0.9f, ColorFactor = new Vector3(1f, 0.7f, 0.4f) },
+            Sheen = new PbrSheen { ColorFactor = new Vector3(0.1f, 0.3f, 0.6f), RoughnessFactor = 0.6f },
+            Anisotropy = new PbrAnisotropy { Strength = 0.6f, Rotation = 2.2f },
+            Iridescence = new PbrIridescence { Factor = 0.5f, ThicknessMaximum = 320f }, EmissiveFactor = new Vector3(0.1f, 0f, 0.2f),
+        },
     ];
 
     /// <summary>The whole lighting of a flat surface at the frame's middle, one light or a uniform environment, against
@@ -220,17 +234,21 @@ public class LayeredMaterialTests
                 {
                     var (sin, cos) = MathF.SinCos(viewDegrees * MathF.PI / 180f);
                     var v = new Vector3(sin, 0f, cos);
-                    foreach (var toLight in new[] { new Vector3(-sin, 0.02f, cos), new Vector3(0.3f, 0.8f, 0.6f), new Vector3(-0.9f, -0.1f, 0.3f) })
+                    foreach (var (toLight, size) in new[]
                     {
-                        var light = new PbrLight { Direction = Vector3.Normalize(toLight), Intensity = 1.5f, Specular = 0.7f };
+                        (new Vector3(-sin, 0.02f, cos), 0f), (new Vector3(0.3f, 0.8f, 0.6f), 0f), (new Vector3(-0.9f, -0.1f, 0.3f), 0f),
+                        (new Vector3(0.2f, 0.4f, 0.8f), 12f),
+                    })
+                    {
+                        var light = new PbrLight { Direction = Vector3.Normalize(toLight), Intensity = 1.5f, Specular = 0.7f, Size = size };
                         var scene = Dark(v * 3f);
                         scene.Lights.Add(light);
                         scene.Instances.Add(quad);
-                        Compare(rig.Render(scene)[Middle], MaterialModels.Shade(desc, Vector3.UnitZ, v, light, 0f), $"light {toLight}");
+                        Compare(rig.Render(scene)[Middle], MaterialModels.Shade(desc, Vector3.UnitZ, Vector3.UnitX, v, light, 0f), $"light {toLight}");
                     }
                     var furnace = Furnace(v * 3f);
                     furnace.Instances.Add(quad);
-                    Compare(rig.Render(furnace)[Middle], MaterialModels.Shade(desc, Vector3.UnitZ, v, null, 1f), "environment");
+                    Compare(rig.Render(furnace)[Middle], MaterialModels.Shade(desc, Vector3.UnitZ, Vector3.UnitX, v, null, 1f), "environment");
 
                     void Compare(Vector4 actual, Vector3 expected, string lit)
                     {
@@ -291,6 +309,24 @@ public class LayeredMaterialTests
                 {
                     var glossy = Render(white with { Ior = ior, Specular = new PbrSpecular { Factor = strength, ColorFactor = new Vector3(4f) } });
                     await Assert.That(Enumerable.Range(0, matte.Length).Count(i => glossy[i].Y > matte[i].Y + strength + slack)).IsEqualTo(0);
+                }
+
+                foreach (var under in new[] { metal, white })
+                {
+                    var bare = Render(under);
+                    int Brighter(PbrMaterialDesc desc, Func<int, float> most) => Render(desc)
+                        .Where((c, i) => MathF.Max(c.X, MathF.Max(c.Y, c.Z)) > most(i) + slack).Count();
+                    // A sheen adds what it takes from the layers under it: at most max(bare, 1) comes out.
+                    foreach (var sheenRoughness in new[] { 0f, 0.3f, 1f })
+                        await Assert.That(Brighter(under with { Sheen = new PbrSheen { ColorFactor = Vector3.One, RoughnessFactor = sheenRoughness } },
+                            i => MathF.Max(bare[i].Y, 1f))).IsEqualTo(0);
+                    // An anisotropic surface reflects uniform light as an isotropic one.
+                    await Assert.That(Brighter(under with { Anisotropy = new PbrAnisotropy { Strength = 1f, Rotation = 0.5f } }, i => bare[i].Y)).IsEqualTo(0);
+                    // A film reflects at most all of it, in place of the base's reflection.
+                    var diffuse = under == metal ? null : matte;
+                    foreach (var (ior, thickness) in new[] { (1.3f, 400f), (1.8f, 250f), (2.4f, 600f) })
+                        await Assert.That(Brighter(under with { Iridescence = new PbrIridescence { Factor = 1f, Ior = ior, ThicknessMaximum = thickness } },
+                            i => 1f + (diffuse?[i].Y ?? 0f))).IsEqualTo(0);
                 }
             }
             await Assert.That(rig.Errors()).IsEmpty();
@@ -358,15 +394,29 @@ public class LayeredMaterialTests
     [Arguments("clearcoat")]
     [Arguments("clearcoatRoughness")]
     [Arguments("clearcoatNormal")]
+    [Arguments("sheenColor")]
+    [Arguments("sheenRoughness")]
+    [Arguments("anisotropy")]
+    [Arguments("anisotropyDirection")]
+    [Arguments("iridescence")]
+    [Arguments("iridescenceIor")]
+    [Arguments("iridescenceThickness")]
     public async Task a_materials_factor_and_a_surfaces_field_change_the_image_alike(string field)
     {
         var backend = TryCreateHeadlessOrSkip();
         if (backend is null) return;
         using (backend)
         {
-            // What the field starts from: a field of the coat needs one.
-            var coated = field is "clearcoatRoughness" or "clearcoatNormal";
-            var before = coated ? s_plain with { Clearcoat = new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.1f } } : s_plain;
+            // What the field starts from: a field that shapes a layer needs the layer.
+            var before = field switch
+            {
+                "clearcoatRoughness" or "clearcoatNormal" => s_plain with { Clearcoat = new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.1f } },
+                "sheenRoughness" => s_plain with { Sheen = new PbrSheen { ColorFactor = Vector3.One, RoughnessFactor = 0.3f } },
+                "anisotropy" => s_plain with { MetallicFactor = 1f },
+                "anisotropyDirection" => s_plain with { MetallicFactor = 1f, Anisotropy = new PbrAnisotropy { Strength = 0.8f } },
+                "iridescenceIor" or "iridescenceThickness" => s_plain with { Iridescence = new PbrIridescence { Factor = 1f } },
+                _ => s_plain,
+            };
             var after = field switch
             {
                 "specular" => before with { Specular = new PbrSpecular { Factor = 0.2f } },
@@ -374,6 +424,13 @@ public class LayeredMaterialTests
                 "ior" => before with { Ior = 2f },
                 "clearcoat" => before with { Clearcoat = new PbrClearcoat { Factor = 1f } },
                 "clearcoatRoughness" => before with { Clearcoat = new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.6f } },
+                "sheenColor" => before with { Sheen = new PbrSheen { ColorFactor = new Vector3(0.2f, 0.4f, 0.9f), RoughnessFactor = 0.4f } },
+                "sheenRoughness" => before with { Sheen = before.Sheen! with { RoughnessFactor = 0.9f } },
+                "anisotropy" => before with { Anisotropy = new PbrAnisotropy { Strength = 0.8f } },
+                "anisotropyDirection" => before with { Anisotropy = before.Anisotropy! with { Rotation = 1.3f } },
+                "iridescence" => before with { Iridescence = new PbrIridescence { Factor = 1f } },
+                "iridescenceIor" => before with { Iridescence = before.Iridescence! with { Ior = 1.9f } },
+                "iridescenceThickness" => before with { Iridescence = before.Iridescence! with { ThicknessMaximum = 250f } },
                 _ => null,
             };
             LayerFieldsSurfaceParameters Fields(PbrMaterialDesc desc, float tilt = 0f) => new()
@@ -384,14 +441,23 @@ public class LayeredMaterialTests
                 Ior = desc.Ior ?? 1.5f,
                 Clearcoat = desc.Clearcoat?.Factor ?? 0f,
                 ClearcoatRoughness = desc.Clearcoat?.RoughnessFactor ?? 0f,
+                SheenColor = desc.Sheen?.ColorFactor ?? Vector3.Zero,
+                SheenRoughness = desc.Sheen?.RoughnessFactor ?? 0f,
+                Anisotropy = desc.Anisotropy?.Strength ?? 0f,
+                AnisotropyRotation = desc.Anisotropy?.Rotation ?? 0f,
+                Iridescence = desc.Iridescence?.Factor ?? 0f,
+                IridescenceIor = desc.Iridescence?.Ior ?? 1.3f,
+                IridescenceThickness = desc.Iridescence?.ThicknessMaximum ?? 400f,
             };
+            // The surface sets the extensions' fields alone.
+            var bare = s_plain with { MetallicFactor = before.MetallicFactor };
 
             // A coat is widened against aliasing only on a material with the extension: without it, the two are one image.
             using var surface = new Rig(backend, LayerFieldsSurfaceParameters.LoadSurfaceShader());
             surface.Pbr.Pipeline.Find<SceneFeature>()!.SetSpecularAa(0f, 0f);
-            var without = surface.Render(Studio(surface, surface.Material(s_plain, Fields(before))));
+            var without = surface.Render(Studio(surface, surface.Material(bare, Fields(before))));
             Vector4[] RenderFields(PbrAlphaMode mode) => surface.Render(Studio(surface, surface.Material(
-                s_plain with { AlphaMode = mode }, Fields(after ?? before, after is null ? 0.4f : 0f))));
+                bare with { AlphaMode = mode }, Fields(after ?? before, after is null ? 0.4f : 0f))));
             var with = RenderFields(PbrAlphaMode.Opaque);
             await Assert.That(Differing(without, with, 5e-3f)).IsGreaterThan(50);
             // An alpha-masked material draws through an entry of its own.
@@ -429,7 +495,12 @@ public class LayeredMaterialTests
         if (backend is null) return;
         using (backend)
         {
-            var desc = s_plain with { Ior = 1.8f, Clearcoat = new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.2f } };
+            var desc = s_plain with
+            {
+                Ior = 1.8f, Clearcoat = new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.2f },
+                Sheen = new PbrSheen { ColorFactor = new Vector3(0.3f, 0.1f, 0.5f), RoughnessFactor = 0.5f },
+                Anisotropy = new PbrAnisotropy { Strength = 0.7f, Rotation = 0.6f }, Iridescence = new PbrIridescence { Factor = 0.6f },
+            };
             Vector4[] Draw(DrawPath? path, PbrMaterialDesc desc, out PbrPathReport report, bool stock = false)
             {
                 using var rig = new Rig(backend, stock ? null : Layered());
@@ -472,6 +543,40 @@ public class LayeredMaterialTests
                 await Assert.That(Differing(stock, stockMasked, 0f)).IsLessThan(40);
             }
             await AssertSame(plain, drawn).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>An anisotropic mirror reflects the sky about a normal bent toward the view across its rough direction: seen from
+    /// the side it is rough along, it reflects where an isotropic one does; from across it, elsewhere.</summary>
+    [Test]
+    public async Task an_anisotropic_surface_reflects_the_sky_about_its_bent_normal()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        using (backend)
+        {
+            using var rig = new Rig(backend, null);
+            var metal = new PbrMaterialDesc { BaseColorFactor = Vector4.One, MetallicFactor = 1f, RoughnessFactor = 0.2f, NormalScale = 0f };
+            // The quad faces +Z, seen from above it, under a bright sky and over a dark ground.
+            float Render(PbrAnisotropy? anisotropy)
+            {
+                var scene = Dark(new Vector3(0f, 2f, 2f));
+                scene.HasSkyBackground = scene.SkyReflections = true;
+                scene.SkyTopColor = scene.SkyHorizonColor = Vector3.One;
+                scene.SkyGroundHorizon = scene.SkyGroundBottom = Vector3.Zero;
+                scene.Instances.Add(new PbrInstance { Mesh = Quad(rig, rig.Material(metal with { Anisotropy = anisotropy })) });
+                return rig.Render(scene)[Middle].Y;
+            }
+
+            var isotropic = Render(null);
+            var along = Render(new PbrAnisotropy { Strength = 1f, Rotation = MathF.PI / 2f });
+            var across = Render(new PbrAnisotropy { Strength = 1f });
+            // The view leans along +Y, so an isotropic surface reflects the ground. Rough along Y, its normal bends toward the
+            // view and the reflection comes back up. Rough along X, the view has no lean that way to bend by.
+            await Assert.That(isotropic).IsLessThan(0.1f);
+            await Assert.That(across).IsLessThan(0.1f);
+            await Assert.That(along).IsGreaterThan(0.9f);
+            await Assert.That(rig.Errors()).IsEmpty();
         }
     }
 
