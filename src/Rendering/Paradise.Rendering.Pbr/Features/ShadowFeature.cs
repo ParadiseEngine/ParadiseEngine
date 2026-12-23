@@ -680,7 +680,6 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
                 RecordSurfaceBatch(ref encoder, batch, item.Vp, objects);
                 continue;
             }
-            encoder.SetGeometry(geometry);
             // One draw, unless the batch is longer than a page may be.
             var index = batch.First;
             for (var left = batch.Count; left > 0;)
@@ -696,6 +695,7 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
                     };
                 }
                 encoder.SetBindGroup(0, _instances.Group(_instancesGroup));
+                encoder.SetGeometry(geometry);
                 encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)rows.Length, 0, 0, (uint)first));
                 DrawCalls++;
                 SavedDrawCalls += rows.Length - 1;
@@ -710,7 +710,6 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
         ReadOnlySpan<DrawUniformsGpu> objects)
     {
         var geometry = batch.Geometry;
-        encoder.SetGeometry(geometry);
         var index = batch.First;
         for (var left = batch.Count; left > 0;)
         {
@@ -721,6 +720,7 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
                 rows[row] = data with { Mvp = data.Model * vp };
             }
             encoder.SetBindGroup(0, _surfaceInstances.Group(MaterialPrograms.SurfaceDepthInstancesGroup));
+            encoder.SetGeometry(geometry);
             encoder.DrawIndexed(new DrawIndexedCommand(geometry.IndexCount, (uint)rows.Length, 0, 0, (uint)first));
             DrawCalls++;
             SavedDrawCalls += rows.Length - 1;
