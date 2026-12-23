@@ -324,7 +324,8 @@ Preserve these contracts:
 What a layered material pays, on the benchmark's stress scene drawn wholly through a layered surface (`Main`
 pass, CPU path, 12,500 instances, 1080p, RX 6900 XT through Dozen, medians against the stock program): with specular
 and IOR 3–4% on Vulkan and 4–8% on Dawn, with a clear coat 7–8% and 10–12%. The coat shares the base layer's walk
-over the probes (`sampleProbeIrradianceLayered`); a walk of its own made it 27–30% with every feature on.
+over the probes (`sampleProbeIrradianceLayered`); a walk of its own made it 27–30% with every feature on. These were
+measured before sheen, anisotropy and iridescence joined the layered programs, whose own cost has not been measured.
 
 The terms:
 
