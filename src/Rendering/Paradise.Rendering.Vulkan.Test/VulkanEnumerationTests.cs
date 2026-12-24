@@ -83,6 +83,30 @@ public class VulkanEnumerationTests
     }
 
     [Test]
+    [Arguments(VkResult.Incomplete)]
+    [Arguments(VkResult.Success)]
+    public async Task an_enumeration_that_never_fits_is_given_up(VkResult whileFilling)
+    {
+        await Assert.That(() => Overflow(whileFilling)).Throws<InvalidOperationException>();
+
+        static unsafe int[] Overflow(VkResult whileFilling) => VulkanEnumeration.Read<int>((count, items) =>
+        {
+            *count = items is null ? 1 : *count + 1;
+            return items is null ? VkResult.Success : whileFilling;
+        });
+    }
+
+    /// <summary>A layer that counts fewer entries than it has, every time, is still read whole.</summary>
+    [Test]
+    public async Task an_enumeration_that_always_undercounts_is_read_whole()
+    {
+        var counts = Enumerable.Range(0, 32).Select(call => call % 2 == 0 ? 1 : 300).ToArray();
+        var read = new FakeEnumeration(counts).Read();
+
+        await Assert.That(read).IsEquivalentTo(Enumerable.Range(1, 300), CollectionOrdering.Matching);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task an_error_from_either_call_is_thrown(bool whileFilling)

@@ -10,19 +10,23 @@ internal static unsafe class VulkanEnumeration
     /// <paramref name="items"/> is null, and otherwise up to <paramref name="count"/> entries and how many it wrote.</summary>
     public delegate VkResult Call<T>(uint* count, T* items) where T : unmanaged;
 
+    // The room at least doubles with each try, so the last one fits 32,768 entries.
+    private const int MaxTries = 16;
+
     /// <summary>Every entry of an enumeration, whose count may change between its two calls (#588).</summary>
     /// <remarks><see cref="VkResult.Incomplete"/> is not an error to <c>CheckResult</c>, so a caller that only checks
     /// loses the entries that did not fit. The array always has room for an entry: pinning an empty one gives a null
     /// pointer, which asks for the count again. A layer that reports more than it was given room for is asked again
-    /// too, and the room grows with each try, so one that never agrees with its own count cannot hang this.</remarks>
+    /// too.</remarks>
+    /// <exception cref="InvalidOperationException">The entries never fit the room the enumeration asked for.</exception>
     public static T[] Read<T>(Call<T> enumerate) where T : unmanaged
     {
         var room = 0u;
-        while (true)
+        for (var attempt = 0; attempt < MaxTries; attempt++)
         {
             var count = 0u;
             enumerate(&count, null).CheckResult();
-            room = Math.Max(count, room + 1);
+            room = Math.Max(count, Math.Max(1u, room * 2));
             var items = new T[room];
             count = room;
             VkResult result;
@@ -31,5 +35,6 @@ internal static unsafe class VulkanEnumeration
             if (result == VkResult.Incomplete || count > room) continue;
             return count == room ? items : items[..(int)count];
         }
+        throw new InvalidOperationException($"Vulkan's enumeration of {typeof(T).Name} never fit the room it asked for, in {MaxTries} tries.");
     }
 }
