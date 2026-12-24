@@ -4,13 +4,36 @@ namespace Paradise.Rendering.Pbr;
 /// surface shader's main program compiled under a variant's defines.</summary>
 /// <remarks>A variant is named by its program's ID with the variant in the top byte, so it keys its own pipelines in the
 /// caches every program shares and sorts GPU-driven groups apart from the base's. Its pipelines are built when a material
-/// first draws through it. Depth, shadow, motion and priming passes have no variant: they draw the base program's.</remarks>
+/// first draws through it. The prepass and the shadow casters have one only for a masked material whose features move where
+/// its opacity is read (<see cref="MaterialResourceCache.SurfaceDepthProgram"/>); they, the motion and the priming passes draw every
+/// other with the base program's.</remarks>
 internal sealed partial class MaterialPrograms
 {
     private const int VariantShift = 24;
 
     private readonly Dictionary<PbrMaterialVariant, ShaderProgramDesc> _builtInVariants = [];
     private readonly Dictionary<PbrMaterialVariant, ShaderProgramDesc> _instancedVariants = [];
+
+    /// <summary>The depth program of the built-in program's extended variant.</summary>
+    internal const string CoverageProgram = "Shaders.depthCoverage";
+    private (ShaderProgramDesc Single, ShaderProgramDesc Instanced)? _coverage;
+
+    /// <summary>Group 2 of <see cref="CoverageProgram"/>: the standard entries, the extended block and the height map.</summary>
+    internal BindGroupLayoutDesc CoverageGroup => (_coverage ??= LoadCoverage()).Single.Layout.Groups.Single(static group => group.GroupIndex == 2);
+
+    private (ShaderProgramDesc Single, ShaderProgramDesc Instanced) LoadCoverage() => LaidOutCoverage(_shaders.Load(CoverageProgram));
+
+    private (ShaderProgramDesc Single, ShaderProgramDesc Instanced) LaidOutCoverage(ShaderProgramDesc program)
+    {
+        UniformLayoutValidator.ValidateExtended(program);
+        return LaidOutDepth(program, ShaderPrograms.FindGroup(program, 2));
+    }
+
+    /// <summary>Whether the depth passes have a program of <paramref name="programId"/>'s <paramref name="variant"/>.</summary>
+    public bool HasDepthVariant(int programId, PbrMaterialVariant variant) => programId == 0
+        ? variant == PbrMaterialVariant.Extended
+        : GetCustom(programId) is { Surface: { } main } custom && custom.Variants.GetValueOrDefault(variant)?.Surface is { } own
+            && !ReferenceEquals(own, main);
 
     /// <summary>The ID that draws <paramref name="programId"/>'s <paramref name="variant"/>; the program's own for the base.</summary>
     public static int VariantId(int programId, PbrMaterialVariant variant) => programId | ((int)variant << VariantShift);
@@ -51,6 +74,13 @@ internal sealed partial class MaterialPrograms
     /// <summary>Takes a replaced stock variant and destroys what was built from the one it replaces.</summary>
     private void VariantReplaced(string name, ShaderProgramDesc program)
     {
+        if (name == CoverageProgram)
+        {
+            if (_coverage is null) return;
+            _coverage = LaidOutCoverage(program);
+            ReleaseSurfacePipelines(VariantId(0, PbrMaterialVariant.Extended));
+            return;
+        }
         foreach (var info in PbrMaterialVariants.All)
         {
             var instanced = name == info.InstancedProgram;
@@ -138,7 +168,20 @@ internal sealed partial class MaterialPrograms
                     $"Surface shader '{surface.Main.Name}' declares other bindings of its own under {string.Join(", ", info.Defines)}: a " +
                     "material binds one set of them, whichever variant draws it.");
             MaterialProgramReplacement.RequireSameParameterFields(programId, main.Program, prepared.Program);
-            variants.Add(info.Variant, prepared with { Surface = main.Surface });
+            var passes = main.Surface!;
+            if (info.HasDepthProgram && surface.DepthVariants.TryGetValue(info.Variant, out var depth))
+            {
+                PbrShaderApi.EnsureCompatible(depth);
+                var material = ShaderPrograms.FindGroup(prepared.Program, 2);
+                if (!ShaderPrograms.FindGroup(depth, 2).Entries.OrderBy(static entry => entry.Binding).SequenceEqual(material.Entries))
+                    throw new InvalidOperationException(
+                        $"Surface shader '{surface.Main.Name}' declares other bindings in its {info.Variant} depth program than in its main one; " +
+                        "rebuild them together.");
+                MaterialProgramReplacement.RequireSameParameterFields(programId, main.Program, depth);
+                var (single, instanced) = LaidOutDepth(depth, material);
+                passes = passes with { Depth = single, DepthInstanced = instanced };
+            }
+            variants.Add(info.Variant, prepared with { Surface = passes });
         }
         return variants;
     }
@@ -153,6 +196,10 @@ internal sealed partial class MaterialPrograms
                 throw new InvalidOperationException(
                     $"Material program {programId} cannot be replaced: the surface shader comes without the {variant} variant its " +
                     "materials may draw through.");
+            if (!ReferenceEquals(registered.Surface, current.Surface) && ReferenceEquals(replaced.Surface, replacement.Surface))
+                throw new InvalidOperationException(
+                    $"Material program {programId} cannot be replaced: the surface shader comes without the {variant} depth program its " +
+                    "masked materials may be cut out with.");
             MaterialProgramReplacement.RequireSameParameterFields(programId, registered.Program, replaced.Program);
         }
     }

@@ -9,6 +9,7 @@
 #include "uniforms.slang"
 #include "procedural.slang"
 #include "shading.slang"
+#include "materialSampling.slang"
 
 /// The material's normal map at <c>texcoord</c>, through its transform, in world space.
 float3 sampleNormal(float2 texcoord, float3 worldNormal, float4 worldTangent)
@@ -97,6 +98,22 @@ PbrLayers surfaceLayers(PbrSurface surface)
 }
 #endif
 
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+// What resolvePbrSurfaceUnmasked found for the fragment, so that a surface shader does not search again.
+static MaterialSampling resolvedSampling;
+#endif
+
+/// Where the stock surface read its textures, for a surface shader to read its own at the same place:
+/// sampleMaterialColor(myTexture, mySampler, identityUv(), surfaceSampling(input)).
+MaterialSampling surfaceSampling(FragmentInput input)
+{
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+    return resolvedSampling;
+#else
+    return materialSampling(input);
+#endif
+}
+
 /// The stock surface path without the alpha-mask cutout: what <c>resolvePbrSurface</c> resolves,
 /// for a material that is not alpha-masked. Its fragment shaders can keep early depth testing,
 /// which a <c>discard</c> anywhere in the shader may turn off even where it never runs (#506 item 8).
@@ -104,11 +121,25 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
 {
     PbrSurface surface;
 
+    // The base programs read through materialSampling.slang's plain case written out, so that they compile to the same
+    // code as before it.
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+    MaterialSampling sampling = materialSampling(input);
+    resolvedSampling = sampling;
+    surface.baseColor = sampleMaterialColor(baseColorTexture, baseColorSampler, material.baseColorUv, sampling) * material.baseColorFactor;
+    if ((materialExtended.textures & MaterialDetailColorTexture) != 0u)
+    {
+        float3 detail = sampleMaterialColor(materialDetailColorTexture, baseColorSampler, materialExtended.detailUv, sampling).rgb;
+        surface.baseColor.rgb = lerp(surface.baseColor.rgb, detail, materialExtended.detailColorStrength);
+    }
+    float4 metallicRoughnessSample = sampleMaterialColor(metallicRoughnessTexture, baseColorSampler, material.metallicRoughnessUv, sampling);
+#else
     float2 baseUv = transformBaseColorUv(input.texcoord);
     float4 baseColorSample = baseColorTexture.Sample(baseColorSampler, baseUv);
     surface.baseColor = baseColorSample * material.baseColorFactor;
 
     float4 metallicRoughnessSample = metallicRoughnessTexture.Sample(baseColorSampler, transformMetallicRoughnessUv(input.texcoord));
+#endif
     surface.metallic = saturate(material.metallicFactor * metallicRoughnessSample.b);
     surface.roughness = max(material.roughnessFactor * metallicRoughnessSample.g, 0.04); // clamp to avoid division by zero
 
@@ -129,6 +160,13 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
 
     // Back-facing fragments shade with the negated geometric normal (Godot's double-sided
     // convention: `normal_interp * (FRONT_FACING ? 1.0 : -1.0)` before normal mapping).
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+    surface.N = sampleDetailedNormal(sampling);
+    float occlusionSample = sampleMaterialColor(occlusionTexture, baseColorSampler, material.occlusionUv, sampling).r;
+    surface.occlusion = lerp(1.0, occlusionSample, material.occlusionStrength);
+    surface.emissive = sampleMaterialColor(emissiveTexture, baseColorSampler, material.emissiveUv, sampling).rgb * material.emissiveFactor
+                     + procEmissive;
+#else
     float3 geometricNormal = input.isFrontFace ? input.worldNormal : -input.worldNormal;
     surface.N = sampleNormal(input.texcoord, geometricNormal, input.worldTangent);
 
@@ -137,6 +175,7 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
 
     surface.emissive = emissiveTexture.Sample(baseColorSampler, transformEmissiveUv(input.texcoord)).rgb * material.emissiveFactor
                      + procEmissive;
+#endif
 
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
     PbrLayers layers = materialLayers(input);
