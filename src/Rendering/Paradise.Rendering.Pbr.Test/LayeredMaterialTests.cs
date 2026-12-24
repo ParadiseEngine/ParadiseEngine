@@ -372,6 +372,70 @@ public partial class LayeredMaterialTests
             .Because($"texel ({worst % (int)Size}, {worst / (int)Size}) is {actual[worst]}, expected {expected[worst]}");
     }
 
+    /// <summary>How many texels of a frame an alpha-masked draw that cuts nothing out may shade otherwise than an opaque
+    /// one on Metal, each within <see cref="MetalMaskedTolerance"/>.</summary>
+    /// <remarks>An Apple GPU takes a screen-space derivative across a triangle's edge from the neighbouring triangle's
+    /// fragments where the fragment function holds no <c>discard</c>, and from the triangle's own helper fragments where
+    /// it holds one, even one that never runs. The specular anti-aliasing's roughness follows the derivative, so the
+    /// masked and the unmasked entries differ at some of the texels on such edges, and nowhere with it off (#594).
+    /// Measured through Dawn on the hosted runner's Apple Paravirtual device, on three spheres of 24 by 48 segments: 12
+    /// to 14 of the 4,225 texels, the worst at a <see cref="Distance"/> of 3.4e-3. The bounds leave room for the Apple
+    /// GPUs that were not measured.</remarks>
+    private const int MetalMaskedTexels = 40;
+
+    private const float MetalMaskedTolerance = 1e-2f;
+
+    private static bool IsMetal(IReadbackRenderer backend) =>
+        backend is WebGpuRenderer webGpu && webGpu.NativeDevice.GetAdapterInfo(out var adapter) == WebGpuSharp.Status.Success
+        && adapter.BackendType == WebGpuSharp.BackendType.Metal;
+
+    /// <summary>The stock program shades an alpha-masked material that cuts nothing out as it shades an opaque one, but
+    /// on Metal for the texels where the specular anti-aliasing's derivative differs (<see cref="MetalMaskedTexels"/>).</summary>
+    [Test]
+    public async Task a_masked_material_that_cuts_nothing_out_is_shaded_as_an_opaque_one()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        using (backend)
+        {
+            Vector4[] Render(PbrAlphaMode mode, bool specularAa)
+            {
+                using var rig = new Rig(backend, null);
+                if (!specularAa) rig.Pbr.Pipeline.Find<SceneFeature>()!.SetSpecularAa(0f, 0f);
+                var material = rig.Material(s_plain with { AlphaMode = mode });
+                var (vertices, indices) = Sphere(24, 48);
+                var mesh = new PbrMesh([rig.Pbr.UploadPrimitive(vertices, indices, material)]);
+                var scene = Studio(rig, material);
+                scene.Instances.Clear();
+                for (var i = 0; i < 3; i++)
+                    scene.Instances.Add(new PbrInstance
+                    {
+                        Mesh = mesh, JointOffset = -1,
+                        Model = Matrix4x4.CreateScale(0.4f) * Matrix4x4.CreateTranslation(i * 0.7f - 0.7f, 0f, 0f),
+                    });
+                scene.Instancing.Enabled = false;
+                return rig.Render(scene);
+            }
+
+            var opaque = Render(PbrAlphaMode.Opaque, specularAa: true);
+            var masked = Render(PbrAlphaMode.Mask, specularAa: true);
+            var opaqueUnwidened = Render(PbrAlphaMode.Opaque, specularAa: false);
+            var maskedUnwidened = Render(PbrAlphaMode.Mask, specularAa: false);
+            await Assert.That(Differing(opaque, opaqueUnwidened, 0f)).IsGreaterThan(0);
+            await AssertSame(opaqueUnwidened, maskedUnwidened).ConfigureAwait(false);
+            if (IsMetal(backend))
+            {
+                await Assert.That(Differing(opaqueUnwidened, maskedUnwidened, 0f)).IsEqualTo(0);
+                await Assert.That(Differing(opaque, masked, 0f)).IsLessThanOrEqualTo(MetalMaskedTexels);
+                await Assert.That(Differing(opaque, masked, MetalMaskedTolerance)).IsEqualTo(0);
+            }
+            else
+            {
+                await AssertSame(opaque, masked).ConfigureAwait(false);
+            }
+        }
+    }
+
     [Test]
     public async Task a_material_that_uses_no_extension_draws_through_a_layered_program_what_the_stock_one_draws()
     {
@@ -547,15 +611,15 @@ public partial class LayeredMaterialTests
             var drawn = Draw(path, desc, out var report, stockProgram);
             if (path == DrawPath.GpuDriven) await Assert.That(report.Content(PbrPathReason.None).Instances).IsEqualTo(3);
             await Assert.That(Differing(plain, Draw(null, s_plain, out _), 5e-3f)).IsGreaterThan(100);
-            if (path == DrawPath.Masked)
+            if (path == DrawPath.Masked && IsMetal(backend))
             {
-                // On Metal the stock program too draws a dozen texels on an outline otherwise masked than opaque: the
-                // layered one answers for the texels where the stock one agrees with itself.
+                // The layered program answers for the texels where the stock one's two entries agree (MetalMaskedTexels).
                 var stock = Draw(null, s_plain, out _, stock: true);
                 var stockMasked = Draw(path, s_plain, out _, stock: true);
                 for (var i = 0; i < plain.Length; i++)
                     if (stock[i] != stockMasked[i]) drawn[i] = plain[i];
-                await Assert.That(Differing(stock, stockMasked, 0f)).IsLessThan(40);
+                await Assert.That(Differing(stock, stockMasked, 0f)).IsLessThanOrEqualTo(MetalMaskedTexels);
+                await Assert.That(Differing(stock, stockMasked, MetalMaskedTolerance)).IsEqualTo(0);
             }
             await AssertSame(plain, drawn).ConfigureAwait(false);
         }

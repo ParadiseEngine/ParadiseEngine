@@ -51,6 +51,32 @@ float4 fragmentDiscardFirst(FragmentInput input) : SV_Target
     return lit(input);
 }
 
+// A sample mask among the outputs is reported to turn an Apple GPU's triangle merging off.
+struct CoverageOutput
+{
+    float4 color : SV_Target;
+    uint coverage : SV_Coverage;
+};
+
+[shader("fragment")]
+CoverageOutput fragmentPlainCoverage(FragmentInput input)
+{
+    CoverageOutput output;
+    output.color = lit(input);
+    output.coverage = 0xffffffffu;
+    return output;
+}
+
+[shader("fragment")]
+CoverageOutput fragmentDdxCoverage(FragmentInput input)
+{
+    PbrSurface surface = resolvePbrSurfaceUnmasked(input);
+    CoverageOutput output;
+    output.color = float4(ddx(surface.N), 1.0);
+    output.coverage = 0xffffffffu;
+    return output;
+}
+
 float3 roughnessProbe(FragmentInput input, PbrSurface surface)
 {
     float3 V = normalize(frame.cameraPos.xyz - input.worldPos);

@@ -79,7 +79,7 @@ public partial class LayeredMaterialTests
                     var edge = Background(coverage, x - 1, y) || Background(coverage, x + 1, y) || Background(coverage, x, y - 1) || Background(coverage, x, y + 1);
                     var corner = Background(coverage, x - 1, y - 1) || Background(coverage, x + 1, y - 1) || Background(coverage, x - 1, y + 1) || Background(coverage, x + 1, y + 1);
                     if (edge || corner) outline++;
-                    if (lines.Count < 14)
+                    if (lines.Count < 6)
                         lines.Add(string.Create(CultureInfo.InvariantCulture,
                             $"  ({x},{y}) q({x & 1},{y & 1}) edge={(edge ? 1 : 0)} corner={(corner ? 1 : 0)} d={Distance(a[i], b[i]):E2} a={a[i].X:G6},{a[i].Y:G6},{a[i].Z:G6} b={b[i].X:G6},{b[i].Y:G6},{b[i].Z:G6}"));
                 }
@@ -93,24 +93,38 @@ public partial class LayeredMaterialTests
             Compare("stock masked, twice", () => masked, () => Draw(PbrAlphaMode.Mask));
             Compare("stock opaque vs masked", () => opaque, () => masked);
             Compare("stock opaque vs masked, specular AA off", () => Draw(specularAa: false), () => Draw(PbrAlphaMode.Mask, specularAa: false));
-            Compare("stock opaque vs masked, no priming", () => Draw(priming: false), () => Draw(PbrAlphaMode.Mask, priming: false));
-            Compare("stock opaque vs masked, single-sided", () => Draw(doubleSided: false), () => Draw(PbrAlphaMode.Mask, doubleSided: false));
-            Compare("stock opaque vs masked, 1 frame", () => Draw(frames: 1), () => Draw(PbrAlphaMode.Mask, frames: 1));
-            Compare("stock opaque vs masked, no light", () => Draw(light: false), () => Draw(PbrAlphaMode.Mask, light: false));
             Compare("stock opaque vs masked, 48x96 sphere", () => Draw(rings: 48, segments: 96), () => Draw(PbrAlphaMode.Mask, rings: 48, segments: 96));
-
-            Compare("stock opaque vs fixture plain", () => opaque, () => Draw(entry: "fragmentPlain"));
-            Compare("stock opaque vs fixture plain primed", () => opaque, () => Draw(entry: "fragmentPlain", coverage: true));
-            Compare("stock masked vs fixture masked", () => masked, () => Draw(entry: "fragmentMasked"));
-            Compare("fixture plain vs masked", () => Draw(entry: "fragmentPlain"), () => Draw(entry: "fragmentMasked"));
             Compare("fixture plain vs discard last", () => Draw(entry: "fragmentPlain"), () => Draw(entry: "fragmentDiscardLast"));
-            Compare("fixture plain vs discard first", () => Draw(entry: "fragmentPlain"), () => Draw(entry: "fragmentDiscardFirst"));
-            Compare("fixture plain vs discard last, specular AA off", () => Draw(entry: "fragmentPlain", specularAa: false), () => Draw(entry: "fragmentDiscardLast", specularAa: false));
-            foreach (var probe in new[] { "fragmentDdx", "fragmentDdy", "fragmentRoughness", "fragmentNormal", "fragmentVaryingNormal", "fragmentVaryingPosition" })
-                Compare($"{probe} vs {probe}Discard", () => Draw(entry: probe), () => Draw(entry: probe + "Discard"), opaque);
+            Compare("fixture plain vs plain with a sample mask", () => Draw(entry: "fragmentPlain"), () => Draw(entry: "fragmentPlainCoverage"));
+            Compare("fixture discard last vs plain with a sample mask", () => Draw(entry: "fragmentDiscardLast"), () => Draw(entry: "fragmentPlainCoverage"));
+            Compare("fragmentDdx vs fragmentDdxDiscard", () => Draw(entry: "fragmentDdx"), () => Draw(entry: "fragmentDdxDiscard"), opaque);
+            Compare("fragmentDdx vs fragmentDdxCoverage", () => Draw(entry: "fragmentDdx"), () => Draw(entry: "fragmentDdxCoverage"), opaque);
+            Compare("fragmentDdxDiscard vs fragmentDdxCoverage", () => Draw(entry: "fragmentDdxDiscard"), () => Draw(entry: "fragmentDdxCoverage"), opaque);
 
-            if (adapter.Contains("Metal", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException(log.ToString());
-            await Assert.That(log.Length).IsGreaterThan(0);
+            // Both texels of a quad's row share one horizontal derivative where it is the difference of the two.
+            foreach (var probe in new[] { "fragmentDdx", "fragmentDdxDiscard", "fragmentDdxCoverage" })
+            {
+                try
+                {
+                    var image = Draw(entry: probe);
+                    var (pairs, shared) = (0, 0);
+                    for (var y = 0; y < Size; y++)
+                        for (var x = 0; x + 1 < Size; x += 2)
+                        {
+                            if (Background(opaque, x, y) || Background(opaque, x + 1, y)) continue;
+                            pairs++;
+                            if (image[y * (int)Size + x] == image[y * (int)Size + x + 1]) shared++;
+                        }
+                    log.AppendLine(CultureInfo.InvariantCulture, $"== {probe}: {shared} of {pairs} quad rows on the spheres hold one derivative");
+                }
+                catch (Exception error)
+                {
+                    log.AppendLine(CultureInfo.InvariantCulture, $"== {probe}: {error.GetType().Name}: {error.Message}");
+                }
+            }
+
+            if (log.Length > 0) throw new InvalidOperationException(log.ToString());
+            await Assert.That(log.Length).IsEqualTo(0);
         }
     }
 }

@@ -120,7 +120,14 @@ its extra entries (see [surface shaders](rendering.md#surface-shaders)). Loaders
 `alphaCutoff` and `doubleSided` onto the description. The stock opaque pipelines of a material that
 is not masked use `fragmentMainUnmasked`, which resolves the surface through
 `resolvePbrSurfaceUnmasked` and holds no `discard`: a `discard` anywhere in a fragment shader can
-cost early depth testing even where it never runs (#506 item 8). The color is the same.
+cost early depth testing even where it never runs (#506 item 8). The color is the same, except on
+Apple GPUs at some texels on triangle edges (#594): there a fragment function without a `discard`
+takes a screen-space derivative across an edge from the neighbouring triangle's fragments, and one
+with a `discard` from the triangle's own helper fragments, so the roughness the specular
+anti-aliasing widens differs between the two entries. Measured through Dawn on Metal, on spheres of
+24 by 48 segments: about 12 of 4,225 texels, by at most 0.4% of the texel's brightest channel, and
+none with the specular anti-aliasing off. The varyings and the shading normal are the same in both;
+`LayeredMaterialTests.MetalMaskedTexels` holds the tests' bound.
 
 A masked material's fragment below the cutoff is discarded before it is lit. WGSL keeps a discarded
 fragment running, so that the derivatives its neighbours take stay defined, and Dawn's backends
