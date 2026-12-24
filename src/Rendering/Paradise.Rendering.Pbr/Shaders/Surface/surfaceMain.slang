@@ -89,3 +89,18 @@ float4 fragmentMainUnmasked(SurfaceInput input) : SV_Target
 {
     return shadeSurface(input, surfaceOf(input));
 }
+
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+// Both for a material that uses detail maps, triplanar mapping or parallax: the ones above hold none of their code.
+[shader("fragment")]
+float4 fragmentMainFeatured(SurfaceInput input) : SV_Target
+{
+    return shadeSurfaceMasked(input, surfaceOfExtended<true>(input));
+}
+
+[shader("fragment")]
+float4 fragmentMainUnmaskedFeatured(SurfaceInput input) : SV_Target
+{
+    return shadeSurface(input, surfaceOfExtended<true>(input));
+}
+#endif

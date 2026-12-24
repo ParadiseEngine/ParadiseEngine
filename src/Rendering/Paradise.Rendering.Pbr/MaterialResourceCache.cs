@@ -61,6 +61,7 @@ public sealed class MaterialResourceCache : IDisposable
     /// <param name="DepthProgram">The surface-shader depth program the prepass and the shadow casters draw it with, where it is
     /// cut out by the surface's opacity or placed by its vertex hook, or the extended variant of one, the stock one included,
     /// where its features move the opacity that cuts it out; 0 where the stock depth programs draw it.</param>
+    /// <param name="Featured">Whether the main pass draws it with the features' fragment entries of its extended variant.</param>
     /// <param name="CoverageFollowsCamera">Whether what it covers depends on the camera's position (parallax), in its shadow too.</param>
     /// <param name="Displaces">Whether its surface shader moves its vertices, in every pass.</param>
     /// <param name="ParameterBuffers">One for each block of <paramref name="Parameters"/>, which the material owns.</param>
@@ -71,7 +72,7 @@ public sealed class MaterialResourceCache : IDisposable
     private sealed record MaterialEntry(BufferHandle Ubo, BindGroupHandle Group, bool Blend, int ProgramId,
         BindGroupEntryDesc[] Entries, BindGroupLayoutDesc Layout, TextureKey[] Textures,
         TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull, bool Cutout,
-        BindGroupHandle DepthGroup = default, int DepthProgram = 0, bool CoverageFollowsCamera = false, bool Displaces = false,
+        BindGroupHandle DepthGroup = default, int DepthProgram = 0, bool Featured = false, bool CoverageFollowsCamera = false, bool Displaces = false,
         MaterialParameters? Parameters = null, BufferHandle[]? ParameterBuffers = null, BufferHandle ExtendedUbo = default,
         PbrMaterialVariant Variant = PbrMaterialVariant.Base)
     {
@@ -342,6 +343,9 @@ public sealed class MaterialResourceCache : IDisposable
             parallax = false;
             ParallaxIgnored?.Invoke(material.Name);
         }
+        var detail = (textures.DetailColor is { IsEmpty: false } && material.Detail is { ColorStrength: not 0f })
+            || (textures.DetailNormal is { IsEmpty: false } && material.Detail is { NormalStrength: not 0f });
+        var featured = variant == PbrMaterialVariant.Extended && (detail || parallax || material.Triplanar is not null);
         // A variant without the reserved bindings has the base layout, so one group serves every pass.
         var bindsExtended = variantLayout.Entries.Length > layout.Entries.Length;
 
@@ -409,7 +413,7 @@ public sealed class MaterialResourceCache : IDisposable
                 material.DoubleSided ? CullMode.None : CullMode.Back,
                 cutout, depthGroup,
                 movesCoverage ? MaterialPrograms.VariantId(programId, variant) : surface && (cutout || displaces) ? programId : 0,
-                movesCoverage && parallax, displaces, parameters, parameterBuffers, extendedUbo, variant);
+                featured, movesCoverage && parallax, displaces, parameters, parameterBuffers, extendedUbo, variant);
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
             _materialCount++;
@@ -756,11 +760,12 @@ public sealed class MaterialResourceCache : IDisposable
     /// <summary>The variant of its program the main pass draws the material with.</summary>
     public PbrMaterialVariant VariantOf(int materialId) => GetMaterial(materialId).Variant;
 
-    /// <summary>What the main pass draws the material with: its program, or a variant of it.</summary>
+    /// <summary>What the main pass draws the material with: its program, or a variant of it, and through which entries.</summary>
     internal int GetDrawProgramId(int materialId)
     {
         var material = GetMaterial(materialId);
-        return MaterialPrograms.VariantId(material.ProgramId, material.Variant);
+        var programId = MaterialPrograms.VariantId(material.ProgramId, material.Variant);
+        return material.Featured ? MaterialPrograms.FeaturedId(programId) : programId;
     }
 
     /// <param name="uniformBlocks">The program's reflected uniform blocks, which material parameters are checked against.</param>

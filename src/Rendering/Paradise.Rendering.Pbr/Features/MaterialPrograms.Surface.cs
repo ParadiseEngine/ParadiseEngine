@@ -236,7 +236,7 @@ internal sealed partial class MaterialPrograms
         pipeline = _renderer.CreatePipeline(custom?.Program ?? BuiltInOf(VariantOf(programId)), PbrTargets.HdrFormat,
             depthStencilFormat: TextureFormat.Depth32Float, blend: blend,
             depthWriteEnabled: blend == BlendMode.Opaque, depthCompare: PbrTargets.NearerDepth,
-            fragmentEntryPoint: SurfacePrograms.FragmentEntry(blend, masked), vertexEntryPoint: "vertexMainSkinned",
+            fragmentEntryPoint: EntryOf(programId, SurfacePrograms.FragmentEntry(blend, masked)), vertexEntryPoint: "vertexMainSkinned",
             cullMode: facing.Cull, frontFace: facing.FrontFace);
         _surfacePipelines.Add(key, pipeline);
         return pipeline;
@@ -361,7 +361,7 @@ internal sealed partial class MaterialPrograms
 
     private void ReleaseSurfacePipelines(int programId)
     {
-        foreach (var key in _surfacePipelines.Keys.Where(key => key.ProgramId == programId).ToArray())
+        foreach (var key in _surfacePipelines.Keys.Where(key => Unfeatured(key.ProgramId) == programId).ToArray())
         {
             _surfacePipelines.Remove(key, out var pipeline);
             _renderer.DestroyPipeline(pipeline);

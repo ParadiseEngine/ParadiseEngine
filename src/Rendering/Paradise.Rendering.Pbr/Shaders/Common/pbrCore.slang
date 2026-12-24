@@ -65,4 +65,17 @@ float4 shadePbrUnmasked(FragmentInput input)
     return shadeSurface(input, resolvePbrSurfaceUnmasked(input));
 }
 
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+/// <c>shadePbr</c> and <c>shadePbrUnmasked</c> for a material that uses detail maps, triplanar mapping or parallax.
+float4 shadePbrFeatured(FragmentInput input)
+{
+    return shadeSurfaceMasked(input, resolveExtendedSurface<true>(input));
+}
+
+float4 shadePbrUnmaskedFeatured(FragmentInput input)
+{
+    return shadeSurface(input, resolveExtendedSurface<true>(input));
+}
+#endif
+
 #endif // PARADISE_PBR_CORE_SLANG

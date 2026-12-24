@@ -99,7 +99,7 @@ PbrLayers surfaceLayers(PbrSurface surface)
 #endif
 
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL
-// What resolvePbrSurfaceUnmasked found for the fragment, so that a surface shader does not search again.
+// What resolveExtendedSurface found for the fragment, so that a surface shader does not search again.
 static MaterialSampling resolvedSampling;
 #endif
 
@@ -117,16 +117,32 @@ MaterialSampling surfaceSampling(FragmentInput input)
 /// The stock surface path without the alpha-mask cutout: what <c>resolvePbrSurface</c> resolves,
 /// for a material that is not alpha-masked. Its fragment shaders can keep early depth testing,
 /// which a <c>discard</c> anywhere in the shader may turn off even where it never runs (#506 item 8).
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+// Featured is whether the material may use a feature (detail maps, triplanar mapping, parallax). Each value has a fragment
+// entry point of its own, as a masked material has, since code for a feature costs a material that never runs it.
+PbrSurface resolveExtendedSurface<let Featured : bool>(FragmentInput input)
+#else
 PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
+#endif
 {
     PbrSurface surface;
 
     // The base programs read through materialSampling.slang's plain case written out, so that they compile to the same
     // code as before it.
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL
-    MaterialSampling sampling = materialSampling(input);
+    MaterialSampling sampling;
+    MaterialTexels texels;
+    if (Featured)
+    {
+        sampling = materialSampling(input);
+        texels = readMaterial(sampling);
+    }
+    else
+    {
+        sampling = plainSampling(input);
+        texels = readPlainMaterial(sampling);
+    }
     resolvedSampling = sampling;
-    MaterialTexels texels = readMaterial(sampling);
     surface.baseColor = texels.baseColor;
     float4 metallicRoughnessSample = texels.metallicRoughness;
 #else
@@ -190,6 +206,13 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
 
     return surface;
 }
+
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
+{
+    return resolveExtendedSurface<false>(input);
+}
+#endif
 
 /// The stock surface path: sample the five material textures, apply the procedural override, and
 /// resolve the normal map before the lighting call.

@@ -743,6 +743,50 @@ public class MaterialFeatureTests
         await Assert.That(Frame()).IsEqualTo((2, true));
     }
 
+    /// <summary>A material extended for its extension textures alone draws through fragment entries that hold none of the features'
+    /// code, on every path: as branches it never takes, that code cost it 17% of the Main pass on the Vulkan backend.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task only_a_material_with_a_feature_draws_through_the_entries_that_hold_them(bool surface)
+    {
+        var backend = new ResourceTrackingRenderer { MaxSampledTexturesPerShaderStage = 48 };
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var program = surface ? pbr.RegisterSurfaceShader(PbrSurfaceShader.Load(typeof(MaterialFeatureTests).Assembly, "Shaders.plainSurface")) : 0;
+        var (vertices, indices) = Procedural.UnitCube();
+        var joints = new float[vertices.Length / 12 * 8];
+        string[] Entries(PbrMaterialDesc desc, PbrMaterialTextures textures)
+        {
+            var before = backend.PipelineFragmentEntry.Keys.ToHashSet();
+            var material = pbr.Materials.AddMaterial(desc, textures, program);
+            if (!pbr.Materials.IsExtended(material)) throw new InvalidOperationException("The material does not draw extended.");
+            var rigid = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]);
+            var skinned = new PbrMesh([pbr.UploadSkinnedPrimitive(vertices, joints, indices, material)]);
+            foreach (var instancing in new[] { false, true })
+            {
+                var scene = Scene(Perspective(new Vector3(0, 0, 6), Vector3.Zero));
+                scene.Instancing.Enabled = instancing;
+                for (var i = 0; i < 2; i++)
+                {
+                    scene.Instances.Add(new PbrInstance { Mesh = rigid, Model = Matrix4x4.CreateTranslation(i, 0, 0) });
+                    scene.Instances.Add(new PbrInstance { Mesh = skinned, JointOffset = 0, Model = Matrix4x4.CreateTranslation(i, 1, 0) });
+                }
+                pbr.RenderFrame(scene);
+            }
+            return [.. backend.PipelineFragmentEntry.Where(entry => !before.Contains(entry.Key)).Select(static entry => entry.Value ?? "")
+                .Where(static entry => entry.StartsWith("fragmentMain", StringComparison.Ordinal)).Distinct()];
+        }
+
+        var plain = new PbrMaterialDesc();
+        await Assert.That(Entries(plain, new PbrMaterialTextures { Clearcoat = s_other.Data })).IsEquivalentTo(["fragmentMainUnmasked"]);
+        await Assert.That(Entries(plain with { Detail = new PbrDetail() }, default)).IsEmpty().Because("a detail without maps draws with the same pipelines");
+        await Assert.That(Entries(plain with { Triplanar = new PbrTriplanar() }, default)).IsEquivalentTo(["fragmentMainUnmaskedFeatured"]);
+        await Assert.That(Entries(plain with { Detail = new PbrDetail() }, s_every)).IsEmpty().Because("the features share their pipelines");
+        var masked = Entries(plain with { AlphaMode = PbrAlphaMode.Mask, Height = new PbrHeight() }, s_every);
+        await Assert.That(masked).Contains("fragmentMainFeatured");
+        await Assert.That(masked).DoesNotContain("fragmentMain");
+    }
+
     // ---- What does not apply ----
 
     /// <summary>The features' maps without their records: bound, and neutral.</summary>

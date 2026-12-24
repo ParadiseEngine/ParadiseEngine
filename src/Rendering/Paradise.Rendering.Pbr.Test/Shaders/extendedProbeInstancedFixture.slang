@@ -3,4 +3,6 @@
 #include "Include/extendedProbe.slang"
 #define shadePbr extendedProbeColor
 #define shadePbrUnmasked extendedProbeColor
+#define shadePbrFeatured extendedProbeColor
+#define shadePbrUnmaskedFeatured extendedProbeColor
 #include "pbrInstanced.slang"

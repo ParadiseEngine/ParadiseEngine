@@ -36,6 +36,16 @@ PbrSurface surfaceOf(SurfaceInput input)
     return s;
 }
 
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+/// surfaceOf for a material that may use a feature, or not (resolveExtendedSurface).
+PbrSurface surfaceOfExtended<let Featured : bool>(SurfaceInput input)
+{
+    PbrSurface s = resolveExtendedSurface<Featured>(input);
+    surface(input, s);
+    return s;
+}
+#endif
+
 /// pbr.slang's skinMatrix: the bind pose below a weight sum of 0.0001 or without a palette.
 float4x4 surfaceSkin(float4 joints, float4 weights, float paletteBase)
 {

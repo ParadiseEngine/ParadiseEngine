@@ -38,7 +38,23 @@ internal sealed partial class MaterialPrograms
     /// <summary>The ID that draws <paramref name="programId"/>'s <paramref name="variant"/>; the program's own for the base.</summary>
     public static int VariantId(int programId, PbrMaterialVariant variant) => programId | ((int)variant << VariantShift);
 
-    private static PbrMaterialVariant VariantOf(int programId) => (PbrMaterialVariant)(programId >>> VariantShift);
+    /// <summary>Set in the ID that draws a material with a feature (detail maps, triplanar mapping, parallax): the extended
+    /// variant's program through its featured fragment entries.</summary>
+    /// <remarks>An entry of the same program, as the unmasked one is (#506 item 8), not a variant: it binds what the others do. A
+    /// material extended for its extension textures alone draws through the entries that hold none of the features' code.</remarks>
+    private const int FeaturedBit = 1 << 30;
+
+    internal const string FeaturedSuffix = "Featured";
+
+    /// <summary><paramref name="programId"/>, an extended variant's, drawing through its featured entries.</summary>
+    public static int FeaturedId(int programId) => programId | FeaturedBit;
+
+    private static int Unfeatured(int programId) => programId & ~FeaturedBit;
+
+    /// <summary>The fragment entry <paramref name="programId"/> draws through: <paramref name="entry"/>, or its featured twin.</summary>
+    private static string EntryOf(int programId, string entry) => (programId & FeaturedBit) == 0 ? entry : entry + FeaturedSuffix;
+
+    private static PbrMaterialVariant VariantOf(int programId) => (PbrMaterialVariant)(Unfeatured(programId) >>> VariantShift);
 
     private static int BaseId(int programId) => programId & ((1 << VariantShift) - 1);
 
@@ -160,6 +176,8 @@ internal sealed partial class MaterialPrograms
         {
             if (!surface.Variants.TryGetValue(info.Variant, out var program)) continue;
             foreach (var (entry, stage) in SurfaceMainEntries) ValidateEntry(program, entry, stage);
+            if (info.Variant == PbrMaterialVariant.Extended)
+                foreach (var entry in new[] { main.FragmentEntry, SurfacePrograms.UnmaskedEntry }) ValidateEntry(program, entry + FeaturedSuffix, ShaderStage.Fragment);
             var prepared = Prepare(program, main.VertexEntry, main.FragmentEntry, options, info.Variant);
             var own = ShaderPrograms.FindGroup(prepared.Program, 2).Entries
                 .Where(static entry => entry.Binding < MaterialResourceCache.ReservedMaterialBindingStart);

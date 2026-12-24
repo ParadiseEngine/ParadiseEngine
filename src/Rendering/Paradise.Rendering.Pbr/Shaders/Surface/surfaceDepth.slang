@@ -5,8 +5,13 @@
 #include "Surface/surfaceCommon.slang"
 
 // The engine's own depth program of a stock material reads less than a whole surface (depthCoverage.slang).
+// The extended one draws only materials whose features move their opacity.
 #ifndef SURFACE_OPACITY
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+#define SURFACE_OPACITY(input) surfaceOfExtended<true>(input).baseColor.a
+#else
 #define SURFACE_OPACITY(input) surfaceOf(input).baseColor.a
+#endif
 #endif
 
 // The compact draws of an instanced batch, indexed by instance. pbrCore's `draw` holds binding 0,

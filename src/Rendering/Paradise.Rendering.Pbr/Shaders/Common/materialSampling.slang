@@ -160,9 +160,8 @@ float2 parallaxTexcoord(FragmentInput input, float2 texcoordDdx, float2 texcoord
 
 #endif // PARADISE_PBR_MAPPED_MATERIAL
 
-/// Where `input`'s fragment reads its material's textures. With parallax it runs the search: a surface shader reads what
-/// the stock surface already found, surfaceSampling (surface.slang). Call it in uniform control flow: it takes derivatives.
-MaterialSampling materialSampling(FragmentInput input)
+/// materialSampling for a material that is neither triplanar nor under parallax: the mesh's own coordinate.
+MaterialSampling plainSampling(FragmentInput input)
 {
     MaterialSampling sampling;
     sampling.texcoord = input.texcoord;
@@ -176,6 +175,16 @@ MaterialSampling materialSampling(FragmentInput input)
     sampling.positionDdy = float3(0.0, 0.0, 0.0);
     sampling.side = float3(1.0, 1.0, 1.0);
     sampling.weights = float3(0.0, 0.0, 0.0);
+#endif
+    return sampling;
+}
+
+/// Where `input`'s fragment reads its material's textures. With parallax it runs the search: a surface shader reads what
+/// the stock surface already found, surfaceSampling (surface.slang). Call it in uniform control flow: it takes derivatives.
+MaterialSampling materialSampling(FragmentInput input)
+{
+    MaterialSampling sampling = plainSampling(input);
+#ifdef PARADISE_PBR_MAPPED_MATERIAL
     if (materialIsTriplanar())
     {
         sampling.position = input.worldPos * materialExtended.triplanarScale;
@@ -268,18 +277,18 @@ float4 readMapped<let Mapping : int>(Texture2D<float4> texture, UvTransform tran
     return texture.Sample(baseColorSampler, transformUv(transform, sampling.texcoord));
 }
 
-MaterialTexels readTexels<let Mapping : int>(MaterialSampling sampling, int axis)
+MaterialTexels readTexels<let Mapping : int, let Detailed : bool>(MaterialSampling sampling, int axis)
 {
     MaterialTexels texels;
     texels.baseColor = readMapped<Mapping>(baseColorTexture, material.baseColorUv, sampling, axis) * material.baseColorFactor;
-    if ((materialExtended.textures & MaterialDetailColorTexture) != 0u && materialExtended.detailColorStrength != 0.0)
+    if (Detailed && (materialExtended.textures & MaterialDetailColorTexture) != 0u && materialExtended.detailColorStrength != 0.0)
     {
         float3 detail = readMapped<Mapping>(materialDetailColorTexture, materialExtended.detailUv, sampling, axis).rgb;
         texels.baseColor.rgb = lerp(texels.baseColor.rgb, detail, materialExtended.detailColorStrength);
     }
     texels.metallicRoughness = readMapped<Mapping>(metallicRoughnessTexture, material.metallicRoughnessUv, sampling, axis);
     texels.normal = unpackNormal(readMapped<Mapping>(normalTexture, material.normalUv, sampling, axis).xy, material.normalScale);
-    if ((materialExtended.textures & MaterialDetailNormalTexture) != 0u && materialExtended.detailNormalStrength != 0.0)
+    if (Detailed && (materialExtended.textures & MaterialDetailNormalTexture) != 0u && materialExtended.detailNormalStrength != 0.0)
     {
         float2 detail = readMapped<Mapping>(materialDetailNormalTexture, materialExtended.detailUv, sampling, axis).xy;
         texels.normal = reorientNormal(texels.normal, unpackNormal(detail, materialExtended.detailNormalStrength));
@@ -306,7 +315,7 @@ MaterialTexels readMaterial(MaterialSampling sampling)
             if (sampling.weights[axis] > 0.0)
             {
                 float weight = sampling.weights[axis];
-                MaterialTexels plane = readTexels<PlanarMapping>(sampling, axis);
+                MaterialTexels plane = readTexels<PlanarMapping, true>(sampling, axis);
                 texels.baseColor += weight * plane.baseColor;
                 texels.metallicRoughness += weight * plane.metallicRoughness;
                 texels.normal += weight * planeToWorld(plane.normal, sampling, axis);
@@ -317,9 +326,17 @@ MaterialTexels readMaterial(MaterialSampling sampling)
         return texels;
     }
     if (materialHasParallax())
-        texels = readTexels<ShiftedMapping>(sampling, 0);
+        texels = readTexels<ShiftedMapping, true>(sampling, 0);
     else
-        texels = readTexels<PlainMapping>(sampling, 0);
+        texels = readTexels<PlainMapping, true>(sampling, 0);
+    texels.normal = tangentToWorld(texels.normal, sampling);
+    return texels;
+}
+
+/// readMaterial for a material without a feature: none of their code.
+MaterialTexels readPlainMaterial(MaterialSampling sampling)
+{
+    MaterialTexels texels = readTexels<PlainMapping, false>(sampling, 0);
     texels.normal = tangentToWorld(texels.normal, sampling);
     return texels;
 }

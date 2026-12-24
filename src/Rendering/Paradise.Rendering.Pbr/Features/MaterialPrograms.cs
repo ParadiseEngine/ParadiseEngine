@@ -306,7 +306,7 @@ internal sealed partial class MaterialPrograms : IDisposable
     {
         if (instanced)
         {
-            foreach (var key in _instancedPipelines.Keys.Where(key => key.ProgramId == programId).ToArray())
+            foreach (var key in _instancedPipelines.Keys.Where(key => Unfeatured(key.ProgramId) == programId).ToArray())
             {
                 _instancedPipelines.Remove(key, out var pipeline);
                 _renderer.DestroyPipeline(pipeline);
@@ -314,7 +314,7 @@ internal sealed partial class MaterialPrograms : IDisposable
             return;
         }
         ReleaseSurfacePipelines(programId);
-        foreach (var key in _pipelines.Keys.Where(key => key.ProgramId == programId).ToArray())
+        foreach (var key in _pipelines.Keys.Where(key => Unfeatured(key.ProgramId) == programId).ToArray())
         {
             _pipelines.Remove(key, out var pipeline);
             _renderer.DestroyPipeline(pipeline);
@@ -344,10 +344,10 @@ internal sealed partial class MaterialPrograms : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (IsBuiltIn(programId))
             return (InstancedOf(VariantOf(programId)), skinned ? "vertexMainSkinned" : "vertexMain",
-                BuiltInFragmentEntry(blend, masked));
+                EntryOf(programId, BuiltInFragmentEntry(blend, masked)));
         var custom = GetCustom(programId);
         if (custom.Surface is not null)
-            return (custom.InstancedProgram!, SurfacePrograms.InstancedVertexEntry(skinned), SurfacePrograms.FragmentEntry(blend, masked));
+            return (custom.InstancedProgram!, SurfacePrograms.InstancedVertexEntry(skinned), EntryOf(programId, SurfacePrograms.FragmentEntry(blend, masked)));
         if (skinned || custom.InstancedProgram is null)
             throw new ArgumentException($"Material program {programId} does not support this instanced vertex path.", nameof(programId));
         return (custom.InstancedProgram!, custom.InstancedVertexEntry!, custom.InstancedFragmentEntry!);
@@ -396,8 +396,8 @@ internal sealed partial class MaterialPrograms : IDisposable
         if (_pipelines.TryGetValue((programId, blend, facing, masked), out var pipeline)) return pipeline;
         var custom = IsBuiltIn(programId) ? null : GetCustom(programId);
         var (program, vertexEntry, fragmentEntry) = custom is null
-            ? (BuiltInOf(VariantOf(programId)), "vertexMain", BuiltInFragmentEntry(blend, masked))
-            : (custom.Program, custom.VertexEntry, custom.Surface is null ? custom.FragmentEntry : SurfacePrograms.FragmentEntry(blend, masked));
+            ? (BuiltInOf(VariantOf(programId)), "vertexMain", EntryOf(programId, BuiltInFragmentEntry(blend, masked)))
+            : (custom.Program, custom.VertexEntry, custom.Surface is null ? custom.FragmentEntry : EntryOf(programId, SurfacePrograms.FragmentEntry(blend, masked)));
         pipeline = _renderer.CreatePipeline(
             program,
             PbrTargets.HdrFormat, // the main pass emits LINEAR HDR; the composite pass tonemaps

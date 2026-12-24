@@ -533,6 +533,12 @@ Preserve these contracts:
 
 - The base programs hold none of this, and `resolvePbrSurfaceUnmasked` keeps their reads written out: routed through the
   header they would compile to other code. Compare the compiled files with `main`'s, as for [layered](#layered-materials) ones.
+- A material extended for its extension textures alone draws through the extended program's `fragmentMain` and
+  `fragmentMainUnmasked`, which hold none of the features' code; one that uses a feature draws through their `Featured` twins
+  (`MaterialPrograms.FeaturedId`, a bit in the ID that draws it, so its pipelines are its own). As branches it never took, the code
+  cost the first kind 0.34 ms on the Vulkan backend and 0.20 ms on Dawn in the scene below. New feature code goes under
+  `resolveExtendedSurface<true>`, and `readMaterial` branches on the mapping once for all of a material's textures: a branch in
+  each read cost another 0.2 ms.
 - WGSL allows implicit derivatives only in uniform control flow, so a branch around a `Sample` tests the uniform block
   (`materialIsTriplanar`, `materialHasParallax`), never a field of `MaterialSampling`; under a fragment's own condition
   use `SampleGrad`.
@@ -553,17 +559,15 @@ medians of five runs in rotating order, in ms):
 
 | Every material | Vulkan backend | Dawn |
 |---|---:|---:|
-| stock, no feature (`main` before #590: 1.176 and 1.704) | 1.180 | 1.704 |
-| extended, no feature (`main` before #590: 1.977 and 1.901) | 2.318 | 2.097 |
-| detail color and normal | 2.517 | 2.359 |
-| triplanar | 2.646 | 2.425 |
-| parallax, 16 steps | 3.336 | 3.277 |
-| detail and triplanar | 3.501 | 3.146 |
+| stock, no feature (`main` before #590: 1.165 and 1.704) | 1.167 | 1.704 |
+| extended, no feature (`main` before #590: 1.956 and 1.901) | 1.955 | 1.901 |
+| detail color and normal | 2.501 | 2.294 |
+| triplanar | 2.629 | 2.425 |
+| parallax, 16 steps | 3.316 | 3.211 |
+| detail and triplanar | 3.486 | 3.146 |
 
-Runs of one row lie within 0.02 ms on the Vulkan backend and within one 0.066 ms timestamp step on Dawn. The second row is what
-the features cost a material that is extended for its extension textures alone: 0.34 ms and 0.20 ms, of which a build without the
-two mappings saves 0.21 and 0.10 ms, and one without detail as well all of it. `readMaterial` branches on the mapping once for
-all of the material's textures for that reason; a branch in each read made the row 2.515 and 2.228 ms.
+Runs of one row lie within 0.03 ms on the Vulkan backend and within one 0.066 ms timestamp step on Dawn. The scene's materials have
+no stock textures, so real ones, whose reads the mappings multiply, cost more.
 
 ### GPU-driven instances
 
