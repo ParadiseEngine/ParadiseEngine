@@ -324,7 +324,8 @@ Preserve these contracts:
 What a layered material pays, on the benchmark's stress scene drawn wholly through a layered surface (`Main`
 pass, CPU path, 12,500 instances, 1080p, RX 6900 XT through Dozen, medians against the stock program): with specular
 and IOR 3–4% on Vulkan and 4–8% on Dawn, with a clear coat 7–8% and 10–12%. The coat shares the base layer's walk
-over the probes (`sampleProbeIrradianceLayered`); a walk of its own made it 27–30% with every feature on.
+over the probes (`sampleProbeIrradianceLayered`); a walk of its own made it 27–30% with every feature on. These were
+measured before sheen, anisotropy and iridescence joined the layered programs, whose own cost has not been measured.
 
 The terms:
 
@@ -335,10 +336,28 @@ The terms:
   `clearcoat · (0.04 + 0.96 · (1 - |N·V|)⁵)`, is what it reflects and what everything under it loses, emission
   included. The lobe's peak is cut at 4096, which a roughness of 0.125 reaches, since the fp16 scene target holds
   no more of a punctual light's highlight on a smooth coat. The coat's default normal is the geometric one.
+- **Sheen.** The Charlie lobe with Conty and Kulla's visibility, over the base and under the coat. What the layers
+  under it keep is `1 - max(sheenColor) · E`, the less of E at the view and at the light, where E is the lobe's
+  albedo. E is a fit, `sheenAlbedo`, not a table, which would take a texture slot: within 0.03 of the integral
+  (`the_sheens_albedo_is_its_lobe_integrated`). The environment lights the sheen with the diffuse irradiance times
+  the same E that scales the layers under it, so there it gains no energy whatever the fit's error. The roughness is at
+  least 0.07. Below about 0.2 the extension's lobe returns more than it receives near grazing, for direct lights.
+- **Anisotropy.** GGX with the squared roughness raised to `mix(α, 1, strength²)` along the direction, with the
+  exact Smith visibility where the isotropic lobe has Hammon's approximation. The environment is one lookup at
+  the base roughness about a normal bent toward the view, as the extension suggests. The direction is in
+  `sampleNormal`'s tangent frame, and zero tangents draw isotropic. `GltfSceneReader` writes those where glTF has none
+  and the material is anisotropic without a normal map. Elsewhere it writes +X, since a zero tangent also turns the
+  normal map off; an anisotropy that meets it, beside a normal map or set later in the material document, stretches its
+  highlights along +X. Below a strength of 0.05 the lobe blends
+  into the isotropic one, whose floored denominator dims smooth highlights.
+- **Iridescence.** Belcour and Barla's thin film, evaluated once a fragment at the view angle. For the lights it
+  replaces the Fresnel term, by its strength; for the environment it becomes the F0 whose Schlick curve passes through it. It
+  is cut to 0–1, since Rec. 709 cannot hold every interference color.
 - **What sees only the base layer:** decals, which lie under the coat; the prepass's normal; probe GI's and
   ray-traced AO's traced materials; the depth and shadow passes; and a transmissive material's opacity. The
   reflection pass is unchanged too. It traces about the geometric normal whatever the roughness, so the lighting
-  gives the coat its result by the coat's own roughness: a smooth coat on a rough surface reflects the screen.
+  gives the coat its result by the coat's own roughness: a smooth coat on a rough surface reflects the screen. An
+  anisotropic surface takes the pass's reflection unbent, and a sheen takes none, its lobe being too wide.
 
 ### Shader hot reload
 

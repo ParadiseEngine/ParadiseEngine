@@ -31,9 +31,18 @@ internal enum SceneFeatures
     /// <summary>Every material has a clear coat and draws through the layered program (#579).</summary>
     CoatedMaterials = 1 << 13,
 
+    /// <summary>Every material has a sheen and draws through the layered program (#579).</summary>
+    SheenMaterials = 1 << 14,
+
+    /// <summary>Every material is anisotropic and draws through the layered program (#579).</summary>
+    AnisotropicMaterials = 1 << 15,
+
+    /// <summary>Every material has a thin film and draws through the layered program (#579).</summary>
+    IridescentMaterials = 1 << 16,
+
     /// <summary>Everything a game ships with; <see cref="Regroup"/> is a draw-order choice, not a feature, and stays out, as
-    /// do <see cref="ExtendedMaterials"/>, <see cref="LayeredMaterials"/> and <see cref="CoatedMaterials"/>, which change the
-    /// scene's materials.</summary>
+    /// do <see cref="ExtendedMaterials"/>, <see cref="LayeredMaterials"/> and the ones after it, which change the scene's
+    /// materials.</summary>
     All = Ssao | SoftShadows | ContactShadows | Taa | Bloom | Gi | Ssr | RayTracedAo | Fog | MotionVectors,
 }
 
@@ -66,6 +75,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         ("extended-materials", SceneFeatures.ExtendedMaterials),
         ("layered-materials", SceneFeatures.LayeredMaterials),
         ("coated-materials", SceneFeatures.CoatedMaterials),
+        ("sheen-materials", SceneFeatures.SheenMaterials),
+        ("anisotropic-materials", SceneFeatures.AnisotropicMaterials),
+        ("iridescent-materials", SceneFeatures.IridescentMaterials),
         ("all", SceneFeatures.All),
     ];
 

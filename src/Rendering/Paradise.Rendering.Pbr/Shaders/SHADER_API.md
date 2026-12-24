@@ -49,10 +49,9 @@ without notice.
 
 `PbrSurface` also has the fields of the glTF material extensions, in a program compiled with
 `PARADISE_PBR_LAYERED_MATERIAL` defined, and only there: `specular`, `specularColor`, `ior`, `clearcoat`,
-`clearcoatRoughness` and `clearcoatNormal`, which the lighting shades with, and `sheenColor`, `sheenRoughness`,
-`anisotropy`, `anisotropyDirection`, `iridescence`, `iridescenceIor` and `iridescenceThickness`, which are
-resolved and shaded by nothing yet. Each arrives as the material's factor. The bindings are the same with the
-define and without.
+`clearcoatRoughness`, `clearcoatNormal`, `sheenColor`, `sheenRoughness`, `anisotropy`, `anisotropyDirection`,
+`iridescence`, `iridescenceIor` and `iridescenceThickness`. Each arrives as the material's factor, and the lighting
+shades with what the surface leaves there. The bindings are the same with the define and without.
 
 - The stock programs' `Layered` and `Extended` variants, and each surface shader's, are compiled with the define. A
   material that uses an extension draws through one.

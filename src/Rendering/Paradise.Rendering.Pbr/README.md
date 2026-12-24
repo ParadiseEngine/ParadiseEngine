@@ -215,10 +215,10 @@ with the project's other `SlangShader` items. See
 [surface shaders](../../../docs/development/rendering.md#surface-shaders) for the contract.
 `RegisterMaterialProgram` still takes a whole program, with today's rules.
 
-## Specular, IOR and clear coat
+## The glTF material extensions
 
-A material that sets `PbrMaterialDesc.Specular`, `Ior` or `Clearcoat` (glTF's `KHR_materials_specular`, `_ior` and
-`_clearcoat`) is shaded with them, for lights, the sky, the probes and screen-space reflections:
+A material that sets `PbrMaterialDesc.Specular`, `Ior`, `Clearcoat`, `Sheen`, `Anisotropy` or `Iridescence` (glTF's
+`KHR_materials_specular` and so on) is shaded with them, for lights, the sky, the probes and screen-space reflections:
 
 ```csharp
 var paint = renderer.Materials.AddMaterial(new PbrMaterialDesc
@@ -241,7 +241,9 @@ void surface(SurfaceInput input, inout PbrSurface s)
 ```
 
 A whole material program shades with them if it defines `PARADISE_PBR_LAYERED_MATERIAL` before it includes the headers.
-`Sheen`, `Anisotropy` and `Iridescence` are shaded by nothing yet. The contract is in
+An anisotropic mesh needs tangents. The glTF importer leaves them out (zero) for an anisotropic material whose mesh has
+none and which has no normal map, and such a mesh draws isotropic; any other mesh without tangents gets +X, along which
+its highlights would stretch. The contract is in
 [layered materials](../../../docs/development/rendering.md#layered-materials).
 
 ## Extended materials

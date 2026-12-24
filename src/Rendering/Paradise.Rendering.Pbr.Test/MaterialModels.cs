@@ -28,6 +28,122 @@ internal static class MaterialModels
     private static float Visibility(float ndl, float ndv, float alpha) =>
         Math.Clamp(0.5f / float.Lerp(2f * ndl * ndv, ndl + ndv, alpha), 0f, 1f);
 
+    /// <summary>KHR_materials_anisotropy's lobe times pi; x along the rough direction, y across it, z along the normal.</summary>
+    public static float GgxAnisotropicLobe(Vector3 l, Vector3 v, Vector3 h, float roughness, float anisotropy)
+    {
+        var ab = roughness * roughness;
+        var at = float.Lerp(ab, 1f, anisotropy * anisotropy);
+        var d = (double)h.X * h.X / ((double)at * at) + (double)h.Y * h.Y / ((double)ab * ab) + (double)h.Z * h.Z;
+        var distribution = (float)Math.Min(1 / ((double)at * ab * d * d), MaxGgxPeak);
+        var masked = l.Z * new Vector3(at * v.X, ab * v.Y, v.Z).Length() + v.Z * new Vector3(at * l.X, ab * l.Y, l.Z).Length();
+        return distribution * Math.Clamp(0.5f / masked, 0f, 1f);
+    }
+
+    public static Vector3 AnisotropicBentNormal(Vector3 n, Vector3 b, Vector3 v, float roughness, float anisotropy) =>
+        Vector3.Normalize(Vector3.Lerp(Vector3.Cross(Vector3.Cross(b, v), b), n, MathF.Pow(1f - anisotropy * (1f - roughness), 4f)));
+
+    private static double SheenLambda(double x, double alpha)
+    {
+        var o = (1 - alpha) * (1 - alpha);
+        double Mix(double p, double q) => p + (q - p) * o;
+        double L(double c) => Mix(21.5473, 25.3245) / (1 + Mix(3.82987, 3.32435) * Math.Pow(c, Mix(0.19823, 0.16801)))
+            + Mix(-1.97760, -1.27393) * c + Mix(-4.32054, -4.85967);
+        return Math.Exp(x < 0.5 ? L(x) : 2 * L(0.5) - L(Math.Max(1 - x, 1e-6)));
+    }
+
+    /// <summary>KHR_materials_sheen's lobe times pi, before the sheen's color.</summary>
+    public static float SheenLobe(float ndl, float ndv, float ndh, float roughness)
+    {
+        var alpha = (double)roughness * roughness;
+        var distribution = (2 + 1 / alpha) * Math.Pow(Math.Max(1 - (double)ndh * ndh, 1e-7), 0.5 / alpha) / 2;
+        var visibility = Math.Clamp(1 / ((1 + SheenLambda(ndv, alpha) + SheenLambda(ndl, alpha)) * 4 * ndv * ndl), 0, 1);
+        return (float)(distribution * visibility);
+    }
+
+    /// <summary>What <see cref="SheenLobe"/> reflects of uniform light, integrated: not the shader's fit of it.</summary>
+    public static float SheenAlbedoIntegral(float ndv, float roughness)
+    {
+        const int steps = 256;
+        var sum = 0.0;
+        var sinV = MathF.Sqrt(1f - ndv * ndv);
+        for (var i = 0; i < steps; i++)
+        {
+            // Finer toward grazing, where the lobe is: ndl = t * t.
+            var t = (i + 0.5f) / steps;
+            var ndl = t * t;
+            var sinL = MathF.Sqrt(1f - ndl * ndl);
+            for (var j = 0; j < steps; j++)
+            {
+                var h = Vector3.Normalize(new Vector3(sinL * MathF.Cos(MathF.PI * (j + 0.5f) / steps) + sinV, sinL * MathF.Sin(MathF.PI * (j + 0.5f) / steps), ndl + ndv));
+                sum += SheenLobe(ndl, ndv, h.Z, roughness) * ndl * 2 * t;
+            }
+        }
+        return (float)(sum * 2 / (steps * steps));
+    }
+
+    /// <summary>The shader's fit of <see cref="SheenAlbedoIntegral"/>.</summary>
+    public static float SheenAlbedo(float x, float r)
+    {
+        var a = (0.1926f - 1.1020f * r + 0.6678f * r * r) / (r + 0.1024f);
+        var b = (-1.0538f + 0.1783f * r - 0.5667f * r * r) / r;
+        var c = (-7.4099f + 15.5494f * r - 8.7863f * r * r) / (r + 2.1796f);
+        return MathF.Min(MathF.Exp(a + b * x + c * x * x / (x + 0.1540f)), 1f);
+    }
+
+    private static double Schlick(double f0, double cos) => f0 + (1 - f0) * Math.Pow(1 - cos, 5);
+
+    /// <summary>KHR_materials_iridescence's Fresnel term, Belcour and Barla's integral in double precision.</summary>
+    public static Vector3 IridescentFresnel(float ndv, float filmIor, float thickness, Vector3 f0)
+    {
+        var s = Math.Clamp(thickness / 0.03, 0, 1);
+        var ior = 1 + (filmIor - 1) * s * s * (3 - 2 * s);
+        var cos2 = 1 - (1 - (double)ndv * ndv) / (ior * ior);
+        if (cos2 < 0) return Vector3.One;
+        var cosFilm = Math.Sqrt(cos2);
+        var outer = Schlick(Math.Pow((ior - 1) / (ior + 1), 2), ndv);
+        var through = 1 - outer;
+        var rgb = new double[3];
+        double[] phases = new double[3], amplitudes = new double[3], decays = new double[3];
+        for (var c = 0; c < 3; c++)
+        {
+            var root = Math.Sqrt(Math.Clamp(f0[c], 0, 0.9999));
+            var baseIor = (1 + root) / (1 - root);
+            var inner = Schlick(Math.Pow((baseIor - ior) / (baseIor + ior), 2), cosFilm);
+            phases[c] = (ior < 1 ? 0 : Math.PI) + (baseIor < ior ? Math.PI : 0);
+            var round = Math.Clamp(outer * inner, 1e-5, 0.9999);
+            decays[c] = Math.Sqrt(round);
+            var transmitted = through * through * inner / (1 - round);
+            rgb[c] = outer + transmitted;
+            amplitudes[c] = transmitted - through;
+        }
+        for (var m = 1; m <= 2; m++)
+        {
+            var phase = 2 * Math.PI * m * 2 * ior * thickness * cosFilm * 1e-9;
+            double Gauss(double value, double position, double variance, double shift) =>
+                value * Math.Sqrt(2 * Math.PI * variance) * Math.Cos(position * phase + shift) * Math.Exp(-phase * phase * variance) / 1.0685e-7;
+            var x = Gauss(5.4856e-13, 1.6810e6, 4.3278e9, m * phases[0]) + Gauss(9.7470e-14, 2.2399e6, 4.5282e9, m * phases[0]);
+            var y = Gauss(4.4201e-13, 1.7953e6, 9.3046e9, m * phases[1]);
+            var z = Gauss(5.2481e-13, 2.2084e6, 6.6121e9, m * phases[2]);
+            double[] sensitivity =
+            [
+                3.2404542 * x - 1.5371385 * y - 0.4985314 * z, -0.9692660 * x + 1.8760108 * y + 0.0415560 * z,
+                0.0556434 * x - 0.2040259 * y + 1.0572252 * z,
+            ];
+            for (var c = 0; c < 3; c++)
+            {
+                amplitudes[c] *= decays[c];
+                rgb[c] += amplitudes[c] * 2 * sensitivity[c];
+            }
+        }
+        return Vector3.Clamp(new Vector3((float)rgb[0], (float)rgb[1], (float)rgb[2]), Vector3.Zero, Vector3.One);
+    }
+
+    private static Vector3 SchlickF0(Vector3 f, float ndv)
+    {
+        var x5 = MathF.Min(MathF.Pow(1f - ndv, 5f), 0.9999f);
+        return Vector3.Clamp((f - new Vector3(x5)) / (1f - x5), Vector3.Zero, Vector3.One);
+    }
+
     /// <summary>The environment BRDF's scale and bias, by the integral <c>SceneFeature.BakeDfgLut</c> tabulates.</summary>
     public static Vector2 EnvironmentBrdf(float roughness, float ndv)
     {
@@ -63,10 +179,10 @@ internal static class MaterialModels
         return ((bits & 0x00FF00FFu) << 8) | ((bits & 0xFF00FF00u) >> 8);
     }
 
-    /// <summary>The radiance a flat, untextured surface of <paramref name="desc"/> with normal <paramref name="n"/> sends
-    /// toward <paramref name="v"/>, under one punctual directional light and an environment of
+    /// <summary>The radiance a flat, untextured surface of <paramref name="desc"/> with normal <paramref name="n"/> and tangent
+    /// <paramref name="t"/> sends toward <paramref name="v"/>, under one punctual directional light and an environment of
     /// <paramref name="environment"/> in every direction.</summary>
-    public static Vector3 Shade(PbrMaterialDesc desc, Vector3 n, Vector3 v, PbrLight? light, float environment)
+    public static Vector3 Shade(PbrMaterialDesc desc, Vector3 n, Vector3 t, Vector3 v, PbrLight? light, float environment)
     {
         var baseColor = new Vector3(desc.BaseColorFactor.X, desc.BaseColorFactor.Y, desc.BaseColorFactor.Z);
         var metallic = desc.MetallicFactor;
@@ -82,9 +198,19 @@ internal static class MaterialModels
             f90 = f90Environment = float.Lerp(specular.Factor, 1f, metallic);
         }
         var ab = EnvironmentBrdf(roughness, ndv);
-        var energy = Vector3.One + f0 * (1f / MathF.Max(ab.X + ab.Y, 1e-3f) - 1f);
+        var film = desc.Iridescence is null ? Vector3.Zero
+            : IridescentFresnel(ndv, desc.Iridescence.Ior, desc.Iridescence.ThicknessMaximum, f0);
+        var filmStrength = desc.Iridescence?.Factor ?? 0f;
+        var environmentF0 = Vector3.Lerp(f0, SchlickF0(film, ndv), filmStrength);
+        var energy = Vector3.One + environmentF0 * (1f / MathF.Max(ab.X + ab.Y, 1e-3f) - 1f);
         var diffuse = baseColor * (1f - metallic);
-        var color = environment * (diffuse + energy * (f0 * ab.X + new Vector3(f90Environment * ab.Y)));
+        var color = environment * (diffuse + energy * (environmentF0 * ab.X + new Vector3(f90Environment * ab.Y)));
+
+        var sheenColor = desc.Sheen?.ColorFactor ?? Vector3.Zero;
+        var sheenRoughness = Math.Clamp(desc.Sheen?.RoughnessFactor ?? 0f, 0.07f, 1f);
+        var sheenMost = MathF.Max(sheenColor.X, MathF.Max(sheenColor.Y, sheenColor.Z));
+        var sheenView = 1f - sheenMost * SheenAlbedo(ndv, sheenRoughness);
+        color = color * sheenView + environment * sheenColor * SheenAlbedo(ndv, sheenRoughness);
 
         var clearcoat = desc.Clearcoat?.Factor ?? 0f;
         var coatRoughness = MathF.Max(desc.Clearcoat?.RoughnessFactor ?? 0f, 0.04f);
@@ -94,16 +220,35 @@ internal static class MaterialModels
         {
             var l = Vector3.Normalize(light.Direction);
             var h = Vector3.Normalize(l + v);
-            var ndl = Math.Clamp(Vector3.Dot(n, l), 0f, 1f);
-            var ndh = Math.Clamp(Vector3.Dot(n, h), 0f, 1f);
+            // The light's size widens its cosines (shading.slang's sizeA).
+            var size = 1f - MathF.Cos(light.Size * (MathF.PI / 180f));
+            var ndl = Math.Clamp(size + Vector3.Dot(n, l), 0f, 1f);
+            var ndh = Math.Clamp(size + Vector3.Dot(n, h), 0f, 1f);
+            var ldh = Math.Clamp(size + Vector3.Dot(l, h), 0f, 1f);
             var radiance = light.Color * light.Intensity * ndl;
             var alpha = roughness * roughness;
             var a2 = alpha * alpha;
             var d = ndh * ndh * (a2 - 1f) + 1f;
             var distribution = a2 / MathF.Max(MathF.PI * d * d, 0.0001f);
-            var fresnel = f0 + (new Vector3(f90) - f0) * MathF.Pow(1f - Vector3.Dot(l, h), 5f);
+            var fresnel = f0 + (new Vector3(f90) - f0) * MathF.Pow(1f - ldh, 5f);
+            fresnel = Vector3.Lerp(fresnel, film, filmStrength);
             var lobe = distribution * Visibility(ndl, ndv, alpha) * MathF.PI * light.Specular;
-            color += (diffuse + lobe * fresnel * energy) * radiance;
+            if (desc.Anisotropy is { Strength: > 0f } anisotropy)
+            {
+                var (sin, cos) = MathF.SinCos(anisotropy.Rotation);
+                var rough = cos * t + sin * Vector3.Cross(n, t);
+                var across = Vector3.Cross(n, rough);
+                Vector3 Local(Vector3 d) => new(Vector3.Dot(rough, d), Vector3.Dot(across, d), Vector3.Dot(n, d));
+                var lean = Local(h) with { Z = 0f };
+                var half = lean.Length() < 1e-6f ? Vector3.UnitZ
+                    : Vector3.Normalize(lean) * MathF.Sqrt(1f - ndh * ndh) + ndh * Vector3.UnitZ;
+                lobe = float.Lerp(lobe, GgxAnisotropicLobe(Local(l) with { Z = ndl }, Local(v), half, roughness, anisotropy.Strength) * light.Specular,
+                    Math.Clamp(anisotropy.Strength * 20f, 0f, 1f));
+            }
+            var sheen = sheenMost == 0f || ndl == 0f ? Vector3.Zero
+                : sheenColor * SheenLobe(ndl, ndv, ndh, sheenRoughness) * light.Specular;
+            var scale = MathF.Min(sheenView, 1f - sheenMost * SheenAlbedo(ndl, sheenRoughness));
+            color += ((diffuse + lobe * fresnel * energy) * scale + sheen) * radiance;
             coat += GgxLobe(ndl, ndv, ndh, coatRoughness) * light.Specular * radiance;
         }
         color += desc.EmissiveFactor;

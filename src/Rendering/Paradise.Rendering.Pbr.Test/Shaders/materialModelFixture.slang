@@ -3,18 +3,21 @@
 // furnace.
 #include "Common/materialModels.slang"
 
+// L, V and H in the tangent frame: x along the direction of anisotropy, z along the normal.
 struct ModelPoint
 {
-    float NdotL;
-    float NdotV;
-    float NdotH;
+    float3 L;
     float roughness;
+    float3 V;
+    float anisotropy;
+    float3 H;
+    float sheenRoughness;
     float3 specularColor;
     float specular;
     float ior;
     float clearcoat;
-    float pad0;
-    float pad1;
+    float filmIor;
+    float filmThickness;
 };
 
 struct ModelResult
@@ -23,8 +26,12 @@ struct ModelResult
     float coatWeight;
     float lobe;
     float furnace; // what the coat's lobe reflects of uniform light 1, before its weight
-    float pad0;
-    float pad1;
+    float anisotropicLobe;
+    float sheenLobe;
+    float3 iridescent;
+    float sheenAlbedo;
+    float3 bentNormal;
+    float pad;
 };
 
 [[vk::binding(0, 0)]]
@@ -71,10 +78,14 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     ModelPoint p = points[id.x];
     ModelResult r;
     r.f0 = dielectricF0(p.ior, p.specular, p.specularColor);
-    r.coatWeight = clearcoatWeight(p.clearcoat, p.NdotV);
-    r.lobe = ggxLobe(p.NdotL, p.NdotV, p.NdotH, p.roughness);
-    r.furnace = furnaceOf(p.NdotV, p.roughness);
-    r.pad0 = 0.0;
-    r.pad1 = 0.0;
+    r.coatWeight = clearcoatWeight(p.clearcoat, p.V.z);
+    r.lobe = ggxLobe(p.L.z, p.V.z, p.H.z, p.roughness);
+    r.furnace = furnaceOf(p.V.z, p.roughness);
+    r.anisotropicLobe = ggxAnisotropicLobe(p.L, p.V, p.H, p.roughness, p.anisotropy);
+    r.sheenLobe = sheenLobe(p.L.z, p.V.z, p.H.z, p.sheenRoughness);
+    r.iridescent = iridescentFresnel(p.V.z, p.filmIor, p.filmThickness, r.f0);
+    r.sheenAlbedo = sheenAlbedo(p.V.z, p.sheenRoughness);
+    r.bentNormal = anisotropicBentNormal(float3(0.0, 0.0, 1.0), float3(0.0, 1.0, 0.0), p.V, p.roughness, p.anisotropy);
+    r.pad = 0.0;
     results[id.x] = r;
 }

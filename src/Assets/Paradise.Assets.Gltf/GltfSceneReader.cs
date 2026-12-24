@@ -341,6 +341,7 @@ public static class GltfSceneReader
             AccessorReader.ReadFloats(root, bin, tangentAccessor, 4, tangents);
         }
 
+        var isotropic = !hasTangents && IsAnisotropicWithoutNormalMap(root, primitive.Material);
         var vertices = new float[count * GltfPrimitive.FloatsPerVertex];
         for (var i = 0; i < count; i++)
         {
@@ -369,8 +370,10 @@ public static class GltfSceneReader
             }
             else
             {
-                vertices[w + 8] = 1f;  // default +X tangent, +1 handedness — harmless without a
-                vertices[w + 11] = 1f; // normal map (normal-mapped assets need DCC tangents)
+                // default +X tangent, +1 handedness: harmless without a normal map (normal-mapped assets need DCC
+                // tangents), but an anisotropic highlight would follow it, so that surface gets none and draws isotropic.
+                vertices[w + 8] = isotropic ? 0f : 1f;
+                vertices[w + 11] = 1f;
             }
         }
 
@@ -421,6 +424,10 @@ public static class GltfSceneReader
             vertices, indices, primitive.Material ?? -1, hasNormals, hasTexCoords, hasTangents,
             jointsWeights);
     }
+
+    private static bool IsAnisotropicWithoutNormalMap(GltfRoot root, int? materialIndex) =>
+        materialIndex is { } index && root.Materials is { } materials && (uint)index < (uint)materials.Length
+        && materials[index].Extensions?.Anisotropy is not null && materials[index].NormalTexture is null;
 
     private static void RequireMatchingCount(
         int count, int expected, int meshIndex, int primitiveIndex, string attribute)
