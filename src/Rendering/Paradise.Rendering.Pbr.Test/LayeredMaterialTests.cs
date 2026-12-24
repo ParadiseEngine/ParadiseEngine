@@ -374,13 +374,13 @@ public partial class LayeredMaterialTests
 
     /// <summary>How many texels of a frame an alpha-masked draw that cuts nothing out may shade otherwise than an opaque
     /// one on Metal, each within <see cref="MetalMaskedTolerance"/>.</summary>
-    /// <remarks>An Apple GPU takes a screen-space derivative across a triangle's edge from the neighbouring triangle's
-    /// fragments where the fragment function holds no <c>discard</c>, and from the triangle's own helper fragments where
-    /// it holds one, even one that never runs. The specular anti-aliasing's roughness follows the derivative, so the
-    /// masked and the unmasked entries differ at some of the texels on such edges, and nowhere with it off (#594).
-    /// Measured through Dawn on the hosted runner's Apple Paravirtual device, on three spheres of 24 by 48 segments: 12
-    /// to 14 of the 4,225 texels, the worst at a <see cref="Distance"/> of 3.4e-3. The bounds leave room for the Apple
-    /// GPUs that were not measured.</remarks>
+    /// <remarks>On Metal the screen-space derivatives of a fragment function that holds a <c>discard</c>, even one that
+    /// never runs, are not those of one that holds none: Apple GPUs are reported to shade the fragments of adjacent
+    /// triangles in one quad unless the function can discard. The specular anti-aliasing's roughness follows the
+    /// derivative, so the masked and the unmasked entries differ at a few texels on triangle edges, and nowhere with it
+    /// off (#594). Measured through Dawn on the hosted runner's Apple Paravirtual device, on three spheres of 24 by 48
+    /// segments: 12 to 14 of the 4,225 texels, the worst at a <see cref="Distance"/> of 3.4e-3. The bounds leave room
+    /// for the Apple GPUs that were not measured.</remarks>
     private const int MetalMaskedTexels = 40;
 
     private const float MetalMaskedTolerance = 1e-2f;

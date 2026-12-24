@@ -121,12 +121,15 @@ its extra entries (see [surface shaders](rendering.md#surface-shaders)). Loaders
 is not masked use `fragmentMainUnmasked`, which resolves the surface through
 `resolvePbrSurfaceUnmasked` and holds no `discard`: a `discard` anywhere in a fragment shader can
 cost early depth testing even where it never runs (#506 item 8). The color is the same, except on
-Apple GPUs at some texels on triangle edges (#594): there a fragment function without a `discard`
-takes a screen-space derivative across an edge from the neighbouring triangle's fragments, and one
-with a `discard` from the triangle's own helper fragments, so the roughness the specular
-anti-aliasing widens differs between the two entries. Measured through Dawn on Metal, on spheres of
-24 by 48 segments: about 12 of 4,225 texels, by at most 0.4% of the texel's brightest channel, and
-none with the specular anti-aliasing off. The varyings and the shading normal are the same in both;
+Metal at a few texels on triangle edges (#594): there the screen-space derivatives of a fragment
+function that holds a `discard`, even one that never runs, are not those of one that holds none, so
+the roughness the specular anti-aliasing widens differs between the two entries. It matches what is
+reported of Apple GPUs, which shade the fragments of adjacent triangles in one 2x2 quad ("triangle
+merging") unless the function can discard or writes a sample mask: an entry that writes a sample
+mask and holds no `discard` drew the masked entry's image exactly. Measured through Dawn on the
+hosted macOS runner's Apple Paravirtual device, on spheres of 24 by 48 segments about a pixel a
+triangle: 12 to 14 of 4,225 texels, by at most 0.0035 in a channel of linear color (0.5% of the
+texel's brightest), and none with the specular anti-aliasing off. The varyings and the shading normal were the same in both.
 `LayeredMaterialTests.MetalMaskedTexels` holds the tests' bound.
 
 A masked material's fragment below the cutoff is discarded before it is lit. WGSL keeps a discarded
