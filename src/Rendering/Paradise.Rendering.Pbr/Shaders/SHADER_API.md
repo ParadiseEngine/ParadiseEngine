@@ -55,7 +55,8 @@ without notice.
 leaves there. The bindings are the same with the define and without.
 
 - The stock programs' `Layered` and `Extended` variants, and each surface shader's, are compiled with the define. A
-  material that uses an extension draws through one.
+  material that uses an extension draws through one. The stock programs' `Coated` variant, which no surface shader has, is
+  compiled with it too, and leaves out sheen, anisotropy and iridescence.
 - A surface shader defines nothing. Where its file names one of the fields, the build compiles its other
   programs with the define too, so its materials are shaded with them whatever extensions they use. A file that
   names them only under `#ifdef PARADISE_PBR_LAYERED_MATERIAL` reaches them in the variants alone.

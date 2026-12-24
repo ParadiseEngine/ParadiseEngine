@@ -13,7 +13,7 @@ namespace Paradise.Rendering.Pbr;
 /// <param name="Displaces">Whether the file defines the vertex hook, as the build found.</param>
 public sealed record PbrSurfaceShader(ShaderProgramDesc Main, ShaderProgramDesc Depth, ShaderProgramDesc Motion, bool Displaces)
 {
-    /// <summary><see cref="Main"/> compiled as each of <see cref="PbrMaterialVariants.All"/>, which draws the surface's materials
+    /// <summary><see cref="Main"/> compiled as each of <see cref="PbrMaterialVariants.OfSurfaces"/>, which draws the surface's materials
     /// that need it.</summary>
     /// <remarks>A variant the surface was built without is absent, and its materials draw through another or <see cref="Main"/>.</remarks>
     public IReadOnlyDictionary<PbrMaterialVariant, ShaderProgramDesc> Variants { get; init; } =
@@ -39,7 +39,7 @@ public sealed record PbrSurfaceShader(ShaderProgramDesc Main, ShaderProgramDesc 
             ShaderProgramLoader.Load(assembly, logicalNamePrefix + ".motion"),
             displaces)
         {
-            Variants = PbrMaterialVariants.All
+            Variants = PbrMaterialVariants.OfSurfaces
                 .Where(info => assembly.GetManifestResourceInfo(logicalNamePrefix + info.SurfaceSuffix + ".reflection.json") is not null)
                 .ToDictionary(static info => info.Variant, info => ShaderProgramLoader.Load(assembly, logicalNamePrefix + info.SurfaceSuffix)),
         };

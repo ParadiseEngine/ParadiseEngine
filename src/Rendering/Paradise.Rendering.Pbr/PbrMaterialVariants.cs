@@ -12,6 +12,11 @@ public enum PbrMaterialVariant : byte
 
     /// <summary>With the shading of the glTF material extensions from their factors (#579), over the base bindings.</summary>
     Layered,
+
+    /// <summary><see cref="Layered"/> without sheen, anisotropy and iridescence, for a material that uses only specular, IOR
+    /// and clear coat: those lobes slow the program down for materials without them (#601). The stock programs alone have
+    /// it. A surface shader may set a sheen on any material, so it has the whole of <see cref="Layered"/>.</summary>
+    Coated,
 }
 
 /// <summary>A variant of the main-pass programs: the same sources compiled under <paramref name="Defines"/>.</summary>
@@ -24,20 +29,28 @@ public sealed record PbrMaterialVariantInfo(PbrMaterialVariant Variant, string N
     internal string Program { get; } = "Shaders.pbr" + Name;
     internal string InstancedProgram { get; } = "Shaders.pbrInstanced" + Name;
 
+    /// <summary>Whether only the stock programs are compiled as this variant, and no surface shader is.</summary>
+    public bool StockOnly { get; init; }
+
     /// <summary>What a surface shader's program of this variant appends to the surface's name.</summary>
     public string SurfaceSuffix { get; } = "." + Name.ToLowerInvariant();
 }
 
 /// <summary>Every variant besides <see cref="PbrMaterialVariant.Base"/>.</summary>
 /// <remarks>What builds, loads, reloads and draws the programs goes through this list, so a variant is added here, as two
-/// stock files and a <c>SlangSurfaceVariant</c> item, and is chosen in <c>MaterialResourceCache.WantedVariants</c>.</remarks>
+/// stock files and, unless it is <see cref="PbrMaterialVariantInfo.StockOnly"/>, a <c>SlangSurfaceVariant</c> item, and is
+/// chosen in <c>MaterialResourceCache.WantedVariants</c>.</remarks>
 public static class PbrMaterialVariants
 {
     public static IReadOnlyList<PbrMaterialVariantInfo> All { get; } =
     [
         new(PbrMaterialVariant.Extended, "Extended", ["PARADISE_PBR_EXTENDED_MATERIAL", "PARADISE_PBR_LAYERED_MATERIAL"]),
         new(PbrMaterialVariant.Layered, "Layered", ["PARADISE_PBR_LAYERED_MATERIAL"]),
+        new(PbrMaterialVariant.Coated, "Coated", ["PARADISE_PBR_LAYERED_MATERIAL", "PARADISE_PBR_COATED_MATERIAL"]) { StockOnly = true },
     ];
+
+    /// <summary>Those of <see cref="All"/> a surface shader is compiled as.</summary>
+    public static IReadOnlyList<PbrMaterialVariantInfo> OfSurfaces { get; } = [.. All.Where(static info => !info.StockOnly)];
 
     internal static PbrMaterialVariantInfo Of(PbrMaterialVariant variant)
     {

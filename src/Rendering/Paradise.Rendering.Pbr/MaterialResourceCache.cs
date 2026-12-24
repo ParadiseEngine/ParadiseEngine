@@ -411,11 +411,16 @@ public sealed class MaterialResourceCache : IDisposable
     internal static ReadOnlySpan<PbrMaterialVariant> WantedVariants(PbrMaterialDesc material, in PbrMaterialTextures textures)
     {
         var extended = textures.ExtendedSlots != 0 || material.Detail is not null || material.Height is not null || material.Triplanar is not null;
-        return (extended, material.Extensions != PbrMaterialExtensions.None) switch
+        const PbrMaterialExtensions coated = PbrMaterialExtensions.Specular | PbrMaterialExtensions.Ior | PbrMaterialExtensions.Clearcoat;
+        var layers = material.Extensions == PbrMaterialExtensions.None ? 0 : (material.Extensions & ~coated) == 0 ? 1 : 2;
+        // The coated variant is the stock programs' alone: a surface shader's material goes on to the layered one.
+        return (extended, layers) switch
         {
-            (true, true) => [PbrMaterialVariant.Extended, PbrMaterialVariant.Layered],
-            (true, false) => [PbrMaterialVariant.Extended],
-            (false, true) => [PbrMaterialVariant.Layered],
+            (true, 0) => [PbrMaterialVariant.Extended],
+            (true, 1) => [PbrMaterialVariant.Extended, PbrMaterialVariant.Coated, PbrMaterialVariant.Layered],
+            (true, _) => [PbrMaterialVariant.Extended, PbrMaterialVariant.Layered],
+            (false, 1) => [PbrMaterialVariant.Coated, PbrMaterialVariant.Layered],
+            (false, 2) => [PbrMaterialVariant.Layered],
             _ => [],
         };
     }

@@ -482,6 +482,7 @@ public partial class LayeredMaterialTests
 
     /// <param name="stockProgram">Whether the material draws through the stock program's variant, or a surface shader.</param>
     /// <param name="textured">Whether it has every extension's texture, and draws through the extended variant.</param>
+    /// <param name="coatedOnly">Whether it leaves out what the coated variant does, and so draws through that one.</param>
     [Test]
     [Arguments(DrawPath.Instanced, true)]
     [Arguments(DrawPath.GpuDriven, true)]
@@ -499,7 +500,11 @@ public partial class LayeredMaterialTests
     [Arguments(DrawPath.GpuDriven, false, true)]
     [Arguments(DrawPath.Skinned, false, true)]
     [Arguments(DrawPath.Masked, false, true)]
-    public async Task every_path_draws_what_a_plain_draw_does(DrawPath path, bool stockProgram, bool textured = false)
+    [Arguments(DrawPath.Instanced, true, false, true)]
+    [Arguments(DrawPath.GpuDriven, true, false, true)]
+    [Arguments(DrawPath.Skinned, true, false, true)]
+    [Arguments(DrawPath.Masked, true, false, true)]
+    public async Task every_path_draws_what_a_plain_draw_does(DrawPath path, bool stockProgram, bool textured = false, bool coatedOnly = false)
     {
         var backend = TryCreateHeadlessOrSkip();
         if (backend is null) return;
@@ -511,6 +516,7 @@ public partial class LayeredMaterialTests
                 Sheen = new PbrSheen { ColorFactor = new Vector3(0.3f, 0.1f, 0.5f), RoughnessFactor = 0.5f },
                 Anisotropy = new PbrAnisotropy { Strength = 0.7f, Rotation = 0.6f }, Iridescence = new PbrIridescence { Factor = 0.6f },
             };
+            if (coatedOnly) desc = desc with { Sheen = null, Anisotropy = null, Iridescence = null };
             // A transmissive material is not drawn GPU-driven.
             if (textured && path != DrawPath.GpuDriven) desc = desc with { TransmissionFactor = 0.5f };
             if (textured && SkipWithoutExtended(backend)) return;
@@ -716,20 +722,29 @@ public partial class LayeredMaterialTests
     [Test]
     [Arguments(48u)]
     [Arguments(16u)]
-    public async Task each_extension_asks_for_the_layered_variant_which_every_device_offers(uint limit)
+    public async Task each_extension_asks_for_a_variant_that_shades_it_which_every_device_offers(uint limit)
     {
         var backend = new ResourceTrackingRenderer { MaxSampledTexturesPerShaderStage = limit };
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
         await Assert.That(VariantOf(pbr, s_plain)).IsEqualTo(PbrMaterialVariant.Base);
         PbrMaterialDesc[] uses =
         [
-            s_plain with { Clearcoat = new PbrClearcoat() }, s_plain with { Sheen = new PbrSheen() }, s_plain with { Anisotropy = new PbrAnisotropy() },
-            s_plain with { Specular = new PbrSpecular() }, s_plain with { Ior = 1.5f }, s_plain with { Iridescence = new PbrIridescence() },
+            s_plain with { Clearcoat = new PbrClearcoat() }, s_plain with { Specular = new PbrSpecular() }, s_plain with { Ior = 1.5f },
+            s_plain with { Sheen = new PbrSheen() }, s_plain with { Anisotropy = new PbrAnisotropy() }, s_plain with { Iridescence = new PbrIridescence() },
         ];
-        foreach (var desc in uses) await Assert.That(VariantOf(pbr, desc)).IsEqualTo(PbrMaterialVariant.Layered);
+        foreach (var desc in uses[..3]) await Assert.That(VariantOf(pbr, desc)).IsEqualTo(PbrMaterialVariant.Coated);
+        // Any other extension needs the lobes the coated variant leaves out, a coat beside it or not.
+        foreach (var desc in uses[3..])
+        {
+            await Assert.That(VariantOf(pbr, desc)).IsEqualTo(PbrMaterialVariant.Layered);
+            await Assert.That(VariantOf(pbr, desc with { Clearcoat = new PbrClearcoat(), Ior = 1.5f })).IsEqualTo(PbrMaterialVariant.Layered);
+        }
         // Where the device binds the extension's textures the extended variant draws both, and the layered one elsewhere.
         await Assert.That(VariantOf(pbr, uses[0] with { Triplanar = new PbrTriplanar() }))
+            .IsEqualTo(limit == 48 ? PbrMaterialVariant.Extended : PbrMaterialVariant.Coated);
+        await Assert.That(VariantOf(pbr, uses[3] with { Triplanar = new PbrTriplanar() }))
             .IsEqualTo(limit == 48 ? PbrMaterialVariant.Extended : PbrMaterialVariant.Layered);
+        // A surface may set a sheen on any material, so its variant has every lobe.
         var surface = pbr.RegisterSurfaceShader(PbrSurfaceShader.Load(typeof(LayeredMaterialTests).Assembly, "Shaders.plainSurface"));
         await Assert.That(VariantOf(pbr, uses[0], surface)).IsEqualTo(PbrMaterialVariant.Layered);
         // A whole program shades with the factors itself, or does not.
@@ -743,7 +758,7 @@ public partial class LayeredMaterialTests
         var backend = new ResourceTrackingRenderer();
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
         string[] Layered() => [.. backend.Pipelines.Values.Select(static program => program.Name ?? "")
-            .Where(static name => name.Contains("Layered", StringComparison.Ordinal))];
+            .Where(static name => name.Contains("Layered", StringComparison.Ordinal) || name.Contains("Coated", StringComparison.Ordinal))];
         var (vertices, indices) = Procedural.UnitCube();
         var scene = Dark(new Vector3(0f, 1f, 3f));
         scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddMaterial(s_plain))]) });
@@ -753,15 +768,19 @@ public partial class LayeredMaterialTests
         await Assert.That(Layered()).IsEmpty();
         scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, coated)]) });
         pbr.RenderFrame(scene);
-        await Assert.That(Layered()).IsEquivalentTo(["Shaders.pbrLayered"]);
+        await Assert.That(Layered()).IsEquivalentTo(["Shaders.pbrCoated"]);
+        var cloth = pbr.Materials.AddMaterial(s_plain with { Sheen = new PbrSheen { ColorFactor = Vector3.One } });
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, cloth)]) });
+        pbr.RenderFrame(scene);
+        await Assert.That(Layered()).IsEquivalentTo(["Shaders.pbrCoated", "Shaders.pbrLayered"]);
     }
 
-    /// <summary>The variants of a surface that names no field, and of the stock program with extended data, shade with the
-    /// material's factors as the stock layered variant does.</summary>
+    /// <summary>The layered variant of a surface that names no field, and the extended one of the stock program, draw a coated
+    /// material as the stock coated variant does, which leaves the other lobes out.</summary>
     [Test]
     [Arguments(true)]
     [Arguments(false)]
-    public async Task the_other_programs_variants_shade_as_the_stock_layered_one_does(bool extended)
+    public async Task the_other_programs_variants_shade_as_the_stock_coated_one_does(bool extended)
     {
         var backend = TryCreateHeadlessOrSkip();
         if (backend is null) return;
@@ -769,7 +788,9 @@ public partial class LayeredMaterialTests
         {
             var coated = s_plain with { Ior = 1.8f, Clearcoat = new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.2f } };
             using var stock = new Rig(backend, null);
-            var expected = stock.Render(Studio(stock, stock.Material(coated)));
+            var coatedMaterial = stock.Material(coated);
+            await Assert.That(stock.Pbr.Materials.VariantOf(coatedMaterial)).IsEqualTo(PbrMaterialVariant.Coated);
+            var expected = stock.Render(Studio(stock, coatedMaterial));
             using var other = new Rig(backend, extended ? null : PbrSurfaceShader.Load(typeof(LayeredMaterialTests).Assembly, "Shaders.plainSurface"));
             if (extended && !other.Pbr.SupportsExtendedMaterials())
             {
@@ -798,7 +819,18 @@ public partial class LayeredMaterialTests
             await Assert.That(Wgsl(tests, name)).Contains("clearcoatWeight");
         foreach (var name in new[] { "plainSurface", "waveSurface", "waterFixture" })
             await Assert.That(Wgsl(tests, name)).DoesNotContain("clearcoatWeight");
+        var engine = typeof(PbrRenderer).Assembly;
         foreach (var name in new[] { "pbr", "pbrInstanced" })
-            await Assert.That(Wgsl(typeof(PbrRenderer).Assembly, name)).DoesNotContain("clearcoatWeight");
+            await Assert.That(Wgsl(engine, name)).DoesNotContain("clearcoatWeight");
+        // A coated material would pay for the other lobes' mere presence (#601).
+        foreach (var name in new[] { "pbrCoated", "pbrInstancedCoated" })
+        {
+            await Assert.That(Wgsl(engine, name)).Contains("clearcoatWeight");
+            foreach (var lobe in new[] { "sheenLobe", "ggxAnisotropicLobe", "iridescentSensitivity" })
+            {
+                await Assert.That(Wgsl(engine, name)).DoesNotContain(lobe);
+                await Assert.That(Wgsl(engine, name.Replace("Coated", "Layered", StringComparison.Ordinal))).Contains(lobe);
+            }
+        }
     }
 }
