@@ -370,8 +370,8 @@ public static class GltfSceneReader
             }
             else
             {
-                // default +X tangent, +1 handedness: harmless without a normal map (normal-mapped assets need DCC
-                // tangents), but an anisotropic highlight would follow it, so that surface gets none and draws isotropic.
+                // default +X tangent, +1 handedness: harmless without a normal map, but an anisotropic highlight would
+                // follow it, so that surface gets none and draws isotropic. GltfTangents replaces both where it can.
                 vertices[w + 8] = isotropic ? 0f : 1f;
                 vertices[w + 11] = 1f;
             }
@@ -420,14 +420,36 @@ public static class GltfSceneReader
             }
         }
 
+        // Without normals glTF has the primitive flat shaded, a normal per face, which this reader does not make:
+        // it keeps the default normal and tangent.
+        var generatesTangents = !hasTangents && hasNormals && hasTexCoords && ReadsTangents(root, primitive.Material);
+        if (generatesTangents)
+        {
+            GltfTangents.Generate(ref vertices, indices, ref jointsWeights, new Vector4(isotropic ? 0f : 1f, 0f, 0f, 1f));
+        }
+
         return new GltfPrimitive(
             vertices, indices, primitive.Material ?? -1, hasNormals, hasTexCoords, hasTangents,
-            jointsWeights);
+            jointsWeights)
+        {
+            HasGeneratedTangents = generatesTangents,
+        };
     }
 
-    private static bool IsAnisotropicWithoutNormalMap(GltfRoot root, int? materialIndex) =>
+    private static GltfMaterial? MaterialAt(GltfRoot root, int? materialIndex) =>
         materialIndex is { } index && root.Materials is { } materials && (uint)index < (uint)materials.Length
-        && materials[index].Extensions?.Anisotropy is not null && materials[index].NormalTexture is null;
+            ? materials[index]
+            : null;
+
+    private static bool IsAnisotropicWithoutNormalMap(GltfRoot root, int? materialIndex) =>
+        MaterialAt(root, materialIndex) is { Extensions.Anisotropy: not null, NormalTexture: null };
+
+    /// <summary>Whether the material shades in the tangent frame: a normal map, a clear coat normal map or anisotropy.</summary>
+    private static bool ReadsTangents(GltfRoot root, int? materialIndex) =>
+        MaterialAt(root, materialIndex) is { } material
+        && (material.NormalTexture is not null
+            || material.Extensions?.Anisotropy is not null
+            || material.Extensions?.Clearcoat?.ClearcoatNormalTexture is not null);
 
     private static void RequireMatchingCount(
         int count, int expected, int meshIndex, int primitiveIndex, string attribute)

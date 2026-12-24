@@ -84,6 +84,14 @@ public sealed record GltfMeshData(
 /// (pos3, normal3, uv2, tangent4) — and uint indices. Attribute gaps are default-filled and
 /// flagged: tangents (1,0,0,1), or (0,0,0,1) for an anisotropic material without a normal map, which then draws
 /// isotropic; texcoords zero, normals +Y.</summary>
+/// <remarks>
+/// Tangents the glTF lacks are computed with MikkTSpace (<see cref="HasGeneratedTangents"/>) where the primitive has
+/// normals and texture coordinates and its material has a normal map, a clear coat normal map or anisotropy.
+/// Vertices whose corners get different tangents, at a texture seam or a mirror, are split: the copies follow the
+/// glTF's vertices, so <see cref="VertexCount"/> can exceed the POSITION accessor's count, and
+/// <see cref="Indices"/> names them. A corner no tangent can be computed for keeps the default. A flat-shaded
+/// primitive, one without normals, keeps the defaults throughout.
+/// </remarks>
 public sealed record GltfPrimitive(
     float[] Vertices,
     uint[] Indices,
@@ -94,6 +102,9 @@ public sealed record GltfPrimitive(
     float[]? JointsWeights = null)
 {
     public const int FloatsPerVertex = 12;
+
+    /// <summary>Whether the tangents were computed here because the glTF has none; <see cref="HasTangents"/> is then false.</summary>
+    public bool HasGeneratedTangents { get; init; }
 
     /// <summary>Floats per skin-stream vertex: four joint indices followed by four weights.</summary>
     /// <remarks><see cref="JointsWeights"/> is null unless both skin attributes exist; <see cref="Vertices"/> retains its base layout.</remarks>
