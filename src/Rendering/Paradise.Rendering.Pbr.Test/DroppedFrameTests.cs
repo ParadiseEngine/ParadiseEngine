@@ -199,6 +199,9 @@ public class DroppedFrameTests
         var scene = Scene(pbr);
         EnableGi(pbr);
         pbr.Switches.Set(PbrFeatures.Scene.Id, false);
+        // Every mesh traced from the first frame: one joining later starts the probes over (#548), and the frame that
+        // does has nothing to carry (#587).
+        pbr.BuildTraceGeometry();
 
         pbr.RenderFrame(scene);
         var first = pbr.LastPassNames.ToArray();
@@ -210,6 +213,39 @@ public class DroppedFrameTests
         await Assert.That(first).Contains("Gi.Update");
         await Assert.That(second).Contains("Gi.Carry");
         await Assert.That(second).Contains("Gi.Blend");
+    }
+
+    /// <summary>The frame the probes start over in (#548) has no history to carry, but writes the next frame's as
+    /// any other does: the frame after it carries again (#587).</summary>
+    [Test]
+    public async Task gi_atlas_work_runs_without_a_carry_in_the_frame_the_probes_start_over()
+    {
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var scene = Scene(pbr);
+        var gi = EnableGi(pbr);
+        pbr.Switches.Set(PbrFeatures.Scene.Id, false);
+        var trace = pbr.TraceForTest;
+
+        // The first frame joins the mesh and the second traces it: the order a busy machine can give.
+        pbr.StartTraceGeometry();
+        trace.WaitForBuildsForTest();
+        pbr.RenderFrame(scene);
+        await Assert.That(trace.BuiltMeshCount).IsEqualTo(1);
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(0);
+
+        trace.WaitForHierarchiesForTest();
+        pbr.RenderFrame(scene);
+        var startingOver = pbr.LastPassNames.ToArray();
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(1);
+        await Assert.That(startingOver).DoesNotContain("Gi.Carry");
+        await Assert.That(startingOver).Contains("Gi.Trace");
+        await Assert.That(startingOver).Contains("Gi.Blend");
+        await Assert.That(startingOver).Contains("Gi.Update");
+
+        pbr.RenderFrame(scene);
+        await Assert.That(gi.StartsOverForTest).IsEqualTo(1);
+        await Assert.That(pbr.LastPassNames.ToArray()).Contains("Gi.Carry");
     }
 
     [Test]
