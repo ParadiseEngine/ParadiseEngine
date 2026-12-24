@@ -12,7 +12,8 @@ internal enum GpuRequirementLevel
     /// <summary><c>1</c> or <c>true</c>: a GPU test without a device fails; any adapter will do, a software one included.</summary>
     Any,
 
-    /// <summary><c>hardware</c>: as <see cref="Any"/>, and a GPU test on a software adapter (WARP, lavapipe, SwiftShader) fails.</summary>
+    /// <summary><c>hardware</c>: as <see cref="Any"/>, and a GPU test on a software adapter (WARP, lavapipe, SwiftShader)
+    /// fails, as does one on an adapter the backend could not identify.</summary>
     Hardware,
 }
 
@@ -68,6 +69,9 @@ internal static class GpuRequirement
         if (level != GpuRequirementLevel.Hardware) return null;
         if (adapter is null)
             return $"{EnvironmentVariable}=hardware, but the backend does not say which adapter it runs on.";
+        // Neither a type nor a name: nothing says it is a GPU, which is what the run was to show.
+        if (!adapter.IsIdentified)
+            return $"{EnvironmentVariable}=hardware, but the backend reported neither a type nor a name for its adapter: {adapter}.";
         return adapter.IsSoftware
             ? $"{EnvironmentVariable}=hardware, but the GPU test got a software adapter: {adapter}. "
                 + $"Fix the GPU or its driver, or run with {EnvironmentVariable}=1 to accept a software adapter."

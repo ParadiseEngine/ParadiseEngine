@@ -73,4 +73,24 @@ public class GpuAdapterInfoTests
             .IsEqualTo("Dawn on D3D12, Microsoft Basic Render Driver, driver D3D12 driver version 10.0.26100.4202, Cpu, software");
         await Assert.That(bare.ToString()).IsEqualTo("Vulkan, AMD Radeon RX 6900 XT, Discrete, hardware");
     }
+
+    [Test]
+    [Arguments(GpuAdapterType.Unknown, "", false)]
+    [Arguments(GpuAdapterType.Unknown, "AMD Radeon RX 6900 XT", true)]
+    [Arguments(GpuAdapterType.Discrete, "", true)]
+    [Arguments(GpuAdapterType.Cpu, "", true)]
+    [Arguments(GpuAdapterType.Virtual, "", true)]
+    public async Task an_adapter_is_identified_by_a_type_or_a_name(GpuAdapterType type, string name, bool identified)
+    {
+        await Assert.That(new GpuAdapterInfo("Dawn", name, "", type).IsIdentified).IsEqualTo(identified);
+    }
+
+    [Test]
+    public async Task an_adapter_with_neither_type_nor_name_is_described_as_unidentified_not_as_hardware()
+    {
+        var unidentified = new GpuAdapterInfo("Dawn", "", "", GpuAdapterType.Unknown);
+
+        await Assert.That(unidentified.IsSoftware).IsFalse();
+        await Assert.That(unidentified.ToString()).IsEqualTo("Dawn, unnamed adapter, Unknown, unidentified");
+    }
 }

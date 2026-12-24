@@ -107,9 +107,10 @@ internal sealed partial class WebGpuDevice : IDisposable
     /// <summary>The adapter Dawn chose, as it describes it; read once, when the device is created.</summary>
     public GpuAdapterInfo AdapterInfo { get; private set; } = s_unknownAdapter;
 
-    private static readonly GpuAdapterInfo s_unknownAdapter = new("Dawn", "unknown adapter", "", GpuAdapterType.Unknown);
+    private static readonly GpuAdapterInfo s_unknownAdapter = new("Dawn", "", "", GpuAdapterType.Unknown);
 
-    /// <summary>The adapter behind <paramref name="device"/>; of unknown type and name where Dawn does not answer.</summary>
+    /// <summary>The adapter behind <paramref name="device"/>; of unknown type and no name where Dawn does not answer,
+    /// which <see cref="GpuAdapterInfo.IsIdentified"/> tells from an adapter Dawn described.</summary>
     internal static GpuAdapterInfo Describe(WgDevice device) =>
         device.GetAdapterInfo(out var info) == WebGpuSharp.Status.Success
             ? Describe(info.BackendType, info.AdapterType, info.Device, info.Description)
@@ -117,7 +118,7 @@ internal sealed partial class WebGpuDevice : IDisposable
 
     /// <summary>What Dawn says of an adapter, in the backend's own terms.</summary>
     internal static GpuAdapterInfo Describe(WebGpuSharp.BackendType backend, WebGpuSharp.AdapterType type, string? device, string? description) =>
-        new($"Dawn on {backend}", string.IsNullOrEmpty(device) ? "unknown adapter" : device, description ?? "", type switch
+        new($"Dawn on {backend}", device ?? "", description ?? "", type switch
         {
             WebGpuSharp.AdapterType.DiscreteGPU => GpuAdapterType.Discrete,
             WebGpuSharp.AdapterType.IntegratedGPU => GpuAdapterType.Integrated,

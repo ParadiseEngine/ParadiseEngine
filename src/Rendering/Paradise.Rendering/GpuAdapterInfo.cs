@@ -24,7 +24,8 @@ public enum GpuAdapterType
 /// <summary>The adapter a renderer runs on, for logs, reports and the test runs that must not pass on a software
 /// rasterizer (<c>PARADISE_REQUIRE_GPU=hardware</c>).</summary>
 /// <param name="Backend">The backend and the graphics API under it, such as <c>Dawn on D3D12</c> or <c>Vulkan</c>.</param>
-/// <param name="Name">The adapter's name, such as <c>AMD Radeon RX 6900 XT</c> or <c>Microsoft Basic Render Driver</c>.</param>
+/// <param name="Name">The adapter's name, such as <c>AMD Radeon RX 6900 XT</c> or <c>Microsoft Basic Render Driver</c>;
+/// empty where the backend gives none.</param>
 /// <param name="Driver">The driver's name and version as the backend gives them; empty where it gives none.</param>
 /// <param name="Type">The backend's own word on what the adapter is.</param>
 public sealed record GpuAdapterInfo(string Backend, string Name, string Driver, GpuAdapterType Type)
@@ -47,6 +48,12 @@ public sealed record GpuAdapterInfo(string Backend, string Name, string Driver, 
         _ => NamesSoftware(Name) || NamesSoftware(Driver),
     };
 
+    /// <summary>Whether the backend said what the adapter is: a type, or at least a name.</summary>
+    /// <remarks>False where it reported neither, as when its adapter query fails. Such an adapter is not
+    /// <see cref="IsSoftware"/>, for want of anything that says so, and nothing says it is a GPU either: a run that
+    /// requires hardware refuses it.</remarks>
+    public bool IsIdentified => Type != GpuAdapterType.Unknown || Name.Length > 0;
+
     /// <summary>Whether <paramref name="text"/> holds the name of a known software rasterizer (WARP, llvmpipe, lavapipe,
     /// SwiftShader and their like), whatever its case.</summary>
     public static bool NamesSoftware(string? text)
@@ -67,7 +74,9 @@ public sealed record GpuAdapterInfo(string Backend, string Name, string Driver, 
         return false;
     }
 
-    /// <summary>One line: the backend, the adapter, its driver, its type and whether it counts as software.</summary>
+    /// <summary>One line: the backend, the adapter, its driver, its type and whether it counts as software, as
+    /// hardware, or as neither (<see cref="IsIdentified"/>).</summary>
     public override string ToString() =>
-        $"{Backend}, {Name}{(Driver.Length > 0 ? $", driver {Driver}" : "")}, {Type}, {(IsSoftware ? "software" : "hardware")}";
+        $"{Backend}, {(Name.Length > 0 ? Name : "unnamed adapter")}{(Driver.Length > 0 ? $", driver {Driver}" : "")}, {Type}, "
+        + (IsSoftware ? "software" : IsIdentified ? "hardware" : "unidentified");
 }

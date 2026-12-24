@@ -1117,7 +1117,9 @@ Preserve these contracts:
   | `1`, `true` | fails | runs |
   | `hardware` | fails | fails, naming the adapter |
 
-  Any other value fails the GPU tests, so a misspelt requirement is not read as none. **A verification run on a
+  `hardware` also fails a test whose backend reported neither a type nor a name for its adapter
+  (`GpuAdapterInfo.IsIdentified`), which nothing shows to be a GPU. Any other value fails the GPU tests, so a
+  misspelt requirement is not read as none. **A verification run on a
   GPU sets `PARADISE_REQUIRE_GPU=hardware`** and quotes the `GPU adapter:` line in its report: on 23 December
   2026 the test machine's GPU was down and a `=1` run on Dawn's D3D12 backend passed on Microsoft Basic Render
   Driver (WARP). CI's Metal lane sets `hardware`; the lavapipe lane sets `1`, lavapipe being what it is meant to

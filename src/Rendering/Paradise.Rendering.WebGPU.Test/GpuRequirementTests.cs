@@ -95,8 +95,26 @@ public class GpuRequirementTests
         await Assert.That(warp.IsSoftware).IsTrue();
         await Assert.That(untypedWarp.IsSoftware).IsTrue();
         await Assert.That(untypedGpu.IsSoftware).IsFalse();
-        await Assert.That(nameless.Name).IsEqualTo("unknown adapter");
+        await Assert.That(untypedGpu.IsIdentified).IsTrue();
+        await Assert.That(nameless.Name).IsEqualTo("");
         await Assert.That(nameless.Driver).IsEqualTo("");
+        await Assert.That(nameless.IsIdentified).IsFalse();
+    }
+
+    [Test]
+    public async Task requiring_hardware_refuses_an_adapter_dawn_gave_neither_a_type_nor_a_name()
+    {
+        // What a failed adapter query leaves: not software by anything it says, and not shown to be a GPU either.
+        var unidentified = WebGpuDevice.Describe(WebGpuSharp.BackendType.D3D12, WebGpuSharp.AdapterType.Unknown, null, null);
+        var namedOnly = WebGpuDevice.Describe(WebGpuSharp.BackendType.D3D12, WebGpuSharp.AdapterType.Unknown, "AMD Radeon RX 6900 XT", null);
+
+        var refusal = GpuRequirement.Refusal(unidentified, GpuRequirementLevel.Hardware);
+
+        await Assert.That(refusal).IsNotNull();
+        await Assert.That(refusal!).Contains("neither a type nor a name");
+        await Assert.That(refusal).Contains("Dawn on D3D12");
+        await Assert.That(GpuRequirement.Refusal(unidentified, GpuRequirementLevel.Any)).IsNull();
+        await Assert.That(GpuRequirement.Refusal(namedOnly, GpuRequirementLevel.Hardware)).IsNull();
     }
 
     [Test]
@@ -121,6 +139,7 @@ public class GpuRequirementTests
             await Assert.That(adapter.Backend).IsEqualTo($"Dawn on {native.BackendType}");
             await Assert.That(adapter.Name).IsEqualTo(native.Device);
             await Assert.That(adapter.Name.Length).IsGreaterThan(0);
+            await Assert.That(adapter.IsIdentified).IsTrue();
             await Assert.That(adapter.Type == GpuAdapterType.Cpu).IsEqualTo(native.AdapterType == WebGpuSharp.AdapterType.CPU);
             await Assert.That(WebGpuRenderer.DescribeAdapter(renderer.NativeDevice)).IsEqualTo(adapter);
             await Assert.That(((IRenderer)renderer).Adapter).IsEqualTo(adapter);
