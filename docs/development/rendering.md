@@ -290,13 +290,13 @@ Preserve these contracts:
 
 ### Layered materials
 
-The shading of the glTF material extensions from their factors (#579) is compiled only under
+The shading of the glTF material extensions (#579) is compiled only under
 `PARADISE_PBR_LAYERED_MATERIAL`. A program that has it is *layered*: it binds what the base program does, 15
 sampled textures and the same group 2, so it runs on every device the base program runs on. The `Layered` variant of
 the main-pass programs (`pbrLayered`, `pbrInstancedLayered`, a surface shader's `.layered`) draws every material whose
 `PbrMaterialDesc.Extensions` is not `None`, through the [variants' table](#extended-materials). The `Extended` variant
-defines it too, and is preferred for a material with extended textures; on a device at 16 textures such a material
-draws layered.
+defines it too, and is preferred for a material with extended textures, which it applies over the factors; on a device
+at 16 textures such a material draws layered, from its factors alone.
 
 Preserve these contracts:
 
@@ -321,11 +321,26 @@ Preserve these contracts:
   `MaterialModels.cs` in the tests is their C# twin and `LayeredMaterialTests` compares whole lit pixels with it.
   Change the two together.
 
-What a layered material pays, on the benchmark's stress scene drawn wholly through a layered surface (`Main`
-pass, CPU path, 12,500 instances, 1080p, RX 6900 XT through Dozen, medians against the stock program): with specular
-and IOR 3–4% on Vulkan and 4–8% on Dawn, with a clear coat 7–8% and 10–12%. The coat shares the base layer's walk
-over the probes (`sampleProbeIrradianceLayered`); a walk of its own made it 27–30% with every feature on. These were
-measured before sheen, anisotropy and iridescence joined the layered programs, whose own cost has not been measured.
+What a layered material pays: the `Main` pass of the benchmark's stress scene with the model on every material, against
+none (CPU path, 12,500 instances, one sun, 1080p, RX 6900 XT through Dozen, medians of five alternating runs):
+
+| On every material | Vulkan backend | Dawn on Vulkan |
+| --- | ---: | ---: |
+| none (stock program) | 1.185 ms | 1.704 ms |
+| specular and IOR | +69% | +12% |
+| clear coat | +76% | +19% |
+| sheen | +72% | +15% |
+| anisotropy | +74% | +15% |
+| iridescence | +79% | +19% |
+| all of them | +96% | +35% |
+| all of them, extended, with their seven textures | +138% | +65% |
+
+Most of the Vulkan backend's cost is a step that comes with being layered at all. Before sheen, anisotropy and
+iridescence joined the programs (442e6f1), specular and IOR cost 3% there and a clear coat 6%. With any one of the three
+compiled out, specular and IOR cost 8–15%; only all three together cost 69%. It looks like register pressure, which
+has not been confirmed.
+The coat shares the base layer's walk over the probes (`sampleProbeIrradianceLayered`); a walk of its own made it
+27–30% with every feature on.
 
 The terms:
 
@@ -464,7 +479,26 @@ default has 16, so they are bound only by a second variant of the main-pass prog
 `pbrInstancedExtended` and each surface shader's `.extended`, the base source compiled with
 `PARADISE_PBR_EXTENDED_MATERIAL`. The variant adds group-2 bindings 32 to 42, a second uniform block
 (`ExtendedMaterialUniforms`: the textures' transforms and the features' fields) and ten textures, 25 a stage in all.
-No stock shading reads them yet: the variant shades from the factors, as the [layered](#layered-materials) one does.
+
+The variant shades with the [layered](#layered-materials) terms, and the stock path (`applyExtensionTextures` in
+`Common/surface.slang`) resolves their fields of `PbrSurface` from the factors and the textures the material has (#591);
+one it does not have leaves its factors as they are:
+
+| Texture | What it does |
+| --- | --- |
+| `Clearcoat` | red scales `clearcoat`, green `clearcoatRoughness` |
+| `ClearcoatNormal` | `clearcoatNormal`, scaled by `NormalScale`, about the geometric normal; the coat ignores the material's own normal map |
+| `Sheen` | RGB scales `sheenColor`, alpha `sheenRoughness` |
+| `Anisotropy` | red and green are the direction, turned by the material's `Rotation`; blue scales `anisotropy` |
+| `Specular` | RGB scales `specularColor`, alpha `specular` |
+| `Iridescence` | red scales `iridescence`; green picks `iridescenceThickness` between `ThicknessMinimum` and `ThicknessMaximum`, the maximum without the texture |
+| `Transmission` | red scales `TransmissionFactor` in the glass response; `PbrSurface` has no field for it, so `Common/shading.slang` reads it |
+
+The clear coat's normal and the anisotropy want tangents: on a mesh whose tangents are zero the coat keeps the geometric
+normal and the surface is isotropic. On a device at 16 textures all of this is lost and the factors stand alone: a coat, a
+film or glass that its texture confines to a part of the mesh covers all of it. A program of its own that calls
+`shadePbrCore` gets the layers of the factors, without the textures. The shading reads no detail or height texture and no
+triplanar field yet.
 
 Every backend reports `IRenderer.MaxSampledTexturesPerShaderStage`. Dawn and the browser backend request all their
 adapter offers of that one limit and no other, never more, so no device that started before fails to start.
