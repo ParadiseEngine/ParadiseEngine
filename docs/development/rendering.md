@@ -298,6 +298,11 @@ the main-pass programs (`pbrLayered`, `pbrInstancedLayered`, a surface shader's 
 defines it too, and is preferred for a material with extended textures; on a device at 16 textures such a material
 draws layered.
 
+The stock programs have a second, narrower one: `Coated` (`pbrCoated`, `pbrInstancedCoated`), the layered shading without
+sheen, anisotropy and iridescence, which draws a material that uses only specular, IOR and clear coat (#601). A surface
+shader has no such variant, because it may set a sheen on any material and a program without the lobe would drop it. Its
+materials draw through `.layered` whichever extension they use.
+
 Preserve these contracts:
 
 - The base programs do not contain the shading and do not change with it. As branches on
@@ -321,11 +326,31 @@ Preserve these contracts:
   `MaterialModels.cs` in the tests is their C# twin and `LayeredMaterialTests` compares whole lit pixels with it.
   Change the two together.
 
-What a layered material pays, on the benchmark's stress scene drawn wholly through a layered surface (`Main`
-pass, CPU path, 12,500 instances, 1080p, RX 6900 XT through Dozen, medians against the stock program): with specular
-and IOR 3–4% on Vulkan and 4–8% on Dawn, with a clear coat 7–8% and 10–12%. The coat shares the base layer's walk
-over the probes (`sampleProbeIrradianceLayered`); a walk of its own made it 27–30% with every feature on. These were
-measured before sheen, anisotropy and iridescence joined the layered programs, whose own cost has not been measured.
+What a layered material pays: the `Main` pass of the benchmark's stress scene with the model on every material (CPU path,
+12,500 instances, one sun, RX 6900 XT through Dozen, medians of alternating runs, five at 1080p and three at 4K; Dawn's
+timer steps by 0.066 ms):
+
+| On every material | Vulkan, 1080p | Vulkan, 4K | Dawn on Vulkan, 1080p | Dawn on Vulkan, 4K |
+| --- | ---: | ---: | ---: | ---: |
+| none (stock program) | 1.169 ms | 1.877 ms | 1.704 ms | 3.015 ms |
+| specular and IOR | 1.206 (+3%) | 1.986 (+6%) | 1.769 (+4%) | 3.211 (+7%) |
+| clear coat | 1.245 (+7%) | 2.084 (+11%) | 1.835 (+8%) | 3.408 (+13%) |
+| sheen | 1.327 (+14%) | 2.315 (+23%) | 1.966 (+15%) | 3.604 (+20%) |
+| anisotropy | 1.323 (+13%) | 2.301 (+23%) | 1.966 (+15%) | 3.604 (+20%) |
+| iridescence | 1.352 (+16%) | 2.381 (+27%) | 2.032 (+19%) | 3.736 (+24%) |
+| all of them | 1.477 (+26%) | 2.705 (+44%) | 2.228 (+31%) | 4.260 (+41%) |
+
+The scene pass is limited by the registers its light loop holds, so a lobe costs a material that does not use it:
+
+- When sheen, anisotropy and iridescence joined the one layered program (#589), specular and IOR went from +3% to +69% on
+  the Vulkan backend. AMD's Vulkan compiler (Radeon GPU Analyzer 2.15.1's, gfx1030) gave that program 181 VGPRs where it
+  had 137, though every new lobe sat behind a test. What a lobe reads stays live across the loop, and the compiler moves
+  the invariant parts of its formula out of the loop too. `Coated` takes 143 and `Layered` now 171.
+- So `evaluateDirectLight` sums what a light adds before its shadow lookups, where the most is live, and
+  `PbrLayerTerms` carries only what is dear to work out again. Measure a change there with the benchmark's
+  `--with layered-materials`, `coated-materials` and `sheen-materials` on both backends, against its parent commit.
+- The coat shares the base layer's walk over the probes (`sampleProbeIrradianceLayered`); a walk of its own made it
+  27–30% with every feature on.
 
 The terms:
 
@@ -476,7 +501,7 @@ Preserve these contracts:
 
 - The variants of the main-pass programs are a table, `PbrMaterialVariants.All`, that loading, registration, pipelines,
   the build and hot reload all go through. To add one: a value of `PbrMaterialVariant` and its entry (name and
-  defines) there, the files `pbr<Name>.slang` and `pbrInstanced<Name>.slang`, a `SlangSurfaceVariant` item of the same
+  defines) there, the files `pbr<Name>.slang` and `pbrInstanced<Name>.slang`, (unless its entry is `StockOnly`) a `SlangSurfaceVariant` item of the same
   name and defines in `SlangSurfaceShaders.targets`, and the materials that want it in
   `MaterialResourceCache.WantedVariants`. A variant may keep the base layout, and then costs a material no second block
   or group. `the_build_makes_every_variant_the_engine_lists` and `SlangSurfaceCompilerTests` hold the lists together.
