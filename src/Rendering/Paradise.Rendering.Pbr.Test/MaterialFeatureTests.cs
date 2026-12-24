@@ -536,17 +536,24 @@ public class MaterialFeatureTests
     }
 
     /// <summary>An anisotropy with an angle and no texture runs along the projections too, on a face 45 degrees between two as on a card whose
-    /// tangent is its right; a mesh without tangents stays isotropic.</summary>
+    /// tangent is its right, where their u agree and where they run against each other; a mesh without tangents stays isotropic.</summary>
     [Test]
-    public async Task a_triplanar_anisotropy_follows_a_slanted_face()
+    [Arguments(1f, 0f, 1f)]
+    [Arguments(-1f, 0f, 1f)]
+    [Arguments(0f, 1f, 1f)]
+    [Arguments(0f, 1f, -1f)]
+    [Arguments(0f, -1f, -1f)]
+    public async Task a_triplanar_anisotropy_follows_a_slanted_face(float x, float y, float z)
     {
         using var backend = Backend();
         if (backend is null) return;
         TestBackend.PushValidationScope(backend);
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size, maxAnisotropy: 1);
-        var normal = Vector3.Normalize(new Vector3(1, 0, 1));
-        var right = Vector3.Cross(Vector3.UnitY, normal);
-        var square = Square(Vector3.Zero, normal, Vector3.UnitY, 1.2f, static _ => Vector2.Zero);
+        var normal = Vector3.Normalize(new Vector3(x, y, z));
+        // Both projections' u along the surface, whichever way they run.
+        var right = y == 0f ? Vector3.Cross(Vector3.UnitY, normal) : Vector3.UnitX;
+        var up = Vector3.Cross(normal, right);
+        var square = Square(Vector3.Zero, normal, up, 1.2f, static _ => Vector2.Zero);
         var eye = normal * 2f;
         byte[] Draw(float[] vertices, PbrMaterialDesc desc) => DrawCard(backend, pbr, vertices, desc, new PbrMaterialTextures { Clearcoat = s_channels.Data },
             Perspective(eye, Vector3.Zero), normal + 0.2f * right);
@@ -554,11 +561,15 @@ public class MaterialFeatureTests
 
         var expected = Draw(square, brushed);
         foreach (var mirrored in new[] { false, true })
-            await Assert.That(Differing(Draw(Turned(square, normal, right, Vector3.UnitY, mirrored), brushed with { Triplanar = new PbrTriplanar() }), expected, 3)).IsLessThan(20);
+            await Assert.That(Differing(Draw(Turned(square, normal, right, up, mirrored), brushed with { Triplanar = new PbrTriplanar() }), expected, 3)).IsLessThan(20);
         var isotropic = Draw(square, brushed with { Anisotropy = null });
         await Assert.That(Differing(expected, isotropic, 6)).IsGreaterThan(1500);
         float[] bare = [.. square.Chunk(12).SelectMany(v => Vertex(new Vector3(v[0], v[1], v[2]), normal, Vector2.Zero, Vector3.Zero))];
-        await Assert.That(Differing(Draw(bare, brushed with { Triplanar = new PbrTriplanar() }), isotropic, 1)).IsEqualTo(0);
+        // Exactly: the default normal map's half step from flat leans along the projections, so the reference is triplanar too.
+        var bareBrushed = Draw(bare, brushed with { Triplanar = new PbrTriplanar() });
+        var barePlain = Draw(bare, brushed with { Triplanar = new PbrTriplanar(), Anisotropy = null });
+        await Assert.That(bareBrushed.AsSpan().SequenceEqual(barePlain)).IsTrue();
+        await Assert.That(Differing(bareBrushed, isotropic, 6)).IsLessThan(20);
         await Assert.That(TestBackend.PopValidationScope(backend)).IsEmpty();
     }
 

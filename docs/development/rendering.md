@@ -561,7 +561,7 @@ through them, never at `input.texcoord`.
   tangents, and reads with the unshifted coordinate's derivatives, so no seam shows where the search jumps.
 - **The extensions' textures** are read there too, the transmission texture included. The coat's normal is turned as the normal map's
   is. Under triplanar mapping the anisotropy's direction, a texture's or the angle alone, runs along each projection's u and is
-  blended as a world vector, then taken in the mesh's tangent frame, where the lighting has it: a mesh without tangents
+  blended as a line in the world, so that two projections whose u run against each other agree, then taken in the mesh's tangent frame, where the lighting has it: a mesh without tangents
   stays isotropic, as under its own mapping.
 - **Together.** Detail works under both mappings, which move it as they move the rest. A triplanar material has no
   coordinate to shift: it ignores its height map, and the renderer logs the material's name (event 93).

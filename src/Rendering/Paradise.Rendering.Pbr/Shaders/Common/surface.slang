@@ -116,10 +116,10 @@ MaterialSampling surfaceSampling(FragmentInput input)
 }
 
 #if defined(PARADISE_PBR_EXTENDED_MATERIAL) && defined(PARADISE_PBR_LAYERED_MATERIAL)
-/// The glTF material extensions' textures (readTexels) over their factors, already in <c>surface</c>: each one the
+/// The glTF material extensions' textures (readExtensions) over their factors, already in <c>surface</c>: each one the
 /// material has scales its fields by its channels, as its extension defines. The transmission texture
 /// has no field here; shading.slang takes it.
-void applyExtensionTextures<let Featured : bool>(MaterialTexels texels, inout PbrSurface surface)
+void applyExtensionTextures<let Featured : bool>(ExtensionTexels texels, inout PbrSurface surface)
 {
     uint textures = materialExtended.textures;
     if ((textures & MaterialClearcoatTexture) != 0u)
@@ -187,7 +187,7 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
         texels = readPlainMaterial(sampling);
     }
     resolvedSampling = sampling;
-    resolvedTransmission = texels.transmission;
+    resolvedTransmission = 1.0;
     surface.baseColor = texels.baseColor;
     float4 metallicRoughnessSample = texels.metallicRoughness;
 #else
@@ -249,7 +249,12 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
     surface.iridescenceThickness = layers.iridescenceThickness;
 #endif
 #if defined(PARADISE_PBR_EXTENDED_MATERIAL) && defined(PARADISE_PBR_LAYERED_MATERIAL)
-    applyExtensionTextures<Featured>(texels, surface);
+    if (readsExtensions<Featured>())
+    {
+        ExtensionTexels extensions = readExtensions<Featured>(sampling);
+        applyExtensionTextures<Featured>(extensions, surface);
+        resolvedTransmission = extensions.transmission;
+    }
 #endif
 
     return surface;
