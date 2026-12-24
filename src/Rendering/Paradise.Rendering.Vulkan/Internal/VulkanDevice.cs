@@ -265,11 +265,8 @@ internal sealed unsafe class VulkanDevice : IDisposable
         VkDebugUtilsMessengerEXT messenger, GCHandle validationHandle, ValidationLog validation, VkSurfaceKHR surface, bool debugUtils,
         VkVersion instanceVersion)
     {
-        uint count = 0;
-        api.vkEnumeratePhysicalDevices(&count, null).CheckResult();
-        if (count == 0) throw new VulkanUnavailableException("No Vulkan physical device is available.");
-        var devices = new VkPhysicalDevice[count];
-        fixed (VkPhysicalDevice* pDevices = devices) api.vkEnumeratePhysicalDevices(&count, pDevices).CheckResult();
+        var devices = VulkanEnumeration.Read<VkPhysicalDevice>((count, items) => api.vkEnumeratePhysicalDevices(count, items));
+        if (devices.Length == 0) throw new VulkanUnavailableException("No Vulkan physical device is available.");
 
         VkPhysicalDevice chosen = default;
         var chosenScore = -1;
@@ -346,11 +343,8 @@ internal sealed unsafe class VulkanDevice : IDisposable
 
     private static uint? GraphicsFamilyOf(VkInstanceApi api, VkPhysicalDevice device, VkSurfaceKHR surface)
     {
-        uint count = 0;
-        api.vkGetPhysicalDeviceQueueFamilyProperties(device, &count, null);
-        var families = stackalloc VkQueueFamilyProperties[(int)count];
-        api.vkGetPhysicalDeviceQueueFamilyProperties(device, &count, families);
-        for (var i = 0u; i < count; i++)
+        var families = QueueFamilies(api, device);
+        for (var i = 0u; i < families.Length; i++)
         {
             const VkQueueFlags required = VkQueueFlags.Graphics | VkQueueFlags.Compute;
             if ((families[i].queueFlags & required) != required) continue;
@@ -442,14 +436,11 @@ internal sealed unsafe class VulkanDevice : IDisposable
         features.MaxRayRecursionDepth = rayTracingProperties.maxRayRecursionDepth;
         features.MinAccelerationStructureScratchOffsetAlignment = Math.Max(1u, accelerationProperties.minAccelerationStructureScratchOffsetAlignment);
 
-        uint familyCount = 0;
-        api.vkGetPhysicalDeviceQueueFamilyProperties(physical, &familyCount, null);
-        var families = new VkQueueFamilyProperties[familyCount];
-        fixed (VkQueueFamilyProperties* pFamilies = families) api.vkGetPhysicalDeviceQueueFamilyProperties(physical, &familyCount, pFamilies);
+        var families = QueueFamilies(api, physical);
         var computeFamily = graphicsFamily;
         if (!disabled.HasFlag(VulkanFeatures.AsyncCompute))
         {
-            for (var i = 0u; i < familyCount; i++)
+            for (var i = 0u; i < families.Length; i++)
             {
                 if ((families[i].queueFlags & VkQueueFlags.Compute) != 0 && (families[i].queueFlags & VkQueueFlags.Graphics) == 0
                     && families[i].timestampValidBits > 0)
@@ -624,42 +615,35 @@ internal sealed unsafe class VulkanDevice : IDisposable
         return (properties.optimalTilingFeatures & required) == required;
     }
 
-    private static HashSet<string> InstanceExtensions()
-    {
-        uint count = 0;
-        vkEnumerateInstanceExtensionProperties(&count, null).CheckResult();
-        var properties = new VkExtensionProperties[count];
-        fixed (VkExtensionProperties* p = properties) vkEnumerateInstanceExtensionProperties(&count, p).CheckResult();
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < count; i++)
+    private static VkQueueFamilyProperties[] QueueFamilies(VkInstanceApi api, VkPhysicalDevice device) =>
+        VulkanEnumeration.Read<VkQueueFamilyProperties>((count, items) =>
         {
-            fixed (byte* name = properties[i].extensionName) names.Add(NativeStrings.Read(name));
-        }
-        return names;
-    }
+            api.vkGetPhysicalDeviceQueueFamilyProperties(device, count, items);
+            return VkResult.Success;
+        });
+
+    private static HashSet<string> InstanceExtensions() =>
+        ExtensionNames(VulkanEnumeration.Read<VkExtensionProperties>((count, items) => vkEnumerateInstanceExtensionProperties(count, items)));
 
     private static HashSet<string> InstanceLayers()
     {
-        uint count = 0;
-        vkEnumerateInstanceLayerProperties(&count, null).CheckResult();
-        var properties = new VkLayerProperties[count];
-        fixed (VkLayerProperties* p = properties) vkEnumerateInstanceLayerProperties(&count, p).CheckResult();
+        var properties = VulkanEnumeration.Read<VkLayerProperties>((count, items) => vkEnumerateInstanceLayerProperties(count, items));
         var names = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < count; i++)
+        for (var i = 0; i < properties.Length; i++)
         {
             fixed (byte* name = properties[i].layerName) names.Add(NativeStrings.Read(name));
         }
         return names;
     }
 
-    private static HashSet<string> DeviceExtensions(VkInstanceApi api, VkPhysicalDevice device)
+    private static HashSet<string> DeviceExtensions(VkInstanceApi api, VkPhysicalDevice device) =>
+        ExtensionNames(VulkanEnumeration.Read<VkExtensionProperties>((count, items) =>
+            api.vkEnumerateDeviceExtensionProperties(device, null, count, items)));
+
+    private static HashSet<string> ExtensionNames(VkExtensionProperties[] properties)
     {
-        uint count = 0;
-        api.vkEnumerateDeviceExtensionProperties(device, null, &count, null).CheckResult();
-        var properties = new VkExtensionProperties[count];
-        fixed (VkExtensionProperties* p = properties) api.vkEnumerateDeviceExtensionProperties(device, null, &count, p).CheckResult();
         var names = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < count; i++)
+        for (var i = 0; i < properties.Length; i++)
         {
             fixed (byte* name = properties[i].extensionName) names.Add(NativeStrings.Read(name));
         }
