@@ -423,8 +423,8 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
             var draw = Caster(i);
             if (!draw.CastsShadow) continue;
             _cache.AddCaster(draw.Instance, draw.Primitive, in objects[draw.ObjectIndex].Model,
-                _ctx.Materials.Displaces(draw.Primitive.MaterialId)
-                    || (cameraMoved && _ctx.Materials.CoverageFollowsCamera(draw.Primitive.MaterialId)));
+                _ctx.Materials.Displaces(draw.Primitive.MaterialId),
+                recut: cameraMoved && _ctx.Materials.CoverageFollowsCamera(draw.Primitive.MaterialId));
         }
         _cache.EndCasters();
     }

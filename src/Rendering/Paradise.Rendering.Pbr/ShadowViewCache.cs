@@ -171,6 +171,8 @@ internal sealed class ShadowViewCache
     // Whether a caster without a box to trust is in this frame's list, or in the baseline's.
     private bool _currentUnbounded;
     private bool _committedUnbounded;
+    // Whether a caster covers other texels this frame than in the last, wherever its box is.
+    private bool _recut;
 
     // Positions below the shift whose caster is the baseline's at the same position with another model.
     private int[] _changed = [];
@@ -215,7 +217,7 @@ internal sealed class ShadowViewCache
         Array.Clear(_current, 0, _currentHigh);
         Array.Clear(_committed, 0, _committedHigh);
         _currentCount = _committedCount = _currentHigh = _committedHigh = 0;
-        _currentUnbounded = _committedUnbounded = false;
+        _currentUnbounded = _committedUnbounded = _recut = false;
         _changedCount = 0;
         _shiftStart = -1;
         _candidateCount = _groupCount = _remaining = 0;
@@ -284,6 +286,7 @@ internal sealed class ShadowViewCache
         _changedCount = 0;
         _shiftStart = -1;
         _currentUnbounded = false;
+        _recut = false;
         _tracking = true;
     }
 
@@ -291,7 +294,9 @@ internal sealed class ShadowViewCache
     /// the same position while the two lists line up. Its world box is worked out only if it changed.</summary>
     /// <param name="displaced">Whether its material's surface shader places its vertices, which then move under the
     /// same model, as a skinned caster's do.</param>
-    public void AddCaster(PbrInstance instance, PbrPrimitive primitive, in Matrix4x4 model, bool displaced = false)
+    /// <param name="recut">Whether its material cuts it out elsewhere than in the last submitted frame, under the same model. The
+    /// views are drawn this frame; what they then hold is a baseline as any other.</param>
+    public void AddCaster(PbrInstance instance, PbrPrimitive primitive, in Matrix4x4 model, bool displaced = false, bool recut = false)
     {
         var position = _currentCount++;
         ref var state = ref _current[position];
@@ -299,6 +304,7 @@ internal sealed class ShadowViewCache
         state.Primitive = primitive;
         state.Model = model;
         if (displaced || !HasBox(primitive, in model)) _currentUnbounded = true;
+        _recut |= recut;
         Compare(position);
     }
 
@@ -335,7 +341,7 @@ internal sealed class ShadowViewCache
             : entry.Volatile || gpuReaches ? ShadowRedrawCause.GpuDriven
             : _sampled || _resuming ? ShadowRedrawCause.Churn
             : !_committedValid ? ShadowRedrawCause.Unkept
-            : _currentUnbounded || _committedUnbounded ? ShadowRedrawCause.Deforming
+            : _currentUnbounded || _committedUnbounded || _recut ? ShadowRedrawCause.Deforming
             : null;
         if (cause is null) AddCandidate(in view, index, slot);
         else Drawn(slot, view.Tile, view.Vp, gpuReaches);

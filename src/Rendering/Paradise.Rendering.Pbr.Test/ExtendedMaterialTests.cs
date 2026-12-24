@@ -438,14 +438,19 @@ public class ExtendedMaterialTests
         var masked = Probe(0, 0) with { AlphaMode = PbrAlphaMode.Mask };
         var material = pbr.Materials.AddMaterial(masked, EveryTexture());
 
-        // Two blocks, ten textures, and two groups: its own and the base layout's, for the depth passes.
+        // Two blocks, ten textures, and two groups: its own and the depth passes', which holds what places its cutout.
         await Assert.That(backend.ResourceCount).IsEqualTo(before + 14);
         var group = backend.BindGroups[pbr.Materials.GetBindGroup(material)];
         await Assert.That(group.Entries.ToArray().Select(static entry => entry.Binding))
             .IsEquivalentTo(Enumerable.Range(0, 7).Concat(Enumerable.Range(32, 11)).Select(static binding => (uint)binding));
         var depth = backend.BindGroups[pbr.Materials.GetDepthBindGroup(material)];
         await Assert.That(depth.Entries.ToArray().Select(static entry => entry.Binding))
-            .IsEquivalentTo(Enumerable.Range(0, 7).Select(static binding => (uint)binding));
+            .IsEquivalentTo(Enumerable.Range(0, 9).Select(static binding => (uint)binding));
+        // A feature that leaves the coverage where it was leaves the depth passes the stock programs and layout.
+        var still = pbr.Materials.AddMaterial(masked with { Height = null, Triplanar = null }, EveryTexture());
+        await Assert.That(pbr.Materials.SurfaceDepthProgram(still)).IsEqualTo(0);
+        await Assert.That(backend.BindGroups[pbr.Materials.GetDepthBindGroup(still)].Entries.Length).IsEqualTo(MaterialResourceCache.StandardMaterialEntryCount);
+        await Assert.That(pbr.Materials.ReleaseMaterial(still)).IsTrue();
         await Assert.That(() => pbr.Materials.UpdateExtraEntry(material, BindGroupEntryDesc.ForTexture(33, default)))
             .Throws<ArgumentException>().WithMessageContaining("reserved for the engine");
 
