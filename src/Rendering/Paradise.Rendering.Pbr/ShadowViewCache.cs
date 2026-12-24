@@ -42,13 +42,13 @@ public record struct ShadowCacheStatistics
     public int Churn;
 
     /// <summary>Views drawn because a caster without a trustworthy box (skinned, dynamic geometry, unknown or
-    /// non-affine bounds) is in the frame or left it: it may reach any view, so every local view is drawn. Also those drawn because the camera moved and a caster is cut
-    /// out under parallax, which follows it.</summary>
+    /// non-affine bounds) is in the frame or left it: it may reach any view, so every local view is drawn.</summary>
     public int Deforming;
 
 
     /// <summary>Views a changed caster reaches, where it is now or where it was: one that moved, appeared, left,
-    /// changed its geometry, level of detail, material or <see cref="FrameDraw.CastsShadow"/>.</summary>
+    /// changed its geometry, level of detail, material or <see cref="FrameDraw.CastsShadow"/>, or is cut out under
+    /// parallax in a frame whose camera moved.</summary>
     public int Casters;
 }
 /// <summary>Decides which local shadow views keep their atlas tile from the last frame they were drawn, and
@@ -105,6 +105,8 @@ internal sealed class ShadowViewCache
         public PbrInstance Instance;
         public PbrPrimitive Primitive;
         public Matrix4x4 Model;
+        // Covers other texels than in the frame before, where it stands.
+        public bool Recut;
     }
 
     // A view that passed every test but the casters': kept unless a changed caster reaches it.
@@ -172,10 +174,8 @@ internal sealed class ShadowViewCache
     // Whether a caster without a box to trust is in this frame's list, or in the baseline's.
     private bool _currentUnbounded;
     private bool _committedUnbounded;
-    // Whether a caster covers other texels this frame than in the last, wherever its box is.
-    private bool _recut;
 
-    // Positions below the shift whose caster is the baseline's at the same position with another model.
+    // Positions below the shift whose caster is the baseline's at the same position with another model or cutout.
     private int[] _changed = [];
     private int _changedCount;
     // The first position where the lists stop lining up, or -1 where they line up throughout.
@@ -218,7 +218,7 @@ internal sealed class ShadowViewCache
         Array.Clear(_current, 0, _currentHigh);
         Array.Clear(_committed, 0, _committedHigh);
         _currentCount = _committedCount = _currentHigh = _committedHigh = 0;
-        _currentUnbounded = _committedUnbounded = _recut = false;
+        _currentUnbounded = _committedUnbounded = false;
         _changedCount = 0;
         _shiftStart = -1;
         _candidateCount = _groupCount = _remaining = 0;
@@ -287,7 +287,6 @@ internal sealed class ShadowViewCache
         _changedCount = 0;
         _shiftStart = -1;
         _currentUnbounded = false;
-        _recut = false;
         _tracking = true;
     }
 
@@ -295,8 +294,8 @@ internal sealed class ShadowViewCache
     /// the same position while the two lists line up. Its world box is worked out only if it changed.</summary>
     /// <param name="displaced">Whether its material's surface shader places its vertices, which then move under the
     /// same model, as a skinned caster's do.</param>
-    /// <param name="recut">Whether its material cuts it out elsewhere than in the last submitted frame, under the same model. The
-    /// views are drawn this frame; what they then hold is a baseline as any other.</param>
+    /// <param name="recut">Whether its material cuts it out elsewhere than in the last submitted frame: the views it reaches are
+    /// drawn, as if it had moved.</param>
     public void AddCaster(PbrInstance instance, PbrPrimitive primitive, in Matrix4x4 model, bool displaced = false, bool recut = false)
     {
         var position = _currentCount++;
@@ -304,8 +303,8 @@ internal sealed class ShadowViewCache
         state.Instance = instance;
         state.Primitive = primitive;
         state.Model = model;
+        state.Recut = recut;
         if (displaced || !HasBox(primitive, in model)) _currentUnbounded = true;
-        _recut |= recut;
         Compare(position);
     }
 
@@ -342,7 +341,7 @@ internal sealed class ShadowViewCache
             : entry.Volatile || gpuReaches ? ShadowRedrawCause.GpuDriven
             : _sampled || _resuming ? ShadowRedrawCause.Churn
             : !_committedValid ? ShadowRedrawCause.Unkept
-            : _currentUnbounded || _committedUnbounded || _recut ? ShadowRedrawCause.Deforming
+            : _currentUnbounded || _committedUnbounded ? ShadowRedrawCause.Deforming
             : null;
         if (cause is null) AddCandidate(in view, index, slot);
         else Drawn(slot, view.Tile, view.Vp, gpuReaches);
@@ -470,7 +469,7 @@ internal sealed class ShadowViewCache
             _shiftStart = position;
             return;
         }
-        if (now.Model == then.Model) return;
+        if (now.Model == then.Model && !now.Recut) return;
         if (_changed.Length == _changedCount) Array.Resize(ref _changed, DrawBufferCapacity.Grow(_changed.Length, _changedCount + 1));
         _changed[_changedCount++] = position;
     }
@@ -613,7 +612,7 @@ internal sealed class ShadowViewCache
             if (_committedIndex.TryGetValue(new CasterKey(now.Instance, now.Primitive), out var then) && !_matched[then])
             {
                 _matched[then] = true;
-                if (now.Model != _committed[then].Model) done = Reaches(in _committed[then]) || Reaches(in now);
+                if (now.Model != _committed[then].Model || now.Recut) done = Reaches(in _committed[then]) || Reaches(in now);
             }
             else
             {

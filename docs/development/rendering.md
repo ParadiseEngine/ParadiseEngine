@@ -542,8 +542,8 @@ Preserve these contracts:
   its main pass does. `MaterialResourceCache.SurfaceDepthProgram` names it, and a variant marked `HasDepthProgram` (`Depth` on its
   `SlangSurfaceVariant` item) has one.
 - Under parallax a shadow is cut out by the camera's view of the card, not the light's, so that it is the shadow of
-  what is seen. It therefore changes as the camera moves: the kept local views are all drawn again in a frame whose camera moved while
-  such a caster is in the scene (`ShadowViewCache.AddCaster`'s `recut`), and kept once it stands.
+  what is seen. It therefore changes as the camera moves: the local views such a caster reaches are drawn again in a
+  frame whose camera moved (`ShadowViewCache.AddCaster`'s `recut`), and kept once it stands.
 - `MaterialMapping.cs` in the tests is the C# twin of the search and of the projections, and `MaterialFeatureTests` compares
   whole images with it. Change the two together.
 

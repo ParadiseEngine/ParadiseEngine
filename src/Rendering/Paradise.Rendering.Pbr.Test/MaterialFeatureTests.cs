@@ -686,7 +686,8 @@ public class MaterialFeatureTests
     }
 
     /// <summary>The shadow of a card cut out under parallax is what the camera sees of it, so a local light's kept view is drawn again
-    /// when the camera moves, and kept while it stands; a card whose coverage stands still keeps its view.</summary>
+    /// when the camera moves, and kept while it stands; a view the card does not reach is kept, as is every view of a card whose
+    /// coverage stands still.</summary>
     [Test]
     [Arguments(Mapping.Parallax)]
     [Arguments(Mapping.Triplanar)]
@@ -708,6 +709,12 @@ public class MaterialFeatureTests
                 Type = PbrLightType.Spot, Position = new Vector3(-0.8f, 3f, -2.4f), Direction = Vector3.Normalize(new Vector3(-0.3f, 0.7f, -0.8f)), Range = 12f,
                 Intensity = 30f, SpotOuterDegrees = 50f, CastsShadows = true, ShadowResolution = 512,
             });
+            // Straight down on the floor beside the cards, over neither.
+            scene.Lights.Add(new PbrLight
+            {
+                Type = PbrLightType.Spot, Position = new Vector3(4.5f, 3f, 2f), Direction = Vector3.UnitY, Range = 6f,
+                Intensity = 20f, SpotOuterDegrees = 25f, CastsShadows = true, ShadowResolution = 256,
+            });
             return scene;
         }
         var scenes = new[] { Build(kept), Build(forced) };
@@ -720,11 +727,18 @@ public class MaterialFeatureTests
         }
 
         await Assert.That(Frame()).IsEqualTo((0, true));
-        await Assert.That(Frame()).IsEqualTo((1, true));
+        await Assert.That(Frame()).IsEqualTo((2, true));
         foreach (var scene in scenes) scene.Camera = Perspective(new Vector3(-1.4f, 1.8f, 3), new Vector3(0, 0.6f, 0));
-        await Assert.That(Frame()).IsEqualTo((mapping == Mapping.Parallax ? 0 : 1, true));
-        await Assert.That(Frame().Same).IsTrue();
+        await Assert.That(Frame()).IsEqualTo((mapping == Mapping.Parallax ? 1 : 2, true));
+        await Assert.That(Frame()).IsEqualTo((2, true));
+        // With the casters' list shifted in the same frame, they are matched by identity instead of by place.
+        foreach (var scene in scenes)
+        {
+            scene.Instances.RemoveAt(1);
+            scene.Camera = Perspective(new Vector3(0.4f, 2.2f, 3), new Vector3(0, 0.6f, 0));
+        }
         await Assert.That(Frame()).IsEqualTo((1, true));
+        await Assert.That(Frame()).IsEqualTo((2, true));
     }
 
     // ---- What does not apply ----

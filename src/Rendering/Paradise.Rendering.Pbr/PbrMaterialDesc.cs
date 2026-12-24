@@ -123,7 +123,7 @@ public sealed record PbrDetail
 /// <summary>A height map for parallax mapping, <see cref="PbrMaterialTextures.Height"/>: every texture of the material is read where
 /// the view ray meets the map below the surface.</summary>
 /// <remarks>It needs tangents; a surface without them draws unshifted. A masked material's depth and shadow are cut out by the
-/// same offset, the camera's, so a kept shadow view that holds one is drawn again when the camera moves. The surface itself
+/// same offset, the camera's, so a kept shadow view one reaches is drawn again when the camera moves. The surface itself
 /// stays flat: depth, silhouettes and self-shadowing are its geometry's. A <see cref="PbrMaterialDesc.Triplanar"/> material
 /// ignores it.</remarks>
 public sealed record PbrHeight
