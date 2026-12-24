@@ -40,6 +40,15 @@ internal enum SceneFeatures
     /// <summary>Every material has a thin film and draws through the layered program (#579).</summary>
     IridescentMaterials = 1 << 16,
 
+    /// <summary>Every material has a detail color and a detail normal map and draws through the extended program (#590).</summary>
+    DetailMaterials = 1 << 17,
+
+    /// <summary>Every material is mapped along the world's axes and draws through the extended program (#590).</summary>
+    TriplanarMaterials = 1 << 18,
+
+    /// <summary>Every material has a height map, searched in 16 steps, and draws through the extended program (#590).</summary>
+    ParallaxMaterials = 1 << 19,
+
     /// <summary>Everything a game ships with; <see cref="Regroup"/> is a draw-order choice, not a feature, and stays out, as
     /// do <see cref="ExtendedMaterials"/>, <see cref="LayeredMaterials"/> and the ones after it, which change the scene's
     /// materials.</summary>
@@ -78,6 +87,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         ("sheen-materials", SceneFeatures.SheenMaterials),
         ("anisotropic-materials", SceneFeatures.AnisotropicMaterials),
         ("iridescent-materials", SceneFeatures.IridescentMaterials),
+        ("detail-materials", SceneFeatures.DetailMaterials),
+        ("triplanar-materials", SceneFeatures.TriplanarMaterials),
+        ("parallax-materials", SceneFeatures.ParallaxMaterials),
         ("all", SceneFeatures.All),
     ];
 

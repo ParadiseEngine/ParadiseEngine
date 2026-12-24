@@ -18,6 +18,7 @@ internal static class StressScene
     public static StressSceneContent Build(PbrRenderer pbr, Options options, int instanceCount)
     {
         var random = new Random(457);
+        var textures = Textures(options);
         var materials = Enumerable.Range(0, 8).Select(i => pbr.Materials.AddMaterial(new PbrMaterialDesc
         {
             Name = $"stress{i}",
@@ -25,7 +26,8 @@ internal static class StressScene
             RoughnessFactor = 0.4f + 0.06f * i,
             Ior = Ior(options), Specular = Specular(options), Clearcoat = Clearcoat(options),
             Sheen = Sheen(options), Anisotropy = Anisotropy(options), Iridescence = Iridescence(options),
-        }, Textures(options))).ToArray();
+            Detail = Detail(options), Triplanar = Triplanar(options), Height = Height(options),
+        }, textures)).ToArray();
         var meshes = new PbrMesh[options.Meshes];
         for (var m = 0; m < meshes.Length; m++)
         {
@@ -158,8 +160,54 @@ internal static class StressScene
     private static PbrIridescence? Iridescence(Options options) =>
         (options.With & SceneFeatures.IridescentMaterials) != 0 ? new PbrIridescence { Factor = 1f } : null;
 
-    /// <summary>A small texture in every extension and feature slot with <c>--with extended-materials</c>, none otherwise.</summary>
+    private static PbrDetail? Detail(Options options) => (options.With & SceneFeatures.DetailMaterials) != 0
+        ? new PbrDetail { UvTransform = PbrUvTransform.Identity with { Scale = new Vector2(8f) }, ColorStrength = 0.5f }
+        : null;
+
+    private static PbrTriplanar? Triplanar(Options options) =>
+        (options.With & SceneFeatures.TriplanarMaterials) != 0 ? new PbrTriplanar { Scale = 0.5f } : null;
+
+    private static PbrHeight? Height(Options options) =>
+        (options.With & SceneFeatures.ParallaxMaterials) != 0 ? new PbrHeight { Scale = 0.05f, Steps = 16 } : null;
+
+    /// <summary>A small texture in every extension and feature slot with <c>--with extended-materials</c>, and a map of waves in the
+    /// slots of the features turned on.</summary>
     private static PbrMaterialTextures Textures(Options options)
+    {
+        var textures = SmallTextures(options);
+        if ((options.With & SceneFeatures.DetailMaterials) != 0)
+            textures = textures with { DetailColor = Waves(TextureFormat.Rgba8UnormSrgb), DetailNormal = Waves(TextureFormat.Rgba8Unorm) };
+        if ((options.With & SceneFeatures.ParallaxMaterials) != 0) textures = textures with { Height = Waves(TextureFormat.Rgba8Unorm) };
+        return textures;
+    }
+
+    /// <summary>A 256x256 map with its mips, whose channels wave about their middle.</summary>
+    private static CompressedTextureData Waves(TextureFormat format)
+    {
+        const int size = 256;
+        var data = new List<byte>();
+        var levels = new List<CompressedTextureMipLevel>();
+        for (var width = size; width > 0; width /= 2)
+        {
+            var offset = data.Count;
+            // Waves shorter than a level's texels are gone from it.
+            var amplitude = width >= 16 ? 60f : 0f;
+            for (var y = 0; y < width; y++)
+                for (var x = 0; x < width; x++)
+                {
+                    var (u, v) = ((x + 0.5f) / width * MathF.Tau, (y + 0.5f) / width * MathF.Tau);
+                    data.Add((byte)(128f + amplitude * MathF.Sin(3f * u + MathF.Sin(v))));
+                    data.Add((byte)(128f + amplitude * MathF.Sin(4f * v + MathF.Sin(2f * u))));
+                    data.Add((byte)(128f + amplitude * MathF.Sin(2f * (u + v))));
+                    data.Add(255);
+                }
+            var length = data.Count - offset;
+            levels.Add(new CompressedTextureMipLevel(width, width, offset, length, width * 4, width, width, width));
+        }
+        return new CompressedTextureData([.. data], size, size, format, 1, 1, 4, [.. levels]);
+    }
+
+    private static PbrMaterialTextures SmallTextures(Options options)
     {
         if ((options.With & SceneFeatures.ExtendedMaterials) == 0) return default;
         static CompressedTextureData Texture(byte seed)
@@ -197,6 +245,7 @@ internal static class StressScene
                 RoughnessFactor = 0.15f,
                 Ior = Ior(options), Specular = Specular(options), Clearcoat = Clearcoat(options),
                 Sheen = Sheen(options), Anisotropy = Anisotropy(options), Iridescence = Iridescence(options),
+                Detail = Detail(options), Triplanar = Triplanar(options), Height = Height(options),
                 AlphaMode = PbrAlphaMode.Blend,
             }, Textures(options));
             var (vertices, indices) = Sphere(16, 32, new Vector4(2 + i, 1 + i, 0, 0.1f));

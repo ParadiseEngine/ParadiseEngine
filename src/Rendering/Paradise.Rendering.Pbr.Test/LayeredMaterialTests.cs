@@ -762,7 +762,7 @@ public class LayeredMaterialTests
                 Skip.Test("The device binds too few textures for the extended variant.");
                 return;
             }
-            var material = other.Material(extended ? coated with { Triplanar = new PbrTriplanar() } : coated);
+            var material = other.Material(extended ? coated with { Detail = new PbrDetail() } : coated);
             await Assert.That(other.Pbr.Materials.VariantOf(material)).IsEqualTo(extended ? PbrMaterialVariant.Extended : PbrMaterialVariant.Layered);
             await AssertSame(expected, other.Render(Studio(other, material))).ConfigureAwait(false);
             await Assert.That(other.Errors()).IsEmpty();

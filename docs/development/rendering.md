@@ -244,7 +244,7 @@ under `Shaders/Surface/`, and compiles them as `SlangShader` items: `Shaders.<Na
 pass: one draw, instanced, skinned, depth priming, masked and unmasked fragments, under the names
 of `pbr.slang` and `pbrInstanced.slang`), `Shaders.<Name>.extended` and `Shaders.<Name>.layered` (the same
 main pass for [extended](#extended-materials) and [layered](#layered-materials) materials), `Shaders.<Name>.depth` (the prepass and the shadow
-casters) and `Shaders.<Name>.motion`, with `Shaders.<Name>.surface.json`. Whether the file has the
+casters) with its own `Shaders.<Name>.extended.depth` and `Shaders.<Name>.motion`, with `Shaders.<Name>.surface.json`. Whether the file has the
 vertex hook is found by compiling it before `Surface/surfaceProbe.slang`, never declared; with it,
 every program is compiled with `PARADISE_SURFACE_DISPLACES`, and without it the templates call the
 stock transforms verbatim. `PbrRenderer.RegisterSurfaceShader(PbrSurfaceShader.Load(assembly,
@@ -464,7 +464,8 @@ default has 16, so they are bound only by a second variant of the main-pass prog
 `pbrInstancedExtended` and each surface shader's `.extended`, the base source compiled with
 `PARADISE_PBR_EXTENDED_MATERIAL`. The variant adds group-2 bindings 32 to 42, a second uniform block
 (`ExtendedMaterialUniforms`: the textures' transforms and the features' fields) and ten textures, 25 a stage in all.
-No stock shading reads them yet: the variant shades from the factors, as the [layered](#layered-materials) one does.
+It shades the [material features](#material-features). The extensions' textures no stock shading reads yet: their terms
+come from the factors, as the [layered](#layered-materials) variant's do.
 
 Every backend reports `IRenderer.MaxSampledTexturesPerShaderStage`. Dawn and the browser backend request all their
 adapter offers of that one limit and no other, never more, so no device that started before fails to start.
@@ -491,15 +492,62 @@ Preserve these contracts:
   (`a_renderer_with_no_extended_material_builds_no_extended_pipeline`).
 - A variant is keyed as a program of its own, its base's ID with the variant in the top byte (`GetDrawProgramId`), in the
   pipeline caches and in the GPU-driven groups' order. `GetProgramId` stays the ID the game registered.
-- Only the main pass has a variant. The prepass, shadow, motion and priming passes bind the base layout, through
-  `GetDepthBindGroup`: an extended material that a surface shader draws, or that is cut out, keeps a second bind group
-  for them, rebuilt with the first when a parameter changes. A new pass that binds a material outside the main pass
-  uses `GetDepthBindGroup` too.
+- The motion and priming passes have no variant and bind the base layout, through `GetBaseBindGroup`; so do the prepass and
+  the shadow casters, through `GetDepthBindGroup`, but for a masked material whose features move its coverage
+  ([below](#material-features)). An extended material that a surface shader draws, or that is cut out, keeps a second bind
+  group for them, rebuilt with the first when a parameter changes. A new pass that binds a material outside the main pass
+  uses one of the two.
 - Group 2 belongs to a game from binding 7 to 31 and to the engine from 32
   (`MaterialResourceCache.ReservedMaterialBindingStart`); registration refuses a game program that binds past it.
 - A texture slot's order in `PbrMaterialTextures.Extended` is its binding's and its bit's in
   `materialExtended.textures`. `ExtendedMaterialTests` reads every slot back from the fragment stage on every path and
   shows that its own transform moves it and no other.
+
+### Material features
+
+Detail maps, triplanar mapping and parallax (#590) are shaded in the extended variant alone, and
+`Common/materialSampling.slang` is the one place that says where a material's textures are read: `materialSampling` works
+out the shifted coordinate, or the three planar ones and their weights, and `sampleMaterialColor` and
+`sampleMaterialNormal` read there. Nothing else in the shaders knows which feature is on. A new texture of a material is read
+through them, never at `input.texcoord`.
+
+- **Detail maps.** The base color goes to the detail color by `ColorStrength` (a mix, not a product; the alpha stays), and
+  the detail normal is turned to stand on the normal map (reoriented normal mapping), its slopes scaled by `NormalStrength`.
+  Both are read at `Detail.UvTransform` of the coordinate the material's textures are read at. There is no fade with
+  distance besides the mip chain's, which ends in the map's mean color and a flat normal.
+- **Triplanar mapping.** Every texture is read along the world's axes at `Scale` repeats a unit and blended by the
+  normal's components raised to `Sharpness`. On a face along an axis the pattern is upright and unmirrored seen from
+  outside (up is +Y, and −Z on a floor), and is exactly the image of a plain material with such texture coordinates. Each
+  projection's normal is turned about the surface's before they blend. A projection that weighs under 0.002 is not read.
+  The pattern stands still in the world: it slides over an object that moves, turns or is skinned. An object-space option
+  would be one field beside `triplanar` and the model's matrix in the fragment stage; nothing has asked for it.
+- **Parallax.** Every texture is read where the view ray meets the height map under the surface: `Steps` even steps
+  (at most `PbrHeight.MaxSteps`, 256), then the crossing on the line between the last two. White is the surface and black
+  `Scale` texture coordinates below it. The shift stops growing where the view is within 6 degrees of the surface. It needs
+  tangents, and reads with the unshifted coordinate's derivatives, so no seam shows where the search jumps.
+- **Together.** Detail works under both mappings, which move it as they move the rest. A triplanar material has no
+  coordinate to shift: it ignores its height map, and the renderer logs the material's name (event 93).
+- **On a device at 16 textures** a material draws through the base program as if it had no feature, in every pass alike.
+
+Preserve these contracts:
+
+- The base programs hold none of this, and `resolvePbrSurfaceUnmasked` keeps their reads written out: routed through the
+  header they would compile to other code. Compare the compiled files with `main`'s, as for [layered](#layered-materials) ones.
+- WGSL allows implicit derivatives only in uniform control flow, so a branch around a `Sample` tests the uniform block
+  (`materialIsTriplanar`, `materialHasParallax`), never a field of `MaterialSampling`; under a fragment's own condition
+  use `SampleGrad`.
+- A masked material whose features move its textures is cut out in the prepass and the shadow casters by the shading's own
+  coordinate, through a depth program of the variant: `depthCoverage` for the stock program, which binds the standard entries
+  with the extended block and the height map alone, and `<surface>.extended.depth` for a surface shader, which binds what
+  its main pass does. `MaterialResourceCache.SurfaceDepthProgram` names it, and a variant marked `HasDepthProgram` (`Depth` on its
+  `SlangSurfaceVariant` item) has one.
+- Under parallax a shadow is cut out by the camera's view of the card, not the light's, so that it is the shadow of
+  what is seen. It therefore changes as the camera moves: the kept local views are all drawn again in a frame whose camera moved while
+  such a caster is in the scene (`ShadowViewCache.AddCaster`'s `recut`), and kept once it stands.
+- `MaterialMapping.cs` in the tests is the C# twin of the search and of the projections, and `MaterialFeatureTests` compares
+  whole images with it. Change the two together.
+
+BENCHMARK_PLACEHOLDER
 
 ### GPU-driven instances
 

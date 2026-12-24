@@ -509,6 +509,8 @@ public class ExtendedMaterialTests
             await Assert.That(ShaderPrograms.Load(info.Program).Modules).IsNotEmpty();
             await Assert.That(ShaderPrograms.Load(info.InstancedProgram).Modules).IsNotEmpty();
             await Assert.That(surface.Variants[info.Variant].Name).IsEqualTo("Shaders.plainSurface" + info.SurfaceSuffix);
+            await Assert.That(surface.DepthVariants.GetValueOrDefault(info.Variant)?.Name)
+                .IsEqualTo(info.HasDepthProgram ? "Shaders.plainSurface" + info.SurfaceDepthSuffix : null);
         }
     }
 
@@ -532,6 +534,28 @@ public class ExtendedMaterialTests
         await Assert.That(() => pbr.ReloadSurfaceShader(whole, surface with { Variants = s_noVariants }))
             .Throws<InvalidOperationException>().WithMessageContaining("without the Extended variant");
         await Assert.That(pbr.SupportsExtendedMaterials(whole)).IsTrue();
+    }
+
+    /// <summary>A surface built without the depth program of its variant still draws a feature's masked material, cut out in the depth
+    /// passes by the base one, and does not replace a surface whose materials may be cut out with it.</summary>
+    [Test]
+    public async Task a_surface_without_its_depth_variant_cuts_out_with_the_base_one()
+    {
+        var backend = new ResourceTrackingRenderer { MaxSampledTexturesPerShaderStage = CapableLimit };
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        var surface = PbrSurfaceShader.Load(typeof(ExtendedMaterialTests).Assembly, "Shaders.plainSurface");
+        var without = surface with { DepthVariants = s_noVariants };
+        var masked = new PbrMaterialDesc { AlphaMode = PbrAlphaMode.Mask, Triplanar = new PbrTriplanar() };
+        var (old, whole) = (pbr.RegisterSurfaceShader(without), pbr.RegisterSurfaceShader(surface));
+        var (oldMaterial, wholeMaterial) = (pbr.Materials.AddMaterial(masked, default, old), pbr.Materials.AddMaterial(masked, default, whole));
+
+        await Assert.That(pbr.Materials.IsExtended(oldMaterial)).IsTrue();
+        await Assert.That(pbr.Materials.SurfaceDepthProgram(oldMaterial)).IsEqualTo(old);
+        await Assert.That(backend.BindGroups[pbr.Materials.GetDepthBindGroup(oldMaterial)].Entries.Length).IsEqualTo(MaterialResourceCache.StandardMaterialEntryCount);
+        await Assert.That(pbr.Materials.SurfaceDepthProgram(wholeMaterial)).IsEqualTo(MaterialPrograms.VariantId(whole, PbrMaterialVariant.Extended));
+        await Assert.That(pbr.Materials.GetDepthBindGroup(wholeMaterial)).IsEqualTo(pbr.Materials.GetBindGroup(wholeMaterial));
+        await Assert.That(() => pbr.ReloadSurfaceShader(whole, without)).Throws<InvalidOperationException>().WithMessageContaining("without the Extended depth program");
+        pbr.ReloadSurfaceShader(whole, surface);
     }
 
     /// <summary>A whole program compiled with the define declares the engine's reserved bindings, and is refused as any

@@ -10,7 +10,8 @@ namespace Paradise.Rendering.ShaderReload.Test;
 public class SlangSurfaceCompilerTests
 {
     private static readonly string[] s_outputs = [".wgsl", ".spv", ".reflection.json", ".raw-reflection.json"];
-    private static readonly string[] s_programs = ["", .. PbrMaterialVariants.All.Select(static info => info.SurfaceSuffix), ".depth", ".motion"];
+    private static readonly string[] s_programs = ["", .. PbrMaterialVariants.All.Select(static info => info.SurfaceSuffix),
+        .. PbrMaterialVariants.All.Where(static info => info.HasDepthProgram).Select(static info => info.SurfaceDepthSuffix), ".depth", ".motion"];
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(60);
 
     private static Assembly Assembly => typeof(SlangSurfaceCompilerTests).Assembly;
@@ -46,7 +47,7 @@ public class SlangSurfaceCompilerTests
         var generation = new SlangCompiler(manifest).GenerateSurface(manifest.FindSurface(name)!, output.Path);
         var built = Path.GetDirectoryName(manifest.Find(name).Path)!;
 
-        await Assert.That(generation.Files.Count).IsEqualTo(5 + PbrMaterialVariants.All.Count);
+        await Assert.That(generation.Files.Count).IsEqualTo(2 + s_programs.Length).Because("the programs' sources, the probe and the description");
         foreach (var file in generation.Files)
         {
             var expected = Path.Combine(built, Path.GetFileName(file));
@@ -55,7 +56,7 @@ public class SlangSurfaceCompilerTests
         }
 
         await Assert.That(generation.Displaces).IsEqualTo(name == "swellSurface");
-        await Assert.That((string[])[generation.Main.Name, .. generation.Variants.Values.Select(static variant => variant.Name), generation.Depth.Name, generation.Motion.Name])
+        await Assert.That((string[])[generation.Main.Name, .. generation.Variants.Values.Concat(generation.DepthVariants.Values).Select(static variant => variant.Name), generation.Depth.Name, generation.Motion.Name])
             .IsEquivalentTo(s_programs.Select(suffix => name + suffix));
     }
 
@@ -83,7 +84,7 @@ public class SlangSurfaceCompilerTests
         await Assert.That(File.ReadAllBytes(description).AsSpan().SequenceEqual(Embedded($"Shaders.{name}.surface.json"))).IsTrue();
         var shader = compilation.Shader!;
         await Assert.That(shader.Displaces).IsEqualTo(compilation.Displaces);
-        await Assert.That((string[])[shader.Main.Name!, .. shader.Variants.Values.Select(static variant => variant.Name!), shader.Depth.Name!, shader.Motion.Name!])
+        await Assert.That((string[])[shader.Main.Name!, .. shader.Variants.Values.Concat(shader.DepthVariants.Values).Select(static variant => variant.Name!), shader.Depth.Name!, shader.Motion.Name!])
             .IsEquivalentTo(s_programs.Select(suffix => $"Shaders.{name}{suffix}"));
     }
 

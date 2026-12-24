@@ -35,7 +35,8 @@ without notice.
 | Header | Names |
 | --- | --- |
 | `pbrCore.slang` | The entry point to include. `pbrTransformVertex` (from a `VertexInput` and an object-space offset, or from explicit components, optionally with a `DrawUniforms`), `shadePbr`, `shadePbrUnmasked` |
-| `surface.slang` | `PbrSurface`, `resolvePbrSurface`, `resolvePbrSurfaceUnmasked`, `shadeSurface`, `shadeSurfaceMasked`, `sampleNormal` |
+| `surface.slang` | `PbrSurface`, `resolvePbrSurface`, `resolvePbrSurfaceUnmasked`, `shadeSurface`, `shadeSurfaceMasked`, `sampleNormal`, `surfaceSampling` |
+| `materialSampling.slang` | [Where a material's textures are read](#where-a-materials-textures-are-read) (included by `surface.slang`): `MaterialSampling`, whose fields are internal, `materialSampling`, `sampleMaterialColor`, `sampleMaterialNormal`, `materialCoverageAlpha` of a `MaterialSampling`, `identityUv` |
 | `shading.slang` | `shadePbrCore`, `shadePbrCoreMasked` |
 | `uniforms.slang` | `VertexInput`, `VertexOutput`, `FragmentInput`, `DrawUniforms` and its binding `draw` |
 | `froxelLights.slang` | The Forward+ light sets (included by `uniforms.slang`) and their binding `froxelLights`: `froxelAt(pixel, viewDepth)`, the froxel a fragment's pixel and view depth fall in; `froxelLightCount(froxel)` and `froxelLight(froxel, n)`, the lights that reach it, directional ones included, in ascending slot order: the lights a fragment there shades. Only while clustering is on (`frame.clusterParams.x >= 1`): without it every slot below `sceneLightCount()` shades |
@@ -88,9 +89,10 @@ void surface(SurfaceInput input, inout PbrSurface s)
 }
 ```
 
-A texture the material lacks is white, or a flat normal map; `materialExtended.textures` says which it has. Only the
-main pass has the variant: the depth, shadow and motion passes compile the surface without the define, so its opacity
-and its `displace` hook must not depend on these names. A surface declares the same bindings of its own in both
+A texture the material lacks is white, or a flat normal map; `materialExtended.textures` says which it has. The
+motion and depth priming passes compile the surface without the define, and so do the prepass and the shadow casters but for a masked
+material whose features [move its textures](#where-a-materials-textures-are-read): a surface's opacity and its
+`displace` hook must not depend on these names. A surface declares the same bindings of its own in both
 variants. A whole program cannot bind the extended material yet.
 
 | Binding (group 2) | Name | Channels |
@@ -106,6 +108,27 @@ variants. A whole program cannot bind the extended material yet.
 | 40 | `materialDetailColorTexture` | rgb |
 | 41 | `materialDetailNormalTexture` | rg |
 | 42 | `materialHeightTexture` | r |
+
+### Where a material's textures are read
+
+Triplanar mapping and parallax change where every texture of a material is read, a surface shader's own included. A
+surface that reads one at `input.texcoord` misses that; one that asks `surfaceSampling` reads it where the stock surface
+read the material's, in a program with the features and in one without, so it needs no `#ifdef`:
+
+```slang
+void surface(SurfaceInput input, inout PbrSurface s)
+{
+    MaterialSampling at = surfaceSampling(input);
+    s.emissive += sampleMaterialColor(glowMap, baseColorSampler, identityUv(), at).rgb;
+}
+```
+
+- `sampleMaterialColor(texture, sampler, transform, at)` reads a texture through a `UvTransform` of its own, or
+  `identityUv()`: once, or once for each projection that shows, blended.
+- `sampleMaterialNormal(texture, sampler, transform, scale, at)` reads a normal map there, in world space.
+- `materialSampling(input)` works the place out for any fragment, searching the height map again; call it in uniform control
+  flow. Whole programs, which have no features, can call it too. After `resolvePbrSurfaceUnmasked`, `surfaceSampling` returns
+  what that found.
 
 ## Deprecated names
 
@@ -175,6 +198,7 @@ records of four words and lists now, and `FrameUniforms` ends in `lightSets` whe
 - Added since, with no new version: [the extended material](#the-extended-material) (#578). The engine now keeps
   group 2 from binding 32 up, so a game program that binds there is refused at registration: move its bindings to
   7 to 31.
+- Added since, with no new version: [where a material's textures are read](#where-a-materials-textures-are-read) (#590).
 
 ### Version 3
 

@@ -42,7 +42,8 @@ public record struct ShadowCacheStatistics
     public int Churn;
 
     /// <summary>Views drawn because a caster without a trustworthy box (skinned, dynamic geometry, unknown or
-    /// non-affine bounds) is in the frame or left it: it may reach any view, so every local view is drawn.</summary>
+    /// non-affine bounds) is in the frame or left it: it may reach any view, so every local view is drawn. Also those drawn because the camera moved and a caster is cut
+    /// out under parallax, which follows it.</summary>
     public int Deforming;
 
 

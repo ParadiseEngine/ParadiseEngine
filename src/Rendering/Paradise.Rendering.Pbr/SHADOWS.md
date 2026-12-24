@@ -146,7 +146,8 @@ move with the camera and are drawn every frame.
   - **Deforming:** a caster without a trustworthy box is in the frame, or left it. Skinned and dynamic
     primitives, unknown bounds and non-affine models count here. Such a caster may reach any view, so
     every local view is drawn. A skinned caster's posed box culls it from views each frame, but the
-    cache does not yet compare poses between frames, so it still redraws them.
+    cache does not yet compare poses between frames, so it still redraws them. A masked caster under parallax counts here
+     too in a frame whose camera moved: it is cut out by what the camera sees of its height map.
   - **Casters:** a changed caster's box meets its frustum. A change of mesh, level of detail or material arrives as
     another `PbrPrimitive` and counts as one caster leaving and another appearing.
 - **What the feature cannot see.** A mesh's vertices or a material's textures written in place, behind
