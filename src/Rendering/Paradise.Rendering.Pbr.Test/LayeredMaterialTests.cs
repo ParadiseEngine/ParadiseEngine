@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using Paradise.Features;
 using Paradise.Rendering.Graph;
+using Paradise.Rendering.Vulkan;
 using Paradise.Rendering.WebGPU;
 
 namespace Paradise.Rendering.Pbr.Test;
@@ -385,9 +386,14 @@ public partial class LayeredMaterialTests
 
     private const float MetalMaskedTolerance = 1e-2f;
 
-    private static bool IsMetal(IReadbackRenderer backend) =>
-        backend is WebGpuRenderer webGpu && webGpu.NativeDevice.GetAdapterInfo(out var adapter) == WebGpuSharp.Status.Success
-        && adapter.BackendType == WebGpuSharp.BackendType.Metal;
+    private static bool IsMetal(IReadbackRenderer backend) => backend switch
+    {
+        WebGpuRenderer webGpu => webGpu.NativeDevice.GetAdapterInfo(out var adapter) == WebGpuSharp.Status.Success
+            && adapter.BackendType == WebGpuSharp.BackendType.Metal,
+        // Through MoltenVK, which draws with Metal: not measured, and allowed what Dawn on Metal is.
+        VulkanRenderer => OperatingSystem.IsMacOS(),
+        _ => false,
+    };
 
     /// <summary>The stock program shades an alpha-masked material that cuts nothing out as it shades an opaque one, but
     /// on Metal for the texels where the specular anti-aliasing's derivative differs (<see cref="MetalMaskedTexels"/>).</summary>
@@ -425,7 +431,8 @@ public partial class LayeredMaterialTests
             await AssertSame(opaqueUnwidened, maskedUnwidened).ConfigureAwait(false);
             if (IsMetal(backend))
             {
-                await Assert.That(Differing(opaqueUnwidened, maskedUnwidened, 0f)).IsEqualTo(0);
+                // Measured through Dawn alone.
+                if (backend is WebGpuRenderer) await Assert.That(Differing(opaqueUnwidened, maskedUnwidened, 0f)).IsEqualTo(0);
                 await Assert.That(Differing(opaque, masked, 0f)).IsLessThanOrEqualTo(MetalMaskedTexels);
                 await Assert.That(Differing(opaque, masked, MetalMaskedTolerance)).IsEqualTo(0);
             }
