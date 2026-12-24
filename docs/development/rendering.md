@@ -340,8 +340,8 @@ timer steps by 0.066 ms):
 | iridescence | 1.352 (+16%) | 2.381 (+27%) | 2.032 (+19%) | 3.736 (+24%) |
 | all of them | 1.477 (+26%) | 2.705 (+44%) | 2.228 (+31%) | 4.260 (+41%) |
 
-All of them with their seven textures, through the extended program, cost 64% on Vulkan and 62% on Dawn at 1080p (1.894 and
-2.753 ms, six runs). That program has no narrower variant: a coated material with a texture pays for every lobe.
+All of them with their seven textures, through the extended program, cost 64% on Vulkan (1.905 ms against that run's stock
+1.164) and 62% on Dawn (2.753 against 1.704), at 1080p, five runs. That program has no narrower variant: a coated material with a texture pays for every lobe.
 
 The scene pass is limited by the registers its light loop holds, so a lobe costs a material that does not use it:
 
