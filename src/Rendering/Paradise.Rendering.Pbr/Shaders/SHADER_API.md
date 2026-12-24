@@ -50,8 +50,9 @@ without notice.
 `PbrSurface` also has the fields of the glTF material extensions, in a program compiled with
 `PARADISE_PBR_LAYERED_MATERIAL` defined, and only there: `specular`, `specularColor`, `ior`, `clearcoat`,
 `clearcoatRoughness`, `clearcoatNormal`, `sheenColor`, `sheenRoughness`, `anisotropy`, `anisotropyDirection`,
-`iridescence`, `iridescenceIor` and `iridescenceThickness`. Each arrives as the material's factor, and the lighting
-shades with what the surface leaves there. The bindings are the same with the define and without.
+`iridescence`, `iridescenceIor` and `iridescenceThickness`. Each arrives as the material's factor, in the
+`Extended` variant with the material's texture for it already applied, and the lighting shades with what the surface
+leaves there. The bindings are the same with the define and without.
 
 - The stock programs' `Layered` and `Extended` variants, and each surface shader's, are compiled with the define. A
   material that uses an extension draws through one.
@@ -74,17 +75,20 @@ The textures of the glTF material extensions and of the material features (detai
 take a program past WebGPU's default 16 sampled textures a stage, so only a second variant of a program declares
 them, compiled from the same source with `PARADISE_PBR_EXTENDED_MATERIAL` defined. The build makes that variant of
 every surface shader, and a material draws through it where it has such a texture or feature and the device allows
-enough textures (`PbrRenderer.SupportsExtendedMaterials`). A surface shader therefore guards what reads them, and
-draws from the factors otherwise:
+enough textures (`PbrRenderer.SupportsExtendedMaterials`).
+
+The stock path reads the extensions' textures itself: `PbrSurface`'s fields arrive with them applied, so a surface that
+multiplies one in again applies it twice. The transmission texture has no field; the lighting applies it. Nothing reads
+the detail and height textures or the triplanar fields yet. A surface shader that reads any of these names guards them:
 
 ```slang
 void surface(SurfaceInput input, inout PbrSurface s)
 {
-    float coat = material.clearcoatFactor;
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL
-    coat *= materialClearcoatTexture.Sample(baseColorSampler, transformUv(materialExtended.clearcoatUv, input.texcoord)).r;
+    // The height map's hollows gather dirt.
+    float height = materialHeightTexture.Sample(baseColorSampler, transformUv(materialExtended.heightUv, input.texcoord)).r;
+    s.roughness = lerp(1.0, s.roughness, height);
 #endif
-    // ...
 }
 ```
 
@@ -175,6 +179,8 @@ records of four words and lists now, and `FrameUniforms` ends in `lightSets` whe
 - Added since, with no new version: [the extended material](#the-extended-material) (#578). The engine now keeps
   group 2 from binding 32 up, so a game program that binds there is refused at registration: move its bindings to
   7 to 31.
+- Since #591 the stock path applies the extensions' textures to `PbrSurface`'s fields in the extended variant. A surface
+  that applied one itself should stop. No declaration changed, so this is not a new version.
 
 ### Version 3
 
