@@ -14,6 +14,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Fixtures\MikkTSpace\*.txt" LogicalName="MikkTSpace/%(Filename)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Paradise.Assets.Gltf\Paradise.Assets.Gltf.csproj" />
   </ItemGroup>
 </Project>

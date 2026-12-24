@@ -360,10 +360,14 @@ The terms:
 - **Anisotropy.** GGX with the squared roughness raised to `mix(α, 1, strength²)` along the direction, with the
   exact Smith visibility where the isotropic lobe has Hammon's approximation. The environment is one lookup at
   the base roughness about a normal bent toward the view, as the extension suggests. The direction is in
-  `sampleNormal`'s tangent frame, and zero tangents draw isotropic. `GltfSceneReader` writes those where glTF has none
-  and the material is anisotropic without a normal map. Elsewhere it writes +X, since a zero tangent also turns the
-  normal map off; an anisotropy that meets it, beside a normal map or set later in the material document, stretches its
-  highlights along +X. Below a strength of 0.05 the lobe blends
+  `sampleNormal`'s tangent frame, and zero tangents draw isotropic. Where glTF has no tangents and the material has
+  a normal map, a clear coat normal map or anisotropy, `GltfSceneReader` computes them with MikkTSpace from the
+  normals and the first texture coordinates, as glTF asks, and splits the vertices a mirrored texture gives two
+  (`GltfPrimitive.HasGeneratedTangents`). It cannot for a primitive without normals or texture coordinates, nor for
+  a corner whose triangles have no area in space or in the texture: there it writes zero tangents if the material
+  is anisotropic without a normal map, and +X elsewhere, since a zero tangent also turns the normal map off. So does
+  it for a material with none of the three: an anisotropy or a normal map that the material document adds later meets
+  +X, and stretches its highlights along it. Below a strength of 0.05 the lobe blends
   into the isotropic one, whose floored denominator dims smooth highlights.
 - **Iridescence.** Belcour and Barla's thin film, evaluated once a fragment at the view angle. For the lights it
   replaces the Fresnel term, by its strength; for the environment it becomes the F0 whose Schlick curve passes through it. It

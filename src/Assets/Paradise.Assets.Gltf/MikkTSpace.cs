@@ -21,8 +21,9 @@
 // This is an altered version, not the original software. It is translated to C#, takes indexed
 // triangles only (the quad paths are gone), returns the tangent and its orientation without the
 // bitangent and the magnitudes, says which corners it derived a tangent for, walks a vertex's
-// triangles and sorts with a bounded stack, and finds a degenerate triangle's tangents through a
-// table instead of a search. The arithmetic and its order are the original's.
+// triangles and sorts with a bounded stack, projects a triangle's derivatives once a group, and
+// finds a degenerate triangle's tangents through a table instead of a search. The arithmetic that
+// reaches a tangent, and its order, are the original's.
 
 using System.Numerics;
 
@@ -758,12 +759,24 @@ internal sealed class MikkTSpace
         var subGroupTangents = new Vector3[maxFaces];
         var subGroups = new int[maxFaces][];
         var members = new int[maxFaces];
+        var projectedOs = new Vector3[maxFaces];
+        var projectedOt = new Vector3[maxFaces];
 
         for (var g = 0; g < groups; g++)
         {
             var faces = _groupFaceCount[g];
             var first = _groupFaceOffset[g];
             var uniqueSubGroups = 0;
+
+            // The reference projects every pair of the group's triangles anew, onto the normal of the one vertex
+            // they share: once a triangle gives the same.
+            var n = Normal(_groupVertex[g]);
+            for (var i = 0; i < faces; i++)
+            {
+                var f = _groupTriangles[first + i];
+                projectedOs[i] = ProjectAndNormalize(_os[f], n);
+                projectedOt[i] = ProjectAndNormalize(_ot[f], n);
+            }
 
             for (var i = 0; i < faces; i++)
             {
@@ -773,21 +786,14 @@ internal sealed class MikkTSpace
                 else if (_assignedGroup[f * 3 + 1] == g) index = 1;
                 else index = 2;
 
-                var n = Normal(_triList[f * 3 + index]);
-                var vOs = ProjectAndNormalize(_os[f], n);
-                var vOt = ProjectAndNormalize(_ot[f], n);
-
                 var memberCount = 0;
                 for (var j = 0; j < faces; j++)
                 {
                     var t = _groupTriangles[first + j];
-                    var vOs2 = ProjectAndNormalize(_os[t], n);
-                    var vOt2 = ProjectAndNormalize(_ot[t], n);
-
                     var any = ((_flags[f] | _flags[t]) & GroupWithAny) != 0;
                     var sameFace = _orgFace[f] == _orgFace[t];
-                    var cosS = Dot(vOs, vOs2);
-                    var cosT = Dot(vOt, vOt2);
+                    var cosS = Dot(projectedOs[i], projectedOs[j]);
+                    var cosT = Dot(projectedOt[i], projectedOt[j]);
                     if (any || sameFace || (cosS > thresholdCos && cosT > thresholdCos)) members[memberCount++] = t;
                 }
 
