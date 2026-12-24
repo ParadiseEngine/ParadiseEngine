@@ -56,13 +56,21 @@ VertexOutput pbrTransformVertex(VertexInput input, float3 localOffset)
 /// Composes stock surface resolution and lighting; extensions can call either seam independently.
 float4 shadePbr(FragmentInput input)
 {
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+    return shadeSurfaceMasked(input, resolveExtendedSurface<false>(input));
+#else
     return shadeSurfaceMasked(input, resolvePbrSurfaceUnmasked(input));
+#endif
 }
 
 /// <c>shadePbr</c> for a material that is not alpha-masked: the same color, with no <c>discard</c>.
 float4 shadePbrUnmasked(FragmentInput input)
 {
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+    return shadeSurface(input, resolveExtendedSurface<false>(input));
+#else
     return shadeSurface(input, resolvePbrSurfaceUnmasked(input));
+#endif
 }
 
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL

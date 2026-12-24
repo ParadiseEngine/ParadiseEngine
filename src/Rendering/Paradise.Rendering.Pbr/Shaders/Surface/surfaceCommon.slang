@@ -31,7 +31,11 @@ SurfaceVertex surfaceDisplaced(SurfaceVertex v)
 /// The surface of a fragment: the stock one, then the game's.
 PbrSurface surfaceOf(SurfaceInput input)
 {
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+    PbrSurface s = resolveExtendedSurface<false>(input);
+#else
     PbrSurface s = resolvePbrSurfaceUnmasked(input);
+#endif
     surface(input, s);
     return s;
 }

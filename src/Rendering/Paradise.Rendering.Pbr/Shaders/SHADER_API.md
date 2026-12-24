@@ -127,8 +127,9 @@ void surface(SurfaceInput input, inout PbrSurface s)
   `identityUv()`: once, or once for each projection that shows, blended.
 - `sampleMaterialNormal(texture, sampler, transform, scale, at)` reads a normal map there, in world space.
 - `materialSampling(input)` works the place out for any fragment, searching the height map again; call it in uniform control
-  flow. Whole programs, which have no features, can call it too. After `resolvePbrSurfaceUnmasked`, `surfaceSampling` returns
-  what that found.
+  flow. Whole programs, which have no features, can call it too.
+- A surface that calls `resolvePbrSurfaceUnmasked` again, for a second layer at another `input.texcoord` say, gets that layer
+  with the material's features, and `surfaceSampling` then returns the place that call read.
 
 ## Deprecated names
 

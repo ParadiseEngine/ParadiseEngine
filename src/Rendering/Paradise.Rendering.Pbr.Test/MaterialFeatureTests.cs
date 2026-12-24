@@ -508,6 +508,31 @@ public class MaterialFeatureTests
         await Assert.That(Differing(stamped.Image, stock.Image, 1)).IsLessThan(4);
     }
 
+    /// <summary>A surface shader that resolves the stock surface a second time gets the material's features again, and draws a material
+    /// without one as before.</summary>
+    [Test]
+    [Arguments(null)]
+    [Arguments(Feature.Detail)]
+    [Arguments(Feature.Triplanar)]
+    [Arguments(Feature.Parallax)]
+    public async Task a_surface_shader_that_resolves_again_keeps_the_features(Feature? feature)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        TestBackend.PushValidationScope(backend);
+        // Without a feature, extended for its maps alone.
+        var desc = feature is { } used ? Featured(used) : Featured(Feature.Detail) with { Detail = null };
+        var stock = DrawPath(backend, ExtendedMaterialTests.DrawPath.Single, pbr => pbr.Materials.AddMaterial(desc, s_every));
+        var again = DrawPath(backend, ExtendedMaterialTests.DrawPath.Single, pbr => pbr.Materials.AddMaterial(desc, s_every,
+            pbr.RegisterSurfaceShader(PbrSurfaceShader.Load(typeof(MaterialFeatureTests).Assembly, "Shaders.resolvedAgainSurface"))));
+
+        await Assert.That(again.Extended).IsTrue();
+        await Assert.That(TestBackend.PopValidationScope(backend)).IsEmpty();
+        var off = Differing(again.Image, stock.Image, 2);
+        Console.WriteLine($"{feature}: {off} pixels over 2 levels");
+        await Assert.That(off).IsLessThan(20);
+    }
+
     // ---- Masked materials ----
 
     private static readonly TestImage s_holes = TestImage.Of(256, 256, static (u, v) =>

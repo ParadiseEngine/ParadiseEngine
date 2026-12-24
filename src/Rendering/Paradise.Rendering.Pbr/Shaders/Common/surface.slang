@@ -208,9 +208,11 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
 }
 
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL
+// A surface shader may resolve again, whatever entry it runs under, so this one always looks for a feature. The entries
+// themselves name the resolve they need.
 PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
 {
-    return resolveExtendedSurface<false>(input);
+    return resolveExtendedSurface<true>(input);
 }
 #endif
 
