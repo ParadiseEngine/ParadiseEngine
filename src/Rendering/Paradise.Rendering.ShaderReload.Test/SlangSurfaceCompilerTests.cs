@@ -10,8 +10,8 @@ namespace Paradise.Rendering.ShaderReload.Test;
 public class SlangSurfaceCompilerTests
 {
     private static readonly string[] s_outputs = [".wgsl", ".spv", ".reflection.json", ".raw-reflection.json"];
-    private static readonly string[] s_programs = ["", .. PbrMaterialVariants.All.Select(static info => info.SurfaceSuffix),
-        .. PbrMaterialVariants.All.Where(static info => info.HasDepthProgram).Select(static info => info.SurfaceDepthSuffix), ".depth", ".motion"];
+    private static readonly string[] s_programs = ["", .. PbrMaterialVariants.OfSurfaces.Select(static info => info.SurfaceSuffix),
+        .. PbrMaterialVariants.OfSurfaces.Where(static info => info.HasDepthProgram).Select(static info => info.SurfaceDepthSuffix), ".depth", ".motion"];
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(60);
 
     private static Assembly Assembly => typeof(SlangSurfaceCompilerTests).Assembly;

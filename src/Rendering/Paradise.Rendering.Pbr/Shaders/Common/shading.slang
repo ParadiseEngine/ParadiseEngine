@@ -32,7 +32,17 @@ struct PbrLayers
     float  iridescenceIor;
     float  iridescenceThickness;
 
+    // The coated variant leaves these three lobes out: what they keep live across the light loop costs a
+    // material without them too (docs/development/rendering.md, layered materials).
+#ifdef PARADISE_PBR_COATED_MATERIAL
+    [ForceInline] bool hasSheen() { return false; }
+    [ForceInline] bool isAnisotropic() { return false; }
+    [ForceInline] bool isIridescent() { return false; }
+#else
     bool hasSheen() { return any(sheenColor > float3(0.0, 0.0, 0.0)); }
+    bool isAnisotropic() { return anisotropy > 0.0; }
+    bool isIridescent() { return iridescence > 0.0; }
+#endif
 
     /// Whether the dielectric reflectance is another than glTF's default, the 0.04 of an IOR of 1.5.
     bool hasDielectric() { return ior != 1.5 || specular != 1.0 || any(specularColor != float3(1.0, 1.0, 1.0)); }
@@ -62,8 +72,9 @@ PbrLayers materialLayers(FragmentInput input)
 /// What the lighting works out of the layers once a fragment, for every light.
 struct PbrLayerTerms
 {
-    float3 anisotropicT;      // the direction an anisotropic surface is rough along, unit, in the shading plane
-    float3 anisotropicB;
+    // The direction an anisotropic surface is rough along, unit, in the shading plane. The one across it is
+    // worked out where it is read, which is cheaper than keeping it over the lights.
+    float3 anisotropicT;
     float3 iridescentFresnel; // the thin film's reflectance at the view angle
     float  sheenScale;        // what the sheen leaves the layers under it at the view angle
 };
@@ -193,20 +204,21 @@ float3 evaluateDirectLight(
     float3 F = F0 + (f90 - F0) * (m2 * m2 * m);
     float specularAmount = light.shadowAtlas.z;
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
-    if (layers.iridescence > 0.0)
+    if (layers.isIridescent())
         F = lerp(F, terms.iridescentFresnel, layers.iridescence);
 #endif
     // energyComp: Filament/Godot multiscatter compensation (computed once per fragment).
     float3 specular = D * Vis * F * (PI * specularAmount) * energyComp;
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
-    if (layers.anisotropy > 0.0)
+    if (layers.isAnisotropic())
     {
+        float3 anisotropicB = cross(N, terms.anisotropicT);
         // The light's size widened N.H above: H leans toward N by as much.
-        float3 h = float3(dot(terms.anisotropicT, H), dot(terms.anisotropicB, H), cNdotH);
+        float3 h = float3(dot(terms.anisotropicT, H), dot(anisotropicB, H), cNdotH);
         h.xy *= sqrt(max(1.0 - cNdotH * cNdotH, 0.0) / max(dot(h.xy, h.xy), 1e-12));
         float lobe = ggxAnisotropicLobe(
-            float3(dot(terms.anisotropicT, L), dot(terms.anisotropicB, L), NdotL),
-            float3(dot(terms.anisotropicT, V), dot(terms.anisotropicB, V), NdotV), h, roughness, layers.anisotropy);
+            float3(dot(terms.anisotropicT, L), dot(anisotropicB, L), NdotL),
+            float3(dot(terms.anisotropicT, V), dot(anisotropicB, V), NdotV), h, roughness, layers.anisotropy);
         // The isotropic lobe above floors its denominator, which dims a smooth surface's highlight, and has another
         // visibility term: a strength fading to 0 passes from one to the other without a step.
         specular = lerp(specular, lobe * F * specularAmount * energyComp, saturate(layers.anisotropy * 20.0));
@@ -227,18 +239,25 @@ float3 evaluateDirectLight(
     }
 #endif
     float3 radiance = light.colorAndIntensity.rgb * light.colorAndIntensity.w * attenuation;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    // Summed before the shadow lookups, the hungriest part of the loop for registers, so that one color
+    // stays live over them and not every lobe.
+    float3 lit = (diffuse + specular + sheen) * radiance * NdotL;
+    float3 coat = float3(0.0, 0.0, 0.0);
+    if (coatNdotL > 0.0)
+    {
+        float lobe = ggxLobe(coatNdotL, max(dot(layers.clearcoatNormal, V), 0.0),
+            saturate(sizeA + dot(layers.clearcoatNormal, H)), layers.clearcoatRoughness);
+        coat = lobe * specularAmount * radiance * coatNdotL;
+    }
+#endif
     float shadow = sampleSceneLightShadow(light, lightIndex, worldPos, geoN, L, fragCoord);
     // Contact shadows cannot further darken a fully shadowed light.
     if (shadow > 0.0)
         shadow = min(shadow, sampleContactShadow(light, worldPos, geoN, L, fragCoord));
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
-    if (coatNdotL > 0.0)
-    {
-        float lobe = ggxLobe(coatNdotL, max(dot(layers.clearcoatNormal, V), 0.0),
-            saturate(sizeA + dot(layers.clearcoatNormal, H)), layers.clearcoatRoughness);
-        coatLight += lobe * specularAmount * radiance * coatNdotL * shadow;
-    }
-    return (diffuse + specular + sheen) * radiance * NdotL * shadow;
+    coatLight += coat * shadow;
+    return lit * shadow;
 #else
     return (diffuse + specular) * radiance * NdotL * shadow;
 #endif
@@ -334,8 +353,7 @@ PbrLayerTerms pbrLayerTerms(FragmentInput input, float3 N, float3 V, float3 F0, 
     PbrLayerTerms terms;
     float NdotV = saturate(dot(N, V));
     terms.anisotropicT = float3(0.0, 0.0, 0.0);
-    terms.anisotropicB = float3(0.0, 0.0, 0.0);
-    if (layers.anisotropy > 0.0)
+    if (layers.isAnisotropic())
     {
         // sampleNormal's frame, about the shading normal; a mesh whose tangents are zero is isotropic.
         float3 T = input.worldTangent.xyz - N * dot(N, input.worldTangent.xyz);
@@ -348,10 +366,9 @@ PbrLayerTerms pbrLayerTerms(FragmentInput input, float3 N, float3 V, float3 F0, 
         {
             T = normalize(T);
             terms.anisotropicT = normalize(T * direction.x + cross(N, T) * (input.worldTangent.w * direction.y));
-            terms.anisotropicB = cross(N, terms.anisotropicT);
         }
     }
-    terms.iridescentFresnel = layers.iridescence > 0.0
+    terms.iridescentFresnel = layers.isIridescent()
         ? iridescentFresnel(NdotV, layers.iridescenceIor, layers.iridescenceThickness, F0) : float3(0.0, 0.0, 0.0);
     terms.sheenScale = layers.hasSheen()
         ? 1.0 - max3(layers.sheenColor) * sheenAlbedo(NdotV, layers.sheenRoughness) : 1.0;
@@ -461,7 +478,7 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     PbrLayerTerms terms = pbrLayerTerms(input, N, V, F0, layers);
     // The lights take the film's reflectance itself, the environment the F0 that stands for it.
     float3 lightF0 = F0;
-    if (layers.iridescence > 0.0)
+    if (layers.isIridescent())
         F0 = lerp(F0, schlickF0(terms.iridescentFresnel, saturate(dot(N, V))), layers.iridescence);
 #endif
 
@@ -537,8 +554,8 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     float3 probeIrradiance;
     float3 probeReflected;
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
-    float3 R = reflect(-V, layers.anisotropy > 0.0
-        ? anisotropicBentNormal(N, terms.anisotropicB, V, roughness, layers.anisotropy) : N);
+    float3 R = reflect(-V, layers.isAnisotropic()
+        ? anisotropicBentNormal(N, cross(N, terms.anisotropicT), V, roughness, layers.anisotropy) : N);
 #else
     float3 R = reflect(-V, N);
 #endif

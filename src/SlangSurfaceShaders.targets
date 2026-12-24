@@ -34,7 +34,7 @@
   </PropertyGroup>
 
   <!-- The variants of the main pass, each its name and the lines that define it, ';' between them. They are those of
-       PbrMaterialVariants.All (Paradise.Rendering.Pbr), which loads them, in the same order with the same defines; Depth
+       PbrMaterialVariants.OfSurfaces (Paradise.Rendering.Pbr), which loads them, in the same order with the same defines; Depth
        is its HasDepthProgram. -->
   <ItemGroup>
     <SlangSurfaceVariant Include="extended" Depth="true" Lines="#define PARADISE_PBR_EXTENDED_MATERIAL;#define PARADISE_PBR_LAYERED_MATERIAL" />
