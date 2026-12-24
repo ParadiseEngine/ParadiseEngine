@@ -61,13 +61,14 @@ struct PbrSurface
     float  roughness;
     float  occlusion;
     float3 emissive;
-    // Each of these arrives as the material's factor, glTF's default where it does not use the extension.
+    // Each of these arrives as the material's factor, glTF's default where it does not use the extension,
+    // times its texture where the program is the extended variant and the material has one.
     float  specular;             // KHR_materials_specular: the strength of a dielectric's reflection
     float3 specularColor;        // its color at normal incidence
     float  ior;                  // KHR_materials_ior
     float  clearcoat;            // KHR_materials_clearcoat: the coat's strength, 0 for none
     float  clearcoatRoughness;
-    float3 clearcoatNormal;      // world-space unit: the geometric normal, not the normal-mapped N
+    float3 clearcoatNormal;      // world-space unit: its own normal map's, else the geometric normal; never N
     float3 sheenColor;           // KHR_materials_sheen, black for none
     float  sheenRoughness;
     float  anisotropy;           // KHR_materials_anisotropy: its strength
@@ -94,6 +95,70 @@ PbrLayers surfaceLayers(PbrSurface surface)
     layers.iridescenceIor = surface.iridescenceIor;
     layers.iridescenceThickness = surface.iridescenceThickness;
     return layers;
+}
+#endif
+
+#if defined(PARADISE_PBR_EXTENDED_MATERIAL) && defined(PARADISE_PBR_LAYERED_MATERIAL)
+/// The clear coat's normal map at <c>texcoord</c>, through its transform, in world space: sampleNormal's
+/// reading of a map of its own, about the geometric normal.
+float3 sampleClearcoatNormal(float2 texcoord, float3 worldNormal, float4 worldTangent)
+{
+    float2 nxy = materialClearcoatNormalTexture.Sample(baseColorSampler, transformUv(materialExtended.clearcoatNormalUv, texcoord)).xy * 2.0 - 1.0;
+    nxy *= material.clearcoatNormalScale;
+    float nz = sqrt(saturate(1.0 - dot(nxy, nxy)));
+
+    float3 N = normalize(worldNormal);
+    float3 tRaw = worldTangent.xyz - N * dot(N, worldTangent.xyz);
+    if (dot(tRaw, tRaw) < 1e-8)
+        return N;
+    float3 T = normalize(tRaw);
+    float3 B = cross(N, T) * worldTangent.w;
+    return normalize(T * nxy.x + B * nxy.y + N * nz);
+}
+
+/// The glTF material extensions' textures over their factors, already in <c>surface</c>: each one the
+/// material has scales its fields by its channels, as its extension defines. The transmission texture
+/// has no field here; shading.slang reads it.
+void applyExtensionTextures(float2 texcoord, float3 geometricNormal, float4 worldTangent, inout PbrSurface surface)
+{
+    uint textures = materialExtended.textures;
+    if ((textures & MaterialClearcoatTexture) != 0u)
+    {
+        float2 coat = materialClearcoatTexture.Sample(baseColorSampler, transformUv(materialExtended.clearcoatUv, texcoord)).rg;
+        surface.clearcoat *= coat.r;
+        surface.clearcoatRoughness *= coat.g;
+    }
+    if ((textures & MaterialClearcoatNormalTexture) != 0u)
+        surface.clearcoatNormal = sampleClearcoatNormal(texcoord, geometricNormal, worldTangent);
+    if ((textures & MaterialSheenTexture) != 0u)
+    {
+        float4 sheen = materialSheenTexture.Sample(baseColorSampler, transformUv(materialExtended.sheenUv, texcoord));
+        surface.sheenColor *= sheen.rgb;
+        surface.sheenRoughness *= sheen.a;
+    }
+    if ((textures & MaterialAnisotropyTexture) != 0u)
+    {
+        float3 texel = materialAnisotropyTexture.Sample(baseColorSampler, transformUv(materialExtended.anisotropyUv, texcoord)).rgb;
+        // The texture's direction, turned by the material's angle. One of no length leaves the angle alone.
+        float2 direction = texel.rg * 2.0 - 1.0;
+        float length2 = dot(direction, direction);
+        direction = length2 > 1e-4 ? direction / sqrt(length2) : float2(1.0, 0.0);
+        float2 angle = surface.anisotropyDirection;
+        surface.anisotropyDirection = float2(direction.x * angle.x - direction.y * angle.y, direction.x * angle.y + direction.y * angle.x);
+        surface.anisotropy *= texel.b;
+    }
+    if ((textures & MaterialSpecularTexture) != 0u)
+    {
+        float4 specular = materialSpecularTexture.Sample(baseColorSampler, transformUv(materialExtended.specularUv, texcoord));
+        surface.specularColor *= specular.rgb;
+        surface.specular *= specular.a;
+    }
+    if ((textures & MaterialIridescenceTexture) != 0u)
+    {
+        float2 film = materialIridescenceTexture.Sample(baseColorSampler, transformUv(materialExtended.iridescenceUv, texcoord)).rg;
+        surface.iridescence *= film.r;
+        surface.iridescenceThickness = lerp(material.iridescenceThicknessMinimum, material.iridescenceThicknessMaximum, film.g);
+    }
 }
 #endif
 
@@ -153,6 +218,9 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
     surface.iridescence = layers.iridescence;
     surface.iridescenceIor = layers.iridescenceIor;
     surface.iridescenceThickness = layers.iridescenceThickness;
+#endif
+#if defined(PARADISE_PBR_EXTENDED_MATERIAL) && defined(PARADISE_PBR_LAYERED_MATERIAL)
+    applyExtensionTextures(input.texcoord, geometricNormal, input.worldTangent, surface);
 #endif
 
     return surface;

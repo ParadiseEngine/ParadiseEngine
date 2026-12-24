@@ -290,13 +290,13 @@ Preserve these contracts:
 
 ### Layered materials
 
-The shading of the glTF material extensions from their factors (#579) is compiled only under
+The shading of the glTF material extensions (#579) is compiled only under
 `PARADISE_PBR_LAYERED_MATERIAL`. A program that has it is *layered*: it binds what the base program does, 15
 sampled textures and the same group 2, so it runs on every device the base program runs on. The `Layered` variant of
 the main-pass programs (`pbrLayered`, `pbrInstancedLayered`, a surface shader's `.layered`) draws every material whose
 `PbrMaterialDesc.Extensions` is not `None`, through the [variants' table](#extended-materials). The `Extended` variant
-defines it too, and is preferred for a material with extended textures; on a device at 16 textures such a material
-draws layered.
+defines it too, and is preferred for a material with extended textures, which it applies over the factors; on a device
+at 16 textures such a material draws layered, from its factors alone.
 
 The stock programs have a second, narrower one: `Coated` (`pbrCoated`, `pbrInstancedCoated`), the layered shading without
 sheen, anisotropy and iridescence, which draws a material that uses only specular, IOR and clear coat (#601). A surface
@@ -339,6 +339,9 @@ timer steps by 0.066 ms):
 | anisotropy | 1.323 (+13%) | 2.301 (+23%) | 1.966 (+15%) | 3.604 (+20%) |
 | iridescence | 1.352 (+16%) | 2.381 (+27%) | 2.032 (+19%) | 3.736 (+24%) |
 | all of them | 1.477 (+26%) | 2.705 (+44%) | 2.228 (+31%) | 4.260 (+41%) |
+
+All of them with their seven textures, through the extended program, cost 64% on Vulkan and 62% on Dawn at 1080p (1.894 and
+2.753 ms, six runs). That program has no narrower variant: a coated material with a texture pays for every lobe.
 
 The scene pass is limited by the registers its light loop holds, so a lobe costs a material that does not use it:
 
@@ -489,7 +492,26 @@ default has 16, so they are bound only by a second variant of the main-pass prog
 `pbrInstancedExtended` and each surface shader's `.extended`, the base source compiled with
 `PARADISE_PBR_EXTENDED_MATERIAL`. The variant adds group-2 bindings 32 to 42, a second uniform block
 (`ExtendedMaterialUniforms`: the textures' transforms and the features' fields) and ten textures, 25 a stage in all.
-No stock shading reads them yet: the variant shades from the factors, as the [layered](#layered-materials) one does.
+
+The variant shades with the [layered](#layered-materials) terms, and the stock path (`applyExtensionTextures` in
+`Common/surface.slang`) resolves their fields of `PbrSurface` from the factors and the textures the material has (#591);
+one it does not have leaves its factors as they are:
+
+| Texture | What it does |
+| --- | --- |
+| `Clearcoat` | red scales `clearcoat`, green `clearcoatRoughness` |
+| `ClearcoatNormal` | `clearcoatNormal`, scaled by `NormalScale`, about the geometric normal; the coat ignores the material's own normal map |
+| `Sheen` | RGB scales `sheenColor`, alpha `sheenRoughness` |
+| `Anisotropy` | red and green are the direction, turned by the material's `Rotation`; blue scales `anisotropy` |
+| `Specular` | RGB scales `specularColor`, alpha `specular` |
+| `Iridescence` | red scales `iridescence`; green picks `iridescenceThickness` between `ThicknessMinimum` and `ThicknessMaximum`, the maximum without the texture |
+| `Transmission` | red scales `TransmissionFactor` in the glass response; `PbrSurface` has no field for it, so `Common/shading.slang` reads it |
+
+The clear coat's normal and the anisotropy want tangents: on a mesh whose tangents are zero the coat keeps the geometric
+normal and the surface is isotropic. On a device at 16 textures all of this is lost and the factors stand alone: a coat, a
+film or glass that its texture confines to a part of the mesh covers all of it. A program of its own that calls
+`shadePbrCore` gets the layers of the factors, without the textures. The shading reads no detail or height texture and no
+triplanar field yet.
 
 Every backend reports `IRenderer.MaxSampledTexturesPerShaderStage`. Dawn and the browser backend request all their
 adapter offers of that one limit and no other, never more, so no device that started before fails to start.
