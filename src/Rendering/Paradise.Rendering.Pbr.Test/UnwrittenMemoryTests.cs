@@ -12,6 +12,9 @@ public class UnwrittenMemoryTests
 {
     private const uint Size = 96;
 
+    // The probes' age when a render ends, counted from the first frame that traces the whole scene.
+    private const int ProbeFrames = 12;
+
     private static IReadbackRenderer? CreateRenderer()
     {
         try
@@ -34,21 +37,84 @@ public class UnwrittenMemoryTests
         if (backend is null) return;
         var clean = Render(backend, poison: false, loadTimeTrace);
         var poisoned = Render(backend, poison: true, loadTimeTrace);
-        var differing = 0;
-        for (var i = 0; i < clean.Length; i += 4)
-            if (clean[i] != poisoned[i] || clean[i + 1] != poisoned[i + 1] || clean[i + 2] != poisoned[i + 2]) differing++;
-        await Assert.That(differing).IsEqualTo(0);
+
+        // Probes of different ages light the scene differently with nothing unwritten read (#576).
+        foreach (var run in new[] { clean, poisoned })
+        {
+            await Assert.That(run.StartsOver).IsEqualTo(loadTimeTrace ? 0 : 1);
+            await Assert.That(run.ProbeAge).IsEqualTo(ProbeFrames);
+        }
+        await Assert.That(poisoned.Frames.Count).IsEqualTo(clean.Frames.Count);
+        for (var frame = 0; frame < clean.Frames.Count; frame++)
+            await Assert.That(DifferingPixels(clean.Frames[frame], poisoned.Frames[frame])).IsEqualTo(0)
+                .Because($"frame {frame + 1} of {clean.Frames.Count} must not depend on what new memory held");
+
+        if (loadTimeTrace) return;
+        foreach (var run in new[] { clean, poisoned })
+        {
+            await Assert.That(string.Join(' ', run.Joining.Select(frame => frame.Meshes))).IsEqualTo("0 1 2 3 4 5 6");
+            await Assert.That(run.Joining.Select(frame => frame.MaterialCapacity).Distinct().Count()).IsGreaterThan(2)
+                .Because("the merged vertex buffer must be replaced by larger ones while meshes join");
+        }
     }
 
-    private static byte[] Render(IReadbackRenderer backend, bool poison, bool loadTimeTrace)
+    private static int DifferingPixels(byte[] a, byte[] b)
+    {
+        var differing = 0;
+        for (var i = 0; i < a.Length; i += 4)
+            if (a[i] != b[i] || a[i + 1] != b[i + 1] || a[i + 2] != b[i + 2]) differing++;
+        return differing;
+    }
+
+    /// <summary>One render: every frame's pixels, what had joined the trace after each joining frame, and the probes'
+    /// starts over and age at its end.</summary>
+    private sealed record Rendered(
+        List<byte[]> Frames, List<(int Meshes, int MaterialCapacity)> Joining, int StartsOver, int ProbeAge);
+
+    private static Rendered Render(IReadbackRenderer backend, bool poison, bool loadTimeTrace)
     {
         var renderer = new RecordingRenderer(backend) { PoisonNewBuffers = poison };
         using var pbr = new PbrRenderer(renderer, new FeatureSwitches(), Size, Size);
         var scene = Scene(pbr);
+        var frames = new List<byte[]>();
+        var joining = new List<(int Meshes, int MaterialCapacity)>();
+        void RenderFrame()
+        {
+            pbr.RenderFrame(scene);
+            frames.Add((byte[])backend.ReadbackColor(out _, out _).Clone());
+        }
+
         if (loadTimeTrace) pbr.BuildTraceGeometry();
-        // The budgeted join traces what joined; these frames let every mesh join and the probes settle either way.
-        for (var i = 0; i < 12; i++) pbr.RenderFrame(scene);
-        return (byte[])backend.ReadbackColor(out _, out _).Clone();
+        else JoinOneMeshAFrame(pbr, scene, joining, RenderFrame);
+        for (var i = 0; i < ProbeFrames; i++) RenderFrame();
+        var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
+        return new Rendered(frames, joining, gi.StartsOverForTest, gi.FramesSinceResetForTest);
+    }
+
+    /// <summary>Renders a frame that traces nothing, then one for each mesh as it joins; the next frame is the first to
+    /// trace the whole scene, where the probes start over (#548).</summary>
+    /// <remarks>Left to the workers' timing, two renders can take different numbers of frames to join, which leaves their
+    /// probes at different ages (#576). Every frame waits for the workers, so the order forced here is the only one.</remarks>
+    private static void JoinOneMeshAFrame(
+        PbrRenderer pbr, PbrScene scene, List<(int Meshes, int MaterialCapacity)> joining, Action renderFrame)
+    {
+        var trace = pbr.TraceForTest;
+        var allowed = new HashSet<int>();
+        trace.CanJoinForTest = allowed.Contains;
+        void Frame()
+        {
+            renderFrame();
+            joining.Add((trace.BuiltMeshCount, trace.MaterialCapacityForTest));
+            trace.WaitForBuildsForTest();
+            trace.WaitForHierarchiesForTest();
+        }
+
+        Frame();
+        foreach (var mesh in scene.Instances.Select(instance => instance.Mesh.Primitives[0].TraceMesh).Distinct().Order())
+        {
+            allowed.Add(mesh);
+            Frame();
+        }
     }
 
     /// <summary>A room of coloured walls under a shadowing sun and a shadowing point light, lit through the probes,
