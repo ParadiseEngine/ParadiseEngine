@@ -149,7 +149,7 @@ internal static class StressScene
         (options.With & SceneFeatures.LayeredMaterials) != 0 ? new PbrSpecular { Factor = 0.8f } : null;
 
     private static PbrClearcoat? Clearcoat(Options options) =>
-        (options.With & SceneFeatures.CoatedMaterials) != 0 ? new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.1f } : null;
+        (options.With & (SceneFeatures.CoatedMaterials | SceneFeatures.CoatTextureMaterials)) != 0 ? new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.1f } : null;
 
     private static PbrSheen? Sheen(Options options) =>
         (options.With & SceneFeatures.SheenMaterials) != 0 ? new PbrSheen { ColorFactor = new Vector3(0.5f), RoughnessFactor = 0.4f } : null;
@@ -178,6 +178,7 @@ internal static class StressScene
         if ((options.With & SceneFeatures.DetailMaterials) != 0)
             textures = textures with { DetailColor = Waves(TextureFormat.Rgba8UnormSrgb), DetailNormal = Waves(TextureFormat.Rgba8Unorm) };
         if ((options.With & SceneFeatures.ParallaxMaterials) != 0) textures = textures with { Height = Waves(TextureFormat.Rgba8Unorm) };
+        if ((options.With & SceneFeatures.CoatTextureMaterials) != 0) textures = textures with { Clearcoat = Waves(TextureFormat.Rgba8Unorm) };
         return textures;
     }
 

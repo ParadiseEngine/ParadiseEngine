@@ -49,6 +49,10 @@ internal enum SceneFeatures
     /// <summary>Every material has a height map, searched in 16 steps, and draws through the extended program (#590).</summary>
     ParallaxMaterials = 1 << 19,
 
+    /// <summary>Every material has a clear coat whose strength and roughness a texture scales, and draws through an extended
+    /// program (#609).</summary>
+    CoatTextureMaterials = 1 << 20,
+
     /// <summary>Everything a game ships with; <see cref="Regroup"/> is a draw-order choice, not a feature, and stays out, as
     /// do <see cref="ExtendedMaterials"/>, <see cref="LayeredMaterials"/> and the ones after it, which change the scene's
     /// materials.</summary>
@@ -90,6 +94,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         ("detail-materials", SceneFeatures.DetailMaterials),
         ("triplanar-materials", SceneFeatures.TriplanarMaterials),
         ("parallax-materials", SceneFeatures.ParallaxMaterials),
+        ("coat-texture-materials", SceneFeatures.CoatTextureMaterials),
         ("all", SceneFeatures.All),
     ];
 
