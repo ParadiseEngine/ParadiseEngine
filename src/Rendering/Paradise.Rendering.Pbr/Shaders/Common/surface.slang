@@ -134,7 +134,7 @@ void applyExtensionTextures<let Featured : bool>(ExtensionTexels texels, inout P
         surface.sheenColor *= texels.sheen.rgb;
         surface.sheenRoughness *= texels.sheen.a;
     }
-    if (Featured && materialIsTriplanar())
+    if (Featured && materialIsTriplanar() && (material.extensions & MaterialAnisotropy) != 0u)
     {
         // Along the projections, with a texture and without, and turned by the material's angle already.
         surface.anisotropyDirection = texels.anisotropyDirection.xy;

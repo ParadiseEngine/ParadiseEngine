@@ -562,7 +562,8 @@ through them, never at `input.texcoord`.
 - **The extensions' textures** are read there too, the transmission texture included. The coat's normal is turned as the normal map's
   is. Under triplanar mapping the anisotropy's direction, a texture's or the angle alone, runs along each projection's u and is
   blended as a line in the world, so that two projections whose u run against each other agree, then taken in the mesh's tangent frame, where the lighting has it: a mesh without tangents
-  stays isotropic, as under its own mapping.
+  stays isotropic, as under its own mapping. That is for a material with the `Anisotropy` extension: a surface shader that makes
+  another material anisotropic finds the direction along the mesh's tangent, as without the mapping, and may set its own.
 - **Together.** Detail works under both mappings, which move it as they move the rest. A triplanar material has no
   coordinate to shift: it ignores its height map, and the renderer logs the material's name (event 93).
 - **On a device at 16 textures** a material draws through the base program as if it had no feature, in every pass alike.
