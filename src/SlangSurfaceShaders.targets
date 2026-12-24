@@ -32,7 +32,7 @@
   </PropertyGroup>
 
   <!-- The variants of the main pass, each its name and the lines that define it, ';' between them. They are those of
-       PbrMaterialVariants.All (Paradise.Rendering.Pbr), which loads them, in the same order with the same defines. -->
+       PbrMaterialVariants.OfSurfaces (Paradise.Rendering.Pbr), which loads them, in the same order with the same defines. -->
   <ItemGroup>
     <SlangSurfaceVariant Include="extended" Lines="#define PARADISE_PBR_EXTENDED_MATERIAL;#define PARADISE_PBR_LAYERED_MATERIAL" />
     <SlangSurfaceVariant Include="layered" Lines="#define PARADISE_PBR_LAYERED_MATERIAL" />

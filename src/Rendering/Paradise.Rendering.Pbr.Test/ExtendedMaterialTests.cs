@@ -492,17 +492,18 @@ public class ExtendedMaterialTests
 
     private static readonly Dictionary<PbrMaterialVariant, ShaderProgramDesc> s_noVariants = [];
 
-    /// <summary>Each variant the engine lists is one the build made: its two stock programs, and a program of every surface
-    /// shader under the same defines (<c>SlangSurfaceVariant</c>).</summary>
+    /// <summary>Each variant the engine lists is one the build made: its two stock programs and, unless they alone have it, a
+    /// program of every surface shader under the same defines (<c>SlangSurfaceVariant</c>).</summary>
     [Test]
     public async Task the_build_makes_every_variant_the_engine_lists()
     {
         var surface = PbrSurfaceShader.Load(typeof(ExtendedMaterialTests).Assembly, "Shaders.plainSurface");
-        await Assert.That(surface.Variants.Keys).IsEquivalentTo(PbrMaterialVariants.All.Select(static info => info.Variant));
+        await Assert.That(surface.Variants.Keys).IsEquivalentTo(PbrMaterialVariants.OfSurfaces.Select(static info => info.Variant));
         foreach (var info in PbrMaterialVariants.All)
         {
             await Assert.That(ShaderPrograms.Load(info.Program).Modules).IsNotEmpty();
             await Assert.That(ShaderPrograms.Load(info.InstancedProgram).Modules).IsNotEmpty();
+            if (info.StockOnly) continue;
             await Assert.That(surface.Variants[info.Variant].Name).IsEqualTo("Shaders.plainSurface" + info.SurfaceSuffix);
         }
     }
