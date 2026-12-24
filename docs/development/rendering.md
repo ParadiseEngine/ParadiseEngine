@@ -321,11 +321,26 @@ Preserve these contracts:
   `MaterialModels.cs` in the tests is their C# twin and `LayeredMaterialTests` compares whole lit pixels with it.
   Change the two together.
 
-What a layered material pays, on the benchmark's stress scene drawn wholly through a layered surface (`Main`
-pass, CPU path, 12,500 instances, 1080p, RX 6900 XT through Dozen, medians against the stock program): with specular
-and IOR 3–4% on Vulkan and 4–8% on Dawn, with a clear coat 7–8% and 10–12%. The coat shares the base layer's walk
-over the probes (`sampleProbeIrradianceLayered`); a walk of its own made it 27–30% with every feature on. These were
-measured before sheen, anisotropy and iridescence joined the layered programs, whose own cost has not been measured.
+What a layered material pays: the `Main` pass of the benchmark's stress scene with the model on every material, against
+none (CPU path, 12,500 instances, one sun, 1080p, RX 6900 XT through Dozen, medians of five alternating runs):
+
+| On every material | Vulkan backend | Dawn on Vulkan |
+| --- | ---: | ---: |
+| none (stock program) | 1.185 ms | 1.704 ms |
+| specular and IOR | +69% | +12% |
+| clear coat | +76% | +19% |
+| sheen | +72% | +15% |
+| anisotropy | +74% | +15% |
+| iridescence | +79% | +19% |
+| all of them | +96% | +35% |
+| all of them, extended, with their seven textures | +138% | +65% |
+
+Most of the Vulkan backend's cost is a step that comes with being layered at all. Before sheen, anisotropy and
+iridescence joined the programs (442e6f1), specular and IOR cost 3% there and a clear coat 6%. With any one of the three
+compiled out, specular and IOR cost 8–15%; only all three together cost 69%. It looks like register pressure, which
+has not been confirmed.
+The coat shares the base layer's walk over the probes (`sampleProbeIrradianceLayered`); a walk of its own made it
+27–30% with every feature on.
 
 The terms:
 
