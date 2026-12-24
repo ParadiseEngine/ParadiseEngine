@@ -62,13 +62,14 @@ struct PbrSurface
     float  roughness;
     float  occlusion;
     float3 emissive;
-    // Each of these arrives as the material's factor, glTF's default where it does not use the extension.
+    // Each of these arrives as the material's factor, glTF's default where it does not use the extension,
+    // times its texture where the program is the extended variant and the material has one.
     float  specular;             // KHR_materials_specular: the strength of a dielectric's reflection
     float3 specularColor;        // its color at normal incidence
     float  ior;                  // KHR_materials_ior
     float  clearcoat;            // KHR_materials_clearcoat: the coat's strength, 0 for none
     float  clearcoatRoughness;
-    float3 clearcoatNormal;      // world-space unit: the geometric normal, not the normal-mapped N
+    float3 clearcoatNormal;      // world-space unit: its own normal map's, else the geometric normal; never N
     float3 sheenColor;           // KHR_materials_sheen, black for none
     float  sheenRoughness;
     float  anisotropy;           // KHR_materials_anisotropy: its strength
@@ -114,6 +115,49 @@ MaterialSampling surfaceSampling(FragmentInput input)
 #endif
 }
 
+#if defined(PARADISE_PBR_EXTENDED_MATERIAL) && defined(PARADISE_PBR_LAYERED_MATERIAL)
+/// The glTF material extensions' textures (readTexels) over their factors, already in <c>surface</c>: each one the
+/// material has scales its fields by its channels, as its extension defines. The transmission texture
+/// has no field here; shading.slang takes it.
+void applyExtensionTextures<let Featured : bool>(MaterialTexels texels, inout PbrSurface surface)
+{
+    uint textures = materialExtended.textures;
+    if ((textures & MaterialClearcoatTexture) != 0u)
+    {
+        surface.clearcoat *= texels.clearcoat.r;
+        surface.clearcoatRoughness *= texels.clearcoat.g;
+    }
+    if ((textures & MaterialClearcoatNormalTexture) != 0u)
+        surface.clearcoatNormal = texels.clearcoatNormal;
+    if ((textures & MaterialSheenTexture) != 0u)
+    {
+        surface.sheenColor *= texels.sheen.rgb;
+        surface.sheenRoughness *= texels.sheen.a;
+    }
+    if (Featured && materialIsTriplanar())
+    {
+        // Along the projections, with a texture and without, and turned by the material's angle already.
+        surface.anisotropyDirection = texels.anisotropyDirection.xy;
+        surface.anisotropy *= texels.anisotropy;
+    }
+    else if ((textures & MaterialAnisotropyTexture) != 0u)
+    {
+        surface.anisotropyDirection = turnedBy(texels.anisotropyDirection.xy, surface.anisotropyDirection);
+        surface.anisotropy *= texels.anisotropy;
+    }
+    if ((textures & MaterialSpecularTexture) != 0u)
+    {
+        surface.specularColor *= texels.specular.rgb;
+        surface.specular *= texels.specular.a;
+    }
+    if ((textures & MaterialIridescenceTexture) != 0u)
+    {
+        surface.iridescence *= texels.iridescence.r;
+        surface.iridescenceThickness = lerp(material.iridescenceThicknessMinimum, material.iridescenceThicknessMaximum, texels.iridescence.g);
+    }
+}
+#endif
+
 /// The stock surface path without the alpha-mask cutout: what <c>resolvePbrSurface</c> resolves,
 /// for a material that is not alpha-masked. Its fragment shaders can keep early depth testing,
 /// which a <c>discard</c> anywhere in the shader may turn off even where it never runs (#506 item 8).
@@ -143,6 +187,7 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
         texels = readPlainMaterial(sampling);
     }
     resolvedSampling = sampling;
+    resolvedTransmission = texels.transmission;
     surface.baseColor = texels.baseColor;
     float4 metallicRoughnessSample = texels.metallicRoughness;
 #else
@@ -202,6 +247,9 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
     surface.iridescence = layers.iridescence;
     surface.iridescenceIor = layers.iridescenceIor;
     surface.iridescenceThickness = layers.iridescenceThickness;
+#endif
+#if defined(PARADISE_PBR_EXTENDED_MATERIAL) && defined(PARADISE_PBR_LAYERED_MATERIAL)
+    applyExtensionTextures<Featured>(texels, surface);
 #endif
 
     return surface;

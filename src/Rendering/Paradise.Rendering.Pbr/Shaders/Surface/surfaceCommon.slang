@@ -29,24 +29,28 @@ SurfaceVertex surfaceDisplaced(SurfaceVertex v)
 }
 
 /// The surface of a fragment: the stock one, then the game's.
+#ifndef PARADISE_PBR_EXTENDED_MATERIAL
 PbrSurface surfaceOf(SurfaceInput input)
 {
-#ifdef PARADISE_PBR_EXTENDED_MATERIAL
-    PbrSurface s = resolveExtendedSurface<false>(input);
-#else
     PbrSurface s = resolvePbrSurfaceUnmasked(input);
-#endif
     surface(input, s);
     return s;
 }
-
-#ifdef PARADISE_PBR_EXTENDED_MATERIAL
-/// surfaceOf for a material that may use a feature, or not (resolveExtendedSurface).
+#else
+/// Featured is whether the material may use a feature (resolveExtendedSurface).
 PbrSurface surfaceOfExtended<let Featured : bool>(SurfaceInput input)
 {
     PbrSurface s = resolveExtendedSurface<Featured>(input);
+    // The lighting takes the fragment's own, whatever else the surface resolves.
+    float transmission = resolvedTransmission;
     surface(input, s);
+    resolvedTransmission = transmission;
     return s;
+}
+
+PbrSurface surfaceOf(SurfaceInput input)
+{
+    return surfaceOfExtended<false>(input);
 }
 #endif
 

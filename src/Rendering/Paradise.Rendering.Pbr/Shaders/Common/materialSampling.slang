@@ -264,6 +264,17 @@ struct MaterialTexels
     float3 normal;    // with the detail normal on it: tangent-space, then world-space
     float occlusion;
     float3 emissive;
+    float transmission;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    // The extensions' textures as sampled, 1 or a flat normal for one the material lacks.
+    float2 clearcoat;
+    float3 clearcoatNormal; // as normal
+    float4 sheen;
+    float anisotropy;
+    float3 anisotropyDirection; // xy a unit in the mesh's tangent frame, or in a projection's
+    float4 specular;
+    float2 iridescence;
+#endif
 };
 
 static const int PlainMapping = 0;
@@ -295,7 +306,78 @@ MaterialTexels readTexels<let Mapping : int, let Detailed : bool>(MaterialSampli
     }
     texels.occlusion = readMapped<Mapping>(occlusionTexture, material.occlusionUv, sampling, axis).r;
     texels.emissive = readMapped<Mapping>(emissiveTexture, material.emissiveUv, sampling, axis).rgb;
+    texels.transmission = 1.0;
+    if ((materialExtended.textures & MaterialTransmissionTexture) != 0u)
+        texels.transmission = readMapped<Mapping>(materialTransmissionTexture, materialExtended.transmissionUv, sampling, axis).r;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    texels.clearcoat = float2(1.0, 1.0);
+    if ((materialExtended.textures & MaterialClearcoatTexture) != 0u)
+        texels.clearcoat = readMapped<Mapping>(materialClearcoatTexture, materialExtended.clearcoatUv, sampling, axis).rg;
+    texels.clearcoatNormal = float3(0.0, 0.0, 1.0);
+    if ((materialExtended.textures & MaterialClearcoatNormalTexture) != 0u)
+        texels.clearcoatNormal = unpackNormal(readMapped<Mapping>(materialClearcoatNormalTexture, materialExtended.clearcoatNormalUv, sampling, axis).xy,
+            material.clearcoatNormalScale);
+    texels.sheen = float4(1.0, 1.0, 1.0, 1.0);
+    if ((materialExtended.textures & MaterialSheenTexture) != 0u)
+        texels.sheen = readMapped<Mapping>(materialSheenTexture, materialExtended.sheenUv, sampling, axis);
+    texels.anisotropy = 1.0;
+    texels.anisotropyDirection = float3(1.0, 0.0, 0.0);
+    if ((materialExtended.textures & MaterialAnisotropyTexture) != 0u)
+    {
+        float3 texel = readMapped<Mapping>(materialAnisotropyTexture, materialExtended.anisotropyUv, sampling, axis).rgb;
+        texels.anisotropy = texel.b;
+        // One of no length leaves the material's angle alone.
+        float2 direction = texel.rg * 2.0 - 1.0;
+        float length2 = dot(direction, direction);
+        if (length2 > 1e-4)
+            texels.anisotropyDirection = float3(direction / sqrt(length2), 0.0);
+    }
+    texels.specular = float4(1.0, 1.0, 1.0, 1.0);
+    if ((materialExtended.textures & MaterialSpecularTexture) != 0u)
+        texels.specular = readMapped<Mapping>(materialSpecularTexture, materialExtended.specularUv, sampling, axis);
+    texels.iridescence = float2(1.0, 1.0);
+    if ((materialExtended.textures & MaterialIridescenceTexture) != 0u)
+        texels.iridescence = readMapped<Mapping>(materialIridescenceTexture, materialExtended.iridescenceUv, sampling, axis).rg;
+#endif
     return texels;
+}
+
+/// The normals of a mesh's own mapping, from its tangent frame to the world's.
+void turnToWorld(inout MaterialTexels texels, MaterialSampling sampling)
+{
+    texels.normal = tangentToWorld(texels.normal, sampling);
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    if ((materialExtended.textures & MaterialClearcoatNormalTexture) != 0u)
+        texels.clearcoatNormal = tangentToWorld(texels.clearcoatNormal, sampling);
+#endif
+}
+
+/// `direction` turned by `angle`, both units.
+float2 turnedBy(float2 direction, float2 angle)
+{
+    return float2(direction.x * angle.x - direction.y * angle.y, direction.x * angle.y + direction.y * angle.x);
+}
+
+/// A direction in a projection's frame, along u and against v, as a world vector along the surface.
+float3 planeDirectionToWorld(float2 direction, MaterialSampling sampling, int axis)
+{
+    float3 N = normalize(sampling.normal);
+    float3 u = axis == 0 ? float3(0.0, 0.0, -sampling.side.x) : float3(axis == 1 ? 1.0 : sampling.side.z, 0.0, 0.0);
+    // Never along N: there the projection weighs nothing.
+    float3 T = normalize(u - N * dot(N, u));
+    return T * direction.x + cross(N, T) * direction.y;
+}
+
+/// A world vector's part along the surface, in the mesh's tangent frame, which the lighting takes the anisotropy in; zero on a
+/// mesh without tangents, which it lights isotropically.
+float2 worldToTangent(float3 direction, MaterialSampling sampling)
+{
+    float3 N = normalize(sampling.normal);
+    float3 tRaw = sampling.tangent.xyz - N * dot(N, sampling.tangent.xyz);
+    if (dot(tRaw, tRaw) < 1e-8)
+        return float2(0.0, 0.0);
+    float3 T = normalize(tRaw);
+    return float2(dot(direction, T), dot(direction, cross(N, T) * sampling.tangent.w));
 }
 
 /// All of the material's own textures at once: what sampleMaterialColor and sampleMaterialNormal would read, with one branch
@@ -310,6 +392,20 @@ MaterialTexels readMaterial(MaterialSampling sampling)
         texels.normal = float3(0.0, 0.0, 0.0);
         texels.occlusion = 0.0;
         texels.emissive = float3(0.0, 0.0, 0.0);
+        texels.transmission = 0.0;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+        texels.clearcoat = float2(0.0, 0.0);
+        texels.clearcoatNormal = float3(0.0, 0.0, 0.0);
+        texels.sheen = float4(0.0, 0.0, 0.0, 0.0);
+        texels.anisotropy = 0.0;
+        texels.anisotropyDirection = float3(0.0, 0.0, 0.0);
+        texels.specular = float4(0.0, 0.0, 0.0, 0.0);
+        texels.iridescence = float2(0.0, 0.0);
+#endif
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+        // Turned in the projections' own frames, which a mirrored mesh's is not like.
+        float2 angle = float2(cos(material.anisotropyRotation), sin(material.anisotropyRotation));
+#endif
         [ForceUnroll]
         for (int axis = 0; axis < 3; axis++)
             if (sampling.weights[axis] > 0.0)
@@ -321,15 +417,29 @@ MaterialTexels readMaterial(MaterialSampling sampling)
                 texels.normal += weight * planeToWorld(plane.normal, sampling, axis);
                 texels.occlusion += weight * plane.occlusion;
                 texels.emissive += weight * plane.emissive;
+                texels.transmission += weight * plane.transmission;
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+                texels.clearcoat += weight * plane.clearcoat;
+                texels.clearcoatNormal += weight * planeToWorld(plane.clearcoatNormal, sampling, axis);
+                texels.sheen += weight * plane.sheen;
+                texels.anisotropy += weight * plane.anisotropy;
+                texels.anisotropyDirection += weight * planeDirectionToWorld(turnedBy(plane.anisotropyDirection.xy, angle), sampling, axis);
+                texels.specular += weight * plane.specular;
+                texels.iridescence += weight * plane.iridescence;
+#endif
             }
         texels.normal = normalize(texels.normal);
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+        texels.clearcoatNormal = normalize(texels.clearcoatNormal);
+        texels.anisotropyDirection = float3(worldToTangent(texels.anisotropyDirection, sampling), 0.0);
+#endif
         return texels;
     }
     if (materialHasParallax())
         texels = readTexels<ShiftedMapping, true>(sampling, 0);
     else
         texels = readTexels<PlainMapping, true>(sampling, 0);
-    texels.normal = tangentToWorld(texels.normal, sampling);
+    turnToWorld(texels, sampling);
     return texels;
 }
 
@@ -337,7 +447,7 @@ MaterialTexels readMaterial(MaterialSampling sampling)
 MaterialTexels readPlainMaterial(MaterialSampling sampling)
 {
     MaterialTexels texels = readTexels<PlainMapping, false>(sampling, 0);
-    texels.normal = tangentToWorld(texels.normal, sampling);
+    turnToWorld(texels, sampling);
     return texels;
 }
 

@@ -433,6 +433,9 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
                        float metallic, float roughness, float occlusion, float3 emissive
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
                        , PbrLayers layers
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+                       , float transmission
+#endif
 #endif
                        )
 {
@@ -657,7 +660,9 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
 #endif
 
     float3 color = ambient + Lo;
+#if !defined(PARADISE_PBR_EXTENDED_MATERIAL) || !defined(PARADISE_PBR_LAYERED_MATERIAL)
     float transmission = saturate(material.transmissionFactor);
+#endif
     if (transmission > 0.0)
     {
         float fresnel = glassFresnel(N, V);
@@ -685,6 +690,18 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     return float4(color, baseColor.a);
 }
 
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+// The transmission texture where the stock surface read the material's others (resolveExtendedSurface), 1 without one:
+// PbrSurface has no field for it.
+static float resolvedTransmission;
+
+/// KHR_materials_transmission's factor times its texture.
+float materialTransmission()
+{
+    return saturate(material.transmissionFactor * resolvedTransmission);
+}
+#endif
+
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
 /// The lighting path of a surface with layers of its own; see shadePbrCoreMasked for `covered`.
 float4 shadeLayered(FragmentInput input, float3 N, float4 baseColor, float metallic, float roughness,
@@ -692,7 +709,11 @@ float4 shadeLayered(FragmentInput input, float3 N, float4 baseColor, float metal
 {
     preparePbrSurface(input, N, baseColor, metallic, roughness, emissive);
     preparePbrLayers(layers);
-    return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive, layers);
+    return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive, layers
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+        , materialTransmission()
+#endif
+        );
 }
 
 float4 shadeLayeredMasked(FragmentInput input, float3 N, float4 baseColor, float metallic, float roughness,
@@ -700,12 +721,19 @@ float4 shadeLayeredMasked(FragmentInput input, float3 N, float4 baseColor, float
 {
     preparePbrSurface(input, N, baseColor, metallic, roughness, emissive);
     preparePbrLayers(layers);
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+    float transmission = materialTransmission();
+#endif
     if (!covered)
     {
         discard;
         return float4(0.0, 0.0, 0.0, 0.0);
     }
-    return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive, layers);
+    return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive, layers
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+        , transmission
+#endif
+        );
 }
 #endif
 

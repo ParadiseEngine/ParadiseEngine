@@ -63,7 +63,7 @@ extension draws through its program's layered variant, which shades with the fac
 Their textures are further slots of `PbrMaterialTextures` (#578), each with a transform on its extension's record:
 `Clearcoat` (red, its roughness in green), `ClearcoatNormal`, `Sheen` (sRGB color, roughness in alpha),
 `Anisotropy`, `Specular` (sRGB color, strength in alpha), `Iridescence` (red, thickness in green) and `Transmission`
-(red). Beside them are the material features, which glTF has no words for: `Detail` with the `DetailColor` and
+(red). The stock shading applies them over the factors (#591). Beside them are the material features, which glTF has no words for: `Detail` with the `DetailColor` and
 `DetailNormal` slots, `Height` with the `Height` slot, and `Triplanar`: see [material features](rendering.md#material-features)
 for what each draws. A height map needs tangents, and a triplanar material neither them nor texture coordinates.
 A material with any of these slots or features draws through its program's extended variant where the device binds

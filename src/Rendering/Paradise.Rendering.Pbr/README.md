@@ -235,7 +235,7 @@ one whose file names them needs nothing more:
 ```slang
 void surface(SurfaceInput input, inout PbrSurface s)
 {
-    s.clearcoat = 1;                                 // arrives as the material's factor
+    s.clearcoat = 1;                                 // arrives as the material's factor, times its texture if it draws extended
     s.clearcoatRoughness = lerp(0.05, 0.4, dirt(input.texcoord));
 }
 ```
@@ -260,8 +260,8 @@ var lacquer = renderer.Materials.AddMaterial(
 
 The variant needs 25 sampled textures a shader stage and a device may allow only 16, where the material draws from its
 factors and the renderer logs so once. The stock shading draws the features ([material
-features](../../../docs/development/rendering.md#material-features)) and does not read the extensions' textures yet; a surface
-shader can, under `PARADISE_PBR_EXTENDED_MATERIAL` ([shader API](Shaders/SHADER_API.md#the-extended-material)). The engine keeps group-2
+features](../../../docs/development/rendering.md#material-features)) and applies the extensions' textures over their factors, before a
+surface shader runs, which can read all of them under `PARADISE_PBR_EXTENDED_MATERIAL` ([shader API](Shaders/SHADER_API.md#the-extended-material)). The engine keeps group-2
 bindings from 32 up, so a program's own are 7 to 31. See
 [extended materials](../../../docs/development/rendering.md#extended-materials) for the contract.
 

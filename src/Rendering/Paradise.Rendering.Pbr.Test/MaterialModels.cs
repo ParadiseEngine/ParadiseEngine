@@ -181,9 +181,11 @@ internal static class MaterialModels
 
     /// <summary>The radiance a flat, untextured surface of <paramref name="desc"/> with normal <paramref name="n"/> and tangent
     /// <paramref name="t"/> sends toward <paramref name="v"/>, under one punctual directional light and an environment of
-    /// <paramref name="environment"/> in every direction.</summary>
-    public static Vector3 Shade(PbrMaterialDesc desc, Vector3 n, Vector3 t, Vector3 v, PbrLight? light, float environment)
+    /// <paramref name="environment"/> in every direction. <paramref name="coatNormal"/> is the clear coat's, where it is another.</summary>
+    public static Vector3 Shade(PbrMaterialDesc desc, Vector3 n, Vector3 t, Vector3 v, PbrLight? light, float environment, Vector3? coatNormal = null)
     {
+        var cn = coatNormal ?? n;
+        var coatNdv = Vector3.Dot(cn, v);
         var baseColor = new Vector3(desc.BaseColorFactor.X, desc.BaseColorFactor.Y, desc.BaseColorFactor.Z);
         var metallic = desc.MetallicFactor;
         var roughness = MathF.Max(desc.RoughnessFactor, 0.04f);
@@ -214,7 +216,7 @@ internal static class MaterialModels
 
         var clearcoat = desc.Clearcoat?.Factor ?? 0f;
         var coatRoughness = MathF.Max(desc.Clearcoat?.RoughnessFactor ?? 0f, 0.04f);
-        var coatAb = EnvironmentBrdf(coatRoughness, ndv);
+        var coatAb = EnvironmentBrdf(coatRoughness, coatNdv);
         var coat = new Vector3(environment * MathF.Min(coatAb.X + coatAb.Y, 1f));
         if (light is not null)
         {
@@ -249,9 +251,11 @@ internal static class MaterialModels
                 : sheenColor * SheenLobe(ndl, ndv, ndh, sheenRoughness) * light.Specular;
             var scale = MathF.Min(sheenView, 1f - sheenMost * SheenAlbedo(ndl, sheenRoughness));
             color += ((diffuse + lobe * fresnel * energy) * scale + sheen) * radiance;
-            coat += GgxLobe(ndl, ndv, ndh, coatRoughness) * light.Specular * radiance;
+            var coatNdl = Math.Clamp(size + Vector3.Dot(cn, l), 0f, 1f);
+            var coatNdh = Math.Clamp(size + Vector3.Dot(cn, h), 0f, 1f);
+            coat += GgxLobe(coatNdl, coatNdv, coatNdh, coatRoughness) * light.Specular * light.Color * light.Intensity * coatNdl;
         }
         color += desc.EmissiveFactor;
-        return Vector3.Lerp(color, coat, ClearcoatWeight(clearcoat, ndv));
+        return Vector3.Lerp(color, coat, ClearcoatWeight(clearcoat, coatNdv));
     }
 }

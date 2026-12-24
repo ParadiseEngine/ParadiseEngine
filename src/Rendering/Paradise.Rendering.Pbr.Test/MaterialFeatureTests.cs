@@ -402,6 +402,166 @@ public class MaterialFeatureTests
         await Assert.That(TestBackend.PopValidationScope(backend)).IsEmpty();
     }
 
+    // ---- The extensions' textures ----
+
+    public enum ExtensionMap
+    {
+        Clearcoat,
+        ClearcoatNormal,
+        Sheen,
+        Anisotropy,
+        Specular,
+        Iridescence,
+        Transmission,
+    }
+
+    private static readonly TestImage s_channels = TestImage.Of(64, 64, static (u, v) => new Vector4(
+        0.5f + 0.4f * MathF.Sin(MathF.Tau * u), 0.5f + 0.4f * MathF.Sin(MathF.Tau * (v + 0.2f)), 0.6f + 0.3f * MathF.Cos(MathF.Tau * (u + v)),
+        0.5f + 0.4f * MathF.Cos(MathF.Tau * (u - v))));
+
+    private static PbrMaterialTextures With(ExtensionMap map) => map switch
+    {
+        ExtensionMap.Clearcoat => new() { Clearcoat = s_channels.Data },
+        ExtensionMap.ClearcoatNormal => new() { ClearcoatNormal = s_bumps.Data },
+        ExtensionMap.Sheen => new() { Sheen = s_channels.Data },
+        ExtensionMap.Anisotropy => new() { Anisotropy = s_channels.Data },
+        ExtensionMap.Specular => new() { Specular = s_channels.Data },
+        ExtensionMap.Iridescence => new() { Iridescence = s_channels.Data },
+        _ => new() { Transmission = s_channels.Data },
+    };
+
+    /// <summary>A material strong in the extension <paramref name="map"/> belongs to, whose texture has <paramref name="uv"/> for its transform.</summary>
+    private static PbrMaterialDesc Extended(ExtensionMap map, PbrUvTransform uv)
+    {
+        var desc = new PbrMaterialDesc { BaseColorFactor = new Vector4(0.35f, 0.3f, 0.25f, 1f), RoughnessFactor = 0.45f };
+        return map switch
+        {
+            ExtensionMap.Clearcoat => desc with { Clearcoat = new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.9f, UvTransform = uv } },
+            ExtensionMap.ClearcoatNormal => desc with { Clearcoat = new PbrClearcoat { Factor = 1f, RoughnessFactor = 0.5f, NormalUvTransform = uv } },
+            ExtensionMap.Sheen => desc with { Sheen = new PbrSheen { ColorFactor = new Vector3(0.9f, 0.7f, 1f), RoughnessFactor = 0.9f, UvTransform = uv } },
+            ExtensionMap.Anisotropy => desc with { MetallicFactor = 1f, Anisotropy = new PbrAnisotropy { Strength = 1f, Rotation = 0.6f, UvTransform = uv } },
+            ExtensionMap.Specular => desc with { Specular = new PbrSpecular { Factor = 1f, ColorFactor = new Vector3(8f, 6f, 9f), UvTransform = uv } },
+            ExtensionMap.Iridescence => desc with { MetallicFactor = 1f, Iridescence = new PbrIridescence { Factor = 1f, Ior = 1.8f, UvTransform = uv } },
+            _ => desc with { TransmissionFactor = 0.9f, TransmissionUvTransform = uv },
+        };
+    }
+
+    private static byte[] DrawCard(IReadbackRenderer backend, PbrRenderer pbr, float[] vertices, PbrMaterialDesc desc, PbrMaterialTextures textures,
+        PbrCamera camera, Vector3 toLight, string name = "")
+    {
+        var scene = Scene(camera, lit: true);
+        scene.Ambient = new PbrAmbient { Sky = new Vector3(0.5f), Flat = true };
+        scene.ClearColor = new ColorRgba(0.2f, 0.5f, 0.8f, 1f);
+        scene.Lights[0].Direction = Vector3.Normalize(toLight);
+        var material = pbr.Materials.AddMaterial(desc, textures);
+        if (!pbr.Materials.IsExtended(material)) throw new InvalidOperationException("The material does not draw extended.");
+        scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, s_quad, material)]) });
+        return Render(backend, pbr, scene, name);
+    }
+
+    /// <summary>Under a level height map seen from far off every point moves alike: the image is that of the material whose texture has the
+    /// shift for its transform's offset.</summary>
+    [Test]
+    [MatrixDataSource]
+    public async Task an_extensions_texture_is_read_where_parallax_puts_it(
+        [Matrix(ExtensionMap.Clearcoat, ExtensionMap.ClearcoatNormal, ExtensionMap.Sheen, ExtensionMap.Anisotropy, ExtensionMap.Specular, ExtensionMap.Iridescence, ExtensionMap.Transmission)] ExtensionMap map)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        TestBackend.PushValidationScope(backend);
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size, maxAnisotropy: 1);
+        var toward = Vector3.Normalize(new Vector3(0.5f, 0.4f, 1f));
+        // So far that the rays are parallel to a film's thickness too, whose colors show a shift of a thousandth.
+        var camera = Camera(toward * 5000f, Vector3.Zero, Vector3.UnitY, 1.8f) with { Projection = PbrMath.Orthographic(1.8f, 1f, 4990f, 5010f) };
+        var level = TestImage.Of(1, 1, static (_, _) => new Vector4(0.25f));
+        const float scale = 0.5f;
+        var shift = new Vector2(-toward.X, toward.Y) / toward.Z * scale * (1f - level.Sample(Vector2.Zero).X);
+        var card = Square(Vector3.Zero, Vector3.UnitZ, Vector3.UnitY, 1.2f, static p => new Vector2(p.X, -p.Y));
+        var toLight = new Vector3(-0.3f, -0.2f, 1f);
+
+        var searched = DrawCard(backend, pbr, card, Extended(map, PbrUvTransform.Identity) with { Height = new PbrHeight { Scale = scale } }, With(map) with { Height = level.Data },
+            camera, toLight, $"extension-parallax-{map}");
+        var moved = DrawCard(backend, pbr, card, Extended(map, PbrUvTransform.Identity with { Offset = shift }), With(map), camera, toLight);
+        var still = DrawCard(backend, pbr, card, Extended(map, PbrUvTransform.Identity), With(map), camera, toLight);
+        var (off, control) = (Differing(searched, moved, 3), Differing(searched, still, 3));
+        Console.WriteLine($"{map}: {off} pixels off the moved texture, {control} off the unmoved one");
+        await Assert.That(TestBackend.PopValidationScope(backend)).IsEmpty();
+        await Assert.That(off).IsLessThan(40);
+        await Assert.That(control).IsGreaterThan(1500);
+    }
+
+    /// <summary>On a face along each axis the image is that of a plain material with upright texture coordinates, tangents along them:
+    /// whatever the triplanar mesh's own tangents are, mirrored ones included.</summary>
+    [Test]
+    [MatrixDataSource]
+    public async Task an_extensions_texture_is_read_along_the_projections(
+        [Matrix(ExtensionMap.Clearcoat, ExtensionMap.ClearcoatNormal, ExtensionMap.Sheen, ExtensionMap.Anisotropy, ExtensionMap.Specular, ExtensionMap.Iridescence, ExtensionMap.Transmission)] ExtensionMap map)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        TestBackend.PushValidationScope(backend);
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size, maxAnisotropy: 1);
+        (Vector3 Normal, Vector3 Up)[] faces =
+        [
+            (Vector3.UnitZ, Vector3.UnitY), (-Vector3.UnitZ, Vector3.UnitY), (Vector3.UnitX, Vector3.UnitY), (-Vector3.UnitX, Vector3.UnitY),
+            (Vector3.UnitY, -Vector3.UnitZ), (-Vector3.UnitY, Vector3.UnitZ),
+        ];
+        foreach (var (normal, up) in faces)
+        {
+            var right = Vector3.Cross(up, normal);
+            var upright = Square(Vector3.Zero, normal, up, 1.2f, p => new Vector2(Vector3.Dot(p, right), -Vector3.Dot(p, up)));
+            var camera = Camera(normal * 5f, Vector3.Zero, up, 1.8f);
+            var toLight = normal + 0.3f * right + 0.2f * up;
+            var expected = DrawCard(backend, pbr, upright, Extended(map, PbrUvTransform.Identity), With(map), camera, toLight);
+            foreach (var mirrored in new[] { false, true })
+            {
+                var mapped = DrawCard(backend, pbr, Turned(upright, normal, right, up, mirrored), Extended(map, PbrUvTransform.Identity) with { Triplanar = new PbrTriplanar() },
+                    With(map), camera, toLight, $"extension-triplanar-{map}-{normal}");
+                var off = Differing(mapped, expected, 3);
+                if (off > 0) Console.WriteLine($"{map} along {normal}, mirrored {mirrored}: {off} pixels over 3 levels");
+                await Assert.That(off).IsLessThan(40).Because($"{map} along {normal}, mirrored {mirrored}");
+            }
+            var flat = DrawCard(backend, pbr, upright, Extended(map, new PbrUvTransform(new Vector2(0.3f, 0.6f), Vector2.Zero, 0f)), With(map), camera, toLight);
+            await Assert.That(Differing(expected, flat, 3)).IsGreaterThan(1500).Because("the texture shows");
+        }
+        await Assert.That(TestBackend.PopValidationScope(backend)).IsEmpty();
+    }
+
+    /// <summary>The square with no texture coordinates and its tangents turned 50 degrees from its right.</summary>
+    private static float[] Turned(float[] square, Vector3 normal, Vector3 right, Vector3 up, bool mirrored)
+    {
+        var (sin, cos) = MathF.SinCos(50f * MathF.PI / 180f);
+        var tangent = right * cos + up * sin;
+        return [.. square.Chunk(12).SelectMany(v => Vertex(new Vector3(v[0], v[1], v[2]), normal, Vector2.Zero, tangent, mirrored ? -1f : 1f))];
+    }
+
+    /// <summary>An anisotropy with an angle and no texture runs along the projections too, on a face 45 degrees between two as on a card whose
+    /// tangent is its right; a mesh without tangents stays isotropic.</summary>
+    [Test]
+    public async Task a_triplanar_anisotropy_follows_a_slanted_face()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        TestBackend.PushValidationScope(backend);
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size, maxAnisotropy: 1);
+        var normal = Vector3.Normalize(new Vector3(1, 0, 1));
+        var right = Vector3.Cross(Vector3.UnitY, normal);
+        var square = Square(Vector3.Zero, normal, Vector3.UnitY, 1.2f, static _ => Vector2.Zero);
+        var eye = normal * 2f;
+        byte[] Draw(float[] vertices, PbrMaterialDesc desc) => DrawCard(backend, pbr, vertices, desc, new PbrMaterialTextures { Clearcoat = s_channels.Data },
+            Perspective(eye, Vector3.Zero), normal + 0.2f * right);
+        var brushed = new PbrMaterialDesc { MetallicFactor = 1f, RoughnessFactor = 0.4f, Anisotropy = new PbrAnisotropy { Strength = 0.9f, Rotation = 0.6f } };
+
+        var expected = Draw(square, brushed);
+        foreach (var mirrored in new[] { false, true })
+            await Assert.That(Differing(Draw(Turned(square, normal, right, Vector3.UnitY, mirrored), brushed with { Triplanar = new PbrTriplanar() }), expected, 3)).IsLessThan(20);
+        var isotropic = Draw(square, brushed with { Anisotropy = null });
+        await Assert.That(Differing(expected, isotropic, 6)).IsGreaterThan(1500);
+        float[] bare = [.. square.Chunk(12).SelectMany(v => Vertex(new Vector3(v[0], v[1], v[2]), normal, Vector2.Zero, Vector3.Zero))];
+        await Assert.That(Differing(Draw(bare, brushed with { Triplanar = new PbrTriplanar() }), isotropic, 1)).IsEqualTo(0);
+        await Assert.That(TestBackend.PopValidationScope(backend)).IsEmpty();
+    }
+
     // ---- Every path ----
 
     public enum Feature
