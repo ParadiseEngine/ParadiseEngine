@@ -264,6 +264,30 @@ public class GltfTangentTests
         }
     }
 
+    /// <summary>A caller that reads what a GLB holds and not its vertices, such as the check for authored parts, does not pay for tangents.</summary>
+    [Test]
+    public async Task a_read_that_asks_for_no_tangents_leaves_the_defaults()
+    {
+        var mesh = MikkTSpaceFixture.Load("mirrored");
+        var b = new GlbTestBuilder();
+        var primitive = GlbTestBuilder.Primitive(
+            b.AddFloatAccessor(mesh.Positions, "VEC3"),
+            b.AddFloatAccessor(mesh.Normals, "VEC3"),
+            b.AddFloatAccessor(mesh.TexCoords, "VEC2"),
+            indices: b.AddIndexAccessor(mesh.Indices),
+            material: b.AddMaterial(Material(b, Shading.NormalMap)));
+        b.SetSceneRoots(b.AddNode(mesh: b.AddMesh(primitive)));
+        var glb = b.Build();
+
+        var read = GltfSceneReader.ReadGeometry(glb, generateTangents: false).Meshes[0].Primitives[0];
+
+        await Assert.That(read.HasGeneratedTangents).IsFalse();
+        await Assert.That(read.VertexCount).IsEqualTo(mesh.VertexCount);
+        await Assert.That(read.Indices.AsSpan().SequenceEqual(mesh.Indices)).IsTrue();
+        for (var v = 0u; v < read.VertexCount; v++) await Assert.That(Tangent(read, v)).IsEqualTo(new Vector4(1, 0, 0, 1));
+        await Assert.That(GltfSceneReader.ReadGeometry(glb, generateTangents: true).Meshes[0].Primitives[0].HasGeneratedTangents).IsTrue();
+    }
+
     [Test]
     public async Task a_primitive_without_indices_gets_tangents_too()
     {

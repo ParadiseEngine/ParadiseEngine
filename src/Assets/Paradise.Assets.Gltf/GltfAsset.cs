@@ -223,6 +223,6 @@ public sealed record GltfMaterialData(
 }
 
 /// <summary>Image bytes read from an embedded buffer view or an external image resolver.</summary>
-/// <remarks><see cref="GltfSceneReader.Read(ReadOnlyMemory{byte})"/> requires KTX2; <see cref="GltfSceneReader.ReadGeometry"/> returns empty image payloads.</remarks>
+/// <remarks><see cref="GltfSceneReader.Read(ReadOnlyMemory{byte})"/> requires KTX2; <see cref="GltfSceneReader.ReadGeometry(ReadOnlyMemory{byte})"/> returns empty image payloads.</remarks>
 public sealed record GltfImageData(
     byte[] Bytes);

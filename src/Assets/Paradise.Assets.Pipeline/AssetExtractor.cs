@@ -99,7 +99,7 @@ public static partial class AssetExtractor
         ArgumentNullException.ThrowIfNull(glb);
         try
         {
-            if (GltfSceneReader.ReadGeometry(glb).Materials.Length > 0) return true;
+            if (GltfSceneReader.ReadGeometry(glb, generateTangents: false).Materials.Length > 0) return true;
         }
         catch (Exception error) when (error is InvalidDataException or NotSupportedException)
         {

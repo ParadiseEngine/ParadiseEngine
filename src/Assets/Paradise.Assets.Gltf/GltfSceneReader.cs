@@ -8,7 +8,7 @@ namespace Paradise.Assets.Gltf;
 /// <remarks>
 /// Sparse accessors, external geometry buffers and directly loaded data-URI images are unsupported.
 /// Image reads require KTX2 payloads, embedded in the BIN chunk or supplied by an external resolver;
-/// <see cref="ReadGeometry"/> skips image payloads for source-asset cooking.
+/// <see cref="ReadGeometry(ReadOnlyMemory{byte})"/> skips image payloads for source-asset cooking.
 /// </remarks>
 public static class GltfSceneReader
 {
@@ -23,12 +23,17 @@ public static class GltfSceneReader
     /// A missing resolver rejects external images; resolved image bytes must be KTX2.
     /// </remarks>
     public static GltfAsset Read(ReadOnlyMemory<byte> glb, Func<string, byte[]>? externalImageResolver)
-        => Read(glb, externalImageResolver, readImages: true);
+        => Read(glb, externalImageResolver, readImages: true, generateTangents: true);
 
     /// <summary>Everything but the images, which come back as empty entries: what the asset pipeline cooks from, where textures are documents of their own and the KTX2 contract does not apply to the source GLB.</summary>
-    public static GltfAsset ReadGeometry(ReadOnlyMemory<byte> glb) => Read(glb, null, readImages: false);
+    public static GltfAsset ReadGeometry(ReadOnlyMemory<byte> glb) => Read(glb, null, readImages: false, generateTangents: true);
 
-    private static GltfAsset Read(ReadOnlyMemory<byte> glb, Func<string, byte[]>? externalImageResolver, bool readImages)
+    /// <summary><see cref="ReadGeometry(ReadOnlyMemory{byte})"/>, computing the tangents a primitive lacks or, for a caller that reads what the GLB holds and not its vertices, leaving them at their defaults.</summary>
+    public static GltfAsset ReadGeometry(ReadOnlyMemory<byte> glb, bool generateTangents) =>
+        Read(glb, null, readImages: false, generateTangents);
+
+    private static GltfAsset Read(
+        ReadOnlyMemory<byte> glb, Func<string, byte[]>? externalImageResolver, bool readImages, bool generateTangents)
     {
         var container = GlbContainer.Parse(glb);
         var root = JsonSerializer.Deserialize(container.Json.Span, GltfJsonContext.Default.GltfRoot)
@@ -39,7 +44,7 @@ public static class GltfSceneReader
             ? ReadImages(root, bin, externalImageResolver)
             : Enumerable.Repeat(new GltfImageData([]), (root.Images ?? []).Length).ToArray();
         var materials = ReadMaterials(root);
-        var meshes = ReadMeshes(root, bin);
+        var meshes = ReadMeshes(root, bin, generateTangents);
         var instances = BakeInstances(root);
         var nodes = ReadNodeHierarchy(root);
         var skins = ReadSkins(root, bin);
@@ -269,7 +274,7 @@ public static class GltfSceneReader
 
     // meshes
 
-    private static GltfMeshData[] ReadMeshes(GltfRoot root, ReadOnlyMemory<byte> bin)
+    private static GltfMeshData[] ReadMeshes(GltfRoot root, ReadOnlyMemory<byte> bin, bool generateTangents)
     {
         var srcMeshes = root.Meshes ?? [];
         var meshes = new GltfMeshData[srcMeshes.Length];
@@ -279,7 +284,7 @@ public static class GltfSceneReader
             var primitives = new GltfPrimitive[srcPrimitives.Length];
             for (var p = 0; p < srcPrimitives.Length; p++)
             {
-                primitives[p] = ReadPrimitive(root, bin, srcPrimitives[p], m, p);
+                primitives[p] = ReadPrimitive(root, bin, srcPrimitives[p], m, p, generateTangents);
             }
             meshes[m] = new GltfMeshData(srcMeshes[m].Name, primitives);
         }
@@ -287,7 +292,8 @@ public static class GltfSceneReader
     }
 
     private static GltfPrimitive ReadPrimitive(
-        GltfRoot root, ReadOnlyMemory<byte> bin, GltfPrimitiveJson primitive, int meshIndex, int primitiveIndex)
+        GltfRoot root, ReadOnlyMemory<byte> bin, GltfPrimitiveJson primitive, int meshIndex, int primitiveIndex,
+        bool generateTangents)
     {
         const int TrianglesMode = 4;
         if ((primitive.Mode ?? TrianglesMode) != TrianglesMode)
@@ -422,7 +428,8 @@ public static class GltfSceneReader
 
         // Without normals glTF has the primitive flat shaded, a normal per face, which this reader does not make:
         // it keeps the default normal and tangent.
-        var generatesTangents = !hasTangents && hasNormals && hasTexCoords && ReadsTangents(root, primitive.Material);
+        var generatesTangents = generateTangents && !hasTangents && hasNormals && hasTexCoords
+            && ReadsTangents(root, primitive.Material);
         if (generatesTangents)
         {
             GltfTangents.Generate(ref vertices, indices, ref jointsWeights, new Vector4(isotropic ? 0f : 1f, 0f, 0f, 1f));
