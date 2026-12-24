@@ -702,6 +702,8 @@ public class MaterialFeatureTests
         {
             var material = pbr.Materials.AddMaterial(Masked(mapping), new PbrMaterialTextures { BaseColor = s_holes.Data, Height = mapping == Mapping.Parallax ? s_height.Data : null });
             var scene = CutoutScene(pbr, material, static p => new Vector2(p.X / 1.6f + 0.5f, 0.5f - (p.Y - 1f) / 1.6f), instancing: true, skinned: false, Perspective(new Vector3(1, 2.4f, 3), new Vector3(0, 0.6f, 0)));
+            // Before the cards in the casters' list, and in reach of neither light.
+            scene.Instances.Insert(1, new PbrInstance { Mesh = scene.Instances[0].Mesh, Model = Matrix4x4.CreateScale(0.5f) * Matrix4x4.CreateTranslation(-40f, 0.5f, 0f) });
             scene.Lights.Clear();
             // A resolution of its own, so that the camera's distance does not change the view's tile.
             scene.Lights.Add(new PbrLight
@@ -731,13 +733,13 @@ public class MaterialFeatureTests
         foreach (var scene in scenes) scene.Camera = Perspective(new Vector3(-1.4f, 1.8f, 3), new Vector3(0, 0.6f, 0));
         await Assert.That(Frame()).IsEqualTo((mapping == Mapping.Parallax ? 1 : 2, true));
         await Assert.That(Frame()).IsEqualTo((2, true));
-        // With the casters' list shifted in the same frame, they are matched by identity instead of by place.
+        // With the list shifted in the same frame by a caster no view holds, the cards are matched by identity instead of by place.
         foreach (var scene in scenes)
         {
             scene.Instances.RemoveAt(1);
             scene.Camera = Perspective(new Vector3(0.4f, 2.2f, 3), new Vector3(0, 0.6f, 0));
         }
-        await Assert.That(Frame()).IsEqualTo((1, true));
+        await Assert.That(Frame()).IsEqualTo((mapping == Mapping.Parallax ? 1 : 2, true));
         await Assert.That(Frame()).IsEqualTo((2, true));
     }
 
