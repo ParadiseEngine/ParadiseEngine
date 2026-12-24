@@ -17,6 +17,13 @@ public enum PbrMaterialVariant : byte
     /// and clear coat: those lobes slow the program down for materials without them (#601). The stock programs alone have
     /// it. A surface shader may set a sheen on any material, so it has the whole of <see cref="Layered"/>.</summary>
     Coated,
+
+    /// <summary><see cref="Extended"/> with the stock shading alone, for a material that uses a feature (detail maps, a height
+    /// map, triplanar mapping) and nothing of the glTF extensions (#609). The stock programs alone have it.</summary>
+    ExtendedPlain,
+
+    /// <summary><see cref="Extended"/> with <see cref="Coated"/>'s shading (#609). The stock programs alone have it.</summary>
+    ExtendedCoated,
 }
 
 /// <summary>A variant of the main-pass programs: the same sources compiled under <paramref name="Defines"/>.</summary>
@@ -26,6 +33,9 @@ public enum PbrMaterialVariant : byte
 /// <param name="Name">Its name in the stock programs' (<c>Extended</c>); lower-case in a surface shader's.</param>
 public sealed record PbrMaterialVariantInfo(PbrMaterialVariant Variant, string Name, IReadOnlyList<string> Defines)
 {
+    /// <summary>Whether it binds the textures of the glTF material extensions and of the material features.</summary>
+    public bool BindsExtended { get; } = Defines.Contains("PARADISE_PBR_EXTENDED_MATERIAL");
+
     internal string Program { get; } = "Shaders.pbr" + Name;
     internal string InstancedProgram { get; } = "Shaders.pbrInstanced" + Name;
 
@@ -54,10 +64,16 @@ public static class PbrMaterialVariants
         new(PbrMaterialVariant.Extended, "Extended", ["PARADISE_PBR_EXTENDED_MATERIAL", "PARADISE_PBR_LAYERED_MATERIAL"]) { HasDepthProgram = true },
         new(PbrMaterialVariant.Layered, "Layered", ["PARADISE_PBR_LAYERED_MATERIAL"]),
         new(PbrMaterialVariant.Coated, "Coated", ["PARADISE_PBR_LAYERED_MATERIAL", "PARADISE_PBR_COATED_MATERIAL"]) { StockOnly = true },
+        new(PbrMaterialVariant.ExtendedPlain, "ExtendedPlain", ["PARADISE_PBR_EXTENDED_MATERIAL"]) { StockOnly = true },
+        new(PbrMaterialVariant.ExtendedCoated, "ExtendedCoated",
+            ["PARADISE_PBR_EXTENDED_MATERIAL", "PARADISE_PBR_LAYERED_MATERIAL", "PARADISE_PBR_COATED_MATERIAL"]) { StockOnly = true },
     ];
 
     /// <summary>Those of <see cref="All"/> a surface shader is compiled as.</summary>
     public static IReadOnlyList<PbrMaterialVariantInfo> OfSurfaces { get; } = [.. All.Where(static info => !info.StockOnly)];
+
+    /// <summary>Whether <paramref name="variant"/> is one of the extended ones.</summary>
+    internal static bool BindsExtended(PbrMaterialVariant variant) => variant != PbrMaterialVariant.Base && Of(variant).BindsExtended;
 
     internal static PbrMaterialVariantInfo Of(PbrMaterialVariant variant)
     {

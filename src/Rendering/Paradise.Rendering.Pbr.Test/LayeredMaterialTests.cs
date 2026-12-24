@@ -504,6 +504,10 @@ public partial class LayeredMaterialTests
     [Arguments(DrawPath.GpuDriven, true, false, true)]
     [Arguments(DrawPath.Skinned, true, false, true)]
     [Arguments(DrawPath.Masked, true, false, true)]
+    [Arguments(DrawPath.Instanced, true, true, true)]
+    [Arguments(DrawPath.GpuDriven, true, true, true)]
+    [Arguments(DrawPath.Skinned, true, true, true)]
+    [Arguments(DrawPath.Masked, true, true, true)]
     public async Task every_path_draws_what_a_plain_draw_does(DrawPath path, bool stockProgram, bool textured = false, bool coatedOnly = false)
     {
         var backend = TryCreateHeadlessOrSkip();
@@ -739,14 +743,19 @@ public partial class LayeredMaterialTests
             await Assert.That(VariantOf(pbr, desc)).IsEqualTo(PbrMaterialVariant.Layered);
             await Assert.That(VariantOf(pbr, desc with { Clearcoat = new PbrClearcoat(), Ior = 1.5f })).IsEqualTo(PbrMaterialVariant.Layered);
         }
-        // Where the device binds the extension's textures the extended variant draws both, and the layered one elsewhere.
+        // Where the device binds the extended textures an extended variant with the same shading draws both, and the one without
+        // them elsewhere.
+        await Assert.That(VariantOf(pbr, s_plain with { Triplanar = new PbrTriplanar() }))
+            .IsEqualTo(limit == 48 ? PbrMaterialVariant.ExtendedPlain : PbrMaterialVariant.Base);
         await Assert.That(VariantOf(pbr, uses[0] with { Triplanar = new PbrTriplanar() }))
-            .IsEqualTo(limit == 48 ? PbrMaterialVariant.Extended : PbrMaterialVariant.Coated);
+            .IsEqualTo(limit == 48 ? PbrMaterialVariant.ExtendedCoated : PbrMaterialVariant.Coated);
         await Assert.That(VariantOf(pbr, uses[3] with { Triplanar = new PbrTriplanar() }))
             .IsEqualTo(limit == 48 ? PbrMaterialVariant.Extended : PbrMaterialVariant.Layered);
         // A surface may set a sheen on any material, so its variant has every lobe.
         var surface = pbr.RegisterSurfaceShader(PbrSurfaceShader.Load(typeof(LayeredMaterialTests).Assembly, "Shaders.plainSurface"));
         await Assert.That(VariantOf(pbr, uses[0], surface)).IsEqualTo(PbrMaterialVariant.Layered);
+        await Assert.That(VariantOf(pbr, s_plain with { Triplanar = new PbrTriplanar() }, surface))
+            .IsEqualTo(limit == 48 ? PbrMaterialVariant.Extended : PbrMaterialVariant.Base);
         // A whole program shades with the factors itself, or does not.
         var whole = pbr.RegisterMaterialProgram(ShaderProgramLoader.Load(typeof(LayeredMaterialTests).Assembly, "Shaders.surfaceFixture"));
         await Assert.That(VariantOf(pbr, uses[0], whole)).IsEqualTo(PbrMaterialVariant.Base);
@@ -798,7 +807,7 @@ public partial class LayeredMaterialTests
                 return;
             }
             var material = other.Material(extended ? coated with { Detail = new PbrDetail() } : coated);
-            await Assert.That(other.Pbr.Materials.VariantOf(material)).IsEqualTo(extended ? PbrMaterialVariant.Extended : PbrMaterialVariant.Layered);
+            await Assert.That(other.Pbr.Materials.VariantOf(material)).IsEqualTo(extended ? PbrMaterialVariant.ExtendedCoated : PbrMaterialVariant.Layered);
             await AssertSame(expected, other.Render(Studio(other, material))).ConfigureAwait(false);
             await Assert.That(other.Errors()).IsEmpty();
         }
@@ -822,14 +831,17 @@ public partial class LayeredMaterialTests
         var engine = typeof(PbrRenderer).Assembly;
         foreach (var name in new[] { "pbr", "pbrInstanced" })
             await Assert.That(Wgsl(engine, name)).DoesNotContain("clearcoatWeight");
+        // Nor does an extended one for a material with no extension (#609).
+        foreach (var name in new[] { "pbrExtendedPlain", "pbrInstancedExtendedPlain" })
+            await Assert.That(Wgsl(engine, name)).DoesNotContain("clearcoatWeight");
         // A coated material would pay for the other lobes' mere presence (#601).
-        foreach (var name in new[] { "pbrCoated", "pbrInstancedCoated" })
+        foreach (var name in new[] { "pbrCoated", "pbrInstancedCoated", "pbrExtendedCoated", "pbrInstancedExtendedCoated" })
         {
             await Assert.That(Wgsl(engine, name)).Contains("clearcoatWeight");
             foreach (var lobe in new[] { "sheenLobe", "ggxAnisotropicLobe", "iridescentSensitivity" })
             {
                 await Assert.That(Wgsl(engine, name)).DoesNotContain(lobe);
-                await Assert.That(Wgsl(engine, name.Replace("Coated", "Layered", StringComparison.Ordinal))).Contains(lobe);
+                await Assert.That(Wgsl(engine, name.Replace("Coated", name.Contains("Extended", StringComparison.Ordinal) ? "" : "Layered", StringComparison.Ordinal))).Contains(lobe);
             }
         }
     }

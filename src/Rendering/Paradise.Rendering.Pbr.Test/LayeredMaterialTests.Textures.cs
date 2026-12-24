@@ -173,6 +173,58 @@ public partial class LayeredMaterialTests
         }
     }
 
+    public enum Extended
+    {
+        Detail,
+        Triplanar,
+        Parallax,
+        CoatTextures,
+        SpecularTexture,
+        TransmissionTexture,
+    }
+
+    /// <summary>An extended material draws through the narrowest program that shades all it uses, and is drawn as by the one with
+    /// every lobe, which a sheen that adds nothing asks for (#609). A specular or a transmission texture scales a factor the
+    /// material has without the extension, so it needs a program that reads it.</summary>
+    [Test]
+    [Arguments(Extended.Detail, PbrMaterialVariant.ExtendedPlain)]
+    [Arguments(Extended.Triplanar, PbrMaterialVariant.ExtendedPlain)]
+    [Arguments(Extended.Parallax, PbrMaterialVariant.ExtendedPlain)]
+    [Arguments(Extended.CoatTextures, PbrMaterialVariant.ExtendedCoated)]
+    [Arguments(Extended.SpecularTexture, PbrMaterialVariant.ExtendedCoated)]
+    [Arguments(Extended.TransmissionTexture, PbrMaterialVariant.ExtendedCoated)]
+    public async Task the_narrowest_extended_program_draws_what_the_one_with_every_lobe_does(Extended use, PbrMaterialVariant narrow)
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        using (backend)
+        {
+            if (SkipWithoutExtended(backend)) return;
+            using var rig = new Rig(backend, null);
+            var map = ExtensionTextures([0]).Clearcoat;
+            var plain = s_plain with { RoughnessFactor = 0.3f, TransmissionFactor = use == Extended.TransmissionTexture ? 0.8f : 0f };
+            var (desc, textures) = use switch
+            {
+                Extended.Detail => (plain with { Detail = new PbrDetail { ColorStrength = 0.6f, NormalStrength = 0.4f } },
+                    new PbrMaterialTextures { DetailColor = map, DetailNormal = map }),
+                Extended.Triplanar => (plain with { Triplanar = new PbrTriplanar { Scale = 0.7f } }, new PbrMaterialTextures { BaseColor = map }),
+                Extended.Parallax => (plain with { Height = new PbrHeight() }, new PbrMaterialTextures { BaseColor = map, Height = map }),
+                Extended.CoatTextures => (plain with { Clearcoat = new PbrClearcoat { Factor = 0.9f, RoughnessFactor = 0.5f, NormalScale = 0.5f }, Ior = 1.7f },
+                    ExtensionTextures(Enumerable.Range(0, ExtensionSlots))),
+                Extended.SpecularTexture => (plain, ExtensionTextures([4])),
+                _ => (plain, ExtensionTextures([TransmissionSlot])),
+            };
+            var material = rig.Material(desc, textures: textures);
+            var full = rig.Material(desc with { Sheen = new PbrSheen() }, textures: textures);
+            await Assert.That(rig.Pbr.Materials.VariantOf(material)).IsEqualTo(narrow);
+            await Assert.That(rig.Pbr.Materials.VariantOf(full)).IsEqualTo(PbrMaterialVariant.Extended);
+            var drawn = rig.Render(Studio(rig, material));
+            await AssertSame(rig.Render(Studio(rig, full)), drawn).ConfigureAwait(false);
+            await Assert.That(Differing(rig.Render(Studio(rig, rig.Material(plain))), drawn, 5e-3f)).IsGreaterThan(50);
+            await Assert.That(rig.Errors()).IsEmpty();
+        }
+    }
+
     /// <summary>A device at WebGPU's default 16 textures draws the material layered, from its factors.</summary>
     [Test]
     public async Task at_the_default_limit_a_textured_extension_draws_from_its_factors()

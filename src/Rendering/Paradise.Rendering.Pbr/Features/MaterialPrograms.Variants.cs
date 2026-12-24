@@ -14,7 +14,7 @@ internal sealed partial class MaterialPrograms
     private readonly Dictionary<PbrMaterialVariant, ShaderProgramDesc> _builtInVariants = [];
     private readonly Dictionary<PbrMaterialVariant, ShaderProgramDesc> _instancedVariants = [];
 
-    /// <summary>The depth program of the built-in program's extended variant.</summary>
+    /// <summary>The depth program of the built-in program's extended variants, one for them all: they differ in shading.</summary>
     internal const string CoverageProgram = "Shaders.depthCoverage";
     private (ShaderProgramDesc Single, ShaderProgramDesc Instanced)? _coverage;
 
@@ -31,7 +31,7 @@ internal sealed partial class MaterialPrograms
 
     /// <summary>Whether the depth passes have a program of <paramref name="programId"/>'s <paramref name="variant"/>.</summary>
     public bool HasDepthVariant(int programId, PbrMaterialVariant variant) => programId == 0
-        ? variant == PbrMaterialVariant.Extended
+        ? PbrMaterialVariants.BindsExtended(variant)
         : GetCustom(programId) is { Surface: { } main } custom && custom.Variants.GetValueOrDefault(variant)?.Surface is { } own
             && !ReferenceEquals(own, main);
 
@@ -116,7 +116,7 @@ internal sealed partial class MaterialPrograms
         ObjectDisposedException.ThrowIf(_disposed, this);
         var program = programId == 0 ? BuiltInOf(variant) : GetCustom(programId).Variants.GetValueOrDefault(variant)?.Program;
         var info = PbrMaterialVariants.Of(variant);
-        var name = info.Name.ToLowerInvariant();
+        var name = (info.BindsExtended ? nameof(PbrMaterialVariant.Extended) : info.Name).ToLowerInvariant();
         if (program is null)
         {
             var whole = SurfaceOf(programId) is null;

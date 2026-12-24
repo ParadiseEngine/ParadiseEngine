@@ -341,7 +341,8 @@ timer steps by 0.066 ms):
 | all of them | 1.477 (+26%) | 2.705 (+44%) | 2.228 (+31%) | 4.260 (+41%) |
 
 All of them with their seven textures, through the extended program, cost 64% on Vulkan (1.905 ms against that run's stock
-1.164) and 62% on Dawn (2.753 against 1.704), at 1080p, five runs. That program has no narrower variant: a coated material with a texture pays for every lobe.
+1.164) and 62% on Dawn (2.753 against 1.704), at 1080p, five runs. A material that uses fewer draws through a
+[narrower extended program](#extended-materials).
 
 The scene pass is limited by the registers its light loop holds, so a lobe costs a material that does not use it:
 
@@ -490,10 +491,13 @@ Preserve these contracts:
 The textures of glTF's material extensions and of the material features need 25 slots where a device at WebGPU's
 default has 16, so they are bound only by a second variant of the main-pass programs (#578): `pbrExtended`,
 `pbrInstancedExtended` and each surface shader's `.extended`, the base source compiled with
-`PARADISE_PBR_EXTENDED_MATERIAL`. The variant adds group-2 bindings 32 to 42, a second uniform block
+`PARADISE_PBR_EXTENDED_MATERIAL`. The stock programs have three such variants, which bind the same and differ in shading
+(#609): `ExtendedPlain` has the stock model alone, for a material that uses a [feature](#material-features) and nothing of
+the glTF extensions; `ExtendedCoated` has specular, IOR and clear coat; `Extended` has every lobe. A surface shader has
+`Extended` alone, since it may set a sheen on any material. "The extended variant" below means any of the three. It adds group-2 bindings 32 to 42, a second uniform block
 (`ExtendedMaterialUniforms`: the textures' transforms and the features' fields) and ten textures, 25 a stage in all.
 
-The variant shades with the [layered](#layered-materials) terms, and the stock path (`applyExtensionTextures` in
+But for `ExtendedPlain` it shades with the [layered](#layered-materials) terms, and the stock path (`applyExtensionTextures` in
 `Common/surface.slang`) resolves their fields of `PbrSurface` from the factors and the textures the material has (#591);
 one it does not have leaves its factors as they are:
 
@@ -533,6 +537,11 @@ Preserve these contracts:
   `MaterialPrograms.VariantMaterialGroup` finds in its program and that fits the device, else the base program. A
   material not drawn extended uploads none of those textures, and the renderer logs why, once a program and variant
   (`PbrRenderer.SupportsExtendedMaterials` asks beforehand).
+- A stock material draws through the narrowest extended variant that shades all it uses, by its extensions and its textures: a
+  specular or a transmission texture scales a factor that a material has without the extension, so any of the extensions' textures
+  asks for `ExtendedCoated` at least (`the_narrowest_extended_program_draws_what_the_one_with_every_lobe_does`). Code that asks
+  whether a variant binds the extended block asks `PbrMaterialVariants.BindsExtended`, not whether it is `Extended`. The
+  three share one depth program, under `Extended`'s ID.
 - A material that needs none pays nothing: base programs, layouts and blocks are what they were, the stock
   variants are loaded when the first such material is made (or a surface shader is registered, whose own variant is
   checked against them), and pipelines are built when one first draws

@@ -259,7 +259,8 @@ var lacquer = renderer.Materials.AddMaterial(
 ```
 
 The variant needs 25 sampled textures a shader stage and a device may allow only 16, where the material draws from its
-factors and the renderer logs so once. The stock shading draws the features ([material
+factors and the renderer logs so once. The stock programs have three, and a material draws through the one that shades no more
+than it uses: a detail map costs no clear coat, and a clear coat's texture no sheen. The stock shading draws the features ([material
 features](../../../docs/development/rendering.md#material-features)) and applies the extensions' textures over their factors, before a
 surface shader runs, which can read all of them under `PARADISE_PBR_EXTENDED_MATERIAL` ([shader API](Shaders/SHADER_API.md#the-extended-material)). The engine keeps group-2
 bindings from 32 up, so a program's own are 7 to 31. See

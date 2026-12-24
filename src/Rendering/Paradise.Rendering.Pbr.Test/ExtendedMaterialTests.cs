@@ -397,7 +397,7 @@ public class ExtendedMaterialTests
         await Assert.That(ExtendedPipelines(backend)).IsEmpty().Because("a pipeline is built when a material first draws, not when it is made");
         scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]) });
         pbr.RenderFrame(scene);
-        await Assert.That(ExtendedPipelines(backend)).IsEquivalentTo(["Shaders.pbrExtended"]);
+        await Assert.That(ExtendedPipelines(backend)).IsEquivalentTo(["Shaders.pbrExtendedPlain"]);
         await Assert.That(backend.Pipelines.Count).IsEqualTo(before + 1);
     }
 

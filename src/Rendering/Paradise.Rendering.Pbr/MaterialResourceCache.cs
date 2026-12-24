@@ -331,13 +331,14 @@ public sealed class MaterialResourceCache : IDisposable
 
         var variant = PbrMaterialVariant.Base;
         var variantLayout = layout;
-        foreach (var wanted in WantedVariants(material, textures))
+        foreach (var wanted in WantedVariants(material, textures, programId == 0))
         {
             if (VariantMaterialGroup?.Invoke(programId, wanted, material.Name) is not { } offered) continue;
             (variant, variantLayout) = (wanted, offered);
             break;
         }
-        var parallax = variant == PbrMaterialVariant.Extended && textures.Height is { IsEmpty: false } && material.Height is { Steps: > 0, Scale: not 0f };
+        var isExtended = PbrMaterialVariants.BindsExtended(variant);
+        var parallax = isExtended && textures.Height is { IsEmpty: false } && material.Height is { Steps: > 0, Scale: not 0f };
         if (parallax && material.Triplanar is not null)
         {
             parallax = false;
@@ -345,7 +346,7 @@ public sealed class MaterialResourceCache : IDisposable
         }
         var detail = (textures.DetailColor is { IsEmpty: false } && material.Detail is { ColorStrength: not 0f })
             || (textures.DetailNormal is { IsEmpty: false } && material.Detail is { NormalStrength: not 0f });
-        var featured = variant == PbrMaterialVariant.Extended && (detail || parallax || material.Triplanar is not null);
+        var featured = isExtended && (detail || parallax || material.Triplanar is not null);
         // A variant without the reserved bindings has the base layout, so one group serves every pass.
         var bindsExtended = variantLayout.Entries.Length > layout.Entries.Length;
 
@@ -392,7 +393,7 @@ public sealed class MaterialResourceCache : IDisposable
             var surface = _surfaceDisplaces.TryGetValue(programId, out var displaces);
             var cutout = material.AlphaMode == PbrAlphaMode.Mask && !blend
                 && (programId == 0 || surface || _programOptions[programId].StockAlphaCutout);
-            var movesCoverage = cutout && variant == PbrMaterialVariant.Extended && (parallax || material.Triplanar is not null)
+            var movesCoverage = cutout && isExtended && (parallax || material.Triplanar is not null)
                 && HasDepthVariant?.Invoke(programId, variant) == true;
             if (movesCoverage && !surface)
             {
@@ -412,7 +413,8 @@ public sealed class MaterialResourceCache : IDisposable
                 opaque && (programId == 0 || _programOptions[programId].AllowsOpaqueReordering),
                 material.DoubleSided ? CullMode.None : CullMode.Back,
                 cutout, depthGroup,
-                movesCoverage ? MaterialPrograms.VariantId(programId, variant) : surface && (cutout || displaces) ? programId : 0,
+                // The extended variants share one depth program.
+                movesCoverage ? MaterialPrograms.VariantId(programId, PbrMaterialVariant.Extended) : surface && (cutout || displaces) ? programId : 0,
                 featured, movesCoverage && parallax, displaces, parameters, parameterBuffers, extendedUbo, variant);
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
@@ -451,20 +453,31 @@ public sealed class MaterialResourceCache : IDisposable
 
     /// <summary>The variants a material asks for, the one that draws the most of it first: it takes the first its program and
     /// the device offer, and the base program where they offer none. The one place that decides it.</summary>
-    internal static ReadOnlySpan<PbrMaterialVariant> WantedVariants(PbrMaterialDesc material, in PbrMaterialTextures textures)
+    /// <remarks>A material draws through the narrowest that shades all it uses, since a lobe costs one that does not use it. Only
+    /// the stock programs have the narrow ones: a surface shader may set a sheen on any material.</remarks>
+    internal static ReadOnlySpan<PbrMaterialVariant> WantedVariants(PbrMaterialDesc material, in PbrMaterialTextures textures, bool stock)
     {
         var extended = textures.ExtendedSlots != 0 || material.Detail is not null || material.Height is not null || material.Triplanar is not null;
         const PbrMaterialExtensions coated = PbrMaterialExtensions.Specular | PbrMaterialExtensions.Ior | PbrMaterialExtensions.Clearcoat;
         var layers = material.Extensions == PbrMaterialExtensions.None ? 0 : (material.Extensions & ~coated) == 0 ? 1 : 2;
-        // The coated variant is the stock programs' alone: a surface shader's material goes on to the layered one.
+        if (!stock)
+            return (extended, layers) switch
+            {
+                (true, 0) => [PbrMaterialVariant.Extended],
+                (true, _) => [PbrMaterialVariant.Extended, PbrMaterialVariant.Layered],
+                (false, 0) => [],
+                _ => [PbrMaterialVariant.Layered],
+            };
         return (extended, layers) switch
         {
-            (true, 0) => [PbrMaterialVariant.Extended],
-            (true, 1) => [PbrMaterialVariant.Extended, PbrMaterialVariant.Coated, PbrMaterialVariant.Layered],
+            // An extension's texture scales a factor the material has without the extension: its specular's or transmission's.
+            (true, 0) => (textures.ExtendedSlots & PbrMaterialTextures.ExtensionSlots) == 0
+                ? [PbrMaterialVariant.ExtendedPlain] : [PbrMaterialVariant.ExtendedCoated],
+            (true, 1) => [PbrMaterialVariant.ExtendedCoated, PbrMaterialVariant.Coated],
             (true, _) => [PbrMaterialVariant.Extended, PbrMaterialVariant.Layered],
-            (false, 1) => [PbrMaterialVariant.Coated, PbrMaterialVariant.Layered],
-            (false, 2) => [PbrMaterialVariant.Layered],
-            _ => [],
+            (false, 0) => [],
+            (false, 1) => [PbrMaterialVariant.Coated],
+            _ => [PbrMaterialVariant.Layered],
         };
     }
 
@@ -760,7 +773,7 @@ public sealed class MaterialResourceCache : IDisposable
 
     /// <summary>Whether the material draws through its program's extended variant, with its extension textures and feature
     /// data; see <see cref="PbrRenderer.SupportsExtendedMaterials"/>.</summary>
-    public bool IsExtended(int materialId) => VariantOf(materialId) == PbrMaterialVariant.Extended;
+    public bool IsExtended(int materialId) => PbrMaterialVariants.BindsExtended(VariantOf(materialId));
 
     /// <summary>The variant of its program the main pass draws the material with.</summary>
     public PbrMaterialVariant VariantOf(int materialId) => GetMaterial(materialId).Variant;

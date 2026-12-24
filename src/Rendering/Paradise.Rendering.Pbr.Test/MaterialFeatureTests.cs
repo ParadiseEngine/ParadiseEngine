@@ -973,7 +973,8 @@ public class MaterialFeatureTests
                 .Where(static entry => entry.StartsWith("fragmentMain", StringComparison.Ordinal)).Distinct()];
         }
 
-        var plain = new PbrMaterialDesc();
+        // With a coat, so that each of them draws through one program, a surface's or the stock one for coats.
+        var plain = new PbrMaterialDesc { Clearcoat = new PbrClearcoat() };
         await Assert.That(Entries(plain, new PbrMaterialTextures { Clearcoat = s_other.Data })).IsEquivalentTo(["fragmentMainUnmasked"]);
         await Assert.That(Entries(plain with { Detail = new PbrDetail() }, default)).IsEmpty().Because("a detail without maps draws with the same pipelines");
         await Assert.That(Entries(plain with { Triplanar = new PbrTriplanar() }, default)).IsEquivalentTo(["fragmentMainUnmaskedFeatured"]);

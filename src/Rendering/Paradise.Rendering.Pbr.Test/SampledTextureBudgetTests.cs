@@ -67,7 +67,8 @@ public class SampledTextureBudgetTests
 
         await Assert.That(programs).IsGreaterThan(40);
         await Assert.That(over).IsEmpty();
-        await Assert.That(extended).IsEquivalentTo(["Shaders.pbrExtended", "Shaders.pbrInstancedExtended"]);
+        await Assert.That(extended).IsEquivalentTo(["Shaders.pbrExtended", "Shaders.pbrInstancedExtended", "Shaders.pbrExtendedPlain",
+            "Shaders.pbrInstancedExtendedPlain", "Shaders.pbrExtendedCoated", "Shaders.pbrInstancedExtendedCoated"]);
     }
 
     /// <summary>The extended variants bind 25, which leaves a surface shader 23 textures of its own at Dawn's raised limit
@@ -75,6 +76,10 @@ public class SampledTextureBudgetTests
     [Test]
     [Arguments("Shaders.pbrExtended")]
     [Arguments("Shaders.pbrInstancedExtended")]
+    [Arguments("Shaders.pbrExtendedPlain")]
+    [Arguments("Shaders.pbrInstancedExtendedPlain")]
+    [Arguments("Shaders.pbrExtendedCoated")]
+    [Arguments("Shaders.pbrInstancedExtendedCoated")]
     public async Task the_extended_programs_leave_a_surface_shader_twenty_three_at_the_raised_limit(string name)
     {
         var program = ShaderPrograms.Load(name);
