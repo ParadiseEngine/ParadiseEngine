@@ -47,7 +47,7 @@ public sealed partial class SlangCompiler
         }
 
         var main = Program("", "surfaceMain.slang", layered);
-        var variants = PbrMaterialVariants.All.ToDictionary(static info => info.Variant,
+        var variants = PbrMaterialVariants.OfSurfaces.ToDictionary(static info => info.Variant,
             info => Program(info.SurfaceSuffix, "surfaceMain.slang", [.. info.Defines.Select(static define => "#define " + define)]));
         var depth = Program(".depth", "surfaceDepth.slang", layered);
         var motion = Program(".motion", "surfaceMotion.slang", layered);
@@ -155,7 +155,7 @@ public sealed partial class SlangCompiler
 /// <param name="Surface">The surface shader they were generated from.</param>
 /// <param name="Displaces">Whether the file defines the vertex hook, as its probe found.</param>
 /// <param name="Main">The main pass's program, <c>Shaders.&lt;name&gt;</c>.</param>
-/// <param name="Variants">The main pass's program as each of <see cref="PbrMaterialVariants.All"/>, <c>Shaders.&lt;name&gt;.extended</c> say.</param>
+/// <param name="Variants">The main pass's program as each of <see cref="PbrMaterialVariants.OfSurfaces"/>, <c>Shaders.&lt;name&gt;.extended</c> say.</param>
 /// <param name="Depth">The prepass and shadow casters' program, <c>Shaders.&lt;name&gt;.depth</c>.</param>
 /// <param name="Motion">The motion vectors' program, <c>Shaders.&lt;name&gt;.motion</c>.</param>
 /// <param name="Files">Every file written: the probe, the programs' sources and the surface's description.</param>
@@ -197,11 +197,11 @@ public sealed class SlangSurfaceCompilation
         SlangCompilation Program(string suffix) =>
             SlangCompilation.Failed(new SlangShaderSource(surface.Name + suffix, source), [source], reason, TimeSpan.Zero);
         var generation = new SlangSurfaceGeneration(surface, false, new SlangShaderSource(surface.Name, source),
-            PbrMaterialVariants.All.ToDictionary(static info => info.Variant, info => new SlangShaderSource(surface.Name + info.SurfaceSuffix, source)),
+            PbrMaterialVariants.OfSurfaces.ToDictionary(static info => info.Variant, info => new SlangShaderSource(surface.Name + info.SurfaceSuffix, source)),
             new SlangShaderSource(surface.Name + ".depth", source),
             new SlangShaderSource(surface.Name + ".motion", source), []);
         return new SlangSurfaceCompilation(generation, Program(""),
-            PbrMaterialVariants.All.ToDictionary(static info => info.Variant, info => Program(info.SurfaceSuffix)), Program(".depth"), Program(".motion"), TimeSpan.Zero);
+            PbrMaterialVariants.OfSurfaces.ToDictionary(static info => info.Variant, info => Program(info.SurfaceSuffix)), Program(".depth"), Program(".motion"), TimeSpan.Zero);
     }
 
     public SlangSurfaceSource Surface { get; }
