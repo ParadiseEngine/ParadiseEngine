@@ -129,7 +129,8 @@ void surface(SurfaceInput input, inout PbrSurface s)
 - `materialSampling(input)` works the place out for any fragment, searching the height map again; call it in uniform control
   flow. Whole programs, which have no features, can call it too.
 - A surface that calls `resolvePbrSurfaceUnmasked` again, for a second layer at another `input.texcoord` say, gets that layer
-  with the material's features, and `surfaceSampling` then returns the place that call read.
+  with the material's features, and `surfaceSampling` then returns the place that call read. A triplanar material reads by
+  `input.worldPos` and ignores the coordinate, so its layer moves with that.
 
 ## Deprecated names
 
