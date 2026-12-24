@@ -118,7 +118,9 @@ float materialCoverageAlpha(float2 texcoord)
 // WebGPU's default 16 sampled textures a stage, so a material draws through a variant only where it needs one and the
 // device allows it. A surface shader guards what reads them with #ifdef PARADISE_PBR_EXTENDED_MATERIAL and draws from
 // the factors otherwise. The engine keeps group 2 from binding 32 up; a game's own bindings are 7 to 31.
-#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+// PARADISE_PBR_COVERAGE_MATERIAL is the engine's own, for its depth program of such a material: the same block, bound
+// with the height map alone (coverageMaterial.slang).
+#if defined(PARADISE_PBR_EXTENDED_MATERIAL) || defined(PARADISE_PBR_COVERAGE_MATERIAL)
 
 // ExtendedMaterialUniforms.textures: which of the textures below the material has. A clear bit leaves the binding white,
 // or a flat normal map.
@@ -153,6 +155,14 @@ struct ExtendedMaterialUniforms
     float triplanarScale;       // texture repeats a world unit
     float triplanarSharpness;   // the exponent of the blend between the three axes
 };
+
+#endif
+
+#ifdef PARADISE_PBR_COVERAGE_MATERIAL
+#include "coverageMaterial.slang"
+#endif
+
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
 
 [[vk::binding(32, 2)]]
 ConstantBuffer<ExtendedMaterialUniforms> materialExtended;

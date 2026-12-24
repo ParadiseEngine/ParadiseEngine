@@ -4,6 +4,16 @@
 // draw uniforms whose mvp is the light's, so one vertex path serves both.
 #include "Surface/surfaceCommon.slang"
 
+// The engine's own depth program of a stock material reads less than a whole surface (depthCoverage.slang).
+// The extended one draws only materials whose features move their opacity.
+#ifndef SURFACE_OPACITY
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+#define SURFACE_OPACITY(input) surfaceOfExtended<true>(input).baseColor.a
+#else
+#define SURFACE_OPACITY(input) surfaceOf(input).baseColor.a
+#endif
+#endif
+
 // The compact draws of an instanced batch, indexed by instance. pbrCore's `draw` holds binding 0,
 // where the stock depth programs keep theirs.
 [[vk::binding(3, 0)]]
@@ -63,7 +73,7 @@ float4 fragmentMain(SurfaceInput input) : SV_Target
 [shader("fragment")]
 float4 fragmentCutout(SurfaceInput input) : SV_Target
 {
-    if (!materialCovers(surfaceOf(input).baseColor.a))
+    if (!materialCovers(SURFACE_OPACITY(input)))
         discard;
     return surfacePrepassNormal(input);
 }
@@ -72,6 +82,6 @@ float4 fragmentCutout(SurfaceInput input) : SV_Target
 [shader("fragment")]
 void fragmentShadowCutout(SurfaceInput input)
 {
-    if (!materialCovers(surfaceOf(input).baseColor.a))
+    if (!materialCovers(SURFACE_OPACITY(input)))
         discard;
 }

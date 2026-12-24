@@ -72,6 +72,8 @@ public sealed class MaterialParameterLayout
         Verify(surface.Main, ProgramName);
         foreach (var (variant, program) in surface.Variants)
             Verify(program, program.Name ?? ProgramName + PbrMaterialVariants.Of(variant).SurfaceSuffix);
+        foreach (var (variant, program) in surface.DepthVariants)
+            Verify(program, program.Name ?? ProgramName + PbrMaterialVariants.Of(variant).SurfaceDepthSuffix);
         Verify(surface.Depth, surface.Depth.Name ?? ProgramName + ".depth");
         Verify(surface.Motion, surface.Motion.Name ?? ProgramName + ".motion");
     }

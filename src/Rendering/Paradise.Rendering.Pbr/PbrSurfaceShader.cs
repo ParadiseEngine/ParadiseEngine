@@ -19,6 +19,12 @@ public sealed record PbrSurfaceShader(ShaderProgramDesc Main, ShaderProgramDesc 
     public IReadOnlyDictionary<PbrMaterialVariant, ShaderProgramDesc> Variants { get; init; } =
         new Dictionary<PbrMaterialVariant, ShaderProgramDesc>();
 
+    /// <summary><see cref="Depth"/> compiled as each variant that <see cref="PbrMaterialVariantInfo.HasDepthProgram"/>: it draws
+    /// the depth and shadows of a masked material whose features move its textures.</summary>
+    /// <remarks>Without it such a material is cut out in those passes where it would be without the feature.</remarks>
+    public IReadOnlyDictionary<PbrMaterialVariant, ShaderProgramDesc> DepthVariants { get; init; } =
+        new Dictionary<PbrMaterialVariant, ShaderProgramDesc>();
+
     /// <summary>Loads the programs the build embedded under <paramref name="logicalNamePrefix"/>, such as
     /// <c>Shaders.water</c> for a surface file named <c>water.slang</c>.</summary>
     public static PbrSurfaceShader Load(Assembly assembly, string logicalNamePrefix)
@@ -33,6 +39,7 @@ public sealed record PbrSurfaceShader(ShaderProgramDesc Main, ShaderProgramDesc 
         bool displaces;
         using (var document = JsonDocument.Parse(manifest))
             displaces = document.RootElement.GetProperty("displaces").GetBoolean();
+        bool Embeds(string suffix) => assembly.GetManifestResourceInfo(logicalNamePrefix + suffix + ".reflection.json") is not null;
         return new PbrSurfaceShader(
             ShaderProgramLoader.Load(assembly, logicalNamePrefix),
             ShaderProgramLoader.Load(assembly, logicalNamePrefix + ".depth"),
@@ -40,8 +47,11 @@ public sealed record PbrSurfaceShader(ShaderProgramDesc Main, ShaderProgramDesc 
             displaces)
         {
             Variants = PbrMaterialVariants.OfSurfaces
-                .Where(info => assembly.GetManifestResourceInfo(logicalNamePrefix + info.SurfaceSuffix + ".reflection.json") is not null)
+                .Where(info => Embeds(info.SurfaceSuffix))
                 .ToDictionary(static info => info.Variant, info => ShaderProgramLoader.Load(assembly, logicalNamePrefix + info.SurfaceSuffix)),
+            DepthVariants = PbrMaterialVariants.OfSurfaces
+                .Where(info => info.HasDepthProgram && Embeds(info.SurfaceDepthSuffix))
+                .ToDictionary(static info => info.Variant, info => ShaderProgramLoader.Load(assembly, logicalNamePrefix + info.SurfaceDepthSuffix)),
         };
     }
 }

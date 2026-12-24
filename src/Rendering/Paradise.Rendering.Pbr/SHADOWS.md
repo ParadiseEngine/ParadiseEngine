@@ -148,7 +148,8 @@ move with the camera and are drawn every frame.
     every local view is drawn. A skinned caster's posed box culls it from views each frame, but the
     cache does not yet compare poses between frames, so it still redraws them.
   - **Casters:** a changed caster's box meets its frustum. A change of mesh, level of detail or material arrives as
-    another `PbrPrimitive` and counts as one caster leaving and another appearing.
+    another `PbrPrimitive` and counts as one caster leaving and another appearing. A masked caster under parallax
+     counts as changed in a frame whose camera moved: it is cut out by what the camera sees of its height map.
 - **What the feature cannot see.** A mesh's vertices or a material's textures written in place, behind
   `PbrPrimitive` and the material cache, change nothing it compares. Call
   `ShadowFeature.InvalidateKeptViews()` after such a write. Material ids are never reused, and

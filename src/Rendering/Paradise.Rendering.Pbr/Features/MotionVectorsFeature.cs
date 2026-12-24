@@ -331,7 +331,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
                 BindFrame(ref encoder, surface);
                 activePipeline = pipeline;
             }
-            if (surface != 0) encoder.SetBindGroup(2, _ctx.Materials.GetDepthBindGroup(geometry.Cutout));
+            if (surface != 0) encoder.SetBindGroup(2, _ctx.Materials.GetBaseBindGroup(geometry.Cutout));
             var first = _instances.Count;
             for (var index = batch.First; index >= 0; index = _batches.Next(index))
                 _instances.Staging[_instances.Count++] = Motion(bucket[index], objects, includeHistory, surface != 0);
@@ -370,7 +370,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         var offset = _surfaceDrawCount++ * (int)_ctx.DrawStride;
         MemoryMarshal.Write(_surfaceDraws!.Staging.AsSpan(offset), in draw);
         encoder.SetBindGroup(0, _surfaceDraws.Group, dynamicOffset: (uint)offset);
-        encoder.SetBindGroup(2, _ctx.Materials.GetDepthBindGroup(primitive.MaterialId));
+        encoder.SetBindGroup(2, _ctx.Materials.GetBaseBindGroup(primitive.MaterialId));
         encoder.SetGeometry(primitive);
         encoder.DrawIndexed(new DrawIndexedCommand(primitive.IndexCount, 1, 0, 0, 0));
         DrawCalls++;

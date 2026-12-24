@@ -9,6 +9,7 @@
 #include "uniforms.slang"
 #include "procedural.slang"
 #include "shading.slang"
+#include "materialSampling.slang"
 
 /// The material's normal map at <c>texcoord</c>, through its transform, in world space.
 float3 sampleNormal(float2 texcoord, float3 worldNormal, float4 worldTangent)
@@ -98,66 +99,61 @@ PbrLayers surfaceLayers(PbrSurface surface)
 }
 #endif
 
-#if defined(PARADISE_PBR_EXTENDED_MATERIAL) && defined(PARADISE_PBR_LAYERED_MATERIAL)
-/// The clear coat's normal map at <c>texcoord</c>, through its transform, in world space: sampleNormal's
-/// reading of a map of its own, about the geometric normal.
-float3 sampleClearcoatNormal(float2 texcoord, float3 worldNormal, float4 worldTangent)
-{
-    float2 nxy = materialClearcoatNormalTexture.Sample(baseColorSampler, transformUv(materialExtended.clearcoatNormalUv, texcoord)).xy * 2.0 - 1.0;
-    nxy *= material.clearcoatNormalScale;
-    float nz = sqrt(saturate(1.0 - dot(nxy, nxy)));
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+// What resolveExtendedSurface found for the fragment, so that a surface shader does not search again.
+static MaterialSampling resolvedSampling;
+#endif
 
-    float3 N = normalize(worldNormal);
-    float3 tRaw = worldTangent.xyz - N * dot(N, worldTangent.xyz);
-    if (dot(tRaw, tRaw) < 1e-8)
-        return N;
-    float3 T = normalize(tRaw);
-    float3 B = cross(N, T) * worldTangent.w;
-    return normalize(T * nxy.x + B * nxy.y + N * nz);
+/// Where the stock surface read its textures, for a surface shader to read its own at the same place:
+/// sampleMaterialColor(myTexture, mySampler, identityUv(), surfaceSampling(input)).
+MaterialSampling surfaceSampling(FragmentInput input)
+{
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+    return resolvedSampling;
+#else
+    return materialSampling(input);
+#endif
 }
 
-/// The glTF material extensions' textures over their factors, already in <c>surface</c>: each one the
+#if defined(PARADISE_PBR_EXTENDED_MATERIAL) && defined(PARADISE_PBR_LAYERED_MATERIAL)
+/// The glTF material extensions' textures (readExtensions) over their factors, already in <c>surface</c>: each one the
 /// material has scales its fields by its channels, as its extension defines. The transmission texture
-/// has no field here; shading.slang reads it.
-void applyExtensionTextures(float2 texcoord, float3 geometricNormal, float4 worldTangent, inout PbrSurface surface)
+/// has no field here; shading.slang takes it.
+void applyExtensionTextures<let Featured : bool>(ExtensionTexels texels, inout PbrSurface surface)
 {
     uint textures = materialExtended.textures;
     if ((textures & MaterialClearcoatTexture) != 0u)
     {
-        float2 coat = materialClearcoatTexture.Sample(baseColorSampler, transformUv(materialExtended.clearcoatUv, texcoord)).rg;
-        surface.clearcoat *= coat.r;
-        surface.clearcoatRoughness *= coat.g;
+        surface.clearcoat *= texels.clearcoat.r;
+        surface.clearcoatRoughness *= texels.clearcoat.g;
     }
     if ((textures & MaterialClearcoatNormalTexture) != 0u)
-        surface.clearcoatNormal = sampleClearcoatNormal(texcoord, geometricNormal, worldTangent);
+        surface.clearcoatNormal = texels.clearcoatNormal;
     if ((textures & MaterialSheenTexture) != 0u)
     {
-        float4 sheen = materialSheenTexture.Sample(baseColorSampler, transformUv(materialExtended.sheenUv, texcoord));
-        surface.sheenColor *= sheen.rgb;
-        surface.sheenRoughness *= sheen.a;
+        surface.sheenColor *= texels.sheen.rgb;
+        surface.sheenRoughness *= texels.sheen.a;
     }
-    if ((textures & MaterialAnisotropyTexture) != 0u)
+    if (Featured && materialIsTriplanar() && (material.extensions & MaterialAnisotropy) != 0u)
     {
-        float3 texel = materialAnisotropyTexture.Sample(baseColorSampler, transformUv(materialExtended.anisotropyUv, texcoord)).rgb;
-        // The texture's direction, turned by the material's angle. One of no length leaves the angle alone.
-        float2 direction = texel.rg * 2.0 - 1.0;
-        float length2 = dot(direction, direction);
-        direction = length2 > 1e-4 ? direction / sqrt(length2) : float2(1.0, 0.0);
-        float2 angle = surface.anisotropyDirection;
-        surface.anisotropyDirection = float2(direction.x * angle.x - direction.y * angle.y, direction.x * angle.y + direction.y * angle.x);
-        surface.anisotropy *= texel.b;
+        // Along the projections, with a texture and without, and turned by the material's angle already.
+        surface.anisotropyDirection = texels.anisotropyDirection.xy;
+        surface.anisotropy *= texels.anisotropy;
+    }
+    else if ((textures & MaterialAnisotropyTexture) != 0u)
+    {
+        surface.anisotropyDirection = turnedBy(texels.anisotropyDirection.xy, surface.anisotropyDirection);
+        surface.anisotropy *= texels.anisotropy;
     }
     if ((textures & MaterialSpecularTexture) != 0u)
     {
-        float4 specular = materialSpecularTexture.Sample(baseColorSampler, transformUv(materialExtended.specularUv, texcoord));
-        surface.specularColor *= specular.rgb;
-        surface.specular *= specular.a;
+        surface.specularColor *= texels.specular.rgb;
+        surface.specular *= texels.specular.a;
     }
     if ((textures & MaterialIridescenceTexture) != 0u)
     {
-        float2 film = materialIridescenceTexture.Sample(baseColorSampler, transformUv(materialExtended.iridescenceUv, texcoord)).rg;
-        surface.iridescence *= film.r;
-        surface.iridescenceThickness = lerp(material.iridescenceThicknessMinimum, material.iridescenceThicknessMaximum, film.g);
+        surface.iridescence *= texels.iridescence.r;
+        surface.iridescenceThickness = lerp(material.iridescenceThicknessMinimum, material.iridescenceThicknessMaximum, texels.iridescence.g);
     }
 }
 #endif
@@ -165,15 +161,42 @@ void applyExtensionTextures(float2 texcoord, float3 geometricNormal, float4 worl
 /// The stock surface path without the alpha-mask cutout: what <c>resolvePbrSurface</c> resolves,
 /// for a material that is not alpha-masked. Its fragment shaders can keep early depth testing,
 /// which a <c>discard</c> anywhere in the shader may turn off even where it never runs (#506 item 8).
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+// Featured is whether the material may use a feature (detail maps, triplanar mapping, parallax). Each value has a fragment
+// entry point of its own, as a masked material has, since code for a feature costs a material that never runs it.
+PbrSurface resolveExtendedSurface<let Featured : bool>(FragmentInput input)
+#else
 PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
+#endif
 {
     PbrSurface surface;
 
+    // The base programs read through materialSampling.slang's plain case written out, so that they compile to the same
+    // code as before it.
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+    MaterialSampling sampling;
+    MaterialTexels texels;
+    if (Featured)
+    {
+        sampling = materialSampling(input);
+        texels = readMaterial(sampling);
+    }
+    else
+    {
+        sampling = plainSampling(input);
+        texels = readPlainMaterial(sampling);
+    }
+    resolvedSampling = sampling;
+    resolvedTransmission = 1.0;
+    surface.baseColor = texels.baseColor;
+    float4 metallicRoughnessSample = texels.metallicRoughness;
+#else
     float2 baseUv = transformBaseColorUv(input.texcoord);
     float4 baseColorSample = baseColorTexture.Sample(baseColorSampler, baseUv);
     surface.baseColor = baseColorSample * material.baseColorFactor;
 
     float4 metallicRoughnessSample = metallicRoughnessTexture.Sample(baseColorSampler, transformMetallicRoughnessUv(input.texcoord));
+#endif
     surface.metallic = saturate(material.metallicFactor * metallicRoughnessSample.b);
     surface.roughness = max(material.roughnessFactor * metallicRoughnessSample.g, 0.04); // clamp to avoid division by zero
 
@@ -194,6 +217,11 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
 
     // Back-facing fragments shade with the negated geometric normal (Godot's double-sided
     // convention: `normal_interp * (FRONT_FACING ? 1.0 : -1.0)` before normal mapping).
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+    surface.N = texels.normal;
+    surface.occlusion = lerp(1.0, texels.occlusion, material.occlusionStrength);
+    surface.emissive = texels.emissive * material.emissiveFactor + procEmissive;
+#else
     float3 geometricNormal = input.isFrontFace ? input.worldNormal : -input.worldNormal;
     surface.N = sampleNormal(input.texcoord, geometricNormal, input.worldTangent);
 
@@ -202,6 +230,7 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
 
     surface.emissive = emissiveTexture.Sample(baseColorSampler, transformEmissiveUv(input.texcoord)).rgb * material.emissiveFactor
                      + procEmissive;
+#endif
 
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
     PbrLayers layers = materialLayers(input);
@@ -220,11 +249,25 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
     surface.iridescenceThickness = layers.iridescenceThickness;
 #endif
 #if defined(PARADISE_PBR_EXTENDED_MATERIAL) && defined(PARADISE_PBR_LAYERED_MATERIAL)
-    applyExtensionTextures(input.texcoord, geometricNormal, input.worldTangent, surface);
+    if (readsExtensions<Featured>())
+    {
+        ExtensionTexels extensions = readExtensions<Featured>(sampling);
+        applyExtensionTextures<Featured>(extensions, surface);
+        resolvedTransmission = extensions.transmission;
+    }
 #endif
 
     return surface;
 }
+
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+// A surface shader may resolve again, whatever entry it runs under, so this one always looks for a feature. The entries
+// themselves name the resolve they need.
+PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
+{
+    return resolveExtendedSurface<true>(input);
+}
+#endif
 
 /// The stock surface path: sample the five material textures, apply the procedural override, and
 /// resolve the normal map before the lighting call.

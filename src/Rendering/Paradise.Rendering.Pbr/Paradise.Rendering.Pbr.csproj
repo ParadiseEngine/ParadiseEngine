@@ -29,6 +29,9 @@
     <!-- Compile entry-point files only; shared includes are inputs that trigger dependent rebuilds. -->
     <SlangShader Include="Shaders/*.slang" />
     <SlangShaderInclude Include="Shaders/Common/**/*.slang" />
+    <!-- depthCoverage.slang is built from a surface shader's depth template, which names its includes from here as in a game. -->
+    <SlangIncludeDir Include="$(MSBuildThisFileDirectory)Shaders/" />
+    <SlangShaderInclude Include="Shaders/Surface/surfaceCommon.slang;Shaders/Surface/surfaceDepth.slang" />
     <SlangShaderInclude Include="Shaders/depthNormalPrepass.slang;Shaders/shadow.slang;Shaders/motionVectors.slang" />
     <SlangShaderInclude Include="Shaders/pbr.slang;Shaders/pbrInstanced.slang" />
     <!-- Paths for native backends' optional features, which WGSL cannot express: SPIR-V alone. -->

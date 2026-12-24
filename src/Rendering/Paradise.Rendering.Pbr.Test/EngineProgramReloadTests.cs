@@ -180,6 +180,13 @@ public class EngineProgramReloadTests
             var extended = new PbrMesh([pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddMaterial(new PbrMaterialDesc { Triplanar = new PbrTriplanar() }))]);
             for (var i = 0; i < 2; i++)
                 _scene.Instances.Add(new PbrInstance { Mesh = extended, Model = Matrix4x4.CreateScale(0.3f) * Matrix4x4.CreateTranslation(-1.4f + i * 0.5f, 0.15f, 1.2f) });
+            // Cut out in the depth passes by the extended depth program.
+            _scene.Instances.Add(new PbrInstance
+            {
+                Mesh = new PbrMesh([pbr.UploadPrimitive(CardVertices(), [0, 1, 2, 0, 2, 3], pbr.Materials.AddMaterial(
+                    new PbrMaterialDesc { AlphaMode = PbrAlphaMode.Mask, Triplanar = new PbrTriplanar() }, new PbrMaterialTextures { BaseColor = HalfOpaque() }))]),
+                Model = Matrix4x4.CreateScale(0.4f) * Matrix4x4.CreateTranslation(1.6f, 0, 0.8f),
+            });
             // Through the layered programs, one draw and a batch.
             var layered = new PbrMesh([pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddMaterial(new PbrMaterialDesc { Clearcoat = new PbrClearcoat { Factor = 1f } }))]);
             for (var i = 0; i < 2; i++)

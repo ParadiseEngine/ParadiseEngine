@@ -84,6 +84,9 @@ public sealed partial class PbrRenderer : IDisposable
         {
             IsFrameInProgress = () => _rendering,
             VariantMaterialGroup = VariantMaterialGroup,
+            HasDepthVariant = _programs.HasDepthVariant,
+            CoverageGroup = () => _programs.CoverageGroup,
+            ParallaxIgnored = name => LogParallaxIgnored(_log, name ?? "(unnamed)"),
         };
         _ctx.Materials = Materials;
 
@@ -779,6 +782,10 @@ public sealed partial class PbrRenderer : IDisposable
     [LoggerMessage(EventId = 92, Level = LogLevel.Warning,
         Message = "Material '{Material}' draws without what only the {Variant} variant of its program binds or shades: {Reason}. Reported once a program.")]
     private static partial void LogVariantUnavailable(ILogger logger, string material, PbrMaterialVariant variant, string reason);
+
+    [LoggerMessage(EventId = 93, Level = LogLevel.Warning,
+        Message = "Material '{Material}' is triplanar and has a height map: it draws without parallax, which has no texture coordinate to shift there.")]
+    private static partial void LogParallaxIgnored(ILogger logger, string material);
 
     [LoggerMessage(
         EventId = 90,

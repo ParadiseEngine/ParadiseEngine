@@ -49,7 +49,7 @@ public class SurfaceShaderTests
         private readonly bool _extended;
         private bool _scoped = true;
 
-        /// <param name="extended">Whether every material has feature data, and so draws through its program's extended variant.</param>
+        /// <param name="extended">Whether every material has feature data that changes nothing (detail maps without a map), and so draws through its program's extended variant.</param>
         public Rig(IReadbackRenderer backend, PbrSurfaceShader? surface, bool extended = false)
         {
             _backend = backend;
@@ -74,7 +74,7 @@ public class SurfaceShaderTests
         public int Material(PbrMaterialDesc desc, MaterialParameters parameters) =>
             Checked(Pbr.Materials.AddMaterial(Described(desc), default, ProgramId, parameters));
 
-        private PbrMaterialDesc Described(PbrMaterialDesc desc) => _extended ? desc with { Triplanar = new PbrTriplanar() } : desc;
+        private PbrMaterialDesc Described(PbrMaterialDesc desc) => _extended ? desc with { Detail = new PbrDetail() } : desc;
 
         private int Checked(int material) => Pbr.Materials.IsExtended(material) == _extended
             ? material
@@ -308,8 +308,8 @@ public class SurfaceShaderTests
     private static bool SameColor(byte[] expected, byte[] actual) =>
         expected.Length == actual.Length && expected.Zip(actual).All(static pair => Math.Abs(pair.First - pair.Second) <= 1);
 
-    /// <summary>The extended variant reads none of the extended material and shades the extensions from their factors, which
-    /// these materials do not set, so it draws the base program's image: in the
+    /// <summary>The extended variant of a material without the features' textures or the extensions' factors draws the base
+    /// program's image, its textures read through the sampling header's plain case: in the
     /// main pass through its own layout, and in the depth, shadow and motion passes through the base one (#578).</summary>
     [Test]
     [Arguments(null, false, false)]

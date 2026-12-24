@@ -29,12 +29,30 @@ SurfaceVertex surfaceDisplaced(SurfaceVertex v)
 }
 
 /// The surface of a fragment: the stock one, then the game's.
+#ifndef PARADISE_PBR_EXTENDED_MATERIAL
 PbrSurface surfaceOf(SurfaceInput input)
 {
     PbrSurface s = resolvePbrSurfaceUnmasked(input);
     surface(input, s);
     return s;
 }
+#else
+/// Featured is whether the material may use a feature (resolveExtendedSurface).
+PbrSurface surfaceOfExtended<let Featured : bool>(SurfaceInput input)
+{
+    PbrSurface s = resolveExtendedSurface<Featured>(input);
+    // The lighting takes the fragment's own, whatever else the surface resolves.
+    float transmission = resolvedTransmission;
+    surface(input, s);
+    resolvedTransmission = transmission;
+    return s;
+}
+
+PbrSurface surfaceOf(SurfaceInput input)
+{
+    return surfaceOfExtended<false>(input);
+}
+#endif
 
 /// pbr.slang's skinMatrix: the bind pose below a weight sum of 0.0001 or without a palette.
 float4x4 surfaceSkin(float4 joints, float4 weights, float paletteBase)

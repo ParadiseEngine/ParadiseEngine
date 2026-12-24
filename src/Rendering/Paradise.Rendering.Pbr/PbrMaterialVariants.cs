@@ -34,6 +34,13 @@ public sealed record PbrMaterialVariantInfo(PbrMaterialVariant Variant, string N
 
     /// <summary>What a surface shader's program of this variant appends to the surface's name.</summary>
     public string SurfaceSuffix { get; } = "." + Name.ToLowerInvariant();
+
+    /// <summary>Whether a surface shader's depth program is compiled as this variant too: its materials may read the opacity
+    /// that cuts them out elsewhere than the base program does.</summary>
+    public bool HasDepthProgram { get; init; }
+
+    /// <summary>What that program appends to the surface's name.</summary>
+    public string SurfaceDepthSuffix => SurfaceSuffix + ".depth";
 }
 
 /// <summary>Every variant besides <see cref="PbrMaterialVariant.Base"/>.</summary>
@@ -44,7 +51,7 @@ public static class PbrMaterialVariants
 {
     public static IReadOnlyList<PbrMaterialVariantInfo> All { get; } =
     [
-        new(PbrMaterialVariant.Extended, "Extended", ["PARADISE_PBR_EXTENDED_MATERIAL", "PARADISE_PBR_LAYERED_MATERIAL"]),
+        new(PbrMaterialVariant.Extended, "Extended", ["PARADISE_PBR_EXTENDED_MATERIAL", "PARADISE_PBR_LAYERED_MATERIAL"]) { HasDepthProgram = true },
         new(PbrMaterialVariant.Layered, "Layered", ["PARADISE_PBR_LAYERED_MATERIAL"]),
         new(PbrMaterialVariant.Coated, "Coated", ["PARADISE_PBR_LAYERED_MATERIAL", "PARADISE_PBR_COATED_MATERIAL"]) { StockOnly = true },
     ];

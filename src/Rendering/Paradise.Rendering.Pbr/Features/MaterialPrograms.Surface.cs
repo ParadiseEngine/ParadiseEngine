@@ -126,6 +126,7 @@ internal sealed partial class MaterialPrograms
         var replacement = main with { Variants = PrepareVariants(programId, surface, main, options) };
         // Material parameters are checked against the depth and motion programs registered (MaterialResourceCache), which
         // a replacement stands in for only while their fields are the same, as Replace requires of the main program's.
+        // Its depth variants declare those fields as its own depth program does (PrepareVariants).
         MaterialProgramReplacement.RequireSameParameterFields(programId, registered.Depth, surface.Depth);
         MaterialProgramReplacement.RequireSameParameterFields(programId, registered.Motion, surface.Motion);
         Replace(materials, programId, replacement);
@@ -157,30 +158,35 @@ internal sealed partial class MaterialPrograms
     /// they reflect there is what those groups hold.</summary>
     private SurfacePrograms SurfaceProgramsOf(PbrSurfaceShader surface, BindGroupLayoutDesc material)
     {
-        foreach (var (entry, stage) in SurfaceDepthEntries) ValidateEntry(surface.Depth, entry, stage);
         foreach (var (entry, stage) in SurfaceMotionEntries) ValidateEntry(surface.Motion, entry, stage);
-        UniformLayoutValidator.ValidateDraw(surface.Depth);
-        UniformLayoutValidator.ValidateInstanceDraws(surface.Depth, "surfaceDepthDraws");
         MotionVectorsFeature.ValidateSurfaceMotion(surface.Motion);
         if (!ShaderPrograms.FindGroup(surface.Depth, 2).Entries.SequenceEqual(material.Entries)
             || !ShaderPrograms.FindGroup(surface.Motion, 2).Entries.SequenceEqual(material.Entries))
             throw new InvalidOperationException(
                 "A surface shader's depth and motion programs must declare the material group its main program does; rebuild them together.");
 
-        var draw = Group(0);
-        var depthFrame = SurfaceFrameGroup;
+        var (depth, depthInstanced) = LaidOutDepth(surface.Depth, material);
         var motionFrame = SurfaceMotionFrameGroup;
-        Expect(surface.Depth, SurfaceDepthInstancesGroup);
-        Expect(surface.Depth, depthFrame);
         Expect(surface.Motion, SurfaceMotionDrawGroup);
         Expect(surface.Motion, SurfaceMotionInstancesGroup);
         Expect(surface.Motion, motionFrame);
         return new SurfacePrograms(
-            WithGroups(surface.Depth, draw, depthFrame, material),
-            WithGroups(surface.Depth, SurfaceDepthInstancesGroup, depthFrame, material),
+            depth, depthInstanced,
             WithGroups(surface.Motion, SurfaceMotionDrawGroup, motionFrame, material),
             WithGroups(surface.Motion, SurfaceMotionInstancesGroup, motionFrame, material),
             surface.Displaces);
+    }
+
+    /// <summary>A program of <c>Surface/surfaceDepth.slang</c> laid out for single draws and for batches, after checking that
+    /// it reflects what the depth passes bind.</summary>
+    private (ShaderProgramDesc Single, ShaderProgramDesc Instanced) LaidOutDepth(ShaderProgramDesc program, BindGroupLayoutDesc material)
+    {
+        foreach (var (entry, stage) in SurfaceDepthEntries) ValidateEntry(program, entry, stage);
+        UniformLayoutValidator.ValidateDraw(program);
+        UniformLayoutValidator.ValidateInstanceDraws(program, "surfaceDepthDraws");
+        Expect(program, SurfaceDepthInstancesGroup);
+        Expect(program, SurfaceFrameGroup);
+        return (WithGroups(program, Group(0), SurfaceFrameGroup, material), WithGroups(program, SurfaceDepthInstancesGroup, SurfaceFrameGroup, material));
     }
 
     private static ShaderProgramDesc WithGroups(ShaderProgramDesc program, params BindGroupLayoutDesc[] groups) =>
@@ -230,7 +236,7 @@ internal sealed partial class MaterialPrograms
         pipeline = _renderer.CreatePipeline(custom?.Program ?? BuiltInOf(VariantOf(programId)), PbrTargets.HdrFormat,
             depthStencilFormat: TextureFormat.Depth32Float, blend: blend,
             depthWriteEnabled: blend == BlendMode.Opaque, depthCompare: PbrTargets.NearerDepth,
-            fragmentEntryPoint: SurfacePrograms.FragmentEntry(blend, masked), vertexEntryPoint: "vertexMainSkinned",
+            fragmentEntryPoint: EntryOf(programId, SurfacePrograms.FragmentEntry(blend, masked)), vertexEntryPoint: "vertexMainSkinned",
             cullMode: facing.Cull, frontFace: facing.FrontFace);
         _surfacePipelines.Add(key, pipeline);
         return pipeline;
@@ -243,8 +249,8 @@ internal sealed partial class MaterialPrograms
         ObjectDisposedException.ThrowIf(_disposed, this);
         var key = (programId, SurfacePass.Prepass, instanced, skinned, facing, BlendMode.Opaque, cutout);
         if (_surfacePipelines.TryGetValue(key, out var pipeline)) return pipeline;
-        var surface = RequireSurface(programId);
-        pipeline = _renderer.CreatePipeline(instanced ? surface.DepthInstanced : surface.Depth, PrepassFeature.NormalFormat,
+        var (single, batched) = DepthPrograms(programId);
+        pipeline = _renderer.CreatePipeline(instanced ? batched : single, PrepassFeature.NormalFormat,
             depthStencilFormat: TextureFormat.Depth32Float, depthWriteEnabled: true, depthCompare: PbrTargets.NearerDepth,
             fragmentEntryPoint: cutout ? "fragmentCutout" : "fragmentMain",
             vertexEntryPoint: SurfacePrograms.VertexEntry(instanced, skinned), cullMode: facing.Cull, frontFace: facing.FrontFace);
@@ -259,8 +265,8 @@ internal sealed partial class MaterialPrograms
         ObjectDisposedException.ThrowIf(_disposed, this);
         var key = (programId, SurfacePass.Shadow, instanced, skinned, default(Facing), BlendMode.Opaque, cutout);
         if (_surfacePipelines.TryGetValue(key, out var pipeline)) return pipeline;
-        var surface = RequireSurface(programId);
-        var program = instanced ? surface.DepthInstanced : surface.Depth;
+        var (single, batched) = DepthPrograms(programId);
+        var program = instanced ? batched : single;
         var entry = SurfacePrograms.VertexEntry(instanced, skinned);
         pipeline = _renderer.CreateDepthOnlyPipeline(program, TextureFormat.Depth32Float, program.VertexBuffersByEntryPoint[entry],
             vertexEntryPoint: entry, fragmentEntryPoint: cutout ? "fragmentShadowCutout" : null);
@@ -312,6 +318,14 @@ internal sealed partial class MaterialPrograms
         return pipeline;
     }
 
+    /// <summary>The depth programs of a surface shader, of its variant, or of the built-in program's extended variant.</summary>
+    private (ShaderProgramDesc Single, ShaderProgramDesc Instanced) DepthPrograms(int programId)
+    {
+        if (IsBuiltIn(programId) && VariantOf(programId) == PbrMaterialVariant.Extended) return _coverage ??= LoadCoverage();
+        var surface = VariantOf(programId) == PbrMaterialVariant.Base ? RequireSurface(programId) : GetCustom(programId).Surface!;
+        return (surface.Depth, surface.DepthInstanced);
+    }
+
     private SurfacePrograms RequireSurface(int programId) => SurfaceOf(programId)
         ?? throw new ArgumentException($"Material program {programId} is not a surface shader.", nameof(programId));
 
@@ -347,7 +361,7 @@ internal sealed partial class MaterialPrograms
 
     private void ReleaseSurfacePipelines(int programId)
     {
-        foreach (var key in _surfacePipelines.Keys.Where(key => key.ProgramId == programId).ToArray())
+        foreach (var key in _surfacePipelines.Keys.Where(key => Unfeatured(key.ProgramId) == programId).ToArray())
         {
             _surfacePipelines.Remove(key, out var pipeline);
             _renderer.DestroyPipeline(pipeline);

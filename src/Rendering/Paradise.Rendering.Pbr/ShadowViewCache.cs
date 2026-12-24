@@ -47,7 +47,8 @@ public record struct ShadowCacheStatistics
 
 
     /// <summary>Views a changed caster reaches, where it is now or where it was: one that moved, appeared, left,
-    /// changed its geometry, level of detail, material or <see cref="FrameDraw.CastsShadow"/>.</summary>
+    /// changed its geometry, level of detail, material or <see cref="FrameDraw.CastsShadow"/>, or is cut out under
+    /// parallax in a frame whose camera moved.</summary>
     public int Casters;
 }
 /// <summary>Decides which local shadow views keep their atlas tile from the last frame they were drawn, and
@@ -104,6 +105,8 @@ internal sealed class ShadowViewCache
         public PbrInstance Instance;
         public PbrPrimitive Primitive;
         public Matrix4x4 Model;
+        // Covers other texels than in the frame before, where it stands.
+        public bool Recut;
     }
 
     // A view that passed every test but the casters': kept unless a changed caster reaches it.
@@ -172,7 +175,7 @@ internal sealed class ShadowViewCache
     private bool _currentUnbounded;
     private bool _committedUnbounded;
 
-    // Positions below the shift whose caster is the baseline's at the same position with another model.
+    // Positions below the shift whose caster is the baseline's at the same position with another model or cutout.
     private int[] _changed = [];
     private int _changedCount;
     // The first position where the lists stop lining up, or -1 where they line up throughout.
@@ -291,13 +294,16 @@ internal sealed class ShadowViewCache
     /// the same position while the two lists line up. Its world box is worked out only if it changed.</summary>
     /// <param name="displaced">Whether its material's surface shader places its vertices, which then move under the
     /// same model, as a skinned caster's do.</param>
-    public void AddCaster(PbrInstance instance, PbrPrimitive primitive, in Matrix4x4 model, bool displaced = false)
+    /// <param name="recut">Whether its material cuts it out elsewhere than in the last submitted frame: the views it reaches are
+    /// drawn, as if it had moved.</param>
+    public void AddCaster(PbrInstance instance, PbrPrimitive primitive, in Matrix4x4 model, bool displaced = false, bool recut = false)
     {
         var position = _currentCount++;
         ref var state = ref _current[position];
         state.Instance = instance;
         state.Primitive = primitive;
         state.Model = model;
+        state.Recut = recut;
         if (displaced || !HasBox(primitive, in model)) _currentUnbounded = true;
         Compare(position);
     }
@@ -463,7 +469,7 @@ internal sealed class ShadowViewCache
             _shiftStart = position;
             return;
         }
-        if (now.Model == then.Model) return;
+        if (now.Model == then.Model && !now.Recut) return;
         if (_changed.Length == _changedCount) Array.Resize(ref _changed, DrawBufferCapacity.Grow(_changed.Length, _changedCount + 1));
         _changed[_changedCount++] = position;
     }
@@ -606,7 +612,7 @@ internal sealed class ShadowViewCache
             if (_committedIndex.TryGetValue(new CasterKey(now.Instance, now.Primitive), out var then) && !_matched[then])
             {
                 _matched[then] = true;
-                if (now.Model != _committed[then].Model) done = Reaches(in _committed[then]) || Reaches(in now);
+                if (now.Model != _committed[then].Model || now.Recut) done = Reaches(in _committed[then]) || Reaches(in now);
             }
             else
             {

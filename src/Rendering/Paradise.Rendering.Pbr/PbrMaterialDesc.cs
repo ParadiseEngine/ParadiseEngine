@@ -106,28 +106,41 @@ public sealed record PbrIridescence
 }
 
 /// <summary>Detail maps: <see cref="PbrMaterialTextures.DetailColor"/> and <see cref="PbrMaterialTextures.DetailNormal"/>, tiled over the
-/// material's own textures. Data only: no stock shading reads it yet.</summary>
+/// material's own textures.</summary>
+/// <remarks>Neither fades with distance beyond what its mip levels do, which end in the map's mean color and a flat normal.</remarks>
 public sealed record PbrDetail
 {
     /// <summary>The tiling both textures share.</summary>
     public PbrUvTransform UvTransform { get; init; } = PbrUvTransform.Identity;
-    /// <summary>0 leaves the base color alone, 1 applies the detail color whole.</summary>
+    /// <summary>How far the base color goes to the detail color: 0 leaves it alone, 1 is the detail color whole. The alpha stays
+    /// the base color's.</summary>
     public float ColorStrength { get; init; } = 1f;
-    /// <summary>0 leaves the normal alone, 1 applies the detail normal whole.</summary>
+    /// <summary>The detail normal's scale, as glTF's normal scale: 0 leaves the normal alone, 1 applies the detail normal whole,
+    /// turned to stand on the material's own normal map (reoriented normal mapping).</summary>
     public float NormalStrength { get; init; } = 1f;
 }
 
-/// <summary>A height map for parallax mapping, <see cref="PbrMaterialTextures.Height"/>. Data only: no stock shading reads it yet.</summary>
+/// <summary>A height map for parallax mapping, <see cref="PbrMaterialTextures.Height"/>: every texture of the material is read where
+/// the view ray meets the map below the surface.</summary>
+/// <remarks>It needs tangents; a surface without them draws unshifted. A masked material's depth and shadow are cut out by the
+/// same offset, the camera's, so a kept shadow view one reaches is drawn again when the camera moves. The surface itself
+/// stays flat: depth, silhouettes and self-shadowing are its geometry's. A <see cref="PbrMaterialDesc.Triplanar"/> material
+/// ignores it.</remarks>
 public sealed record PbrHeight
 {
+    /// <summary>The steps a search takes at most.</summary>
+    public const int MaxSteps = 256;
+
     /// <summary>The map's depth from white to black, in texture-coordinate units.</summary>
     public float Scale { get; init; } = 0.05f;
-    /// <summary>Steps of the parallax search.</summary>
+    /// <summary>Steps of the parallax search, up to <see cref="MaxSteps"/>; 0 is no parallax.</summary>
     public int Steps { get; init; } = 16;
     public PbrUvTransform UvTransform { get; init; } = PbrUvTransform.Identity;
 }
 
-/// <summary>Triplanar mapping: the material's textures projected along the world's axes. Data only: no stock shading reads it yet.</summary>
+/// <summary>Triplanar mapping: every texture of the material projected along the world's three axes and blended by the normal,
+/// for surfaces without usable texture coordinates.</summary>
+/// <remarks>The pattern stands still in the world: it does not follow an object that moves, turns or deforms.</remarks>
 public sealed record PbrTriplanar
 {
     /// <summary>Texture repeats a world unit.</summary>

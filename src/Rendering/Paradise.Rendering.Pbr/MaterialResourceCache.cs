@@ -58,8 +58,11 @@ public sealed class MaterialResourceCache : IDisposable
 
     /// <param name="DepthGroup">The standard entries alone, in the stock layout the depth passes' cutout pipelines
     /// bind: valid for a cutout material of a custom program, whose own group holds its extras too.</param>
-    /// <param name="SurfaceDepth">Whether the depth passes draw it with its surface shader's own depth program: it is
-    /// cut out by the surface's opacity, or placed by its vertex hook.</param>
+    /// <param name="DepthProgram">The surface-shader depth program the prepass and the shadow casters draw it with, where it is
+    /// cut out by the surface's opacity or placed by its vertex hook, or the extended variant of one, the stock one included,
+    /// where its features move the opacity that cuts it out; 0 where the stock depth programs draw it.</param>
+    /// <param name="Featured">Whether the main pass draws it with the features' fragment entries of its extended variant.</param>
+    /// <param name="CoverageFollowsCamera">Whether what it covers depends on the camera's position (parallax), in its shadow too.</param>
     /// <param name="Displaces">Whether its surface shader moves its vertices, in every pass.</param>
     /// <param name="ParameterBuffers">One for each block of <paramref name="Parameters"/>, which the material owns.</param>
     /// <param name="Variant">The variant of its program the main pass draws it with.</param>
@@ -69,12 +72,16 @@ public sealed class MaterialResourceCache : IDisposable
     private sealed record MaterialEntry(BufferHandle Ubo, BindGroupHandle Group, bool Blend, int ProgramId,
         BindGroupEntryDesc[] Entries, BindGroupLayoutDesc Layout, TextureKey[] Textures,
         TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull, bool Cutout,
-        BindGroupHandle DepthGroup = default, bool SurfaceDepth = false, bool Displaces = false,
+        BindGroupHandle DepthGroup = default, int DepthProgram = 0, bool Featured = false, bool CoverageFollowsCamera = false, bool Displaces = false,
         MaterialParameters? Parameters = null, BufferHandle[]? ParameterBuffers = null, BufferHandle ExtendedUbo = default,
         PbrMaterialVariant Variant = PbrMaterialVariant.Base)
     {
         /// <summary>Whether <see cref="Group"/> holds the reserved bindings, so that the passes without a variant bind another.</summary>
         public bool Extended => ExtendedUbo.IsValid;
+
+        /// <summary>Whether the depth passes draw it with its surface shader's extended depth program, which binds what the main
+        /// pass does; the stock one binds a <see cref="DepthGroup"/> of its own.</summary>
+        public bool SurfaceDepthVariant => ProgramId != 0 && DepthProgram != ProgramId && DepthProgram != 0;
     }
 
     /// <summary>The built-in group-2 entries every material carries: the material UBO, five
@@ -96,6 +103,15 @@ public sealed class MaterialResourceCache : IDisposable
     /// <summary>The group-2 layout of a program's variant for a named material that wants it, or null where the program or the
     /// device does not offer it; a cache without a renderer has no variants.</summary>
     internal Func<int, PbrMaterialVariant, string?, BindGroupLayoutDesc?>? VariantMaterialGroup { private get; init; }
+
+    /// <summary>Whether the depth passes have a program of a program's variant.</summary>
+    internal Func<int, PbrMaterialVariant, bool>? HasDepthVariant { private get; init; }
+
+    /// <summary>The group-2 layout of the built-in program's extended depth program.</summary>
+    internal Func<BindGroupLayoutDesc>? CoverageGroup { private get; init; }
+
+    /// <summary>Told the name of each material whose height map does nothing because it is triplanar.</summary>
+    internal Action<string?>? ParallaxIgnored { private get; init; }
 
     public MaterialResourceCache(IRenderer renderer, ShaderProgramDesc program, ushort maxAnisotropy = 16)
         : this(renderer, program, maxAnisotropy, registry: null)
@@ -321,6 +337,15 @@ public sealed class MaterialResourceCache : IDisposable
             (variant, variantLayout) = (wanted, offered);
             break;
         }
+        var parallax = variant == PbrMaterialVariant.Extended && textures.Height is { IsEmpty: false } && material.Height is { Steps: > 0, Scale: not 0f };
+        if (parallax && material.Triplanar is not null)
+        {
+            parallax = false;
+            ParallaxIgnored?.Invoke(material.Name);
+        }
+        var detail = (textures.DetailColor is { IsEmpty: false } && material.Detail is { ColorStrength: not 0f })
+            || (textures.DetailNormal is { IsEmpty: false } && material.Detail is { NormalStrength: not 0f });
+        var featured = variant == PbrMaterialVariant.Extended && (detail || parallax || material.Triplanar is not null);
         // A variant without the reserved bindings has the base layout, so one group serves every pass.
         var bindsExtended = variantLayout.Entries.Length > layout.Entries.Length;
 
@@ -367,7 +392,13 @@ public sealed class MaterialResourceCache : IDisposable
             var surface = _surfaceDisplaces.TryGetValue(programId, out var displaces);
             var cutout = material.AlphaMode == PbrAlphaMode.Mask && !blend
                 && (programId == 0 || surface || _programOptions[programId].StockAlphaCutout);
-            if (bindsExtended)
+            var movesCoverage = cutout && variant == PbrMaterialVariant.Extended && (parallax || material.Triplanar is not null)
+                && HasDepthVariant?.Invoke(programId, variant) == true;
+            if (movesCoverage && !surface)
+            {
+                depthGroup = CreateCoverageGroup(materialId, entries);
+            }
+            else if (bindsExtended)
             {
                 if (surface || cutout) depthGroup = CreateBaseGroup(materialId, layout, entries);
             }
@@ -380,7 +411,9 @@ public sealed class MaterialResourceCache : IDisposable
                 opaque && (programId == 0 || _programOptions[programId].OpaqueCoverage),
                 opaque && (programId == 0 || _programOptions[programId].AllowsOpaqueReordering),
                 material.DoubleSided ? CullMode.None : CullMode.Back,
-                cutout, depthGroup, surface && (cutout || displaces), displaces, parameters, parameterBuffers, extendedUbo, variant);
+                cutout, depthGroup,
+                movesCoverage ? MaterialPrograms.VariantId(programId, variant) : surface && (cutout || displaces) ? programId : 0,
+                featured, movesCoverage && parallax, displaces, parameters, parameterBuffers, extendedUbo, variant);
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
             _materialCount++;
@@ -405,6 +438,16 @@ public sealed class MaterialResourceCache : IDisposable
     private BindGroupHandle CreateBaseGroup(int materialId, BindGroupLayoutDesc layout, BindGroupEntryDesc[] entries) =>
         _renderer.CreateBindGroup(new BindGroupDesc($"PbrMaterialDepthGroup[{materialId}]", layout,
             entries.AsMemory(0, layout.Entries.Length)));
+
+    /// <summary>The group <c>depthCoverage.slang</c> binds: the standard entries, then the extended block and the height map, which
+    /// are the first and the last of the reserved ones.</summary>
+    private BindGroupHandle CreateCoverageGroup(int materialId, BindGroupEntryDesc[] entries) =>
+        _renderer.CreateBindGroup(new BindGroupDesc($"PbrMaterialDepthGroup[{materialId}]", CoverageGroup!(), new[]
+        {
+            entries[0], entries[1], entries[2], entries[3], entries[4], entries[5], entries[6],
+            entries[StandardMaterialEntryCount] with { Binding = StandardMaterialEntryCount },
+            entries[^1] with { Binding = StandardMaterialEntryCount + 1 },
+        }));
 
     /// <summary>The variants a material asks for, the one that draws the most of it first: it takes the first its program and
     /// the device offer, and the base program where they offer none. The one place that decides it.</summary>
@@ -461,7 +504,7 @@ public sealed class MaterialResourceCache : IDisposable
             DetailColorStrength = detail.ColorStrength,
             DetailNormalStrength = detail.NormalStrength,
             HeightScale = height.Scale,
-            HeightSteps = (uint)Math.Max(height.Steps, 0),
+            HeightSteps = (uint)Math.Clamp(height.Steps, 0, PbrHeight.MaxSteps),
             Triplanar = material.Triplanar is null ? 0u : 1u,
             TriplanarScale = triplanar.Scale,
             TriplanarSharpness = triplanar.Sharpness,
@@ -519,7 +562,7 @@ public sealed class MaterialResourceCache : IDisposable
     private static readonly PbrAnisotropy s_noAnisotropy = new();
     private static readonly PbrSpecular s_noSpecular = new();
     private static readonly PbrIridescence s_noIridescence = new();
-    private static readonly PbrDetail s_noDetail = new();
+    private static readonly PbrDetail s_noDetail = new() { ColorStrength = 0f, NormalStrength = 0f };
     private static readonly PbrHeight s_noHeight = new() { Scale = 0f };
     private static readonly PbrTriplanar s_noTriplanar = new();
 
@@ -722,11 +765,12 @@ public sealed class MaterialResourceCache : IDisposable
     /// <summary>The variant of its program the main pass draws the material with.</summary>
     public PbrMaterialVariant VariantOf(int materialId) => GetMaterial(materialId).Variant;
 
-    /// <summary>What the main pass draws the material with: its program, or a variant of it.</summary>
+    /// <summary>What the main pass draws the material with: its program, or a variant of it, and through which entries.</summary>
     internal int GetDrawProgramId(int materialId)
     {
         var material = GetMaterial(materialId);
-        return MaterialPrograms.VariantId(material.ProgramId, material.Variant);
+        var programId = MaterialPrograms.VariantId(material.ProgramId, material.Variant);
+        return material.Featured ? MaterialPrograms.FeaturedId(programId) : programId;
     }
 
     /// <param name="uniformBlocks">The program's reflected uniform blocks, which material parameters are checked against.</param>
@@ -792,12 +836,11 @@ public sealed class MaterialResourceCache : IDisposable
     }
 
     /// <summary>The surface shader whose own depth program draws the material in the prepass and the shadow
-    /// casters, or 0 where the stock depth programs draw it.</summary>
-    internal int SurfaceDepthProgram(int materialId)
-    {
-        var material = GetMaterial(materialId);
-        return material.SurfaceDepth ? material.ProgramId : 0;
-    }
+    /// casters, or the variant of one, which the built-in program has too; 0 where the stock depth programs draw it.</summary>
+    internal int SurfaceDepthProgram(int materialId) => GetMaterial(materialId).DepthProgram;
+
+    /// <summary>Whether what the material covers in a shadow changes as the camera moves.</summary>
+    internal bool CoverageFollowsCamera(int materialId) => GetMaterial(materialId).CoverageFollowsCamera;
 
     /// <summary>Whether the material's surface shader moves its vertices, so that every pass places them with its
     /// own program and its bounds hold nothing.</summary>
@@ -840,10 +883,18 @@ public sealed class MaterialResourceCache : IDisposable
 
     public BindGroupHandle GetBindGroup(int materialId) => GetMaterial(materialId).Group;
 
-    /// <summary>The group the passes besides the main one bind: for a material <see cref="IsCutout"/> reports, its standard
-    /// entries in the stock layout, whatever its program adds to them; for a surface shader's, its program's base layout,
-    /// without the reserved entries of an extended material.</summary>
+    /// <summary>The group the prepass and the shadow casters bind, for the program <see cref="SurfaceDepthProgram"/> names: for a
+    /// material <see cref="IsCutout"/> reports, its standard entries in the stock layout, whatever its program adds to them,
+    /// with what moves its coverage where something does; for a surface shader's, its program's base layout, or the variant's.</summary>
     internal BindGroupHandle GetDepthBindGroup(int materialId)
+    {
+        var material = GetMaterial(materialId);
+        return material.SurfaceDepthVariant || !material.DepthGroup.IsValid ? material.Group : material.DepthGroup;
+    }
+
+    /// <summary>The group a surface shader's motion and depth priming programs bind, which have no variant: its program's base
+    /// layout, without the reserved entries of an extended material.</summary>
+    internal BindGroupHandle GetBaseBindGroup(int materialId)
     {
         var material = GetMaterial(materialId);
         return material.DepthGroup.IsValid ? material.DepthGroup : material.Group;

@@ -49,12 +49,17 @@ public sealed partial class SlangCompiler
         var main = Program("", "surfaceMain.slang", layered);
         var variants = PbrMaterialVariants.OfSurfaces.ToDictionary(static info => info.Variant,
             info => Program(info.SurfaceSuffix, "surfaceMain.slang", [.. info.Defines.Select(static define => "#define " + define)]));
+        var depthVariants = PbrMaterialVariants.OfSurfaces.Where(static info => info.HasDepthProgram).ToDictionary(static info => info.Variant,
+            info => Program(info.SurfaceDepthSuffix, "surfaceDepth.slang", [.. info.Defines.Select(static define => "#define " + define)]));
         var depth = Program(".depth", "surfaceDepth.slang", layered);
         var motion = Program(".motion", "surfaceMotion.slang", layered);
         var description = Path.Combine(root, surface.Name + ".surface.json");
         WriteLines(description, $"{{ \"displaces\": {(displaces ? "true" : "false")} }}");
         return new SlangSurfaceGeneration(surface, displaces, main, variants, depth, motion,
-            [probe, main.Path, .. variants.Values.Select(static variant => variant.Path), depth.Path, motion.Path, description]);
+            [probe, main.Path, .. variants.Values.Concat(depthVariants.Values).Select(static variant => variant.Path), depth.Path, motion.Path, description])
+        {
+            DepthVariants = depthVariants,
+        };
     }
 
     /// <summary>Generates <paramref name="surface"/>'s programs as <see cref="GenerateSurface"/> does, under
@@ -75,6 +80,8 @@ public sealed partial class SlangCompiler
         var generation = GenerateSurface(surface, ResolveLinks(Path.Combine(outputDirectory, "surface")), cancellationToken);
         var variants = generation.Variants.ToDictionary(static variant => variant.Key,
             variant => Task.Run(() => Compile(variant.Value, outputDirectory, cancellationToken), CancellationToken.None));
+        var depthVariants = generation.DepthVariants.ToDictionary(static variant => variant.Key,
+            variant => Task.Run(() => Compile(variant.Value, outputDirectory, cancellationToken), CancellationToken.None));
         var depth = Task.Run(() => Compile(generation.Depth, outputDirectory, cancellationToken), CancellationToken.None);
         var motion = Task.Run(() => Compile(generation.Motion, outputDirectory, cancellationToken), CancellationToken.None);
         SlangCompilation main;
@@ -87,7 +94,7 @@ public sealed partial class SlangCompiler
             // No compiler outlives the call, whichever way it ends.
             try
             {
-                Task.WaitAll([.. variants.Values, depth, motion]);
+                Task.WaitAll([.. variants.Values, .. depthVariants.Values, depth, motion]);
             }
             catch (AggregateException)
             {
@@ -96,7 +103,8 @@ public sealed partial class SlangCompiler
         }
 
         return new SlangSurfaceCompilation(generation, main,
-            variants.ToDictionary(static variant => variant.Key, static variant => variant.Value.GetAwaiter().GetResult()), depth.GetAwaiter().GetResult(),
+            variants.ToDictionary(static variant => variant.Key, static variant => variant.Value.GetAwaiter().GetResult()),
+            depthVariants.ToDictionary(static variant => variant.Key, static variant => variant.Value.GetAwaiter().GetResult()), depth.GetAwaiter().GetResult(),
             motion.GetAwaiter().GetResult(), Stopwatch.GetElapsedTime(started));
     }
 
@@ -160,22 +168,30 @@ public sealed partial class SlangCompiler
 /// <param name="Motion">The motion vectors' program, <c>Shaders.&lt;name&gt;.motion</c>.</param>
 /// <param name="Files">Every file written: the probe, the programs' sources and the surface's description.</param>
 public sealed record SlangSurfaceGeneration(SlangSurfaceSource Surface, bool Displaces, SlangShaderSource Main,
-    IReadOnlyDictionary<PbrMaterialVariant, SlangShaderSource> Variants, SlangShaderSource Depth, SlangShaderSource Motion, IReadOnlyList<string> Files);
+    IReadOnlyDictionary<PbrMaterialVariant, SlangShaderSource> Variants, SlangShaderSource Depth, SlangShaderSource Motion, IReadOnlyList<string> Files)
+{
+    /// <summary>The depth program as each variant that <see cref="PbrMaterialVariantInfo.HasDepthProgram"/>,
+    /// <c>Shaders.&lt;name&gt;.extended.depth</c> say.</summary>
+    public IReadOnlyDictionary<PbrMaterialVariant, SlangShaderSource> DepthVariants { get; init; } =
+        new Dictionary<PbrMaterialVariant, SlangShaderSource>();
+}
 
 /// <summary>The outcome of one <see cref="SlangCompiler.CompileSurface"/>: a surface shader's programs, or why
 /// some are missing.</summary>
 public sealed class SlangSurfaceCompilation
 {
     internal SlangSurfaceCompilation(SlangSurfaceGeneration generation, SlangCompilation main,
-        IReadOnlyDictionary<PbrMaterialVariant, SlangCompilation> variants, SlangCompilation depth, SlangCompilation motion, TimeSpan duration)
+        IReadOnlyDictionary<PbrMaterialVariant, SlangCompilation> variants, IReadOnlyDictionary<PbrMaterialVariant, SlangCompilation> depthVariants,
+        SlangCompilation depth, SlangCompilation motion, TimeSpan duration)
     {
         Surface = generation.Surface;
         Displaces = generation.Displaces;
         Main = main;
         Variants = variants;
+        DepthVariants = depthVariants;
         Depth = depth;
         Motion = motion;
-        Programs = [main, .. variants.Values, depth, motion];
+        Programs = [main, .. variants.Values, .. depthVariants.Values, depth, motion];
         Duration = duration;
         // The generated sources are the compile's own outputs: what it depends on is the surface's file and what that and
         // the templates include.
@@ -201,7 +217,9 @@ public sealed class SlangSurfaceCompilation
             new SlangShaderSource(surface.Name + ".depth", source),
             new SlangShaderSource(surface.Name + ".motion", source), []);
         return new SlangSurfaceCompilation(generation, Program(""),
-            PbrMaterialVariants.OfSurfaces.ToDictionary(static info => info.Variant, info => Program(info.SurfaceSuffix)), Program(".depth"), Program(".motion"), TimeSpan.Zero);
+            PbrMaterialVariants.OfSurfaces.ToDictionary(static info => info.Variant, info => Program(info.SurfaceSuffix)),
+            PbrMaterialVariants.OfSurfaces.Where(static info => info.HasDepthProgram).ToDictionary(static info => info.Variant, info => Program(info.SurfaceDepthSuffix)),
+            Program(".depth"), Program(".motion"), TimeSpan.Zero);
     }
 
     public SlangSurfaceSource Surface { get; }
@@ -214,10 +232,13 @@ public sealed class SlangSurfaceCompilation
     /// <summary>The main program's variants.</summary>
     public IReadOnlyDictionary<PbrMaterialVariant, SlangCompilation> Variants { get; }
 
+    /// <summary>The depth program's variants.</summary>
+    public IReadOnlyDictionary<PbrMaterialVariant, SlangCompilation> DepthVariants { get; }
+
     public SlangCompilation Depth { get; }
     public SlangCompilation Motion { get; }
 
-    /// <summary><see cref="Main"/>, <see cref="Variants"/>, <see cref="Depth"/> and <see cref="Motion"/>, in that order.</summary>
+    /// <summary><see cref="Main"/>, <see cref="Variants"/>, <see cref="DepthVariants"/>, <see cref="Depth"/> and <see cref="Motion"/>, in that order.</summary>
     public IReadOnlyList<SlangCompilation> Programs { get; }
 
     /// <summary>Whether all of them compiled: a surface is replaced with all of them or none.</summary>
@@ -234,6 +255,7 @@ public sealed class SlangSurfaceCompilation
         ? new PbrSurfaceShader(Main.Program!, Depth.Program!, Motion.Program!, Displaces) 
         {
             Variants = Variants.ToDictionary(static variant => variant.Key, static variant => variant.Value.Program!),
+            DepthVariants = DepthVariants.ToDictionary(static variant => variant.Key, static variant => variant.Value.Program!),
         }
         : null;
 }

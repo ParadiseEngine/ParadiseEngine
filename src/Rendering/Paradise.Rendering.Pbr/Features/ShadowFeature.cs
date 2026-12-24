@@ -416,13 +416,15 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
             }
             if (!_cache.EndSample()) return;
         }
+        var cameraMoved = _ctx.Scene.Camera.Position != _drawnCamera;
         _cache.BeginCasters(count);
         for (var i = 0; i < count; i++)
         {
             var draw = Caster(i);
             if (!draw.CastsShadow) continue;
             _cache.AddCaster(draw.Instance, draw.Primitive, in objects[draw.ObjectIndex].Model,
-                _ctx.Materials.Displaces(draw.Primitive.MaterialId));
+                _ctx.Materials.Displaces(draw.Primitive.MaterialId),
+                recut: cameraMoved && _ctx.Materials.CoverageFollowsCamera(draw.Primitive.MaterialId));
         }
         _cache.EndCasters();
     }
@@ -449,7 +451,14 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     }
 
     /// <summary>A view counts as drawn only when its frame reached the GPU with the atlas pass in it (#439).</summary>
-    public void EndFrame(bool submitted) => _cache.EndFrame(submitted, _atlasRecorded);
+    public void EndFrame(bool submitted)
+    {
+        _cache.EndFrame(submitted, _atlasRecorded);
+        if (submitted) _drawnCamera = _ctx.Scene.Camera.Position;
+    }
+
+    // Where the camera was in the last submitted frame: a caster cut out under parallax covers what that camera saw.
+    private Vector3 _drawnCamera;
 
     private static void RecordAtlas(ShadowFeature self, ref PassRecording pass, int _)
     {

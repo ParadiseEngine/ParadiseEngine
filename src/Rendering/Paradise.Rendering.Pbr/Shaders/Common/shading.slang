@@ -708,14 +708,14 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
 }
 
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL
-/// KHR_materials_transmission's factor times its texture. Read here, with the derivatives still defined,
-/// since PbrSurface has no field for it.
-float materialTransmission(float2 texcoord)
+// The transmission texture where the stock surface read the material's others (resolveExtendedSurface), 1 without one:
+// PbrSurface has no field for it.
+static float resolvedTransmission;
+
+/// KHR_materials_transmission's factor times its texture.
+float materialTransmission()
 {
-    float transmission = material.transmissionFactor;
-    if ((materialExtended.textures & MaterialTransmissionTexture) != 0u)
-        transmission *= materialTransmissionTexture.Sample(baseColorSampler, transformUv(materialExtended.transmissionUv, texcoord)).r;
-    return saturate(transmission);
+    return saturate(material.transmissionFactor * resolvedTransmission);
 }
 #endif
 
@@ -728,7 +728,7 @@ float4 shadeLayered(FragmentInput input, float3 N, float4 baseColor, float metal
     preparePbrLayers(layers);
     return lightPbrSurface(input, N, baseColor, metallic, roughness, occlusion, emissive, layers
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL
-        , materialTransmission(input.texcoord)
+        , materialTransmission()
 #endif
         );
 }
@@ -739,7 +739,7 @@ float4 shadeLayeredMasked(FragmentInput input, float3 N, float4 baseColor, float
     preparePbrSurface(input, N, baseColor, metallic, roughness, emissive);
     preparePbrLayers(layers);
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL
-    float transmission = materialTransmission(input.texcoord);
+    float transmission = materialTransmission();
 #endif
     if (!covered)
     {
