@@ -611,15 +611,16 @@ medians of five runs in rotating order, in ms):
 
 | Every material | Vulkan backend | Dawn |
 |---|---:|---:|
-| stock, no feature (`main` before #590: 1.165 and 1.704) | 1.167 | 1.704 |
-| extended, no feature (`main` before #590: 1.956 and 1.901) | 1.955 | 1.901 |
-| detail color and normal | 2.501 | 2.294 |
-| triplanar | 2.629 | 2.425 |
-| parallax, 16 steps | 3.316 | 3.211 |
-| detail and triplanar | 3.486 | 3.146 |
+| stock, no feature (`main` before #590: 1.164 and 1.901) | 1.164 | 1.704 |
+| extended, a texture in every extension slot, no feature (`main` before #590: 1.655 and 2.359) | 1.547 | 2.294 |
+| detail color and normal | 1.725 | 2.359 |
+| triplanar | 1.798 | 2.490 |
+| parallax, 16 steps | 2.204 | 3.277 |
+| detail and triplanar | 2.361 | 3.277 |
 
-Runs of one row lie within 0.03 ms on the Vulkan backend and within one 0.066 ms timestamp step on Dawn. The scene's materials have
-no stock textures, so real ones, whose reads the mappings multiply, cost more.
+Runs of one row lie within 0.02 ms on the Vulkan backend. On Dawn, whose timestamps step by 0.066 ms, other work on the machine
+raised some runs by up to 0.26 ms. The features' rows have no extension textures. The scene's materials have no stock textures
+either, so real ones, whose reads the mappings multiply, cost more.
 
 ### GPU-driven instances
 
