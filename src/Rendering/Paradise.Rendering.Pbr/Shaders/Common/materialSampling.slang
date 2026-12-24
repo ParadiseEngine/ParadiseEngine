@@ -247,29 +247,81 @@ float materialCoverageAlpha(MaterialSampling sampling)
 
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL
 
-/// The material's normal map with its detail normal over it, combined in each projection's tangent space.
-float3 sampleDetailedNormal(MaterialSampling sampling)
+/// The material's own textures as read for a fragment.
+struct MaterialTexels
 {
-    if ((materialExtended.textures & MaterialDetailNormalTexture) == 0u)
-        return sampleMaterialNormal(normalTexture, baseColorSampler, material.normalUv, material.normalScale, sampling);
+    float4 baseColor; // with the detail color over it, and the material's factor in
+    float4 metallicRoughness;
+    float3 normal;    // with the detail normal on it: tangent-space, then world-space
+    float occlusion;
+    float3 emissive;
+};
+
+static const int PlainMapping = 0;
+static const int ShiftedMapping = 1;
+static const int PlanarMapping = 2;
+
+float4 readMapped<let Mapping : int>(Texture2D<float4> texture, UvTransform transform, MaterialSampling sampling, int axis)
+{
+    if (Mapping == PlanarMapping) return samplePlane(texture, baseColorSampler, transform, sampling, axis);
+    if (Mapping == ShiftedMapping) return sampleShifted(texture, baseColorSampler, transform, sampling);
+    return texture.Sample(baseColorSampler, transformUv(transform, sampling.texcoord));
+}
+
+MaterialTexels readTexels<let Mapping : int>(MaterialSampling sampling, int axis)
+{
+    MaterialTexels texels;
+    texels.baseColor = readMapped<Mapping>(baseColorTexture, material.baseColorUv, sampling, axis) * material.baseColorFactor;
+    if ((materialExtended.textures & MaterialDetailColorTexture) != 0u && materialExtended.detailColorStrength != 0.0)
+    {
+        float3 detail = readMapped<Mapping>(materialDetailColorTexture, materialExtended.detailUv, sampling, axis).rgb;
+        texels.baseColor.rgb = lerp(texels.baseColor.rgb, detail, materialExtended.detailColorStrength);
+    }
+    texels.metallicRoughness = readMapped<Mapping>(metallicRoughnessTexture, material.metallicRoughnessUv, sampling, axis);
+    texels.normal = unpackNormal(readMapped<Mapping>(normalTexture, material.normalUv, sampling, axis).xy, material.normalScale);
+    if ((materialExtended.textures & MaterialDetailNormalTexture) != 0u && materialExtended.detailNormalStrength != 0.0)
+    {
+        float2 detail = readMapped<Mapping>(materialDetailNormalTexture, materialExtended.detailUv, sampling, axis).xy;
+        texels.normal = reorientNormal(texels.normal, unpackNormal(detail, materialExtended.detailNormalStrength));
+    }
+    texels.occlusion = readMapped<Mapping>(occlusionTexture, material.occlusionUv, sampling, axis).r;
+    texels.emissive = readMapped<Mapping>(emissiveTexture, material.emissiveUv, sampling, axis).rgb;
+    return texels;
+}
+
+/// All of the material's own textures at once: what sampleMaterialColor and sampleMaterialNormal would read, with one branch
+/// on the mapping where each of them has its own (docs/development/rendering.md has what those cost).
+MaterialTexels readMaterial(MaterialSampling sampling)
+{
+    MaterialTexels texels;
     if (materialIsTriplanar())
     {
-        float3 blended = float3(0.0, 0.0, 0.0);
+        texels.baseColor = float4(0.0, 0.0, 0.0, 0.0);
+        texels.metallicRoughness = float4(0.0, 0.0, 0.0, 0.0);
+        texels.normal = float3(0.0, 0.0, 0.0);
+        texels.occlusion = 0.0;
+        texels.emissive = float3(0.0, 0.0, 0.0);
         [ForceUnroll]
         for (int axis = 0; axis < 3; axis++)
             if (sampling.weights[axis] > 0.0)
             {
-                float3 base = unpackNormal(samplePlane(normalTexture, baseColorSampler, material.normalUv, sampling, axis).xy, material.normalScale);
-                float3 detail = unpackNormal(samplePlane(materialDetailNormalTexture, baseColorSampler, materialExtended.detailUv, sampling, axis).xy,
-                    materialExtended.detailNormalStrength);
-                blended += sampling.weights[axis] * planeToWorld(reorientNormal(base, detail), sampling, axis);
+                float weight = sampling.weights[axis];
+                MaterialTexels plane = readTexels<PlanarMapping>(sampling, axis);
+                texels.baseColor += weight * plane.baseColor;
+                texels.metallicRoughness += weight * plane.metallicRoughness;
+                texels.normal += weight * planeToWorld(plane.normal, sampling, axis);
+                texels.occlusion += weight * plane.occlusion;
+                texels.emissive += weight * plane.emissive;
             }
-        return normalize(blended);
+        texels.normal = normalize(texels.normal);
+        return texels;
     }
-    float3 base = unpackNormal(sampleMaterialColor(normalTexture, baseColorSampler, material.normalUv, sampling).xy, material.normalScale);
-    float3 detail = unpackNormal(sampleMaterialColor(materialDetailNormalTexture, baseColorSampler, materialExtended.detailUv, sampling).xy,
-        materialExtended.detailNormalStrength);
-    return tangentToWorld(reorientNormal(base, detail), sampling);
+    if (materialHasParallax())
+        texels = readTexels<ShiftedMapping>(sampling, 0);
+    else
+        texels = readTexels<PlainMapping>(sampling, 0);
+    texels.normal = tangentToWorld(texels.normal, sampling);
+    return texels;
 }
 
 #endif // PARADISE_PBR_EXTENDED_MATERIAL

@@ -553,7 +553,7 @@ public sealed class MaterialResourceCache : IDisposable
     private static readonly PbrAnisotropy s_noAnisotropy = new();
     private static readonly PbrSpecular s_noSpecular = new();
     private static readonly PbrIridescence s_noIridescence = new();
-    private static readonly PbrDetail s_noDetail = new();
+    private static readonly PbrDetail s_noDetail = new() { ColorStrength = 0f, NormalStrength = 0f };
     private static readonly PbrHeight s_noHeight = new() { Scale = 0f };
     private static readonly PbrTriplanar s_noTriplanar = new();
 

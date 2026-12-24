@@ -547,7 +547,23 @@ Preserve these contracts:
 - `MaterialMapping.cs` in the tests is the C# twin of the search and of the projections, and `MaterialFeatureTests` compares
   whole images with it. Change the two together.
 
-BENCHMARK_PLACEHOLDER
+What a feature costs, on the benchmark's stress scene with every material using it (`--with detail-materials`,
+`triplanar-materials`, `parallax-materials`; `Main` pass, CPU path, 12,500 instances, 1080p, RX 6900 XT through Dozen,
+medians of five runs in rotating order, in ms):
+
+| Every material | Vulkan backend | Dawn |
+|---|---:|---:|
+| stock, no feature (`main` before #590: 1.176 and 1.704) | 1.180 | 1.704 |
+| extended, no feature (`main` before #590: 1.977 and 1.901) | 2.318 | 2.097 |
+| detail color and normal | 2.517 | 2.359 |
+| triplanar | 2.646 | 2.425 |
+| parallax, 16 steps | 3.336 | 3.277 |
+| detail and triplanar | 3.501 | 3.146 |
+
+Runs of one row lie within 0.02 ms on the Vulkan backend and within one 0.066 ms timestamp step on Dawn. The second row is what
+the features cost a material that is extended for its extension textures alone: 0.34 ms and 0.20 ms, of which a build without the
+two mappings saves 0.21 and 0.10 ms, and one without detail as well all of it. `readMaterial` branches on the mapping once for
+all of the material's textures for that reason; a branch in each read made the row 2.515 and 2.228 ms.
 
 ### GPU-driven instances
 

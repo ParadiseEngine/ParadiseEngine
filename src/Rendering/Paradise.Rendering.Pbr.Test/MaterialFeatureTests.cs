@@ -729,6 +729,20 @@ public class MaterialFeatureTests
 
     // ---- What does not apply ----
 
+    /// <summary>The features' maps without their records: bound, and neutral.</summary>
+    [Test]
+    public async Task a_map_without_its_feature_draws_nothing()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var plain = Featured(Feature.Detail) with { Detail = null };
+        var bare = DrawCube(backend, pbr, plain, s_every with { DetailColor = null, DetailNormal = null, Height = null });
+        var mapped = DrawCube(backend, pbr, plain, s_every);
+        await Assert.That(Differing(mapped, bare, 1)).IsEqualTo(0);
+        await Assert.That(Differing(DrawCube(backend, pbr, Featured(Feature.Detail), s_every), bare, 6)).IsGreaterThan(1500);
+    }
+
     private sealed class Capture : ILogger
     {
         public List<string> Messages { get; } = [];

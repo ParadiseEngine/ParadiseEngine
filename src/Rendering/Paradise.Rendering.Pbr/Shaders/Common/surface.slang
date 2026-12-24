@@ -126,13 +126,9 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL
     MaterialSampling sampling = materialSampling(input);
     resolvedSampling = sampling;
-    surface.baseColor = sampleMaterialColor(baseColorTexture, baseColorSampler, material.baseColorUv, sampling) * material.baseColorFactor;
-    if ((materialExtended.textures & MaterialDetailColorTexture) != 0u)
-    {
-        float3 detail = sampleMaterialColor(materialDetailColorTexture, baseColorSampler, materialExtended.detailUv, sampling).rgb;
-        surface.baseColor.rgb = lerp(surface.baseColor.rgb, detail, materialExtended.detailColorStrength);
-    }
-    float4 metallicRoughnessSample = sampleMaterialColor(metallicRoughnessTexture, baseColorSampler, material.metallicRoughnessUv, sampling);
+    MaterialTexels texels = readMaterial(sampling);
+    surface.baseColor = texels.baseColor;
+    float4 metallicRoughnessSample = texels.metallicRoughness;
 #else
     float2 baseUv = transformBaseColorUv(input.texcoord);
     float4 baseColorSample = baseColorTexture.Sample(baseColorSampler, baseUv);
@@ -161,11 +157,9 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
     // Back-facing fragments shade with the negated geometric normal (Godot's double-sided
     // convention: `normal_interp * (FRONT_FACING ? 1.0 : -1.0)` before normal mapping).
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL
-    surface.N = sampleDetailedNormal(sampling);
-    float occlusionSample = sampleMaterialColor(occlusionTexture, baseColorSampler, material.occlusionUv, sampling).r;
-    surface.occlusion = lerp(1.0, occlusionSample, material.occlusionStrength);
-    surface.emissive = sampleMaterialColor(emissiveTexture, baseColorSampler, material.emissiveUv, sampling).rgb * material.emissiveFactor
-                     + procEmissive;
+    surface.N = texels.normal;
+    surface.occlusion = lerp(1.0, texels.occlusion, material.occlusionStrength);
+    surface.emissive = texels.emissive * material.emissiveFactor + procEmissive;
 #else
     float3 geometricNormal = input.isFrontFace ? input.worldNormal : -input.worldNormal;
     surface.N = sampleNormal(input.texcoord, geometricNormal, input.worldTangent);
