@@ -280,12 +280,10 @@ internal sealed unsafe class SwapchainTarget : IVulkanTarget
         var api = _device.InstanceApi;
         api.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(_device.PhysicalDevice, _device.Surface, out var caps).CheckResult();
 
-        uint formatCount = 0;
-        api.vkGetPhysicalDeviceSurfaceFormatsKHR(_device.PhysicalDevice, _device.Surface, &formatCount, null).CheckResult();
-        var formats = stackalloc VkSurfaceFormatKHR[(int)formatCount];
-        api.vkGetPhysicalDeviceSurfaceFormatsKHR(_device.PhysicalDevice, _device.Surface, &formatCount, formats).CheckResult();
+        var formats = VulkanEnumeration.Read<VkSurfaceFormatKHR>((count, items) =>
+            api.vkGetPhysicalDeviceSurfaceFormatsKHR(_device.PhysicalDevice, _device.Surface, count, items));
         var chosen = formats[0];
-        for (var i = 0; i < formatCount; i++)
+        for (var i = 0; i < formats.Length; i++)
         {
             if (formats[i].format is VkFormat.B8G8R8A8Unorm or VkFormat.R8G8B8A8Unorm && formats[i].colorSpace == VkColorSpaceKHR.SrgbNonLinear)
             {
@@ -295,13 +293,11 @@ internal sealed unsafe class SwapchainTarget : IVulkanTarget
         }
         _format = chosen.format;
 
-        uint modeCount = 0;
-        api.vkGetPhysicalDeviceSurfacePresentModesKHR(_device.PhysicalDevice, _device.Surface, &modeCount, null).CheckResult();
-        var modes = stackalloc VkPresentModeKHR[(int)modeCount];
-        api.vkGetPhysicalDeviceSurfacePresentModesKHR(_device.PhysicalDevice, _device.Surface, &modeCount, modes).CheckResult();
+        var modes = VulkanEnumeration.Read<VkPresentModeKHR>((count, items) =>
+            api.vkGetPhysicalDeviceSurfacePresentModesKHR(_device.PhysicalDevice, _device.Surface, count, items));
         var immediate = false;
         var mailbox = false;
-        for (var i = 0; i < modeCount; i++)
+        for (var i = 0; i < modes.Length; i++)
         {
             immediate |= modes[i] == VkPresentModeKHR.Immediate;
             mailbox |= modes[i] == VkPresentModeKHR.Mailbox;
@@ -350,13 +346,10 @@ internal sealed unsafe class SwapchainTarget : IVulkanTarget
         Width = extent.width;
         Height = extent.height;
 
-        uint count = 0;
-        _device.Api.vkGetSwapchainImagesKHR(swapchain, &count, null).CheckResult();
-        var images = stackalloc VkImage[(int)count];
-        _device.Api.vkGetSwapchainImagesKHR(swapchain, &count, images).CheckResult();
-        _images = new TextureResource[count];
-        _renderFinished = new VkSemaphore[count];
-        for (var i = 0; i < count; i++)
+        var images = VulkanEnumeration.Read<VkImage>((count, items) => _device.Api.vkGetSwapchainImagesKHR(_swapchain, count, items));
+        _images = new TextureResource[images.Length];
+        _renderFinished = new VkSemaphore[images.Length];
+        for (var i = 0; i < images.Length; i++)
         {
             var texture = new TextureResource
             {
