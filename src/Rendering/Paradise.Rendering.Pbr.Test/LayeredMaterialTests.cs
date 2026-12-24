@@ -10,7 +10,7 @@ namespace Paradise.Rendering.Pbr.Test;
 /// <c>PARADISE_PBR_LAYERED_MATERIAL</c>: the variant a material that uses an extension draws through, and a surface shader
 /// that names one of the extensions' fields.</summary>
 [NotInParallel]
-public class LayeredMaterialTests
+public partial class LayeredMaterialTests
 {
     /// <summary>Odd, so that the middle pixel's centre lies on the camera's axis.</summary>
     private const uint Size = 65;
@@ -58,8 +58,8 @@ public class LayeredMaterialTests
         public PbrRenderer Pbr { get; }
         public int ProgramId { get; }
 
-        public int Material(PbrMaterialDesc desc, MaterialParameters? parameters = null) => parameters is null
-            ? Pbr.Materials.AddMaterial(in desc, default, ProgramId)
+        public int Material(PbrMaterialDesc desc, MaterialParameters? parameters = null, PbrMaterialTextures textures = default) => parameters is null
+            ? Pbr.Materials.AddMaterial(in desc, textures, ProgramId)
             : Pbr.Materials.AddMaterial(in desc, default, ProgramId, parameters);
 
         public Vector4[] Render(PbrScene scene, int frames = 1)
@@ -480,7 +480,8 @@ public class LayeredMaterialTests
         Masked,
     }
 
-    /// <param name="stockProgram">Whether the material draws through the stock program's layered variant, or a surface shader.</param>
+    /// <param name="stockProgram">Whether the material draws through the stock program's variant, or a surface shader.</param>
+    /// <param name="textured">Whether it has every extension's texture, and draws through the extended variant.</param>
     [Test]
     [Arguments(DrawPath.Instanced, true)]
     [Arguments(DrawPath.GpuDriven, true)]
@@ -490,7 +491,15 @@ public class LayeredMaterialTests
     [Arguments(DrawPath.GpuDriven, false)]
     [Arguments(DrawPath.Skinned, false)]
     [Arguments(DrawPath.Masked, false)]
-    public async Task every_path_draws_what_a_plain_draw_does(DrawPath path, bool stockProgram)
+    [Arguments(DrawPath.Instanced, true, true)]
+    [Arguments(DrawPath.GpuDriven, true, true)]
+    [Arguments(DrawPath.Skinned, true, true)]
+    [Arguments(DrawPath.Masked, true, true)]
+    [Arguments(DrawPath.Instanced, false, true)]
+    [Arguments(DrawPath.GpuDriven, false, true)]
+    [Arguments(DrawPath.Skinned, false, true)]
+    [Arguments(DrawPath.Masked, false, true)]
+    public async Task every_path_draws_what_a_plain_draw_does(DrawPath path, bool stockProgram, bool textured = false)
     {
         var backend = TryCreateHeadlessOrSkip();
         if (backend is null) return;
@@ -502,11 +511,16 @@ public class LayeredMaterialTests
                 Sheen = new PbrSheen { ColorFactor = new Vector3(0.3f, 0.1f, 0.5f), RoughnessFactor = 0.5f },
                 Anisotropy = new PbrAnisotropy { Strength = 0.7f, Rotation = 0.6f }, Iridescence = new PbrIridescence { Factor = 0.6f },
             };
+            // A transmissive material is not drawn GPU-driven.
+            if (textured && path != DrawPath.GpuDriven) desc = desc with { TransmissionFactor = 0.5f };
+            if (textured && SkipWithoutExtended(backend)) return;
             Vector4[] Draw(DrawPath? path, PbrMaterialDesc desc, out PbrPathReport report, bool stock = false)
             {
                 using var rig = new Rig(backend, stock ? null : Layered());
+                var textures = textured && desc.Clearcoat is not null ? ExtensionTextures(Enumerable.Range(0, ExtensionSlots)) : default;
                 if (path == DrawPath.Masked) desc = desc with { AlphaMode = PbrAlphaMode.Mask };
-                var material = rig.Material(desc);
+                var material = rig.Material(desc, textures: textures);
+                if (textures.Clearcoat is not null && !rig.Pbr.Materials.IsExtended(material)) throw new InvalidOperationException("Not drawn extended.");
                 var (vertices, indices) = Sphere(24, 48);
                 var joints = new float[vertices.Length / 12 * 8];
                 for (var i = 0; i < joints.Length; i += 8) joints[i + 4] = 1f;

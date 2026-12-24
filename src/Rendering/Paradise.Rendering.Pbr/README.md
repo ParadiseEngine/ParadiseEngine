@@ -235,7 +235,7 @@ one whose file names them needs nothing more:
 ```slang
 void surface(SurfaceInput input, inout PbrSurface s)
 {
-    s.clearcoat = 1;                                 // arrives as the material's factor
+    s.clearcoat = 1;                                 // arrives as the material's factor, times its texture if it draws extended
     s.clearcoatRoughness = lerp(0.05, 0.4, dirt(input.texcoord));
 }
 ```
