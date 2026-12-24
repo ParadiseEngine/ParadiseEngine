@@ -4,7 +4,7 @@ using Vortice.Vulkan;
 
 namespace Paradise.Rendering.Vulkan.Test;
 
-/// <summary>Two-call enumerations whose count changes between the calls (#588), on a fake that needs no driver.</summary>
+/// <summary>Two-call enumerations whose calls disagree (#588), on fakes that need no driver.</summary>
 public class VulkanEnumerationTests
 {
     /// <summary>A fake enumeration of the numbers from 1, with as many entries in each call as <paramref name="counts"/>
@@ -33,8 +33,44 @@ public class VulkanEnumerationTests
         public int[] Read() => VulkanEnumeration.Read<int>(Enumerate);
     }
 
-    /// <summary>The growth from nothing is the one that threw #588's exception where the driver follows the
-    /// specification: pinning an empty array gives a null pointer, which asks for the count again.</summary>
+    /// <summary>A fake enumeration of the numbers from 1 to 13, one call of which another thread's enumeration spoils as
+    /// was seen on the RX 6900 XT: it returns <see cref="VkResult.Incomplete"/>, with a count of 0 where it was asked for
+    /// the count, and with the count it was given and no entry written where it was asked for the entries.</summary>
+    private sealed unsafe class SpoiledEnumeration(int spoiledCall)
+    {
+        public const int Available = 13;
+        private int _calls;
+
+        public VkResult Enumerate(uint* count, int* items)
+        {
+            var spoiled = _calls++ == spoiledCall;
+            if (items is null)
+            {
+                *count = spoiled ? 0u : Available;
+                return spoiled ? VkResult.Incomplete : VkResult.Success;
+            }
+            if (spoiled) return VkResult.Incomplete;
+            var written = Math.Min(*count, Available);
+            for (var i = 0; i < written; i++) items[i] = i + 1;
+            *count = written;
+            return written < Available ? VkResult.Incomplete : VkResult.Success;
+        }
+
+        public int[] Read() => VulkanEnumeration.Read<int>(Enumerate);
+    }
+
+    /// <summary>What #588 was. A spoiled count threw: an empty array is pinned as a null pointer, so the second call
+    /// counted again, past the array. Spoiled entries were taken as they were, unwritten, without an error.</summary>
+    [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    public async Task a_call_spoiled_by_another_threads_enumeration_is_made_again(int spoiledCall)
+    {
+        var read = new SpoiledEnumeration(spoiledCall).Read();
+
+        await Assert.That(read).IsEquivalentTo(Enumerable.Range(1, SpoiledEnumeration.Available), CollectionOrdering.Matching);
+    }
+
     [Test]
     [Arguments(0, 3)]
     [Arguments(2, 5)]
