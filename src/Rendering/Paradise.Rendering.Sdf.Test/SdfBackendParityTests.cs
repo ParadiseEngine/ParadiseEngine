@@ -16,7 +16,7 @@ public class SdfBackendParityTests
     {
         try
         {
-            return WebGpuRenderer.CreateHeadlessWithBackend(backend, Size, Size);
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadlessWithBackend(backend, Size, Size));
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
@@ -52,7 +52,7 @@ public class SdfBackendParityTests
         IReadbackRenderer vulkan;
         try
         {
-            vulkan = VulkanRenderer.CreateHeadless(new VulkanRendererOptions(), Size, Size);
+            vulkan = GpuRequirement.Accept(VulkanRenderer.CreateHeadless(new VulkanRendererOptions(), Size, Size));
         }
         catch (Exception error) when (error is VulkanUnavailableException or DllNotFoundException)
         {

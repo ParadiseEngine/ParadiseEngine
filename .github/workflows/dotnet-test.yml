@@ -105,7 +105,8 @@ jobs:
         run: python3 .github/scripts/verify_staged_packages.py artifacts/nuget "0.0.0-ci.${{ github.run_number }}"
 
   # The full suite with a software Vulkan driver (lavapipe), so the WebGPU, PBR and UI GPU tests run
-  # instead of skipping. PARADISE_REQUIRE_GPU turns any "no adapter" skip into a failure.
+  # instead of skipping. PARADISE_REQUIRE_GPU=1 turns any "no adapter" skip into a failure and accepts
+  # a software adapter, which lavapipe is; the Metal lane below sets it to hardware (#595).
   test:
     needs: changes
     if: needs.changes.outputs.build == 'true' || needs.changes.outputs.slang == 'true' || needs.changes.outputs.aot == 'true'
@@ -223,7 +224,8 @@ jobs:
         if: ${{ !cancelled() && needs.changes.outputs.tests != '' }}
         run: bash .github/scripts/run-tests.sh gpu
         env:
-          # A missing WebGPU device fails the GPU tests instead of skipping them.
+          # A missing WebGPU device fails the GPU tests instead of skipping them. Not "hardware": lavapipe
+          # is a software adapter, and this lane is meant to run on it.
           PARADISE_REQUIRE_GPU: "1"
           # The Vulkan backend loads the Khronos validation layer and fails on its first error.
           PARADISE_VULKAN_VALIDATION: "1"
@@ -356,7 +358,10 @@ jobs:
         if: matrix.phase == 'gpu' && needs.changes.outputs.tests != ''
         run: bash .github/scripts/run-tests.sh gpu
         env:
-          PARADISE_REQUIRE_GPU: "1"
+          # A missing device fails the GPU tests, and so does a software adapter: this lane is the one
+          # that runs on a GPU, and a pass on a software rasterizer in its place would say nothing of
+          # one (#595). run-tests.sh prints the adapter each suite ran on at the end.
+          PARADISE_REQUIRE_GPU: "hardware"
           # Two at a time, the software adapters' default. The hosted runner's GPU is a shared
           # virtual one: at 4, a fresh device's first frame often landed after the five-second
           # waits (readbacks and frame pacing) in whichever PBR tests started together (#537).

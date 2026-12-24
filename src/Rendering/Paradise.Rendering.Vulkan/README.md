@@ -14,7 +14,8 @@ using var headless = VulkanRenderer.CreateHeadless(new VulkanRendererOptions(), 
 ```
 
 `VulkanRenderer.IsSupported()` says whether a recent enough Vulkan loader is present without creating anything;
-`Create` throws `VulkanUnavailableException` when no device qualifies.
+`Create` throws `VulkanUnavailableException` when no device qualifies. `Adapter` names the physical device chosen,
+its driver and its type, and `Adapter.IsSoftware` tells lavapipe, or Dozen on WARP, from a GPU.
 
 ## Capabilities
 
@@ -44,6 +45,7 @@ fallback paths and how the shared test backend matches Dawn's defaults.
 | `PARADISE_VULKAN_1_2=1` / `LimitToVulkan12` | Runs the Vulkan 1.2 path (dynamic rendering and synchronization2 through their extensions) on any device. |
 | `PARADISE_GPU_TIMEOUT_SECONDS` | How long readbacks and frame pacing wait for the GPU (5 s by default). |
 | `PARADISE_RENDER_BACKEND=vulkan` | Makes the PBR and SDF GPU test suites run on this backend. |
+| `PARADISE_REQUIRE_GPU=1` / `hardware` | In the test suites: a GPU test without a device fails instead of skipping, and with `hardware` so does one on a software device such as lavapipe, by the physical device's type (see `docs/development/rendering.md`). |
 | `PresentMode`, `FramesInFlight`, `AllowCapture` | Swapchain present mode (falling back to FIFO), frames recorded ahead, and whether frames can be captured. |
 
 ## How it matches WebGPU

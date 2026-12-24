@@ -20,7 +20,7 @@ public class ImGuiRendererGpuTests
         WebGpuRenderer backend;
         try
         {
-            backend = WebGpuRenderer.CreateHeadless(Width, Height);
+            backend = GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(Width, Height));
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {

@@ -233,7 +233,7 @@ public class ResourceRetirementTests
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(logger: logger);
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(logger: logger));
         }
         catch (AdapterUnavailableException ex)
         {

@@ -135,8 +135,8 @@ public class PassMatrixBaselineTests
         IReadbackRenderer vulkan;
         try
         {
-            vulkan = Paradise.Rendering.Vulkan.VulkanRenderer.CreateHeadless(
-                new Paradise.Rendering.Vulkan.VulkanRendererOptions { DisabledFeatures = TestBackend.WebGpuEquivalent }, Size, Size);
+            vulkan = GpuRequirement.Accept(Paradise.Rendering.Vulkan.VulkanRenderer.CreateHeadless(
+                new Paradise.Rendering.Vulkan.VulkanRendererOptions { DisabledFeatures = TestBackend.WebGpuEquivalent }, Size, Size));
         }
         catch (Exception error) when (error is Paradise.Rendering.Vulkan.VulkanUnavailableException or DllNotFoundException)
         {
@@ -196,7 +196,7 @@ public class PassMatrixBaselineTests
     {
         try
         {
-            return WebGpuRenderer.CreateHeadlessWithBackend(backend, Size, Size);
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadlessWithBackend(backend, Size, Size));
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {

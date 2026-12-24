@@ -126,6 +126,11 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
     /// <summary>The physical device's name, for logs and benchmark reports.</summary>
     public string DeviceName => _device.Name;
 
+    /// <inheritdoc/>
+    /// <remarks>The physical device's name, its driver (<c>VkPhysicalDeviceDriverProperties</c>) and its type, which is
+    /// <see cref="GpuAdapterType.Cpu"/> for lavapipe and for Dozen on WARP.</remarks>
+    public GpuAdapterInfo Adapter => _device.Adapter;
+
     /// <summary>How long a synchronous readback, capture or frame wait waits for submitted GPU work.</summary>
     /// <remarks>Five seconds unless <c>PARADISE_GPU_TIMEOUT_SECONDS</c> says otherwise.</remarks>
     public TimeSpan ReadbackTimeout { get; set; } = DefaultReadbackTimeout();

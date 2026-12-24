@@ -91,7 +91,7 @@ public class HeadlessSmokeTests
         VulkanRenderer renderer;
         try
         {
-            renderer = VulkanRenderer.Create(SurfaceDescriptor.Headless(48, 24));
+            renderer = GpuRequirement.Accept(VulkanRenderer.Create(SurfaceDescriptor.Headless(48, 24)));
         }
         catch (VulkanUnavailableException error)
         {

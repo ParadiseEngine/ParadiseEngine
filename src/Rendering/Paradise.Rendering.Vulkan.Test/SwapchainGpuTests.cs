@@ -72,8 +72,8 @@ public partial class SwapchainGpuTests
             VulkanRenderer renderer;
             try
             {
-                renderer = VulkanRenderer.Create(new SurfaceDescriptor(SurfacePlatform.Win32, 0, window, 128, 128),
-                    new VulkanRendererOptions { FramesInFlight = 2 });
+                renderer = GpuRequirement.Accept(VulkanRenderer.Create(new SurfaceDescriptor(SurfacePlatform.Win32, 0, window, 128, 128),
+                    new VulkanRendererOptions { FramesInFlight = 2 }));
             }
             catch (VulkanUnavailableException error)
             {

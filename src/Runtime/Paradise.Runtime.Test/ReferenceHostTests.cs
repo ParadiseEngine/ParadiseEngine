@@ -79,7 +79,7 @@ public class ReferenceHostTests
         byte[]? pixels = null;
         using var game = new ReferenceGame(
             content,
-            surface => new WebGpuRenderer(in surface),
+            surface => GpuRequirement.Accept(new WebGpuRenderer(in surface)),
             afterCompleteFrame: backend => pixels = ((WebGpuRenderer)backend).ReadbackColor(out _, out _));
 
         try

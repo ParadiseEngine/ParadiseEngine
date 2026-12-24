@@ -153,7 +153,7 @@ public class PipelineResidencyTests
 
     private static WebGpuRenderer? Backend()
     {
-        try { return WebGpuRenderer.CreateHeadless(); }
+        try { return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless()); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"WebGPU unavailable: {error.Message}");

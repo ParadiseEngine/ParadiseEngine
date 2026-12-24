@@ -20,6 +20,8 @@
     <ProjectReference Include="..\Paradise.Ui.Noesis\Paradise.Ui.Noesis.csproj" />
     <ProjectReference Include="..\Paradise.Ui\Paradise.Ui.csproj" />
     <ProjectReference Include="..\..\Platform\Paradise.Windowing\Paradise.Windowing.csproj" />
+    <!-- For GpuRequirement: the adapter of the Dawn device the tests create (WebGpuRenderer.DescribeAdapter). -->
+    <ProjectReference Include="..\..\Rendering\Paradise.Rendering.WebGPU\Paradise.Rendering.WebGPU.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- Fails GPU tests instead of skipping them when PARADISE_REQUIRE_GPU=1 (the CI GPU lane). -->

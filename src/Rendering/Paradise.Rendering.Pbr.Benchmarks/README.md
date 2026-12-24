@@ -52,9 +52,16 @@ Options:
 | `--pipeline-creation` | `parallel`: Dawn builds a pipeline when a stream first binds it, several at a time; `sync`: in the call that creates it, as before #566 (`WebGpuRendererOptions.ParallelPipelineCreation`) | `parallel` |
 | `--skip-shader-optimizations` | `true`: Dawn's D3D12 backend compiles shaders without optimizing them (`WebGpuRendererOptions.SkipShaderOptimizations`), for development builds ([below](#skipping-shader-optimizations-566)) | `false` |
 | `--trace-geometry` | `load` builds the scene's trace hierarchies with the scene (`PbrRenderer.BuildTraceGeometry()`), so the first frame that traces sees all of it; `frames` builds them on workers from that frame and joins them over the frames after it (#540). Probe GI starts over in the first frame that traces the whole scene (#548), so in a `frames` run the probes are k frames younger than in a `load` run, k being the frames the joining took, and otherwise the same | `frames` |
+| `--software-adapter` | `true` measures a backend that runs on a software adapter (WARP, lavapipe, SwiftShader). Without it the tool stops with the adapter's name and exit code 2, so a table is never measured on one unnoticed (#595) | `false` |
 | `--diff A B` | Compares the frames two `--out` runs saved, pixel by pixel, and writes the difference beside B. Given alone | |
 | `--light-grid [counts]` | Prints what the light grid's froxels would hold with that many point and spot lights (`63,256,1024,4096` when left out), without drawing anything ([below](#lights-beyond-64-what-the-froxels-would-hold-553)). Given alone | |
 | `--scenario` | Comma-separated [scenarios](#scenarios-the-optimization-items-of-517), or `all`. Options given with it override the scenario's own; `--with` adds to them | none |
+
+The first renderer of each backend prints the adapter it runs on, as
+`Dawn (D3D12) adapter: Dawn on D3D12, <name>, driver <driver>, Discrete, hardware`: its backend, name, driver,
+type and whether it counts as software (`IRenderer.Adapter`). The line comes from the renderers the run measures,
+not from one made to ask, which would shorten the Start it measures; for Dawn it therefore stands above the
+backend's first row. Quote it with any table taken from a run.
 
 Every frame starts with the GPU idle. Each column is a median over the measured frames:
 

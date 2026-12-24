@@ -69,5 +69,5 @@ public sealed record GpuAdapterInfo(string Backend, string Name, string Driver, 
 
     /// <summary>One line: the backend, the adapter, its driver, its type and whether it counts as software.</summary>
     public override string ToString() =>
-        $"{Backend}, {Name}{(Driver.Length > 0 ? $" ({Driver})" : "")}, {Type}, {(IsSoftware ? "software" : "hardware")}";
+        $"{Backend}, {Name}{(Driver.Length > 0 ? $", driver {Driver}" : "")}, {Type}, {(IsSoftware ? "software" : "hardware")}";
 }

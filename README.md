@@ -176,7 +176,11 @@ Tests use TUnit on Microsoft.Testing.Platform. The first build of a shader-ownin
 downloads the pinned Slang toolchain (cached under the NuGet package root).
 
 GPU tests skip when no WebGPU adapter is available; set `PARADISE_REQUIRE_GPU=1` to make that a
-failure instead, as CI does. On Linux the Dawn library needs LLVM's C++ runtime (`libc++1`,
+failure instead, as CI does. `1` accepts any adapter, a software one included (lavapipe, WARP,
+SwiftShader). `PARADISE_REQUIRE_GPU=hardware` also fails a GPU test that got a software adapter,
+naming it: use it for a run that is to verify something on a GPU, since Dawn and Vulkan hand out a
+software adapter without a word when the GPU or its driver is down. Every GPU run prints the
+adapter, driver and backend it used, as `GPU adapter: ...`. On Linux the Dawn library needs LLVM's C++ runtime (`libc++1`,
 `libc++abi1`, `libunwind-<llvm>`), and a machine without a GPU can use Mesa's lavapipe
 (`mesa-vulkan-drivers`, `libvulkan1`). CI also runs every Coyote runner, the CPU suite on Windows
 and macOS, and gates NuGet publishing on all of it.

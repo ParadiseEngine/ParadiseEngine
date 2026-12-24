@@ -7,7 +7,7 @@ internal static class VulkanTest
     {
         try
         {
-            return VulkanRenderer.CreateHeadless(options ?? new VulkanRendererOptions(), width, height);
+            return GpuRequirement.Accept(VulkanRenderer.CreateHeadless(options ?? new VulkanRendererOptions(), width, height));
         }
         catch (VulkanUnavailableException ex)
         {
