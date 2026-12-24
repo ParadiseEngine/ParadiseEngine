@@ -611,7 +611,7 @@ medians of five runs in rotating order, in ms):
 
 | Every material | Vulkan backend | Dawn |
 |---|---:|---:|
-| stock, no feature (`main` before #590: 1.164 and 1.901) | 1.164 | 1.704 |
+| stock, no feature (the same programs as before #590) | 1.164 | 1.704 |
 | extended, a texture in every extension slot, no feature (`main` before #590: 1.655 and 2.359) | 1.547 | 2.294 |
 | detail color and normal | 1.725 | 2.359 |
 | triplanar | 1.798 | 2.490 |
