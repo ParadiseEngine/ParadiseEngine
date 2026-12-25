@@ -4,7 +4,8 @@
 # with FXC: the use_dxc toggle is forced off and the library never looks for dxcompiler.dll. This script builds
 # the same commit (tools/dawn/dawn.json) with the same options as that build
 # (https://github.com/EmilSV/webgpu-dawn-build, build_dawn.ps1) plus DAWN_USE_BUILT_DXC, so the result exports
-# the webgpu.h the bindings were generated from.
+# the webgpu.h the bindings were generated from. It applies tools/dawn/patches/*.patch first, in name order: fixes
+# from later Dawn that the pinned commit lacks, each saying in its head where it comes from and when to drop it.
 #
 #   pwsh tools/dawn/build-dawn-dxc.ps1 -Architecture x64 -Root C:\dw -Output out
 #
@@ -32,14 +33,26 @@ $source = Join-Path $Root 'dawn'
 $build = Join-Path $Root "b-$Architecture"
 New-Item -ItemType Directory -Force -Path $Root, $Output | Out-Null
 
-Invoke-Tool git @('config', '--global', 'core.longpaths', 'true')
+# For every git this process starts, the dependency fetch's included, and for nothing else on the machine: long
+# paths, and files as they are in the repository, so that the patches (LF) apply on Windows too.
+$env:GIT_CONFIG_COUNT = '2'
+$env:GIT_CONFIG_KEY_0 = 'core.longpaths'
+$env:GIT_CONFIG_VALUE_0 = 'true'
+$env:GIT_CONFIG_KEY_1 = 'core.autocrlf'
+$env:GIT_CONFIG_VALUE_1 = 'false'
+
 if (-not (Test-Path (Join-Path $source '.git'))) {
     Invoke-Tool git @('init', '--quiet', $source)
     Invoke-Tool git @('-C', $source, 'remote', 'add', 'origin', $pin.source)
 }
 # The commit is on a release branch (chromium/<number>), which the server hands out by ID.
 Invoke-Tool git @('-C', $source, 'fetch', '--depth', '1', 'origin', $pin.commit)
-Invoke-Tool git @('-C', $source, 'checkout', '--quiet', '--detach', 'FETCH_HEAD')
+Invoke-Tool git @('-C', $source, 'checkout', '--quiet', '--force', '--detach', 'FETCH_HEAD')
+
+$patches = @(Get-ChildItem -Path (Join-Path $PSScriptRoot 'patches') -Filter '*.patch' -File -ErrorAction SilentlyContinue | Sort-Object Name)
+foreach ($patch in $patches) {
+    Invoke-Tool git @('-C', $source, 'apply', '--verbose', $patch.FullName)
+}
 
 # webgpu-dawn-build's options for Windows, and DAWN_USE_BUILT_DXC. DAWN_FETCH_DEPENDENCIES gets DXC's sources too.
 $options = @(
@@ -91,6 +104,7 @@ Copy-Item (Join-Path $source 'third_party\directx-shader-compiler\src\LICENSE.TX
     webgpuSharp  = $pin.webgpuSharp
     architecture = $Architecture
     options      = $options
+    patches      = @($patches | ForEach-Object { $_.Name })
     sha256       = $files
 } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $Output 'dawn-dxc.json')
 Get-ChildItem $Output | Format-Table Name, Length

@@ -1,0 +1,124 @@
+A bind group set again in a render pass adds its resource usages once.
+
+Dawn's frontend walks every binding of a bind group at each SetBindGroup and records its usage in the pass's
+tracker, so a draw's cost grows with the size of its groups: 12,500 draws that each set a material group of
+15 textures cost the engine 3.9 ms of CPU a frame over the same draws with 5 (ParadiseEngine #586).
+
+Upstream fixed it on 8 October 2026 in 71c3f0dbfccfaf008add2cab2dcc48a4e7f1319b, "[native] Deduplicate
+BindGroup usage tracking per pass" (https://dawn-review.googlesource.com/c/dawn/+/342775), which is in
+chromium/m156 and later and does not apply to m155 as it is. This is its render pass and render bundle part,
+written against 42d0e90fe3552a2a8e95ca8e506bc19bbda12729, with the tracker's ID from a counter of the
+tracker's own instead of the device's, so that no constructor changes. Compute passes are left as they were.
+
+Drop this file when tools/dawn/dawn.json names a commit that has the upstream change.
+
+diff --git a/src/dawn/native/BindGroup.h b/src/dawn/native/BindGroup.h
+index bb32343..e2a2623 100644
+--- a/src/dawn/native/BindGroup.h
++++ b/src/dawn/native/BindGroup.h
+@@ -29,6 +29,7 @@
+ #define SRC_DAWN_NATIVE_BINDGROUP_H_
+ 
+ #include <array>
++#include <atomic>
+ #include <optional>
+ #include <span>
+ #include <vector>
+@@ -96,6 +97,16 @@ class BindGroupBase : public ApiObjectBase {
+ 
+     void ForEachUnverifiedBufferBindingIndex(std::function<void(BindingIndex, uint32_t)> fn) const;
+ 
++    // Returns true and updates the last recorded pass tracker ID if this bind group has not just
++    // been recorded in the pass tracker identified by `id`.
++    bool ShouldAddToPassTracker(uint64_t id) {
++        if (mLastPassTrackerRecordedIn.load(std::memory_order_relaxed) == id) {
++            return false;
++        }
++        mLastPassTrackerRecordedIn.store(id, std::memory_order_relaxed);
++        return true;
++    }
++
+   protected:
+     // To save memory, the size of a bind group is dynamically determined and the bind group is
+     // placement-allocated into memory big enough to hold the bind group with its
+@@ -131,6 +142,8 @@ class BindGroupBase : public ApiObjectBase {
+ 
+     Ref<BindGroupLayoutBase> mLayout;
+     BindGroupLayoutInternalBase::BindingDataPointers mBindingData;
++    // 0 is no pass tracker: RenderPassResourceUsageTracker's IDs start at 1.
++    std::atomic<uint64_t> mLastPassTrackerRecordedIn = 0;
+ 
+     // This vector hosts the bound external textures of the bind group of each external texture
+     // binding entry.
+diff --git a/src/dawn/native/PassResourceUsageTracker.cpp b/src/dawn/native/PassResourceUsageTracker.cpp
+index 1df06f0..4ecad34 100644
+--- a/src/dawn/native/PassResourceUsageTracker.cpp
++++ b/src/dawn/native/PassResourceUsageTracker.cpp
+@@ -27,6 +27,7 @@
+ 
+ #include "src/dawn/native/PassResourceUsageTracker.h"
+ 
++#include <atomic>
+ #include <utility>
+ 
+ #include "src/dawn/common/MatchVariant.h"
+@@ -306,7 +307,14 @@ ComputePassResourceUsage ComputePassResourceUsageTracker::AcquireResourceUsage()
+     return std::move(mUsage);
+ }
+ 
+-RenderPassResourceUsageTracker::RenderPassResourceUsageTracker() = default;
++namespace {
++// Every render pass tracker gets an ID of its own, whichever device it belongs to. Starts at 1: 0 is
++// what a bind group no tracker has recorded holds.
++std::atomic<uint64_t> sNextPassTrackerID = 1;
++}  // anonymous namespace
++
++RenderPassResourceUsageTracker::RenderPassResourceUsageTracker()
++    : mPassTrackerID(sNextPassTrackerID.fetch_add(1, std::memory_order_relaxed)) {}
+ 
+ RenderPassResourceUsageTracker::RenderPassResourceUsageTracker(RenderPassResourceUsageTracker&&) =
+     default;
+@@ -316,6 +324,17 @@ RenderPassResourceUsageTracker::~RenderPassResourceUsageTracker() = default;
+ RenderPassResourceUsageTracker& RenderPassResourceUsageTracker::operator=(
+     RenderPassResourceUsageTracker&&) = default;
+ 
++void RenderPassResourceUsageTracker::AddBindGroup(BindGroupBase* group) {
++    // Intrusive pass tracker ID tracking on BindGroupBase suffices to detect duplicates because usage
++    // is tracked per entire resource, and dynamic offsets are handled separately. If the bind group
++    // is concurrently added in multiple encoders at the same time, duplicate additions are benign.
++    if (!group->ShouldAddToPassTracker(mPassTrackerID)) {
++        return;
++    }
++
++    SyncScopeUsageTracker::AddBindGroup(group);
++}
++
+ void RenderPassResourceUsageTracker::MarkFramebufferFetchUsed() {
+     mFramebufferFetchUsed = true;
+ }
+diff --git a/src/dawn/native/PassResourceUsageTracker.h b/src/dawn/native/PassResourceUsageTracker.h
+index b073f55..ade2865 100644
+--- a/src/dawn/native/PassResourceUsageTracker.h
++++ b/src/dawn/native/PassResourceUsageTracker.h
+@@ -111,6 +111,10 @@ class RenderPassResourceUsageTracker : public SyncScopeUsageTracker {
+ 
+     RenderPassResourceUsageTracker& operator=(RenderPassResourceUsageTracker&&);
+ 
++    // Walks the bind group and tracks all its resources, once a pass: a bind group set again in
++    // the same render pass or bundle adds the usages it already added. Hides the base class's.
++    void AddBindGroup(BindGroupBase* group);
++
+     void TrackQueryAvailability(QuerySetBase* querySet, QueryIndex queryIndex);
+     const QueryAvailabilityMap& GetQueryAvailabilityMap() const;
+ 
+@@ -126,6 +130,10 @@ class RenderPassResourceUsageTracker : public SyncScopeUsageTracker {
+     // Tracks queries used in the render pass to validate that they aren't written twice.
+     QueryAvailabilityMap mQueryAvailabilities;
+ 
++    // Unique identifier for this render pass tracker used by AddBindGroup() to intrusively
++    // deduplicate BindGroup usage tracking without a hash table lookup. Never 0.
++    uint64_t mPassTrackerID;
++
+     bool mFramebufferFetchUsed = false;
+ };
+ 
