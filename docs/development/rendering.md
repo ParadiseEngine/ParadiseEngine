@@ -294,11 +294,11 @@ The shading of the glTF material extensions (#579) is compiled only under
 `PARADISE_PBR_LAYERED_MATERIAL`. A program that has it is *layered*: it binds what the base program does, 15
 sampled textures and the same group 2, so it runs on every device the base program runs on. The `Layered` variant of
 the main-pass programs (`pbrLayered`, `pbrInstancedLayered`, a surface shader's `.layered`) draws every material whose
-`PbrMaterialDesc.Extensions` is not `None`, through the [variants' table](#extended-materials). The `Extended` variant
-defines it too, and is preferred for a material with extended textures, which it applies over the factors; on a device
-at 16 textures such a material draws layered, from its factors alone.
+`PbrMaterialDesc.Extensions` is not `None`, through the [variants' table](#extended-materials). A material with
+extended textures prefers an extended variant, which applies them over the factors
+([which one](#extended-materials) follows from what it uses); on a device at 16 textures it draws layered, from its factors alone.
 
-The stock programs have a second, narrower one: `Coated` (`pbrCoated`, `pbrInstancedCoated`), the layered shading without
+The stock programs have a second, narrower layered variant: `Coated` (`pbrCoated`, `pbrInstancedCoated`), the layered shading without
 sheen, anisotropy and iridescence, which draws a material that uses only specular, IOR and clear coat (#601). A surface
 shader has no such variant, because it may set a sheen on any material and a program without the lobe would drop it. Its
 materials draw through `.layered` whichever extension they use.
