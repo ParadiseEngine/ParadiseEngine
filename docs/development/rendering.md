@@ -294,11 +294,11 @@ The shading of the glTF material extensions (#579) is compiled only under
 `PARADISE_PBR_LAYERED_MATERIAL`. A program that has it is *layered*: it binds what the base program does, 15
 sampled textures and the same group 2, so it runs on every device the base program runs on. The `Layered` variant of
 the main-pass programs (`pbrLayered`, `pbrInstancedLayered`, a surface shader's `.layered`) draws every material whose
-`PbrMaterialDesc.Extensions` is not `None`, through the [variants' table](#extended-materials). The `Extended` variant
-defines it too, and is preferred for a material with extended textures, which it applies over the factors; on a device
-at 16 textures such a material draws layered, from its factors alone.
+`PbrMaterialDesc.Extensions` is not `None`, through the [variants' table](#extended-materials). A material with
+extended textures prefers an extended variant, which applies them over the factors
+([which one](#extended-materials) follows from what it uses); on a device at 16 textures it draws layered, from its factors alone.
 
-The stock programs have a second, narrower one: `Coated` (`pbrCoated`, `pbrInstancedCoated`), the layered shading without
+The stock programs have a second, narrower layered variant: `Coated` (`pbrCoated`, `pbrInstancedCoated`), the layered shading without
 sheen, anisotropy and iridescence, which draws a material that uses only specular, IOR and clear coat (#601). A surface
 shader has no such variant, because it may set a sheen on any material and a program without the lobe would drop it. Its
 materials draw through `.layered` whichever extension they use.
@@ -341,7 +341,8 @@ timer steps by 0.066 ms):
 | all of them | 1.477 (+26%) | 2.705 (+44%) | 2.228 (+31%) | 4.260 (+41%) |
 
 All of them with their seven textures, through the extended program, cost 64% on Vulkan (1.905 ms against that run's stock
-1.164) and 62% on Dawn (2.753 against 1.704), at 1080p, five runs. That program has no narrower variant: a coated material with a texture pays for every lobe.
+1.164) and 62% on Dawn (2.753 against 1.704), at 1080p, five runs. A material that uses fewer draws through a
+[narrower extended program](#extended-materials).
 
 The scene pass is limited by the registers its light loop holds, so a lobe costs a material that does not use it:
 
@@ -494,10 +495,13 @@ Preserve these contracts:
 The textures of glTF's material extensions and of the material features need 25 slots where a device at WebGPU's
 default has 16, so they are bound only by a second variant of the main-pass programs (#578): `pbrExtended`,
 `pbrInstancedExtended` and each surface shader's `.extended`, the base source compiled with
-`PARADISE_PBR_EXTENDED_MATERIAL`. The variant adds group-2 bindings 32 to 42, a second uniform block
+`PARADISE_PBR_EXTENDED_MATERIAL`. The stock programs have three such variants, which bind the same and differ in shading
+(#609): `ExtendedPlain` has the stock model alone, for a material that uses a [feature](#material-features) and nothing of
+the glTF extensions; `ExtendedCoated` has specular, IOR and clear coat; `Extended` has every lobe. A surface shader has
+`Extended` alone, since it may set a sheen on any material. "The extended variant" below means any of the three. It adds group-2 bindings 32 to 42, a second uniform block
 (`ExtendedMaterialUniforms`: the textures' transforms and the features' fields) and ten textures, 25 a stage in all.
 
-The variant shades with the [layered](#layered-materials) terms, and the stock path (`applyExtensionTextures` in
+But for `ExtendedPlain` it shades with the [layered](#layered-materials) terms, and the stock path (`applyExtensionTextures` in
 `Common/surface.slang`) resolves their fields of `PbrSurface` from the factors and the textures the material has (#591);
 one it does not have leaves its factors as they are:
 
@@ -518,6 +522,22 @@ film or glass that its texture confines to a part of the mesh covers all of it. 
 
 It shades the [material features](#material-features) too, which move the extensions' textures as they move the stock five.
 
+What the narrower programs save (`Main` pass in ms, every material alike, CPU path, 12,500 instances, one sun, 1080p, RX 6900 XT
+through Dozen, medians of five alternating runs; the ranges are on #609):
+
+| Every material | Vulkan, every lobe | Vulkan, narrowest | Dawn, every lobe | Dawn, narrowest |
+| --- | ---: | ---: | ---: | ---: |
+| detail color and normal | 1.725 | 1.419 | 2.359 | 2.163 |
+| triplanar | 1.796 | 1.419 | 2.490 | 2.228 |
+| parallax, 16 steps | 2.204 | 1.834 | 3.277 | 3.080 |
+| a clear coat with a texture | 1.479 | 1.332 | 2.228 | 2.032 |
+
+More programs are more pipeline switches where draws of different kinds alternate, and the CPU path keeps the order the instances
+come in. `--with mixed-materials` is the worst case, four kinds shuffled over 8,248 draws: there the split cost 10% on Vulkan (7.09 to
+7.79 ms) and 13% on Dawn (5.11 to 5.77), on top of what the switches cost before it. With `PackAndRegroup`, which
+draws each mesh and material together, or GPU-driven, which orders by program too, the split saves 3–8%: 1.67 to 1.54 on Vulkan regrouped, 2.36 to 2.29 on Dawn. So a game that mixes kinds
+of material turns one of the two on.
+
 Every backend reports `IRenderer.MaxSampledTexturesPerShaderStage`. Dawn and the browser backend request all their
 adapter offers of that one limit and no other, never more, so no device that started before fails to start.
 Measured: 48 on Dawn over Dozen (RX 6900 XT) and over lavapipe, 1,000,000 on the Vulkan backend over Dozen, 16 on
@@ -537,6 +557,11 @@ Preserve these contracts:
   `MaterialPrograms.VariantMaterialGroup` finds in its program and that fits the device, else the base program. A
   material not drawn extended uploads none of those textures, and the renderer logs why, once a program and variant
   (`PbrRenderer.SupportsExtendedMaterials` asks beforehand).
+- A stock material draws through the narrowest extended variant that shades all it uses, by its extensions and its textures: a
+  specular or a transmission texture scales a factor that a material has without the extension, so any of the extensions' textures
+  asks for `ExtendedCoated` at least (`the_narrowest_extended_program_draws_what_the_one_with_every_lobe_does`). Code that asks
+  whether a variant binds the extended block asks `PbrMaterialVariants.BindsExtended`, not whether it is `Extended`. The
+  three share one depth program, under `Extended`'s ID.
 - A material that needs none pays nothing: base programs, layouts and blocks are what they were, the stock
   variants are loaded when the first such material is made (or a surface shader is registered, whose own variant is
   checked against them), and pipelines are built when one first draws
@@ -622,7 +647,8 @@ medians of five runs in rotating order, in ms):
 | parallax, 16 steps | 2.204 | 3.277 |
 | detail and triplanar | 2.361 | 3.277 |
 
-Runs of one row lie within 0.02 ms on the Vulkan backend. On Dawn, whose timestamps step by 0.066 ms, other work on the machine
+These were measured with every lobe in the program; [narrower programs](#extended-materials) have since taken 0.3 to 0.4 ms off the features
+on the Vulkan backend and 0.2 to 0.3 ms on Dawn. Runs of one row lie within 0.02 ms on the Vulkan backend. On Dawn, whose timestamps step by 0.066 ms, other work on the machine
 raised some runs by up to 0.26 ms. The features' rows have no extension textures. The scene's materials have no stock textures
 either, so real ones, whose reads the mappings multiply, cost more.
 

@@ -264,6 +264,10 @@ public readonly record struct PbrMaterialTextures
 
     internal const int ExtendedSlotCount = 10;
 
+    /// <summary>Those of <see cref="ExtendedSlots"/> that are the glTF extensions', <see cref="Clearcoat"/> to
+    /// <see cref="Transmission"/>; the others are the material features'.</summary>
+    internal const uint ExtensionSlots = (1u << 7) - 1;
+
     /// <summary>The slots from <see cref="Clearcoat"/> on, in the order of their bindings and of their bits in
     /// <c>ExtendedMaterialUniforms.textures</c>.</summary>
     internal CompressedTextureData? Extended(int slot) => slot switch

@@ -224,6 +224,8 @@ public sealed partial class PbrRenderer : IDisposable
     private BindGroupLayoutDesc? VariantMaterialGroup(int programId, PbrMaterialVariant variant, string? material)
     {
         var group = _programs.VariantMaterialGroup(programId, variant, out var unavailable);
+        // What keeps one extended variant from a device keeps them all.
+        if (PbrMaterialVariants.BindsExtended(variant)) variant = PbrMaterialVariant.Extended;
         if (unavailable is not null && _variantUnavailableReported.Add((programId, variant)))
             LogVariantUnavailable(_log, material ?? "(unnamed)", variant, unavailable);
         return group;

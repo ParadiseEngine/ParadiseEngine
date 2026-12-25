@@ -361,11 +361,15 @@ ExtensionTexels readExtensionTexels<let Mapping : int>(MaterialSampling sampling
     if ((textures & MaterialClearcoatNormalTexture) != 0u)
         texels.clearcoatNormal = unpackNormal(readMapped<Mapping>(materialClearcoatNormalTexture, materialExtended.clearcoatNormalUv, sampling, axis).xy,
             material.clearcoatNormalScale);
+    // The coated variant leaves out the lobes of the next three.
     texels.sheen = float4(1.0, 1.0, 1.0, 1.0);
+#ifndef PARADISE_PBR_COATED_MATERIAL
     if ((textures & MaterialSheenTexture) != 0u)
         texels.sheen = readMapped<Mapping>(materialSheenTexture, materialExtended.sheenUv, sampling, axis);
+#endif
     texels.anisotropy = 1.0;
     texels.anisotropyDirection = float3(1.0, 0.0, 0.0);
+#ifndef PARADISE_PBR_COATED_MATERIAL
     if ((textures & MaterialAnisotropyTexture) != 0u)
     {
         float3 texel = readMapped<Mapping>(materialAnisotropyTexture, materialExtended.anisotropyUv, sampling, axis).rgb;
@@ -376,12 +380,15 @@ ExtensionTexels readExtensionTexels<let Mapping : int>(MaterialSampling sampling
         if (length2 > 1e-4)
             texels.anisotropyDirection = float3(direction / sqrt(length2), 0.0);
     }
+#endif
     texels.specular = float4(1.0, 1.0, 1.0, 1.0);
     if ((textures & MaterialSpecularTexture) != 0u)
         texels.specular = readMapped<Mapping>(materialSpecularTexture, materialExtended.specularUv, sampling, axis);
     texels.iridescence = float2(1.0, 1.0);
+#ifndef PARADISE_PBR_COATED_MATERIAL
     if ((textures & MaterialIridescenceTexture) != 0u)
         texels.iridescence = readMapped<Mapping>(materialIridescenceTexture, materialExtended.iridescenceUv, sampling, axis).rg;
+#endif
     texels.transmission = 1.0;
     if ((textures & MaterialTransmissionTexture) != 0u)
         texels.transmission = readMapped<Mapping>(materialTransmissionTexture, materialExtended.transmissionUv, sampling, axis).r;
