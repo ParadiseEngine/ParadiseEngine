@@ -1,0 +1,6 @@
+{
+  "webgpuSharp": "0.5.8",
+  "upstreamBuild": "https://github.com/EmilSV/webgpu-dawn-build/releases/tag/dawn-m155-42d0e90",
+  "source": "https://dawn.googlesource.com/dawn",
+  "commit": "42d0e90fe3552a2a8e95ca8e506bc19bbda12729"
+}

@@ -1,0 +1,40 @@
+name: Dawn with DXC
+
+# WebGPUSharp's Windows build of Dawn has no DXC, so the D3D12 backend compiles every shader with FXC
+# (docs/development/rendering.md, Backends). This builds the same Dawn commit (tools/dawn/dawn.json) with
+# DAWN_USE_BUILT_DXC and keeps webgpu_dawn.dll and dxcompiler.dll as an artifact, to measure and to ship from.
+# It takes a GitHub Windows runner an hour or more, so it runs only when asked for or when its own files change.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/dawn-dxc.yml
+      - tools/dawn/**
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (win-${{ matrix.arch }})
+    runs-on: windows-2025
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Dawn and DXC
+        shell: pwsh
+        run: ./tools/dawn/build-dawn-dxc.ps1 -Architecture ${{ matrix.arch }} -Root C:\dw -Output "${{ github.workspace }}\dawn-dxc-win-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dawn-dxc-win-${{ matrix.arch }}
+          path: dawn-dxc-win-${{ matrix.arch }}
+          if-no-files-found: error
