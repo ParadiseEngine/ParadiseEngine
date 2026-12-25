@@ -66,7 +66,7 @@ internal static class Traversal
         try
         {
             backend = global::Backends.Create(backendName, multiDraw: false, options.Width, options.Height, options.PipelineCache,
-                parallelPipelines: options.ParallelPipelines, skipShaderOptimizations: options.SkipShaderOptimizations);
+                parallelPipelines: options.ParallelPipelines, skipShaderOptimizations: options.SkipShaderOptimizations, useDxc: options.UseDxc);
         }
         catch (Exception error) when (error is AdapterUnavailableException or VulkanUnavailableException or DllNotFoundException)
         {

@@ -58,4 +58,11 @@ public sealed record WebGpuRendererOptions
     /// most one level in 255. What it compiles is cached under other keys than optimized code. Other backends ignore
     /// it.</remarks>
     public bool SkipShaderOptimizations { get; init; }
+
+    /// <summary>Which compiler Dawn's D3D12 backend hands its HLSL to (its <c>use_dxc</c> toggle): true for DXC, false for
+    /// FXC, and null, the default, for what the Dawn library chooses, which is DXC where the library was built with it.</summary>
+    /// <remarks>Only a Dawn library built with DXC (<c>tools/dawn</c>) has the choice: WebGPUSharp's own has FXC alone and
+    /// ignores this. With DXC, <c>dxcompiler.dll</c> has to lie beside the Dawn library, or no device can be created.
+    /// What one compiler compiled is cached under other keys than the other's. Other backends ignore it.</remarks>
+    public bool? UseDxc { get; init; }
 }

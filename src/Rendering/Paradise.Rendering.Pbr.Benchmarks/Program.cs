@@ -150,7 +150,7 @@ static Result? Measure(Options options, string backendName, Configuration config
     try
     {
         backend = Backends.Create(backendName, configuration.MultiDraw, options.Width, options.Height, options.PipelineCache,
-            parallelPipelines: options.ParallelPipelines, skipShaderOptimizations: options.SkipShaderOptimizations);
+            parallelPipelines: options.ParallelPipelines, skipShaderOptimizations: options.SkipShaderOptimizations, useDxc: options.UseDxc);
     }
     catch (Exception error) when (error is AdapterUnavailableException or VulkanUnavailableException or DllNotFoundException)
     {
@@ -361,8 +361,9 @@ internal static class Backends
     /// <c>--in-flight</c> for continuous ones.</param>
     /// <param name="parallelPipelines">Dawn's <see cref="WebGpuRendererOptions.ParallelPipelineCreation"/>.</param>
     /// <param name="skipShaderOptimizations">Dawn's <see cref="WebGpuRendererOptions.SkipShaderOptimizations"/>.</param>
+    /// <param name="useDxc">Dawn's <see cref="WebGpuRendererOptions.UseDxc"/>.</param>
     public static IReadbackRenderer Create(string backend, bool multiDraw, uint width, uint height, string? pipelineCache, int framesInFlight = 1,
-        bool parallelPipelines = true, bool skipShaderOptimizations = false)
+        bool parallelPipelines = true, bool skipShaderOptimizations = false, bool? useDxc = null)
     {
         var off = pipelineCache is not null && pipelineCache.Equals("off", StringComparison.OrdinalIgnoreCase);
         if (backend == Vulkan)
@@ -389,6 +390,7 @@ internal static class Backends
             HeadlessFramesInFlight = framesInFlight,
             ParallelPipelineCreation = parallelPipelines,
             SkipShaderOptimizations = skipShaderOptimizations,
+            UseDxc = useDxc,
         };
         if (pipelineCache is not null) webGpu = webGpu with { PipelineCache = off ? null : WebGpuDiskPipelineCache.For(Path.Combine(pipelineCache, "dawn")) };
         return BenchmarkAdapter.Check(Label(backend), WebGpuRenderer.CreateHeadless(webGpu, width, height, ErrorLog.Instance));
