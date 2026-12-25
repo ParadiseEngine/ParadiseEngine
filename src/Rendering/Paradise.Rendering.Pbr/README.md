@@ -241,9 +241,10 @@ void surface(SurfaceInput input, inout PbrSurface s)
 ```
 
 A whole material program shades with them if it defines `PARADISE_PBR_LAYERED_MATERIAL` before it includes the headers.
-An anisotropic mesh needs tangents. The glTF importer leaves them out (zero) for an anisotropic material whose mesh has
-none and which has no normal map, and such a mesh draws isotropic; any other mesh without tangents gets +X, along which
-its highlights would stretch. The contract is in
+An anisotropic mesh needs tangents. Where a glTF mesh has none and its material has a normal map, a clear coat normal
+map or anisotropy, the importer computes them (MikkTSpace). Where it cannot, for want of normals or texture
+coordinates, it leaves them out (zero) for an anisotropic material without a normal map, and such a mesh draws
+isotropic; any other mesh without tangents gets +X, along which its highlights would stretch. The contract is in
 [layered materials](../../../docs/development/rendering.md#layered-materials).
 
 ## Extended materials
