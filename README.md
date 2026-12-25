@@ -441,6 +441,7 @@ reasoning behind each pin.
 | [Tomlyn](https://www.nuget.org/packages/Tomlyn) | BSD-2-Clause | TOML reading for authored documents and `project.toml` |
 | [DotRecast.Core / .Detour / .Recast](https://www.nuget.org/packages/DotRecast.Core) | zlib | Navmesh baking in `Paradise.Export` (build-time only) |
 | [ozz-animation](https://github.com/guillaumeblanc/ozz-animation) archive format | MIT | `Paradise.Animation` is a managed port reading/writing ozz's v2/v7 archives (no native dependency) |
+| [MikkTSpace](https://github.com/mmikk/MikkTSpace) | zlib | `Paradise.Assets.Gltf` computes tangents for meshes without them with a managed port of `mikktspace.c` (no native dependency; notice in `third_party/mikktspace`) |
 | [TUnit](https://www.nuget.org/packages/TUnit) | MIT | Test framework (Microsoft.Testing.Platform) |
 | [Microsoft.Coyote.Test](https://www.nuget.org/packages/Microsoft.Coyote.Test) | MIT | Systematic concurrency testing (`*.CoyoteTest` projects) |
 | [BenchmarkDotNet](https://www.nuget.org/packages/BenchmarkDotNet) | MIT | Benchmarking (e.g. `Paradise.Animation.Benchmarks`) |

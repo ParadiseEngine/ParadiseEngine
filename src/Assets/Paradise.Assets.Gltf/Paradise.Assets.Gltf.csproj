@@ -7,7 +7,7 @@
     <PackageId>Paradise.Assets.Gltf</PackageId>
     <Title>Paradise.Assets.Gltf</Title>
     <Authors>ParadiseEngine</Authors>
-    <Description>Minimal AOT-clean GLB/glTF 2.0 reader scoped to the Paradise export contract: static meshes, metallic-roughness materials, KHR_texture_basisu, KHR_texture_transform. Pure CPU-side data — no renderer dependency.</Description>
+    <Description>Minimal AOT-clean GLB/glTF 2.0 reader scoped to the Paradise export contract: static meshes, metallic-roughness materials, KHR_texture_basisu, KHR_texture_transform, MikkTSpace tangents for meshes without them. Pure CPU-side data — no renderer dependency.</Description>
     <Copyright>ParadiseEngine</Copyright>
     <PackageProjectUrl>https://github.com/ParadiseEngine/ParadiseEngine</PackageProjectUrl>
     <RepositoryUrl>https://github.com/ParadiseEngine/ParadiseEngine</RepositoryUrl>

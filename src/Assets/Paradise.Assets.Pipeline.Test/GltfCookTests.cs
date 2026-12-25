@@ -37,6 +37,35 @@ public class GltfCookTests
         await Assert.That(cooked.Clips).IsEmpty();
     }
 
+    /// <summary>The tangents the reader computes for a glTF without them reach the blob, with the vertices a mirrored texture splits.</summary>
+    [Test]
+    public async Task a_normal_mapped_mesh_without_tangents_cooks_with_computed_ones()
+    {
+        var b = new GlbTestBuilder();
+        // Two quads facing +Y that share the edge at x = 0, where the texture is mirrored: U is |x|.
+        var position = b.AddFloatAccessor([-1f, 0f, 0f, -1f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 1f, 0f, 0f, 1f, 0f, 1f], "VEC3");
+        var normal = b.AddFloatAccessor([0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f], "VEC3");
+        var uv = b.AddFloatAccessor([1f, 0f, 1f, 1f, 0f, 0f, 0f, 1f, 1f, 0f, 1f, 1f], "VEC2");
+        var indices = b.AddIndexAccessor([0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4]);
+        var material = b.AddMaterial(new System.Text.Json.Nodes.JsonObject
+        {
+            ["normalTexture"] = new System.Text.Json.Nodes.JsonObject { ["index"] = b.AddTexture(b.AddImage([1, 2, 3, 4])) },
+        });
+        var mesh = b.AddMesh(GlbTestBuilder.Primitive(position, normal, uv, indices: indices, material: material));
+        b.SetSceneRoots(b.AddNode(mesh: mesh, translation: [0f, 2f, 0f]));
+
+        var cooked = GltfCook.Cook(GltfSceneReader.ReadGeometry(b.Build()));
+
+        var stride = MeshBlob.StaticFloatsPerVertex;
+        await Assert.That(cooked.Mesh.VertexCount).IsEqualTo(6 + 2);
+        await Assert.That(cooked.Mesh.Indices).IsEquivalentTo(new uint[] { 0, 1, 3, 0, 3, 2, 6, 7, 5, 6, 5, 4 }, CollectionOrdering.Matching);
+        await Assert.That(cooked.Mesh.Vertices.AsSpan(2 * stride + 8, 4).ToArray()).IsEquivalentTo(new float[] { -1, 0, 0, -1 }, CollectionOrdering.Matching);
+        await Assert.That(cooked.Mesh.Vertices.AsSpan(6 * stride + 8, 4).ToArray()).IsEquivalentTo(new float[] { 1, 0, 0, 1 }, CollectionOrdering.Matching);
+        // The copy is the shared edge's vertex again, where the node put it.
+        await Assert.That(cooked.Mesh.Vertices.AsSpan(6 * stride, 8).SequenceEqual(cooked.Mesh.Vertices.AsSpan(2 * stride, 8))).IsTrue();
+        await Assert.That(cooked.Mesh.Vertices[6 * stride + 1]).IsEqualTo(2f);
+    }
+
     /// <summary>A mirrored node's triangle, once its transform is baked in, still faces where the author saw it: the runtime draws it, and the navmesh bake reads it as walkable.</summary>
     [Test]
     public async Task a_mirrored_node_keeps_its_triangles_facing_the_same_way()
