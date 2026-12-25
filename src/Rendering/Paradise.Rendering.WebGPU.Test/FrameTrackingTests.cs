@@ -161,7 +161,7 @@ public class FrameTrackingTests
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(options with { PipelineCache = null }, 16, 16);
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(options with { PipelineCache = null }, 16, 16));
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {

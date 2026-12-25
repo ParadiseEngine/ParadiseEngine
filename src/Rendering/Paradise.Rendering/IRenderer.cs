@@ -25,6 +25,11 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// rings must round their per-draw stride up to this.</summary>
     uint UniformBufferOffsetAlignment { get; }
 
+    /// <summary>The adapter the backend runs on; null for a backend that cannot say, such as a recording one.</summary>
+    /// <remarks>Read once when the device is created. <see cref="GpuAdapterInfo.IsSoftware"/> tells a software
+    /// rasterizer (WARP, lavapipe) from a GPU.</remarks>
+    GpuAdapterInfo? Adapter => null;
+
     /// <summary>The most sampled textures a pipeline layout may show one shader stage, counted over all its bind groups.</summary>
     /// <remarks>WebGPU's <c>maxSampledTexturesPerShaderStage</c>, whose default of 16 every device grants and a backend
     /// that says nothing keeps. A layout past it fails validation, so a program that needs more is drawn only where

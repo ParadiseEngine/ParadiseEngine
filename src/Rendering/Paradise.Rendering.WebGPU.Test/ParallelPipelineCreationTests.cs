@@ -211,7 +211,7 @@ public class ParallelPipelineCreationTests
         try
         {
             // 64 texels make a 256-byte row, so a readback has no row padding.
-            return WebGpuRenderer.CreateHeadless(options, 64, 64);
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(options, 64, 64));
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {

@@ -364,6 +364,18 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     public TextureCompressionFormats SupportedTextureCompression => _device.TextureCompression;
 
     /// <inheritdoc/>
+    /// <remarks>Dawn's adapter info: its device name, its driver description and its adapter type, which is
+    /// <see cref="GpuAdapterType.Cpu"/> for WARP, lavapipe and SwiftShader.</remarks>
+    public GpuAdapterInfo Adapter => _device.AdapterInfo;
+
+    /// <summary>The adapter of a Dawn device a host created itself, as <see cref="Adapter"/> describes a renderer's.</summary>
+    public static GpuAdapterInfo DescribeAdapter(WebGpuSharp.Device device)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        return WebGpuDevice.Describe(device);
+    }
+
+    /// <inheritdoc/>
     public bool SupportsIndirectFirstInstance => _device.SupportsIndirectFirstInstance;
 
     /// <inheritdoc/>

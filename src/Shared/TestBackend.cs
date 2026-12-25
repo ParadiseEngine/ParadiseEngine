@@ -9,7 +9,9 @@ namespace Paradise.Testing;
 /// <summary>Creates the renderer a GPU suite runs on: Dawn by default, the native Vulkan backend when
 /// <c>PARADISE_RENDER_BACKEND=vulkan</c>.</summary>
 /// <remarks>Linked into each GPU test project beside <see cref="GpuRequirement"/>. A missing Vulkan device is reported
-/// as <see cref="AdapterUnavailableException"/>, so the suites' existing skip clauses cover both backends.</remarks>
+/// as <see cref="AdapterUnavailableException"/>, so the suites' existing skip clauses cover both backends. Every renderer
+/// goes through <see cref="GpuRequirement.Accept{T}(T)"/>, which reports its adapter and refuses a software one where the
+/// run requires hardware.</remarks>
 internal static class TestBackend
 {
     public const string EnvironmentVariable = "PARADISE_RENDER_BACKEND";
@@ -26,43 +28,31 @@ internal static class TestBackend
     public static IReadbackRenderer CreateHeadless(uint width, uint height, ILogger? logger = null) =>
         IsVulkan
             ? Vulkan(new VulkanRendererOptions(), width, height, logger)
-            : WebGpuRenderer.CreateHeadless(s_webGpu, width, height, logger);
+            : WebGpu(s_webGpu, width, height, logger);
 
     /// <summary>A headless renderer held to <paramref name="sampledTextures"/> sampled textures a shader stage: on Dawn the
     /// device itself, which then refuses a layout past it; on Vulkan what the renderer reports.</summary>
     public static IReadbackRenderer CreateHeadlessWithTextureLimit(uint sampledTextures, uint width, uint height, ILogger? logger = null) =>
         IsVulkan
             ? Vulkan(new VulkanRendererOptions { MaxSampledTexturesPerShaderStage = sampledTextures }, width, height, logger)
-            : WebGpuRenderer.CreateHeadless(s_webGpu with { MaxSampledTexturesPerShaderStage = sampledTextures }, width, height, logger);
+            : WebGpu(s_webGpu with { MaxSampledTexturesPerShaderStage = sampledTextures }, width, height, logger);
 
     /// <summary>The backend and the adapter it runs on, for a measurement's report.</summary>
-    public static string Describe(IReadbackRenderer renderer)
-    {
-        switch (renderer)
-        {
-            case WebGpuRenderer webGpu:
-                webGpu.NativeDevice.GetAdapterInfo(out var info);
-                return $"Dawn on {info.BackendType}, {info.Device} ({info.Description})";
-            case VulkanRenderer vulkan:
-                return $"Vulkan backend, {vulkan.DeviceName}";
-            default:
-                return renderer.GetType().Name;
-        }
-    }
+    public static string Describe(IReadbackRenderer renderer) => renderer.Adapter?.ToString() ?? renderer.GetType().Name;
 
     /// <summary>A headless renderer that offers multi-draw indirect where the backend can: Dawn behind its unsafe-API
     /// switch, Vulkan always.</summary>
     public static IReadbackRenderer CreateHeadlessMultiDraw(uint width, uint height, ILogger? logger = null) =>
         IsVulkan
             ? Vulkan(new VulkanRendererOptions(), width, height, logger)
-            : WebGpuRenderer.CreateHeadless(s_webGpu with { AllowUnsafeApis = true }, width, height, logger);
+            : WebGpu(s_webGpu with { AllowUnsafeApis = true }, width, height, logger);
 
     /// <summary>A headless renderer with only the capabilities Dawn offers by default, so a frame's command stream is
     /// the same on either backend.</summary>
     public static IReadbackRenderer CreateHeadlessBaseline(uint width, uint height, ILogger? logger = null) =>
         IsVulkan
             ? Vulkan(new VulkanRendererOptions { DisabledFeatures = WebGpuEquivalent }, width, height, logger)
-            : WebGpuRenderer.CreateHeadless(s_webGpu, width, height, logger);
+            : WebGpu(s_webGpu, width, height, logger);
 
     /// <summary>The Vulkan features Dawn lacks by default.</summary>
     public const VulkanFeatures WebGpuEquivalent = VulkanFeatures.MultiDrawIndirect | VulkanFeatures.MultiDrawIndirectCount
@@ -73,13 +63,16 @@ internal static class TestBackend
     {
         try
         {
-            return VulkanRenderer.CreateHeadless(options, width, height, logger);
+            return GpuRequirement.Accept(VulkanRenderer.CreateHeadless(options, width, height, logger));
         }
         catch (VulkanUnavailableException error)
         {
             throw new AdapterUnavailableException(error.Message, error);
         }
     }
+
+    private static WebGpuRenderer WebGpu(WebGpuRendererOptions options, uint width, uint height, ILogger? logger) =>
+        GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(options, width, height, logger));
 
     /// <summary>Starts collecting the backend's validation errors for <see cref="PopValidationScope"/>.</summary>
     public static void PushValidationScope(IReadbackRenderer renderer)

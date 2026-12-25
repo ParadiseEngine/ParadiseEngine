@@ -34,7 +34,7 @@ public class MultiVertexEntryPointTests
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(32, 32);
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(32, 32));
         }
         catch (AdapterUnavailableException ex)
         {

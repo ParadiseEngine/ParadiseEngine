@@ -26,7 +26,7 @@ public class CullModeGpuTests
         try
         {
             // 64 texels make a 256-byte row, so a readback has no row padding to dilute the average.
-            return WebGpuRenderer.CreateHeadless(64, 64);
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(64, 64));
         }
         catch (AdapterUnavailableException ex)
         {

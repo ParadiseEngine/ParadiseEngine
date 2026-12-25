@@ -183,6 +183,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// (<c>frames</c>) they build on workers from that frame and join over the frames after it (#540, #548).</summary>
     public bool TraceGeometryAtLoad { get; init; }
 
+    /// <summary><c>--software-adapter true</c>: measures a backend that runs on a software adapter (WARP, lavapipe)
+    /// instead of stopping with its name (#595).</summary>
+    public bool SoftwareAdapter { get; init; }
+
     /// <summary>Isolated frames, each between two drains of the GPU, or continuous ones, back to back (#526).</summary>
     public FrameMode Mode { get; init; }
 
@@ -275,6 +279,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                     },
                 },
                 "--skip-shader-optimizations" => options with { SkipShaderOptimizations = bool.Parse(value) },
+                Paradise.Rendering.Benchmarking.BenchmarkAdapter.Option => options with { SoftwareAdapter = bool.Parse(value) },
                 "--trace-geometry" => options with
                 {
                     TraceGeometryAtLoad = value.ToLowerInvariant() switch

@@ -1218,6 +1218,30 @@ Preserve these contracts:
   features Dawn lacks by default, so both backends record the same streams. `PARADISE_RENDER_BACKEND=vulkan`
   runs the PBR and SDF GPU suites on Vulkan; the pixel goldens stay Dawn's, and the parity tests compare
   the two backends on the same device.
+- `IRenderer.Adapter` (`GpuAdapterInfo`) names the adapter a backend runs on: backend, name, driver and type, read
+  once at device creation. `IsSoftware` goes by the type the backend reports (Dawn's adapter type, Vulkan's physical
+  device type: `Cpu` is software, discrete and integrated are not) and by name (WARP, llvmpipe, lavapipe,
+  SwiftShader) only where the type is unknown or a virtual GPU. `WebGpuRenderer.DescribeAdapter` does the same for
+  a Dawn device a host made itself.
+- A GPU test hands every renderer or device it creates to `GpuRequirement.Accept` (`src/Shared`; `TestBackend`
+  does it for the suites that use it). It prints the adapter once a process as `GPU adapter: ...`, to the test's
+  output, to the process's error stream and to the file `PARADISE_GPU_REPORT` names, which `run-tests.sh` prints
+  at the end of the GPU phase. `PARADISE_REQUIRE_GPU` decides what a run accepts (#595):
+
+  | Value | A GPU test without a device | A GPU test on a software adapter |
+  |---|---|---|
+  | unset, `0`, `false` | skips | runs |
+  | `1`, `true` | fails | runs |
+  | `hardware` | fails | fails, naming the adapter |
+
+  `hardware` also fails a test whose backend reported neither a type nor a name for its adapter
+  (`GpuAdapterInfo.IsIdentified`), which nothing shows to be a GPU. Any other value fails the GPU tests, so a
+  misspelt requirement is not read as none. **A verification run on a
+  GPU sets `PARADISE_REQUIRE_GPU=hardware`** and quotes the `GPU adapter:` line in its report: on 23 December
+  2026 the test machine's GPU was down and a `=1` run on Dawn's D3D12 backend passed on Microsoft Basic Render
+  Driver (WARP). CI's Metal lane sets `hardware`; the lavapipe lane sets `1`, lavapipe being what it is meant to
+  run on. The benchmarks print each backend's adapter and stop on a software one unless given
+  `--software-adapter true`.
 - `WebGpuDevice` requests Dawn's device through the C API (`Internal/DawnDevice.cs`), not WebGPUSharp's
   `RequestDeviceSync`: WebGPUSharp 0.5.8 casts its descriptor's error and device-lost callbacks to delegate
   types they are not, so neither ever reached the logger. Uncaptured errors log as event 61 and a lost device

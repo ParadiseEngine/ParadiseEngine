@@ -32,6 +32,7 @@ dotnet src/Rendering/Paradise.Rendering.Sdf.Benchmarks/bin/Release/net11.0/Parad
 | `--pipeline-cache DIR` | the renderer's own, `WebGpuDiskPipelineCache.Default` | where Dawn keeps the shaders and pipelines it compiled, for later runs; `none` compiles every renderer's from scratch. On Dawn's D3D12 backend a grid scene's first run spends minutes in FXC, later runs seconds |
 | `--features LIST` | | switches features for the run, as `FeatureOverrides.Parse` reads them: `-rendering.sdfCone` marches every eye ray from the eye |
 | `--passes true` | false | prints each pass's median GPU ms under the scene, and the median time `RenderFrame` itself takes on the CPU |
+| `--software-adapter true` | false | measures a software adapter (WARP, lavapipe, SwiftShader); without it the tool prints the adapter it got and stops with exit code 2 (#595). The first renderer prints its adapter either way, as `<backend> adapter: ...` |
 | `--diff A B` | | compares the frames two `--out` runs saved, and writes the difference beside B |
 
 With `--moving`, `--walk` or `--orbit`, a `grid` line under the scene counts what the timed frames did with the GPU grid: patched it, left it unmoved, or built it and why (`SdfGridUpdate`).

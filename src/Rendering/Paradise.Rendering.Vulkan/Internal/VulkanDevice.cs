@@ -65,6 +65,25 @@ internal sealed unsafe class VulkanDevice : IDisposable
     public VkPhysicalDeviceLimits Limits { get; }
     public string Name { get; }
     public VkPhysicalDeviceType DeviceType { get; }
+
+    /// <summary>The driver's name and version (<c>VkPhysicalDeviceDriverProperties</c>), such as <c>Dozen, Mesa 25.1.0</c>.</summary>
+    public string Driver { get; private init; } = "";
+
+    /// <summary>The device as <see cref="IRenderer.Adapter"/> reports it.</summary>
+    public GpuAdapterInfo Adapter => _adapter ??= Describe(Name, Driver, DeviceType);
+
+    private GpuAdapterInfo? _adapter;
+
+    /// <summary>What Vulkan says of a physical device, in the backend's own terms.</summary>
+    internal static GpuAdapterInfo Describe(string name, string driver, VkPhysicalDeviceType type) =>
+        new("Vulkan", name, driver, type switch
+        {
+            VkPhysicalDeviceType.DiscreteGpu => GpuAdapterType.Discrete,
+            VkPhysicalDeviceType.IntegratedGpu => GpuAdapterType.Integrated,
+            VkPhysicalDeviceType.VirtualGpu => GpuAdapterType.Virtual,
+            VkPhysicalDeviceType.Cpu => GpuAdapterType.Cpu,
+            _ => GpuAdapterType.Unknown,
+        });
     public float TimestampPeriod { get; }
 
     /// <summary>The bits of a graphics-queue timestamp that count, from the least significant: 36 to 64 where the
@@ -369,7 +388,9 @@ internal sealed unsafe class VulkanDevice : IDisposable
 
         var rayTracingProperties = new VkPhysicalDeviceRayTracingPipelinePropertiesKHR();
         var accelerationProperties = new VkPhysicalDeviceAccelerationStructurePropertiesKHR();
-        var v11Properties = new VkPhysicalDeviceVulkan11Properties();
+        // Core in Vulkan 1.2, which every device the backend accepts has.
+        var driverProperties = new VkPhysicalDeviceDriverProperties();
+        var v11Properties = new VkPhysicalDeviceVulkan11Properties { pNext = &driverProperties };
         var properties2 = new VkPhysicalDeviceProperties2 { pNext = &v11Properties };
         if (Has("VK_KHR_ray_tracing_pipeline"))
         {
@@ -382,6 +403,9 @@ internal sealed unsafe class VulkanDevice : IDisposable
             properties2.pNext = &accelerationProperties;
         }
         api.vkGetPhysicalDeviceProperties2(physical, &properties2);
+        var driverName = NativeStrings.Read(driverProperties.driverName);
+        var driverInfo = NativeStrings.Read(driverProperties.driverInfo);
+        var driver = driverInfo.Length > 0 && driverName.Length > 0 ? $"{driverName}, {driverInfo}" : driverName + driverInfo;
 
         var query11 = new VkPhysicalDeviceVulkan11Features();
         var query12 = new VkPhysicalDeviceVulkan12Features { pNext = &query11 };
@@ -599,6 +623,7 @@ internal sealed unsafe class VulkanDevice : IDisposable
             NativeStrings.Read(properties.deviceName), properties.deviceType, properties.limits.timestampPeriod, depthStencil, core13)
         {
             GraphicsTimestampBits = families[graphicsFamily].timestampValidBits,
+            Driver = driver,
         };
     }
 

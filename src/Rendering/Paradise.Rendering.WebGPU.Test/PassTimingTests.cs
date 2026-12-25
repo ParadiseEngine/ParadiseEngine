@@ -17,7 +17,7 @@ public class PassTimingTests
         WebGpuRenderer backend;
         try
         {
-            backend = WebGpuRenderer.CreateHeadless(16, 16);
+            backend = GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(16, 16));
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
