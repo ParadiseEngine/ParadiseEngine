@@ -12,7 +12,10 @@ public class SlangSurfaceCompilerTests
     private static readonly string[] s_outputs = [".wgsl", ".spv", ".reflection.json", ".raw-reflection.json"];
     private static readonly string[] s_programs = ["", .. PbrMaterialVariants.OfSurfaces.Select(static info => info.SurfaceSuffix),
         .. PbrMaterialVariants.OfSurfaces.Where(static info => info.HasDepthProgram).Select(static info => info.SurfaceDepthSuffix), ".depth", ".motion"];
-    private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(60);
+    // A surface is one slangc process a program (the main program, its variants, the depth ones and motion), all at
+    // once: about 9 s on a 12-core machine, and GitHub's macOS runner, which runs other tests beside it, did not
+    // finish one within a minute. The limit only has to end a watcher that never rests.
+    private static readonly TimeSpan s_timeout = TimeSpan.FromMinutes(5);
 
     private static Assembly Assembly => typeof(SlangSurfaceCompilerTests).Assembly;
     private static SlangShaderManifest Manifest => SlangShaderManifest.ForAssembly(Assembly);
