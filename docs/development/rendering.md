@@ -518,6 +518,22 @@ film or glass that its texture confines to a part of the mesh covers all of it. 
 
 It shades the [material features](#material-features) too, which move the extensions' textures as they move the stock five.
 
+What the narrower programs save (`Main` pass in ms, every material alike, CPU path, 12,500 instances, one sun, 1080p, RX 6900 XT
+through Dozen, medians of five alternating runs; the ranges are on #609):
+
+| Every material | Vulkan, every lobe | Vulkan, narrowest | Dawn, every lobe | Dawn, narrowest |
+| --- | ---: | ---: | ---: | ---: |
+| detail color and normal | 1.725 | 1.419 | 2.359 | 2.163 |
+| triplanar | 1.796 | 1.419 | 2.490 | 2.228 |
+| parallax, 16 steps | 2.204 | 1.834 | 3.277 | 3.080 |
+| a clear coat with a texture | 1.479 | 1.332 | 2.228 | 2.032 |
+
+More programs are more pipeline switches where draws of different kinds alternate, and the CPU path keeps the order the instances
+come in. `--with mixed-materials` is the worst case, four kinds shuffled over 8,248 draws: there the split cost 10% on Vulkan (7.12 to
+7.82 ms) and 11% on Dawn (5.18 to 5.77), on top of what the switches cost before it. With `PackAndRegroup`, or GPU-driven, the
+same scene draws by program and the split saves 3–8%: 1.68 to 1.55 on Vulkan regrouped, 2.36 to 2.29 on Dawn. So a game that mixes kinds
+of material turns one of the two on.
+
 Every backend reports `IRenderer.MaxSampledTexturesPerShaderStage`. Dawn and the browser backend request all their
 adapter offers of that one limit and no other, never more, so no device that started before fails to start.
 Measured: 48 on Dawn over Dozen (RX 6900 XT) and over lavapipe, 1,000,000 on the Vulkan backend over Dozen, 16 on
@@ -627,7 +643,8 @@ medians of five runs in rotating order, in ms):
 | parallax, 16 steps | 2.204 | 3.277 |
 | detail and triplanar | 2.361 | 3.277 |
 
-Runs of one row lie within 0.02 ms on the Vulkan backend. On Dawn, whose timestamps step by 0.066 ms, other work on the machine
+These were measured with every lobe in the program; [narrower programs](#extended-materials) have since taken 0.3 to 0.4 ms off the features
+on the Vulkan backend and 0.2 to 0.3 ms on Dawn. Runs of one row lie within 0.02 ms on the Vulkan backend. On Dawn, whose timestamps step by 0.066 ms, other work on the machine
 raised some runs by up to 0.26 ms. The features' rows have no extension textures. The scene's materials have no stock textures
 either, so real ones, whose reads the mappings multiply, cost more.
 

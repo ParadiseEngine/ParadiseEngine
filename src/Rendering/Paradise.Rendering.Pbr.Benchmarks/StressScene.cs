@@ -18,16 +18,7 @@ internal static class StressScene
     public static StressSceneContent Build(PbrRenderer pbr, Options options, int instanceCount)
     {
         var random = new Random(457);
-        var textures = Textures(options);
-        var materials = Enumerable.Range(0, 8).Select(i => pbr.Materials.AddMaterial(new PbrMaterialDesc
-        {
-            Name = $"stress{i}",
-            BaseColorFactor = new Vector4(0.3f + 0.08f * i, 0.8f - 0.06f * i, 0.4f + (i % 3) * 0.2f, 1f),
-            RoughnessFactor = 0.4f + 0.06f * i,
-            Ior = Ior(options), Specular = Specular(options), Clearcoat = Clearcoat(options),
-            Sheen = Sheen(options), Anisotropy = Anisotropy(options), Iridescence = Iridescence(options),
-            Detail = Detail(options), Triplanar = Triplanar(options), Height = Height(options),
-        }, textures)).ToArray();
+        var materials = Enumerable.Range(0, 8).Select(i => Material(pbr, OfMaterial(options, i), i)).ToArray();
         var meshes = new PbrMesh[options.Meshes];
         for (var m = 0; m < meshes.Length; m++)
         {
@@ -142,6 +133,28 @@ internal static class StressScene
             });
         }
     }
+
+    /// <summary>The options material <paramref name="i"/> is made by: with <c>--with mixed-materials</c>, one kind in turn.</summary>
+    private static Options OfMaterial(Options options, int i) => (options.With & SceneFeatures.MixedMaterials) == 0 ? options : options with
+    {
+        With = (i % 4) switch
+        {
+            0 => SceneFeatures.None,
+            1 => SceneFeatures.DetailMaterials,
+            2 => SceneFeatures.CoatTextureMaterials,
+            _ => SceneFeatures.ExtendedMaterials | SceneFeatures.SheenMaterials,
+        },
+    };
+
+    private static int Material(PbrRenderer pbr, Options options, int i) => pbr.Materials.AddMaterial(new PbrMaterialDesc
+    {
+        Name = $"stress{i}",
+        BaseColorFactor = new Vector4(0.3f + 0.08f * i, 0.8f - 0.06f * i, 0.4f + (i % 3) * 0.2f, 1f),
+        RoughnessFactor = 0.4f + 0.06f * i,
+        Ior = Ior(options), Specular = Specular(options), Clearcoat = Clearcoat(options),
+        Sheen = Sheen(options), Anisotropy = Anisotropy(options), Iridescence = Iridescence(options),
+        Detail = Detail(options), Triplanar = Triplanar(options), Height = Height(options),
+    }, Textures(options));
 
     private static float? Ior(Options options) => (options.With & SceneFeatures.LayeredMaterials) != 0 ? 1.7f : null;
 
