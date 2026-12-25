@@ -56,7 +56,7 @@ public class BackendSelectionTests
         AdapterUnavailableException? failure = null;
         try
         {
-            using var renderer = WebGpuRenderer.CreateHeadlessWithBackend(backend);
+            using var renderer = GpuRequirement.Accept(WebGpuRenderer.CreateHeadlessWithBackend(backend));
         }
         catch (AdapterUnavailableException exception)
         {
@@ -91,8 +91,8 @@ public class BackendSelectionTests
         try
         {
             renderer = useFactory
-                ? WebGpuRenderer.CreateHeadlessWithBackend(WebGpuBackend.Vulkan, 16, 16)
-                : WebGpuRenderer.CreateWithBackend(SurfaceDescriptor.Headless(16, 16), WebGpuBackend.Vulkan);
+                ? GpuRequirement.Accept(WebGpuRenderer.CreateHeadlessWithBackend(WebGpuBackend.Vulkan, 16, 16))
+                : GpuRequirement.Accept(WebGpuRenderer.CreateWithBackend(SurfaceDescriptor.Headless(16, 16), WebGpuBackend.Vulkan));
         }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {

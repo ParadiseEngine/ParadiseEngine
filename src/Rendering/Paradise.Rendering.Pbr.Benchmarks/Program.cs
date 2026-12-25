@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using Paradise.Features;
 using Paradise.Rendering;
+using Paradise.Rendering.Benchmarking;
 using Paradise.Rendering.Pbr;
 using Paradise.Rendering.Pbr.Benchmarks;
 using Paradise.Rendering.Vulkan;
@@ -30,24 +31,36 @@ if (args.Length is 1 or 2 && args[0] == "--light-grid")
 }
 
 var (scenarios, others) = Scenarios.Extract(args);
-if (scenarios.Length == 0)
+try
 {
-    Run(Options.Parse(others));
+    if (scenarios.Length == 0)
+    {
+        var options = Options.Parse(others);
+        BenchmarkAdapter.AllowSoftware = options.SoftwareAdapter;
+        Run(options);
+        return 0;
+    }
+    foreach (var scenario in scenarios)
+    {
+        var options = Options.Parse([.. scenario.Arguments, .. others]);
+        BenchmarkAdapter.AllowSoftware = options.SoftwareAdapter;
+        Console.WriteLine($"## Scenario {scenario.Name}");
+        Console.WriteLine();
+        Console.WriteLine($"Measures (#517): {scenario.Items}.");
+        Console.WriteLine($"Read: {scenario.Read}.");
+        Console.WriteLine();
+        if (scenario.Name == Traversal.Name) Traversal.Run(options);
+        else Run(options);
+        Console.WriteLine();
+    }
     return 0;
 }
-foreach (var scenario in scenarios)
+catch (SoftwareAdapterException refused)
 {
-    var options = Options.Parse([.. scenario.Arguments, .. others]);
-    Console.WriteLine($"## Scenario {scenario.Name}");
-    Console.WriteLine();
-    Console.WriteLine($"Measures (#517): {scenario.Items}.");
-    Console.WriteLine($"Read: {scenario.Read}.");
-    Console.WriteLine();
-    if (scenario.Name == Traversal.Name) Traversal.Run(options);
-    else Run(options);
-    Console.WriteLine();
+    // A run that would measure WARP or lavapipe in a GPU's place stops here, with the adapter's name (#595).
+    Console.Error.WriteLine(refused.Message);
+    return 2;
 }
-return 0;
 
 static void Run(Options options)
 {
@@ -120,7 +133,8 @@ static string? DescribeBackend(string backend, Options options)
     if (backend != Backends.Vulkan) return null;
     try
     {
-        using var vulkan = VulkanRenderer.CreateHeadless(new VulkanRendererOptions(), options.Width, options.Height);
+        using var vulkan = BenchmarkAdapter.Check(Backends.Label(backend),
+            VulkanRenderer.CreateHeadless(new VulkanRendererOptions(), options.Width, options.Height));
         return string.Create(CultureInfo.InvariantCulture,
             $"{vulkan.DeviceName}; async compute {vulkan.SupportsAsyncCompute}, ray queries {vulkan.SupportsRayQuery}, multi-draw count {vulkan.SupportsMultiDrawIndirectCount}");
     }
@@ -340,7 +354,8 @@ internal static class Backends
     };
 
     /// <summary>A headless renderer; multi-draw is on only for the configurations that measure it, as Dawn offers it
-    /// only behind its unsafe APIs.</summary>
+    /// only behind its unsafe APIs. The first of a backend prints the adapter it runs on, and a software adapter is
+    /// refused unless <c>--software-adapter true</c> (<see cref="BenchmarkAdapter"/>).</summary>
     /// <param name="pipelineCache">The renderers' own cache for null, none for <c>off</c>, or a directory.</param>
     /// <param name="framesInFlight">Frames the headless target may have submitted and unfinished: one for isolated frames,
     /// <c>--in-flight</c> for continuous ones.</param>
@@ -358,7 +373,7 @@ internal static class Backends
                 HeadlessFramesInFlight = framesInFlight,
             };
             if (pipelineCache is not null) vulkan = vulkan with { PipelineCacheDirectory = off ? null : Path.Combine(pipelineCache, "vulkan") };
-            return VulkanRenderer.CreateHeadless(vulkan, width, height, ErrorLog.Instance);
+            return BenchmarkAdapter.Check(Label(backend), VulkanRenderer.CreateHeadless(vulkan, width, height, ErrorLog.Instance));
         }
         var api = backend switch
         {
@@ -376,7 +391,7 @@ internal static class Backends
             SkipShaderOptimizations = skipShaderOptimizations,
         };
         if (pipelineCache is not null) webGpu = webGpu with { PipelineCache = off ? null : WebGpuDiskPipelineCache.For(Path.Combine(pipelineCache, "dawn")) };
-        return WebGpuRenderer.CreateHeadless(webGpu, width, height, ErrorLog.Instance);
+        return BenchmarkAdapter.Check(Label(backend), WebGpuRenderer.CreateHeadless(webGpu, width, height, ErrorLog.Instance));
     }
 }
 

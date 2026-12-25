@@ -64,8 +64,8 @@ public class ContinuousRunGpuTests
         try
         {
             return TestBackend.IsVulkan
-                ? VulkanRenderer.CreateHeadless(new VulkanRendererOptions { HeadlessFramesInFlight = InFlight }, Size, Size)
-                : WebGpuRenderer.CreateHeadless(new WebGpuRendererOptions { HeadlessFramesInFlight = InFlight }, Size, Size);
+                ? GpuRequirement.Accept(VulkanRenderer.CreateHeadless(new VulkanRendererOptions { HeadlessFramesInFlight = InFlight }, Size, Size))
+                : GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(new WebGpuRendererOptions { HeadlessFramesInFlight = InFlight }, Size, Size));
         }
         catch (Exception error) when (error is AdapterUnavailableException or VulkanUnavailableException or DllNotFoundException)
         {

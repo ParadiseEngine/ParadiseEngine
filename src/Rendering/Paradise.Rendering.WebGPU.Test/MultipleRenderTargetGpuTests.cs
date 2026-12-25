@@ -27,7 +27,7 @@ public class MultipleRenderTargetGpuTests
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(64, 64);
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(64, 64));
         }
         catch (AdapterUnavailableException ex)
         {

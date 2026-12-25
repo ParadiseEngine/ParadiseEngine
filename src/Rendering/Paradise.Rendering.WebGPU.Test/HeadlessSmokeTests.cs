@@ -75,7 +75,7 @@ public class HeadlessSmokeTests
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(width, height);
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(width, height));
         }
         catch (AdapterUnavailableException ex)
         {
@@ -95,7 +95,7 @@ public class HeadlessSmokeTests
     {
         try
         {
-            return new WebGpuRenderer(in surface);
+            return GpuRequirement.Accept(new WebGpuRenderer(in surface));
         }
         catch (AdapterUnavailableException ex)
         {

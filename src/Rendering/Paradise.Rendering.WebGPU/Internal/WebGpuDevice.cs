@@ -104,6 +104,28 @@ internal sealed partial class WebGpuDevice : IDisposable
     /// <summary>True when the adapter granted Dawn's multi-draw indirect, requested only on an instance created with <c>allow_unsafe_apis</c>.</summary>
     public bool SupportsMultiDrawIndirect { get; private set; }
 
+    /// <summary>The adapter Dawn chose, as it describes it; read once, when the device is created.</summary>
+    public GpuAdapterInfo AdapterInfo { get; private set; } = s_unknownAdapter;
+
+    private static readonly GpuAdapterInfo s_unknownAdapter = new("Dawn", "", "", GpuAdapterType.Unknown);
+
+    /// <summary>The adapter behind <paramref name="device"/>; of unknown type and no name where Dawn does not answer,
+    /// which <see cref="GpuAdapterInfo.IsIdentified"/> tells from an adapter Dawn described.</summary>
+    internal static GpuAdapterInfo Describe(WgDevice device) =>
+        device.GetAdapterInfo(out var info) == WebGpuSharp.Status.Success
+            ? Describe(info.BackendType, info.AdapterType, info.Device, info.Description)
+            : s_unknownAdapter;
+
+    /// <summary>What Dawn says of an adapter, in the backend's own terms.</summary>
+    internal static GpuAdapterInfo Describe(WebGpuSharp.BackendType backend, WebGpuSharp.AdapterType type, string? device, string? description) =>
+        new($"Dawn on {backend}", device ?? "", description ?? "", type switch
+        {
+            WebGpuSharp.AdapterType.DiscreteGPU => GpuAdapterType.Discrete,
+            WebGpuSharp.AdapterType.IntegratedGPU => GpuAdapterType.Integrated,
+            WebGpuSharp.AdapterType.CPU => GpuAdapterType.Cpu,
+            _ => GpuAdapterType.Unknown,
+        });
+
     /// <summary>The sampled textures a shader stage the device was created with: what the adapter offers, or what the host held it to.</summary>
     public uint MaxSampledTexturesPerShaderStage { get; private set; }
 
@@ -227,6 +249,7 @@ internal sealed partial class WebGpuDevice : IDisposable
         var limits = device.GetLimits();
         result.UniformBufferOffsetAlignment = Math.Max(256, limits.MinUniformBufferOffsetAlignment);
         result.MaxSampledTexturesPerShaderStage = limits.MaxSampledTexturesPerShaderStage;
+        result.AdapterInfo = Describe(device);
         return result;
     }
 

@@ -81,7 +81,8 @@ case "$mode" in
     ;;
   gpu)
     status=0
-    # What the suites measured on this lane's device, printed at the end: a passing test's output is not shown.
+    # What the suites measured on this lane's device, and the adapter each ran on (GpuRequirement), printed at
+    # the end: a passing test's output is not shown.
     export PARADISE_GPU_REPORT="$PWD/gpu-report.txt"
     : > "$PARADISE_GPU_REPORT"
     for project in "${gpu_projects[@]}"; do

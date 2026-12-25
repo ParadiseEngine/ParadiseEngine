@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using Paradise.Features;
 using Paradise.Rendering;
+using Paradise.Rendering.Benchmarking;
 using Paradise.Rendering.Sdf;
 using Paradise.Rendering.Sdf.Benchmarks;
 using Paradise.Rendering.Vulkan;
@@ -32,31 +33,46 @@ if (options.Cpu)
 {
     return MeasureField(options);
 }
-if (options.Timestamps)
+BenchmarkAdapter.AllowSoftware = options.SoftwareAdapter;
+try
 {
-    using var probe = CreateBackend(options, 16, 16);
-    if (!probe.SupportsPassTiming)
-        throw new InvalidOperationException("No pass timestamps: build with -p:ParadiseProfiling=true on an adapter with timestamp queries, or pass --timestamps false.");
+    return Render(options);
 }
-if (options.Continuous)
+catch (SoftwareAdapterException refused)
 {
-    return ContinuousMode.Run(options, (width, height, inFlight) => CreateBackend(options, width, height, inFlight),
-        scene => Configure(options, scene), scene => Mover(options, scene));
+    // A run that would measure WARP or lavapipe in a GPU's place stops here, with the adapter's name (#595).
+    Console.Error.WriteLine(refused.Message);
+    return 2;
 }
 
-Console.WriteLine($"{options.Backend}, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
-Console.WriteLine();
-Console.WriteLine("| Scene | Shapes | Instances | Stand-ins | Pass sum ms | Scene ms | Probes ms | Ambient ms | Frame ms |");
-Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
-foreach (var bench in BenchScenes.All)
+static int Render(Options options)
 {
-    if (options.Only is { } only && !only.Any(o => bench.Name.Equals(o, StringComparison.OrdinalIgnoreCase)
-        || (o.EndsWith('*') && bench.Name.StartsWith(o[..^1], StringComparison.OrdinalIgnoreCase)))) continue;
-    var result = Measure(options, bench);
-    Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-        $"| {bench.Name} | {result.Shapes} | {result.Instances} | {result.StandIns} | {result.Gpu:0.00} | {result.Scene:0.00} | {result.Probes:0.00} | {result.Ambient:0.00} | {result.Frame:0.00} |"));
+    if (options.Timestamps)
+    {
+        using var probe = CreateBackend(options, 16, 16);
+        if (!probe.SupportsPassTiming)
+            throw new InvalidOperationException("No pass timestamps: build with -p:ParadiseProfiling=true on an adapter with timestamp queries, or pass --timestamps false.");
+    }
+    if (options.Continuous)
+    {
+        return ContinuousMode.Run(options, (width, height, inFlight) => CreateBackend(options, width, height, inFlight),
+            scene => Configure(options, scene), scene => Mover(options, scene));
+    }
+
+    Console.WriteLine($"{options.Backend}, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, medians.");
+    Console.WriteLine();
+    Console.WriteLine("| Scene | Shapes | Instances | Stand-ins | Pass sum ms | Scene ms | Probes ms | Ambient ms | Frame ms |");
+    Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+    foreach (var bench in BenchScenes.All)
+    {
+        if (options.Only is { } only && !only.Any(o => bench.Name.Equals(o, StringComparison.OrdinalIgnoreCase)
+            || (o.EndsWith('*') && bench.Name.StartsWith(o[..^1], StringComparison.OrdinalIgnoreCase)))) continue;
+        var result = Measure(options, bench);
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"| {bench.Name} | {result.Shapes} | {result.Instances} | {result.StandIns} | {result.Gpu:0.00} | {result.Scene:0.00} | {result.Probes:0.00} | {result.Ambient:0.00} | {result.Frame:0.00} |"));
+    }
+    return 0;
 }
-return 0;
 
 static Result Measure(Options options, BenchScene bench)
 {
@@ -214,10 +230,13 @@ static int MeasureField(Options options)
 // webgpu-* pins Dawn to one native API, so Dawn over Vulkan and the native Vulkan backend can be told apart
 // on one driver. Dawn keeps what it compiles in --pipeline-cache, so only a run's first scene of a kind
 // waits for its compiler. framesInFlight is the headless frames in flight, one but in continuous mode.
+// The first renderer prints the adapter it runs on, and a software adapter is refused unless
+// --software-adapter true (BenchmarkAdapter).
 static IReadbackRenderer CreateBackend(Options options, uint width, uint height, int framesInFlight = 1)
 {
     if (options.Backend == "vulkan")
-        return VulkanRenderer.CreateHeadless(new VulkanRendererOptions { HeadlessFramesInFlight = framesInFlight }, width, height);
+        return BenchmarkAdapter.Check(options.Backend,
+            VulkanRenderer.CreateHeadless(new VulkanRendererOptions { HeadlessFramesInFlight = framesInFlight }, width, height));
     var webGpu = new WebGpuRendererOptions
     {
         Backend = options.Backend switch
@@ -231,7 +250,7 @@ static IReadbackRenderer CreateBackend(Options options, uint width, uint height,
         PipelineCache = PipelineCache(options.PipelineCacheDirectory),
         HeadlessFramesInFlight = framesInFlight,
     };
-    return WebGpuRenderer.CreateHeadless(webGpu, width, height);
+    return BenchmarkAdapter.Check(options.Backend, WebGpuRenderer.CreateHeadless(webGpu, width, height));
 }
 
 static IWebGpuPipelineCache? PipelineCache(string? directory) => directory switch
@@ -329,6 +348,9 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
     public bool Control { get; init; } = true;
     public double StallFactor { get; init; } = 2.0;
 
+    // --software-adapter true measures a software adapter (WARP, lavapipe) instead of stopping with its name (#595).
+    public bool SoftwareAdapter { get; init; }
+
     public static Options Parse(string[] args)
     {
         if (args.Length % 2 != 0)
@@ -374,6 +396,7 @@ internal sealed record Options(uint Width, uint Height, int Frames, int Warmup, 
                 "--shadow-resolution" => options with { ShadowResolution = Enum.Parse<SdfShadowResolution>(value, ignoreCase: true) },
                 "--stand-in-pixels" => options with { StandInPixels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--pipeline-cache" => options with { PipelineCacheDirectory = value },
+                BenchmarkAdapter.Option => options with { SoftwareAdapter = bool.Parse(value) },
                 "--backend" => options with
                 {
                     Backend = value.ToLowerInvariant() is "webgpu" or "webgpu-d3d12" or "webgpu-vulkan" or "webgpu-metal" or "vulkan"

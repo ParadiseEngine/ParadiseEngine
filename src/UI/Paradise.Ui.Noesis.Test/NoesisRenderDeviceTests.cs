@@ -54,7 +54,8 @@ public class NoesisRenderDeviceTests
                 UncapturedErrorCallback = static (type, message) =>
                     Console.Error.WriteLine($"[NoesisTest][wgpu {type}] {message.ToString()}"),
             };
-            return adapter.RequestDeviceSync(in desc, 10_000_000_000UL);
+            var device = adapter.RequestDeviceSync(in desc, 10_000_000_000UL);
+            return device is null ? null : GpuRequirement.Accept(device, Paradise.Rendering.WebGPU.WebGpuRenderer.DescribeAdapter(device));
         }
         catch (DllNotFoundException ex)
         {

@@ -76,7 +76,7 @@ public class PipelineCreationReportTests
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(options);
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(options));
         }
         catch (AdapterUnavailableException ex)
         {

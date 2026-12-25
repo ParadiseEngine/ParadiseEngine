@@ -194,7 +194,7 @@ public class DeviceCallbackTests
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(options, logger: logger);
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(options, logger: logger));
         }
         catch (AdapterUnavailableException ex)
         {

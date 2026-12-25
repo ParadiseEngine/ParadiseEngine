@@ -6,7 +6,7 @@ public class MultiDrawIndirectTests
 {
     private static WebGpuRenderer? Create(WebGpuRendererOptions options)
     {
-        try { return WebGpuRenderer.CreateHeadless(options, 8, 8); }
+        try { return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(options, 8, 8)); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");

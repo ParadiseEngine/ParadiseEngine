@@ -15,7 +15,7 @@ public class ComputeGpuTests
     {
         try
         {
-            return WebGpuRenderer.CreateHeadless(width, height);
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(width, height));
         }
         catch (AdapterUnavailableException ex)
         {
