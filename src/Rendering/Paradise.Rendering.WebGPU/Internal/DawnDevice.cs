@@ -82,8 +82,10 @@ internal static unsafe class DawnDevice
     /// FXC compile with <c>D3DCOMPILE_SKIP_OPTIMIZATION</c>.</param>
     /// <param name="maxSampledTexturesPerShaderStage">The one limit raised over WebGPU's defaults: Dawn refuses the device
     /// when it is more than the adapter offers.</param>
+    /// <param name="useDxc">Sets Dawn's <c>use_dxc</c> toggle on (true) or off (false) for this device; null leaves it as
+    /// the adapter has it. A library built without DXC forces it off whatever is asked.</param>
     public static (Device Device, nint SinkId) Request(Instance instance, Adapter adapter, ReadOnlySpan<FeatureName> features,
-        Sink sink, ulong timeoutNs, uint maxSampledTexturesPerShaderStage, bool skipShaderOptimizations = false)
+        Sink sink, ulong timeoutNs, uint maxSampledTexturesPerShaderStage, bool skipShaderOptimizations = false, bool? useDxc = null)
     {
         var id = (nint)Interlocked.Increment(ref s_nextId);
         s_sinks[id] = sink;
@@ -93,9 +95,11 @@ internal static unsafe class DawnDevice
         {
             var label = "Paradise.Rendering.WebGPU"u8;
             var skipOptimizations = "d3d_skip_shader_optimizations\0"u8;
+            var dxc = "use_dxc\0"u8;
             fixed (byte* labelPtr = label)
             fixed (FeatureName* featurePtr = features)
             fixed (byte* skipOptimizationsPtr = skipOptimizations)
+            fixed (byte* dxcPtr = dxc)
             {
                 // Limits' constructor leaves every other limit undefined, which asks for its default.
                 var limits = new Limits { MaxSampledTexturesPerShaderStage = maxSampledTexturesPerShaderStage };
@@ -121,15 +125,22 @@ internal static unsafe class DawnDevice
                 };
                 if (sink.Cache is not null) descriptor.NextInChain = &cache.Chain;
 
-                var enabledToggles = stackalloc byte*[1];
-                enabledToggles[0] = skipOptimizationsPtr;
+                // use_dxc is an adapter's toggle, which a device may set for itself unless the adapter forced it.
+                var enabledToggles = stackalloc byte*[2];
+                var disabledToggles = stackalloc byte*[1];
+                nuint enabled = 0, disabled = 0;
+                if (skipShaderOptimizations) enabledToggles[enabled++] = skipOptimizationsPtr;
+                if (useDxc == true) enabledToggles[enabled++] = dxcPtr;
+                if (useDxc == false) disabledToggles[disabled++] = dxcPtr;
                 var toggles = new DawnNative.DawnTogglesDescriptor
                 {
                     Chain = new ChainedStruct { SType = SType.DawnTogglesDescriptor, Next = descriptor.NextInChain },
-                    EnabledToggleCount = 1,
+                    EnabledToggleCount = enabled,
                     EnabledToggles = enabledToggles,
+                    DisabledToggleCount = disabled,
+                    DisabledToggles = disabledToggles,
                 };
-                if (skipShaderOptimizations) descriptor.NextInChain = &toggles.Chain;
+                if (enabled + disabled > 0) descriptor.NextInChain = &toggles.Chain;
 
                 var future = WebGPU_FFI.AdapterRequestDevice(WgMarshal.GetHandle(adapter), &descriptor, new RequestDeviceCallbackInfoFFI
                 {

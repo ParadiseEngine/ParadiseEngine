@@ -52,7 +52,7 @@ internal static class ContinuousMode
         try
         {
             backend = Backends.Create(backendName, configuration.MultiDraw, options.Width, options.Height, options.PipelineCache, options.InFlight,
-                options.ParallelPipelines, options.SkipShaderOptimizations);
+                options.ParallelPipelines, options.SkipShaderOptimizations, options.UseDxc);
         }
         catch (Exception error) when (error is AdapterUnavailableException or VulkanUnavailableException or DllNotFoundException)
         {

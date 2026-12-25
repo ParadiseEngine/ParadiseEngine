@@ -132,14 +132,14 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         if (surface.Platform == SurfacePlatform.Headless)
         {
             _device = WebGpuDevice.Create(instance, compatibleSurface: null, log, backendType, allowUnsafeApis, pipelineCache,
-                options.SkipShaderOptimizations, options.MaxSampledTexturesPerShaderStage);
+                options.SkipShaderOptimizations, options.MaxSampledTexturesPerShaderStage, options.UseDxc);
             _target = new OffscreenTarget(_device, surface.Width, surface.Height);
         }
         else
         {
             var nativeSurface = SurfaceFactory.Create(instance, surface);
             _device = WebGpuDevice.Create(instance, nativeSurface, log, backendType, allowUnsafeApis, pipelineCache,
-                options.SkipShaderOptimizations, options.MaxSampledTexturesPerShaderStage);
+                options.SkipShaderOptimizations, options.MaxSampledTexturesPerShaderStage, options.UseDxc);
             _target = new SurfaceTarget(
                 new SurfaceState(_device, nativeSurface, surface.Width, surface.Height, options.AllowCapture));
         }

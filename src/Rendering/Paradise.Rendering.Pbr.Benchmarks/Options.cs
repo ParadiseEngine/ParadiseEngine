@@ -178,6 +178,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// (<c>WebGpuRendererOptions.SkipShaderOptimizations</c>).</summary>
     public bool SkipShaderOptimizations { get; init; }
 
+    /// <summary><c>--dxc true</c> or <c>false</c>: the compiler Dawn's D3D12 backend uses, DXC or FXC
+    /// (<c>WebGpuRendererOptions.UseDxc</c>); left out, the Dawn library's own choice.</summary>
+    public bool? UseDxc { get; init; }
+
     /// <summary><c>--trace-geometry load</c>: the scene's trace hierarchies are built at load
     /// (<see cref="PbrRenderer.BuildTraceGeometry"/>), so the first frame that traces sees the whole scene; by default
     /// (<c>frames</c>) they build on workers from that frame and join over the frames after it (#540, #548).</summary>
@@ -279,6 +283,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                     },
                 },
                 "--skip-shader-optimizations" => options with { SkipShaderOptimizations = bool.Parse(value) },
+                "--dxc" => options with { UseDxc = bool.Parse(value) },
                 Paradise.Rendering.Benchmarking.BenchmarkAdapter.Option => options with { SoftwareAdapter = bool.Parse(value) },
                 "--trace-geometry" => options with
                 {
