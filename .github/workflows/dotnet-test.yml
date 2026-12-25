@@ -314,7 +314,15 @@ jobs:
     name: test (${{ matrix.name }})
     needs: changes
     if: needs.changes.outputs.build == 'true'
-    runs-on: ${{ matrix.os }}
+    # The variable MAC_RUNNER names the label of a Mac of ours that runs the macOS lanes; delete it to
+    # go back to GitHub's (when that Mac is off or asleep, its jobs only wait). The repository is
+    # public, so forks' pull requests stay on GitHub's runners, as do Dependabot's and the tests a
+    # publish calls (github.workflow is then the publish workflow's name).
+    runs-on: >-
+      ${{ matrix.os == 'macos-latest' && vars.MAC_RUNNER != '' && github.workflow == '.NET Test'
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'))
+      && vars.MAC_RUNNER || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
