@@ -40,6 +40,35 @@ Disabling `PackAndRegroup` or `rendering.drawPreparation` retains camera and sha
 consecutive main-pass batching, custom-material instancing, and depth/normal and shadow batching.
 These controls select main-draw preparation independently of those capabilities.
 
+## Optional ordering by program
+
+The main pass binds a pipeline wherever two consecutive draws differ in program, culling, winding or
+vertex stream. A scene whose instances mix kinds of material (stock, layered, extended, custom) in
+no particular order changes pipeline at almost every draw, which can cost more than the draws
+themselves. A scene can ask for its opaque draws in pipeline order:
+
+```csharp
+scene.Instancing.OrderByProgram = true;
+```
+
+`OrderByProgram` defaults to false. It is a stable sort: pipelines come in the order they first
+appear, and the draws of one pipeline keep the order they were submitted in. It packs nothing, moves
+no draw across an alpha-masked material or a custom program without `AllowsOpaqueReordering`, and
+leaves transparent draws in back-to-front order. It does not need instancing (`Enabled` and
+`rendering.instancing` may be off), only `rendering.drawPreparation`. Consecutive compatible draws
+still batch, and ordering brings a few more of them together.
+
+With `PackAndRegroup` as well, the groups come program by program, each program's in the order they
+first appear, instead of in the order of first appearance alone.
+
+Like regrouping, ordering can change which surface wins at equal depth: where two coplanar opaque
+surfaces of different programs overlap, the one drawn first keeps the pixel. Elsewhere the image is
+the same. The sort costs CPU time for each opaque draw, and less where nothing has to move (one
+program, or instances that already come in order); `PbrRenderer.LastPathReport.Pipelines(pass)`
+counts the pipelines a pass binds, to see whether a scene has the problem. See the
+[benchmark](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#opaque-draws-ordered-by-program-613)
+for what it measured.
+
 Sharing a material or looking alike does not make different geometry buffers compatible. Reuse
 uploaded `PbrMesh` geometry; instancing does not merge separate uploads into a common vertex buffer.
 
@@ -50,7 +79,7 @@ Register a custom rigid program with `MaterialProgramOptions`. Each capability i
 | Option | Contract |
 | --- | --- |
 | `PreservesMeshBounds` | The vertex shader remains inside the uploaded local bounds, permitting camera culling for rigid, static primitives. |
-| `AllowsOpaqueReordering` | Opaque materials using the program may regroup when the scene opts in. |
+| `AllowsOpaqueReordering` | Opaque materials using the program may regroup, and be ordered by program, when the scene opts in. |
 | `OpaqueCoverage` | The shader covers stock rigid geometry without displacement or fragment discard, permitting use as an occluder. |
 | `StockAlphaCutout` | An alpha-masked material's fragments are discarded exactly where the stock material's are, permitting the depth prepass and the shadow casters to cut it out with the stock shaders. |
 | `InstancedVertexEntryPoint` | The named rigid vertex entry reads the packed per-instance draw data. |
@@ -107,8 +136,8 @@ Feature switches are snapshotted at `BeginFrame`; changes to either switches or 
 during `Setup` affect a subsequent frame. The renderer computes object transforms once and
 retains the captured objects for all passes, including motion history.
 
-After extraction and trace geometry construction, `DrawPreparationFeature` chooses the direct
-or packed-and-regrouped path during `Setup`. It runs at `PbrFeatureOrder.DrawPreparation` (-50),
+After extraction and trace geometry construction, `DrawPreparationFeature` orders the opaque draws
+where the scene asks and chooses the direct or packed-and-regrouped path during `Setup`. It runs at `PbrFeatureOrder.DrawPreparation` (-50),
 before `PbrFeatureOrder.First` (0) and frustum culling, so game features using the normal order
 slots see prepared draws. If `PbrFeatures.DrawPreparation` (`rendering.drawPreparation`) is
 disabled, the renderer prepares direct draws before feature setup instead.
@@ -126,8 +155,8 @@ raster order.
 These paths share one `Frame.Draws` array rather than maintaining duplicate CPU instance arrays.
 Once allocated, its capacity is retained; a later default-path frame without a main batch does
 not refresh its data.
-Trace geometry is built before opaque regrouping so its submission order and hierarchy-sharing
-opportunities remain unchanged.
+Trace geometry is built before opaque regrouping and ordering so its submission order and
+hierarchy-sharing opportunities remain unchanged.
 
 Main-pass instance storage uses the existing 208-byte draw layout and uploads the chosen path's
 instance data when needed. The aligned uniform ring remains available for ordinary draws. The
