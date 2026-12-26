@@ -189,6 +189,7 @@ internal sealed partial class WebGpuDevice : IDisposable
         bool? useDxc = null, NativeReferences? references = null)
     {
         references ??= new NativeReferences();
+        Direct3D12DeviceKeeper.Keep();
         try
         {
             var before = Environment.WorkingSet;
