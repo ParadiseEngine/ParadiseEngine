@@ -1581,22 +1581,33 @@ made the change had no GPU; its harness is in #620). Whole frame, ms, medians of
 
 | Shadowed point lights | Views | Every local view kept | 500 instances moving | Every view drawn (`--shadow-redraw true`) |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | 4 | 4.1 | | |
-| 63 | 382 | 4.7 | 12.3 | 12.2 |
-| 127 | 766 | 4.8 | 16.8 | 18.6 |
-| 340 | 2,044 | 4.8 | 31.7 | 35.8 |
-| 640 | 3,844 | 5.3 | 50.9 | 62.9 |
+| 0 | 4 | 4.52 (4.52-4.63) | 4.93 (4.82-4.96) | |
+| 63 | 382 | 4.66 (4.63-4.74) | 10.66 (10.50-10.80) | 11.93 (11.91-12.55) |
+| 127 | 766 | 4.78 (4.75-4.80) | 15.97 (14.76-16.16) | 19.05 (17.50-19.14) |
+| 340 | 2,044 | 4.94 (4.94-5.02) | 30.09 (28.14-30.78) | 38.78 (35.22-38.90) |
+| 640 | 3,844 | 5.18 (5.18-5.21) | 48.86 (48.52-49.83) | 64.30 (64.20-65.55) |
 
-- **Kept views are nearly free**, 3,462 more of them 0.6 ms: the budget bounds the frames that draw their views.
-- **A drawn view costs the CPU about 15 to 20 microseconds here**, its casters' culling and recording. That is why
+The machine was shared with other builds while these ran (2026-12-26, 04:13-04:17 UTC, load average 5.6-6.5 on 14
+cores).
+
+- **Kept views are nearly free**, 3,462 more of them 0.5 ms: the budget bounds the frames that draw their views.
+- **A drawn view costs the CPU 15 to 19 microseconds here**, its casters' culling and recording. That is why
   the default stays at 384.
-- **At 382 views nothing moves**, against `main` at 9bf49c9, five alternating runs a side of 300 frames: 4.28 against
-  4.27 kept, 10.6 against 10.2 with 500 instances moving, 12.2 against 11.6 with every view drawn (the ranges overlap
-  in each). Every compiled program is byte for byte `main`'s, and a frame within 384 views is planned alike under any
-  budget (`ShadowViewBudgetTests`), so its GPU work is the same commands.
+- **500 moving instances cost nearly what drawing every view does**, though a third of the views are drawn (118 of 382,
+  1,127 of 3,844), on `main` as here. The figures fit what the code does, and it was not profiled: the first face a point
+  light draws lists the casters near the light by testing every caster of the frame (#506 item 4), about 0.1 ms a light
+  at 12,500 casters, and the moving instances reach a face of most lights. So the CPU's cost follows the lights that
+  draw any face, times the casters.
+- **At 382 views nothing moves**, against `main` at 9bf49c9, five alternating runs a side of 300 frames (03:47-03:50
+  UTC, load 3.8-6.0), `main` / this change: 4.28 (4.20-4.55) / 4.27 (4.23-4.61) kept, 10.59 (10.03-11.46) / 10.20
+  (10.07-10.64) with 500 instances moving, 12.19 (11.63-12.58) / 11.63 (11.50-12.20) with every view drawn, and 4.09
+  (4.03-4.35) / 4.09 (4.02-4.33) without local lights. Every program the engine compiles is byte for byte `main`'s,
+  and a frame within 384 views is planned alike under any budget (`ShadowViewBudgetTests`), so its GPU work is the
+  same commands.
 - **GPU-driven**, the frame's views stop at 894 with 12,500 instances at three levels, where their visible lists fill
   one storage binding (340 lights asked for 2,044 views and 148 got their shadows), and each view records one
-  indirect call a group: 229,582 for 382 views of 600 groups, 5.6 ms of recording against 1.0 with the sun alone.
+  indirect call a group: 229,582 for 382 views of 600 groups, 3.98 ms a frame against 0.60 with the sun alone, 7.47
+  for 766 views and 8.92 for 892 (three runs each; 3.91 on `main` against 3.88 at 382 views, four alternating runs).
 - **GPU time is not measured**: `Shadow.Atlas` and `Main` at these view counts on a GPU are still to be taken, with
   the commands above.
 

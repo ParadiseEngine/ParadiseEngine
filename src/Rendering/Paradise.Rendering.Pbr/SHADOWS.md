@@ -97,6 +97,15 @@ bilinear comparisons from sampling neighboring lights. Casters' instances and dr
 128 MiB a storage binding holds by WebGPU's default. They are not sized for every caster in every view: that
 passed the limit at 70 views of the benchmark's 12,500 instances, and Dawn refused the frame (#583).
 
+On the CPU path each view tests every caster's bounds against its frustum (`CasterCullingEnabled`):
+a rigid caster's uploaded bounds, a skinned one's box of its pose this frame (#541). Dynamic casters,
+unknown bounds and skinned poses nothing bounds are drawn into every view. A point light's six faces
+are the exception: they lie inside the cube of half-size
+the light's range around it, so the light's first face lists the casters whose world box reaches
+that cube, and its faces test only those. In the benchmark's 12,500-instance field with four
+shadowed point lights this cut graph compile from 28 ms to 6 ms (#506 item 4). Casters left off the
+list count in `CulledDrawCount` for every face, as casters each face rejects do.
+
 ## View budget (#583)
 
 `ShadowFeature.ViewBudget` is the most views a frame plans: 384 by default, 64 point lights' faces, and at most
@@ -129,43 +138,39 @@ shadows.ViewBudget = 1024;
 - **What a view costs is its drawing.** A view that keeps its tile ([below](#kept-local-views-523)) costs the CPU
   under a microsecond and the GPU nothing; a view that is drawn costs the CPU its casters' culling and
   recording, and the GPU its tile. CPU time of a whole frame of the benchmark's 12,500-instance field under one sun,
-  on an Apple M3 Max, with a backend that records and draws nothing (so without the backend's own encoding and
+  on an Apple M3 Max, with a backend that records and draws nothing (so without a backend's own encoding and
   without any GPU time; medians of three runs of 150 frames, the machine shared with other builds):
 
   | Shadowed point lights | Views | Every local view kept | 500 instances moving | Every view drawn |
   | ---: | ---: | ---: | ---: | ---: |
-  | 0 | 4 | 4.1 ms | | |
-  | 63 | 382 | 4.7 ms | 12.3 ms | 12.2 ms |
-  | 127 | 766 | 4.8 ms | 16.8 ms | 18.6 ms |
-  | 340 | 2,044 | 4.8 ms | 31.7 ms | 35.8 ms |
-  | 640 | 3,844 | 5.3 ms | 50.9 ms | 62.9 ms |
+  | 0 | 4 | 4.5 ms | 4.9 ms | |
+  | 63 | 382 | 4.7 ms | 10.7 ms | 11.9 ms |
+  | 127 | 766 | 4.8 ms | 16.0 ms | 19.1 ms |
+  | 340 | 2,044 | 4.9 ms | 30.1 ms | 38.8 ms |
+  | 640 | 3,844 | 5.2 ms | 48.9 ms | 64.3 ms |
 
   So the budget bounds the frames that draw their views: a scene whose casters move, a churn, `ForceRedraw`, and
   GPU-driven casters, which draw every view they reach every frame. That is why the default stays at 384: there a
-  frame that draws every view already spends 8 ms of CPU on them in this scene, and a host that raises the budget
-  chooses that cost knowingly. At 384 views and fewer nothing changed: the same plan, the same shaders byte for
-  byte, and the same CPU time (4.28 against 4.27 ms kept, 12.2 against 11.6 ms drawn, `main` against this change,
-  medians of five alternating runs).
+  frame that draws every view already spends 7 ms of CPU on them in this scene, and a host that raises the budget
+  chooses that cost knowingly. Most of it looks to be a point light's, not a view's (the figures fit; it was not
+  profiled): the first face a light draws lists the casters near it by testing every caster of the frame (above),
+  about 0.1 ms a light at 12,500 casters. That would be why 500 moving instances, which reach a face of most
+  lights, cost nearly what drawing every view does.
+- **At 384 views and fewer nothing changed:** the same plan, the same shaders byte for byte, and the same CPU time
+  (4.28 against 4.27 ms kept, 12.2 against 11.6 ms drawn, `main` against this change, medians of five alternating
+  runs).
 - **A frame's first plan** places every tile: 7 ms for 682 point lights in an 8192 atlas on that machine, once.
-  After it the same lights keep their tiles and a plan takes 0.2 ms.
+  After it the same lights keep their tiles and a plan takes 0.04 ms.
 
 GPU-driven casters meet two limits of their own before the budget, and the frame's `ViewLimit` is the lowest of the
 three. They list what each view keeps in one buffer with room for every instance at every level in every view,
 which must fit a storage binding of 128 MiB: 894 views of 12,500 instances with three levels, 223 views of 50,000.
 And they reset one indirect record per view and group in a single dispatch, which holds 4,194,240 of them: 2,097
 views of 2,000 groups. A frame that asks for more views has as many as fit, the least important lights go without a
-shadow, and the warning names the cause. Each view also costs one indirect call per group every frame, kept views
-or not: 382 views of the benchmark's 600 groups are 229,000 calls, so a GPU-driven scene wants few shadowed local
-lights, or multi-draw.
-
-On the CPU path each view tests every caster's bounds against its frustum (`CasterCullingEnabled`):
-a rigid caster's uploaded bounds, a skinned one's box of its pose this frame (#541). Dynamic casters,
-unknown bounds and skinned poses nothing bounds are drawn into every view. A point light's six faces
-are the exception: they lie inside the cube of half-size
-the light's range around it, so the light's first face lists the casters whose world box reaches
-that cube, and its faces test only those. In the benchmark's 12,500-instance field with four
-shadowed point lights this cut graph compile from 28 ms to 6 ms (#506 item 4). Casters left off the
-list count in `CulledDrawCount` for every face, as casters each face rejects do.
+shadow, and the warning names the cause. Each view also costs one indirect call per group every frame, since a
+view they reach is never kept: 382 views of the benchmark's 600 groups are 229,582 calls, 3.9 ms of the CPU's
+recording on that machine against 0.6 ms with the sun alone, before a backend encodes them. So a GPU-driven scene
+wants few shadowed local lights, or multi-draw.
 
 ## Kept local views (#523)
 
