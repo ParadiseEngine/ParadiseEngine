@@ -119,39 +119,6 @@ float4 shadowViewData(int view) { return frameLights[shadowViewElement(view)].wo
 /// xy light near/far, z perspective flag, w viewport resolution.
 float4 shadowViewDepth(int view) { return frameLights[shadowViewElement(view)].words[6]; }
 
-// Shader API 4 shim (SHADER_API.md): the slot masks #553 removed from the frame uniforms, kept as a
-// property of FrameUniforms that builds them from the lights, so a game shader that still names
-// them compiles with a warning that names the replacement. It holds no data. Shader API 5 removes it.
-extension FrameUniforms
-{
-    // xy: the directional slots, zw: every live slot; word i >> 5, bit i & 31 for slot i, below 64.
-    [deprecated("shader API 4: frame.lightMasks is the slots below sceneLightCount(), directional where sceneLight(i).positionAndType.w < 0.5")]
-    property uint4 lightMasks
-    {
-        get
-        {
-            uint4 masks = uint4(0u, 0u, 0u, 0u);
-            int count = min((int)this.ambientEquator.w, 64);
-            for (int i = 0; i < count; i++)
-            {
-                uint bit = 1u << ((uint)i & 31u);
-                bool directional = sceneLight(i).positionAndType.w < 0.5;
-                if (i < 32)
-                {
-                    masks.z |= bit;
-                    if (directional) masks.x |= bit;
-                }
-                else
-                {
-                    masks.w |= bit;
-                    if (directional) masks.y |= bit;
-                }
-            }
-            return masks;
-        }
-    }
-}
-
 // Shadow atlas (a single Depth32Float 2D array with one physical layer) + comparison
 // sampler occupy group-1 bindings 1 and 2. The generated WGSL
 // declares shadowTexture as texture_2d_array<f32>; a build-time patch (Slang.targets) rewrites it

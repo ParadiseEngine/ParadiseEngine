@@ -52,20 +52,20 @@ struct PbrLayers
 PbrLayers materialLayers(FragmentInput input)
 {
     PbrLayers layers;
-    layers.specular = material.specularFactor;
-    layers.specularColor = material.specularColorFactor;
-    layers.ior = material.ior;
-    layers.clearcoat = material.clearcoatFactor;
-    layers.clearcoatRoughness = material.clearcoatRoughnessFactor;
+    layers.specular = materialUniforms().specularFactor;
+    layers.specularColor = materialUniforms().specularColorFactor;
+    layers.ior = materialUniforms().ior;
+    layers.clearcoat = materialUniforms().clearcoatFactor;
+    layers.clearcoatRoughness = materialUniforms().clearcoatRoughnessFactor;
     layers.clearcoatNormal = normalize(input.isFrontFace ? input.worldNormal : -input.worldNormal);
-    layers.sheenColor = material.sheenColorFactor;
-    layers.sheenRoughness = material.sheenRoughnessFactor;
-    layers.anisotropy = material.anisotropyStrength;
-    layers.anisotropyDirection = float2(cos(material.anisotropyRotation), sin(material.anisotropyRotation));
-    layers.iridescence = material.iridescenceFactor;
-    layers.iridescenceIor = material.iridescenceIor;
+    layers.sheenColor = materialUniforms().sheenColorFactor;
+    layers.sheenRoughness = materialUniforms().sheenRoughnessFactor;
+    layers.anisotropy = materialUniforms().anisotropyStrength;
+    layers.anisotropyDirection = float2(cos(materialUniforms().anisotropyRotation), sin(materialUniforms().anisotropyRotation));
+    layers.iridescence = materialUniforms().iridescenceFactor;
+    layers.iridescenceIor = materialUniforms().iridescenceIor;
     // Without a thickness texture, the maximum: KHR_materials_iridescence.
-    layers.iridescenceThickness = material.iridescenceThicknessMaximum;
+    layers.iridescenceThickness = materialUniforms().iridescenceThicknessMaximum;
     return layers;
 }
 
@@ -343,7 +343,7 @@ void preparePbrLayers(inout PbrLayers layers)
     layers.anisotropy = saturate(layers.anisotropy);
     // By the material's bit, not the surface's value: WGSL takes derivatives only in uniform control
     // flow. A surface that coats a material without the extension keeps the roughness it set.
-    if ((material.extensions & MaterialClearcoat) != 0u)
+    if ((materialUniforms().extensions & MaterialClearcoat) != 0u)
         layers.clearcoatRoughness = applySpecularAntiAliasing(layers.clearcoatRoughness, layers.clearcoatNormal);
 }
 
@@ -678,7 +678,7 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
 
     float3 color = ambient + Lo;
 #if !defined(PARADISE_PBR_EXTENDED_MATERIAL) || !defined(PARADISE_PBR_LAYERED_MATERIAL)
-    float transmission = saturate(material.transmissionFactor);
+    float transmission = saturate(materialUniforms().transmissionFactor);
 #endif
     if (transmission > 0.0)
     {
@@ -715,7 +715,7 @@ static float resolvedTransmission;
 /// KHR_materials_transmission's factor times its texture.
 float materialTransmission()
 {
-    return saturate(material.transmissionFactor * resolvedTransmission);
+    return saturate(materialUniforms().transmissionFactor * resolvedTransmission);
 }
 #endif
 

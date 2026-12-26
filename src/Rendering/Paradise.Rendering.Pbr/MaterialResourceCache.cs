@@ -74,7 +74,7 @@ public sealed class MaterialResourceCache : IDisposable
         TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull, bool Cutout,
         BindGroupHandle DepthGroup = default, int DepthProgram = 0, bool Featured = false, bool CoverageFollowsCamera = false, bool Displaces = false,
         MaterialParameters? Parameters = null, BufferHandle[]? ParameterBuffers = null, BufferHandle ExtendedUbo = default,
-        PbrMaterialVariant Variant = PbrMaterialVariant.Base)
+        PbrMaterialVariant Variant = PbrMaterialVariant.Base, int Record = -1)
     {
         /// <summary>Whether <see cref="Group"/> holds the reserved bindings, so that the passes without a variant bind another.</summary>
         public bool Extended => ExtendedUbo.IsValid;
@@ -112,6 +112,23 @@ public sealed class MaterialResourceCache : IDisposable
 
     /// <summary>Told the name of each material whose height map does nothing because it is triplanar.</summary>
     internal Action<string?>? ParallaxIgnored { private get; init; }
+
+    /// <summary>Whether a program's variant has a program that reads its materials from their records
+    /// (<see cref="MaterialPrograms.ReadsRecords"/>); a cache without it keeps no table.</summary>
+    internal Func<int, PbrMaterialVariant, bool>? ReadsRecords { private get; init; }
+
+    /// <summary>The table of the materials the GPU-driven path draws from their records; null until one has a record.</summary>
+    internal MaterialTable? Records { get; private set; }
+
+    /// <summary>Group 2 of the record programs, which <see cref="Records"/> is bound under.</summary>
+    internal Func<BindGroupLayoutDesc>? RecordGroup { private get; init; }
+
+    /// <summary>The table's bind group as <see cref="PrepareRecordGroup"/> last built it.</summary>
+    internal BindGroupHandle RecordBindGroup { get; private set; }
+
+    /// <summary>Builds the table's bind group if its textures or its buffer changed. Once a frame that draws from records,
+    /// before recording.</summary>
+    internal void PrepareRecordGroup() => RecordBindGroup = Records!.BindGroup(RecordGroup!());
 
     public MaterialResourceCache(IRenderer renderer, ShaderProgramDesc program, ushort maxAnisotropy = 16)
         : this(renderer, program, maxAnisotropy, registry: null)
@@ -407,6 +424,9 @@ public sealed class MaterialResourceCache : IDisposable
             {
                 depthGroup = CreateBaseGroup(materialId, _materialGroupLayout, entries);
             }
+            var record = extraCount == 0 && opaque && !cutout && !displaces && ReadsRecords?.Invoke(programId, variant) == true
+                ? AddRecord(uniforms, material, textures, entries, bindsExtended ? baseEntryCount : -1)
+                : -1;
             var entry = new MaterialEntry(ubo, group, blend, programId, entries, variantLayout, references.ToArray(),
                 new TraceSurface(material.BaseColorFactor, material.EmissiveFactor, material.MetallicFactor),
                 opaque && (programId == 0 || _programOptions[programId].OpaqueCoverage),
@@ -415,7 +435,7 @@ public sealed class MaterialResourceCache : IDisposable
                 cutout, depthGroup,
                 // The extended variants share one depth program.
                 movesCoverage ? MaterialPrograms.VariantId(programId, PbrMaterialVariant.Extended) : surface && (cutout || displaces) ? programId : 0,
-                featured, movesCoverage && parallax, displaces, parameters, parameterBuffers, extendedUbo, variant);
+                featured, movesCoverage && parallax, displaces, parameters, parameterBuffers, extendedUbo, variant, record);
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
             _materialCount++;
@@ -433,6 +453,23 @@ public sealed class MaterialResourceCache : IDisposable
             cleanup.ThrowIfFailed(error);
             throw;
         }
+    }
+
+    /// <summary>Gives a material the GPU-driven path can draw a record of what its bind group binds, or -1 when the table
+    /// is full: it then draws through its bind group, as every material does on the CPU path.</summary>
+    /// <param name="extendedStart">Where the reserved entries start in <paramref name="entries"/>, or -1 for a material whose
+    /// variant binds none.</param>
+    private int AddRecord(in MaterialUniformsGpu uniforms, PbrMaterialDesc material, in PbrMaterialTextures textures,
+        BindGroupEntryDesc[] entries, int extendedStart)
+    {
+        Records ??= new MaterialTable(_renderer, _sampler, _defaultWhite);
+        Span<TextureHandle> handles = stackalloc TextureHandle[MaterialTable.TexturesPerRecord];
+        handles[0] = entries[1].Texture;
+        for (var i = 1; i < 5; i++) handles[i] = entries[2 + i].Texture;
+        for (var slot = 0; slot < PbrMaterialTextures.ExtendedSlotCount; slot++)
+            handles[5 + slot] = extendedStart >= 0 ? entries[extendedStart + 1 + slot].Texture
+                : PbrMaterialTextures.IsExtendedNormal(slot) ? _defaultNormal : _defaultWhite;
+        return Records.Add(uniforms, ExtendedUniforms(material, extendedStart >= 0 ? textures : default), handles);
     }
 
     /// <summary>The group the passes without an extended variant bind: the entries <paramref name="layout"/> holds, which come
@@ -607,6 +644,7 @@ public sealed class MaterialResourceCache : IDisposable
         if (material.Extended) cleanup.Release(material.ExtendedUbo, _renderer.DestroyBuffer);
         foreach (var buffer in material.ParameterBuffers ?? []) cleanup.Release(buffer, _renderer.DestroyBuffer);
         material.Parameters?.Detach();
+        if (material.Record >= 0) Records!.Remove(material.Record);
         ReleaseTextures(material.Textures, ref cleanup);
     }
 
@@ -784,6 +822,17 @@ public sealed class MaterialResourceCache : IDisposable
         var material = GetMaterial(materialId);
         var programId = MaterialPrograms.VariantId(material.ProgramId, material.Variant);
         return material.Featured ? MaterialPrograms.FeaturedId(programId) : programId;
+    }
+
+    /// <summary>The material's record in <see cref="Records"/>; -1 for a material that has none.</summary>
+    internal int RecordOf(int materialId) => GetMaterial(materialId).Record;
+
+    /// <summary>The record the GPU-driven path draws the material from, or -1 where it binds the material's group: it has no
+    /// record, or its program has no record program any more, as after a reload that came without one.</summary>
+    internal int DrawRecordOf(int materialId)
+    {
+        var material = GetMaterial(materialId);
+        return material.Record >= 0 && ReadsRecords?.Invoke(material.ProgramId, material.Variant) == true ? material.Record : -1;
     }
 
     /// <param name="uniformBlocks">The program's reflected uniform blocks, which material parameters are checked against.</param>
@@ -1052,6 +1101,7 @@ public sealed class MaterialResourceCache : IDisposable
         _surfacePasses.Clear();
         _programUniformBlocks.Clear();
         _changedParameters.Clear();
+        Records?.Dispose();
         cleanup.Release(_defaultNormal, _renderer.DestroyTexture);
         cleanup.Release(_defaultWhite, _renderer.DestroyTexture);
         cleanup.Release(_sampler, _renderer.DestroySampler);

@@ -12,7 +12,7 @@ public static class PbrShaderApi
     public const string Name = "Paradise.Rendering.Pbr";
 
     /// <summary>The shader API version of this engine's headers.</summary>
-    public const int Version = 4;
+    public const int Version = 5;
 
     /// <summary>The version <paramref name="program"/> was compiled against, or null when it records none.</summary>
     public static int? VersionOf(ShaderProgramDesc program)

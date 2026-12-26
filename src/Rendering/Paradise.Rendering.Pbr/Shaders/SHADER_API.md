@@ -40,9 +40,9 @@ without notice.
 | `shading.slang` | `shadePbrCore`, `shadePbrCoreMasked` |
 | `uniforms.slang` | `VertexInput`, `VertexOutput`, `FragmentInput`, `DrawUniforms` and its binding `draw` |
 | `froxelLights.slang` | The Forward+ light sets (included by `uniforms.slang`) and their binding `froxelLights`: `froxelAt(pixel, viewDepth)`, the froxel a fragment's pixel and view depth fall in; `froxelLightCount(froxel)` and `froxelLight(froxel, n)`, the lights that reach it, directional ones included, in ascending slot order: the lights a fragment there shades. Only while clustering is on (`frame.clusterParams.x >= 1`): without it every slot below `sceneLightCount()` shades |
-| `material.slang` | `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`), `materialCovers`, `materialCoverageAlpha`. Under `PARADISE_PBR_EXTENDED_MATERIAL` only, [the extended material](#the-extended-material): `ExtendedMaterialUniforms` and its binding `materialExtended`, the ten `material…Texture` bindings, and the bits of `materialExtended.textures` (`MaterialClearcoatTexture` to `MaterialHeightTexture`) |
+| `material.slang` | [The accessors](#reading-a-material-bound-or-from-its-record) `materialUniforms()`, `materialExtendedUniforms()` and `materialTexture(name)`, which read the fragment's material however the program was compiled. `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`), `materialCovers`, `materialCoverageAlpha`. Under `PARADISE_PBR_EXTENDED_MATERIAL` only, [the extended material](#the-extended-material): `ExtendedMaterialUniforms` and its binding `materialExtended`, the ten `material…Texture` bindings, and the bits of `materialExtended.textures` (`MaterialClearcoatTexture` to `MaterialHeightTexture`) |
 | `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `MaxShadowViews`, `sceneLightCount` |
-| `pbrInstancing.slang` | `instanceDraws`, `visibleInstances`, `InstancedFragmentInput`, `pbrInstanceSlot`, `pbrTransformVertexInstanced`, `pbrInstanceDraw` |
+| `pbrInstancing.slang` | `instanceDraws`, `visibleInstances`, `InstancedFragmentInput`, `pbrInstanceSlot`, `pbrTransformVertexInstanced`, `pbrInstanceDraw`. Under `PARADISE_PBR_BINDLESS_MATERIAL` only, what a record program's entry points are written with: `MaterialRecordLocation`, `RecordVertexOutput`, `RecordFragmentInput`, `pbrTransformVertexRecord` |
 | `surfaceShader.slang` | The entry point of a surface shader (a `SlangSurfaceShader` item), which includes `pbrCore.slang`: `SurfaceInput`, `SurfaceVertex`. The shader itself defines `void surface(SurfaceInput, inout PbrSurface)` and, optionally, `void displace(inout SurfaceVertex)`, which the generated programs call |
 | `materialParameters.slang` | The annotations a generated parameters type reads from a game's own uniform fields: `[Range(min, max)]`, `[Default(x)]` to `[Default4(x, y, z, w)]` (`RangeAttribute`, `DefaultAttribute` to `Default4Attribute`) |
 
@@ -70,6 +70,47 @@ to 31: the engine keeps 32 and up (`MaterialResourceCache.ReservedMaterialBindin
 refuses a program that binds there. The record also lists the bindings of groups 0, 1 and 3 that a game program shares with the built-in
 one and the structs behind them: a shader should not read those, but a compiled program carries their
 layout, so a change to one is a new version as well.
+
+## Reading a material: bound or from its record
+
+A material program is compiled one of two ways (#604). *Bound*, the way every program was before shader API 5, group 2
+is one material's block and textures. Under `PARADISE_PBR_BINDLESS_MATERIAL` group 2 holds every material instead:
+`materialRecords`, a storage buffer of `MaterialRecord`s (a material's `MaterialUniforms`, its
+`ExtendedMaterialUniforms` and where each of its textures is), `materialTextures`, one unbounded array of textures,
+and `baseColorSampler` as before. The GPU-driven path draws through such *record programs* where the backend has
+bindless tables (the Vulkan backend; WebGPU has none), so that one multi-draw spans materials. They exist as SPIR-V
+alone.
+
+Three accessors read the fragment's material either way:
+
+| Accessor | Bound, it is | From a record, it reads |
+| --- | --- | --- |
+| `materialUniforms()` | `material` | the record's `uniforms` |
+| `materialExtendedUniforms()` | `materialExtended` (extended variant only) | the record's `extended` |
+| `materialTexture(name)` | the texture binding `name`, such as `baseColorTexture` or `materialHeightTexture` | that texture of the record, in `materialTextures` |
+
+```slang
+void surface(SurfaceInput input, inout PbrSurface s)
+{
+    float3 stamp = materialTexture(emissiveTexture).Sample(baseColorSampler, input.texcoord * 2.0).rgb;
+    s.emissive += materialUniforms().procColorA.rgb * 0.5 + stamp * 0.25;
+}
+```
+
+- They are macros: bound, each is its binding's own name, so a program compiled bound is the program it was. The stock
+  headers read the material through them throughout.
+- `material.<field>`, `materialExtended.<field>` and the texture bindings by name stay valid. A shader that names
+  them compiles bound only, and its materials keep their bind groups: on the GPU-driven path each still ends a
+  multi-draw.
+- A surface shader is built to read records as well when its `SlangSurfaceShader` item says `Bindless="true"` (and
+  the build emits SPIR-V); it then fails to compile where it names a binding directly. Until a game's own parameters
+  ride in the record, a surface with bindings of its own (7 to 31) keeps bind groups whatever the item says, as does
+  one with a `displace` hook, which the GPU-driven path does not draw.
+- A record program's fragment entry takes `RecordFragmentInput` and calls `selectMaterialRecord(input.materialRecord)`
+  before anything reads the material; its vertex entry takes the record's index as an input stepped per instance at
+  `MaterialRecordLocation`. The generated programs do this; a whole program cannot be drawn from records yet.
+- A record program binds one more storage buffer than `pbrInstanced`, eight in all: WebGPU's default a stage, which
+  no device that has bindless tables is held to.
 
 ## The extended material
 
@@ -143,7 +184,8 @@ void surface(SurfaceInput input, inout PbrSurface s)
 When a version replaces a name and the old one can still be written in terms of the new, the old name stays
 for that version as a shim marked `[deprecated("shader API N: <old> is <replacement>")]`, and the next
 version removes it. A shader that uses one compiles, draws what its replacement draws, and builds with a
-warning at the use's file, line and column that names the replacement:
+warning at the use's file, line and column that names the replacement (version 5 replaced no name and has no shim;
+this is one of version 4's):
 
 ```
 Shaders/water.slang(25,30,25,40): Slang warning SLANG31200: use of deprecated declaration: lightMasks has been deprecated: shader API 4: frame.lightMasks is the slots below sceneLightCount(), directional where sceneLight(i).positionAndType.w < 0.5
@@ -169,6 +211,25 @@ the current record. `ShaderApiTests` fails when a header no longer declares the 
 names another version, or when the changelog has no entry for the current version.
 
 ## Changelog
+
+### Version 5
+
+#604: a material can be read from a record. Nothing a version 4 shader names changed or moved, and a program compiled
+against version 5 without `PARADISE_PBR_BINDLESS_MATERIAL` is, in its WGSL and SPIR-V, the program version 4 compiled;
+programs compiled against version 4 are still refused at registration, as any other version is.
+
+- New: the accessors `materialUniforms()`, `materialExtendedUniforms()` and `materialTexture(name)`
+  ([reading a material](#reading-a-material-bound-or-from-its-record)). The stock headers read the material through
+  them. Direct reads of `material`, `materialExtended` and the texture bindings stay valid and keep bind groups.
+- New, under `PARADISE_PBR_BINDLESS_MATERIAL`: `MaterialRecord`, `MaterialTextureSlots`, the bindings
+  `materialRecords` (group 2, binding 0) and `materialTextures` (binding 63) in place of the material's block and
+  textures, `selectMaterialRecord`, and in `pbrInstancing.slang` `MaterialRecordLocation`, `RecordVertexOutput`,
+  `RecordFragmentInput` and `pbrTransformVertexRecord`.
+- A `SlangSurfaceShader` item takes `Bindless="true"`, which builds the surface's record programs
+  (`Shaders.<Name>.bindless` and one for each variant).
+- The version 4 shims (`clusterMasks` and `frame.lightMasks`) are removed: read a froxel's lights through
+  `froxelAt`, `froxelLightCount` and `froxelLight`, and the frame's through `sceneLightCount()` and `sceneLight(i)`.
+- No name is deprecated in this version.
 
 ### Version 4
 
