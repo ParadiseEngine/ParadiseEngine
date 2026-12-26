@@ -873,6 +873,18 @@ public sealed class MaterialResourceCache : IDisposable
 
     internal bool AllowsOpaqueReordering(int materialId) => GetMaterial(materialId).Reorderable;
 
+    /// <summary>What selects the main pass's pipeline for a draw of a reorderable opaque material: the program it draws
+    /// with (<see cref="GetDrawProgramId"/>), the faces it culls, its winding and its vertex stream.</summary>
+    /// <remarks>Whether the draw is instanced also selects a pipeline, and follows from the order.</remarks>
+    internal long OpaquePipelineKey(int materialId, bool skinnedStream, bool mirrored)
+    {
+        var material = GetMaterial(materialId);
+        var programId = MaterialPrograms.VariantId(material.ProgramId, material.Variant);
+        if (material.Featured) programId = MaterialPrograms.FeaturedId(programId);
+        var state = ((int)material.Cull << 2) | (mirrored ? 2 : 0) | (skinnedStream ? 1 : 0);
+        return ((long)state << 32) | (uint)programId;
+    }
+
     private static bool EntryKindMatches(BindGroupEntryKind kind, BindingResourceType type) => type switch
     {
         BindingResourceType.UniformBuffer or BindingResourceType.StorageBuffer
