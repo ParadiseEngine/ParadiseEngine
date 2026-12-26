@@ -1601,9 +1601,10 @@ cores).
 - **At 382 views nothing moves**, against `main` at 9bf49c9, five alternating runs a side of 300 frames (03:47-03:50
   UTC, load 3.8-6.0), `main` / this change: 4.28 (4.20-4.55) / 4.27 (4.23-4.61) kept, 10.59 (10.03-11.46) / 10.20
   (10.07-10.64) with 500 instances moving, 12.19 (11.63-12.58) / 11.63 (11.50-12.20) with every view drawn, and 4.09
-  (4.03-4.35) / 4.09 (4.02-4.33) without local lights. Every program the engine compiles is byte for byte `main`'s,
-  and a frame within 384 views is planned alike under any budget (`ShadowViewBudgetTests`), so its GPU work is the
-  same commands.
+  (4.03-4.35) / 4.09 (4.02-4.33) without local lights. What a backend is handed is the same too: this scene's frame is
+  79,309 commands with its 382 views kept, 98,257 with every view drawn and 693,926 GPU-driven, and each stream is
+  bit for bit `main`'s, as is every buffer the frame uploads but the 464-byte frame block, which now carries the view
+  count. Every program the engine compiles is byte for byte `main`'s.
 - **GPU-driven**, the frame's views stop at 894 with 12,500 instances at three levels, where their visible lists fill
   one storage binding (340 lights asked for 2,044 views and 148 got their shadows), and each view records one
   indirect call a group: 229,582 for 382 views of 600 groups, 3.98 ms a frame against 0.60 with the sun alone, 7.47

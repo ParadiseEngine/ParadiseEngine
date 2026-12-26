@@ -243,6 +243,39 @@ public class ShadowViewBudgetTests
         }
     }
 
+    /// <summary>12,000 casters in 1,020 views, every view drawn: sized for every caster in every view, as before #584,
+    /// their instances were 12 million, some 930 MiB. The pages hold what the frame draws, far below a binding's limit.</summary>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task many_casters_in_1020_views_reserve_what_they_draw(bool instancing)
+    {
+        var renderer = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(renderer, new FeatureSwitches(), 16, 16);
+        var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
+        shadows.ViewBudget = FrameUniformsGpu.MaxShadowViews;
+        shadows.ShareAtlas = true;
+        shadows.ForceRedraw = true;
+        var scene = Grid(pbr, 17, 10);
+        var post = scene.Instances[1];
+        for (var i = 0; i < 12_000; i++)
+            scene.Instances.Add(new PbrInstance
+            {
+                Mesh = post.Mesh,
+                Model = Matrix4x4.CreateScale(0.1f) * Matrix4x4.CreateTranslation((i % 120 - 59.5f) * 0.56f, 0.05f, (i / 120 - 49.5f) * 0.39f),
+            });
+        scene.Instancing.Enabled = instancing;
+        pbr.RenderFrame(scene);
+
+        await Assert.That(shadows.Views.Count).IsEqualTo(1020);
+        await Assert.That(shadows.CacheStatistics.RedrawnViews).IsEqualTo(1020);
+        // Most casters stand in a light's reach, and in more than one of its faces.
+        await Assert.That(shadows.DrawCalls + shadows.SavedDrawCalls).IsGreaterThan(12_000);
+        var shadow = renderer.Buffers.Values.Where(buffer => buffer.Name!.StartsWith("PbrShadow", StringComparison.Ordinal)).ToArray();
+        await Assert.That(shadow.Length).IsGreaterThan(0);
+        await Assert.That(shadow.Max(buffer => (long)buffer.Size)).IsLessThanOrEqualTo(32L << 20);
+    }
+
     // A cell is this many pixels a side in the frames drawn on a GPU, its post's shadow a dozen or more of them.
     private const int CellPixels = 24;
     // A shadowed texel of the lit floor is darker by far more than this, and a light drawn the same differs by far less.
