@@ -22,6 +22,9 @@ It also builds a PBR surface shader, which the PBR package's build targets gener
 program from; it has a binding of its own, so it gets a generated parameters type too.
 A custom material program marked MaterialParameters="true" must get its generated parameters type
 (from the PBR package's analyzer), which the consumer's C# sets, as it sets the surface's and loads it.
+
+For win-x64 the consumer must resolve the WebGPU package's own Dawn and the DXC beside it, once each, and not
+WebGPUSharp's Dawn, which its build targets replace.
 """
 
 from __future__ import annotations
@@ -217,6 +220,29 @@ def check_consumer_shader(work: Path, framework: str, output: str) -> bool:
     return True
 
 
+WEBGPU_PACKAGE = "Paradise.Rendering.WebGPU"
+
+
+def check_consumer_dawn(work: Path, environment: dict[str, str]) -> bool:
+    """The WebGPU package's targets put its win-x64 Dawn and DXC in the place of WebGPUSharp's Dawn."""
+    completed = subprocess.run(
+        ["dotnet", "msbuild", "StagedConsumer.csproj", "-t:ResolvePackageAssets", "-getItem:RuntimeTargetsCopyLocalItems"],
+        cwd=work, env=environment, check=False, capture_output=True, text=True)
+    if completed.returncode != 0:
+        print(completed.stdout + completed.stderr)
+        print("::error::The consumer's native libraries do not resolve.")
+        return False
+    items = json.loads(completed.stdout)["Items"]["RuntimeTargetsCopyLocalItems"]
+    for name in ("webgpu_dawn.dll", "dxcompiler.dll"):
+        sources = [item["FullPath"] for item in items
+                   if item["DestinationSubPath"].replace("\\", "/") == f"runtimes/win-x64/native/{name}"]
+        if len(sources) != 1 or f"/{WEBGPU_PACKAGE.lower()}/" not in sources[0].replace("\\", "/") or not Path(sources[0]).is_file():
+            print(f"::error::A win-x64 consumer must take {name} from {WEBGPU_PACKAGE} alone, but resolves {sources}.")
+            return False
+    print(f"A win-x64 consumer takes Dawn and DXC from {WEBGPU_PACKAGE}.")
+    return True
+
+
 def run(arguments: list[str], work: Path, environment: dict[str, str]) -> int:
     print("+ " + " ".join(arguments), flush=True)
     return subprocess.run(arguments, cwd=work, env=environment, check=False).returncode
@@ -268,6 +294,8 @@ def consume(feed: Path, version: str, ids: list[str], framework: str) -> int:
             print(f"::error::A {framework} consumer of the staged packages does not build.")
             return 1
         if SHADER_PACKAGES.issubset(ids) and not check_consumer_shader(work, framework, output):
+            return 1
+        if WEBGPU_PACKAGE in ids and not check_consumer_dawn(work, environment):
             return 1
     print(f"The staged packages restore and build as a {framework} consumer.")
     return 0
