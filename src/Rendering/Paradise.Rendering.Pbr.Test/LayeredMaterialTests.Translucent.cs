@@ -246,7 +246,7 @@ public partial class LayeredMaterialTests
                 scene.Instances.Add(new PbrInstance
                 {
                     Mesh = new PbrMesh([rig.Pbr.UploadPrimitive(vertices, indices, rig.Material(black))]),
-                    Model = Matrix4x4.CreateScale(1.5f, 1.5f, 0.05f),
+                    Model = Matrix4x4.CreateScale(0.6f, 0.6f, 0.05f),
                 });
                 var wall = black with { BaseColorFactor = Vector4.One, DiffuseTransmission = null };
                 scene.Instances.Add(new PbrInstance
@@ -256,15 +256,21 @@ public partial class LayeredMaterialTests
                 });
                 // From the camera's side: it lights the wall, and the leaf's front only by what the leaf reflects, which is nothing.
                 scene.Lights.Add(new PbrLight { Direction = Vector3.Normalize(new Vector3(0f, 0.3f, 1f)), Intensity = 3f, Specular = 0f });
-                rig.Pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi { Enabled = probes };
+                // Probes on both sides of the leaf: a volume fitted to the scene would end at its front.
+                rig.Pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi
+                {
+                    Enabled = probes, Volume = new PbrProbeVolume(new Vector3(-3f, -2f, -2.5f), Vector3.One, 7, 5, 6),
+                };
                 rig.Pbr.BuildTraceGeometry();
                 return rig.Render(scene, 12)[Middle].Y;
             }
 
             var lit = Render(probes: true, translucent: true);
-            await Assert.That(lit).IsGreaterThan(0.02f);
-            await Assert.That(Render(probes: false, translucent: true)).IsLessThan(lit / 20f);
-            await Assert.That(Render(probes: true, translucent: false)).IsLessThan(lit / 20f);
+            var unprobed = Render(probes: false, translucent: true);
+            var opaque = Render(probes: true, translucent: false);
+            await Assert.That(lit).IsGreaterThan(0.02f).Because($"{lit} with the probes, {unprobed} without them, {opaque} without the extension");
+            await Assert.That(unprobed).IsLessThan(lit / 20f);
+            await Assert.That(opaque).IsLessThan(lit / 20f);
         }
     }
 
