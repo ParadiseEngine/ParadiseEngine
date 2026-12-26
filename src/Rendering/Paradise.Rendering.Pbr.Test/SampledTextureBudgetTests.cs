@@ -68,7 +68,28 @@ public class SampledTextureBudgetTests
         await Assert.That(programs).IsGreaterThan(40);
         await Assert.That(over).IsEmpty();
         await Assert.That(extended).IsEquivalentTo(["Shaders.pbrExtended", "Shaders.pbrInstancedExtended", "Shaders.pbrExtendedPlain",
-            "Shaders.pbrInstancedExtendedPlain", "Shaders.pbrExtendedCoated", "Shaders.pbrInstancedExtendedCoated"]);
+            "Shaders.pbrInstancedExtendedPlain", "Shaders.pbrExtendedCoated", "Shaders.pbrInstancedExtendedCoated",
+            "Shaders.pbrExtendedCoatedTranslucent", "Shaders.pbrInstancedExtendedCoatedTranslucent",
+            "Shaders.pbrExtendedTranslucent", "Shaders.pbrInstancedExtendedTranslucent"]);
+    }
+
+    /// <summary>The translucent extended variants bind one more, the texture of KHR_materials_diffuse_transmission (#605); the
+    /// translucent variants over the base bindings bind the scene programs' 15 and a block, so every device draws them.</summary>
+    [Test]
+    [Arguments("Shaders.pbrExtendedCoatedTranslucent", ExtendedTextures + 1)]
+    [Arguments("Shaders.pbrInstancedExtendedCoatedTranslucent", ExtendedTextures + 1)]
+    [Arguments("Shaders.pbrExtendedTranslucent", ExtendedTextures + 1)]
+    [Arguments("Shaders.pbrInstancedExtendedTranslucent", ExtendedTextures + 1)]
+    [Arguments("Shaders.pbrCoatedTranslucent", DefaultLimit - 1)]
+    [Arguments("Shaders.pbrInstancedCoatedTranslucent", DefaultLimit - 1)]
+    [Arguments("Shaders.pbrLayeredTranslucent", DefaultLimit - 1)]
+    [Arguments("Shaders.pbrInstancedLayeredTranslucent", DefaultLimit - 1)]
+    public async Task the_translucent_programs_bind_the_textures_of_the_programs_they_add_the_term_to_and_one_where_extended(string name, int textures)
+    {
+        var program = ShaderPrograms.Load(name);
+        foreach (var stage in new[] { ShaderStage.Vertex, ShaderStage.Fragment })
+            await Assert.That(SampledTextures(program, stage)).IsEqualTo(textures);
+        await Assert.That(ShaderPrograms.SampledTexturesPerStage(program)).IsEqualTo((uint)textures);
     }
 
     /// <summary>The extended variants bind 25, which leaves a surface shader 23 textures of its own at Dawn's raised limit
