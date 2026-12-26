@@ -903,7 +903,8 @@ Preserve these contracts:
   rather than raster `pbrCore.slang`; inspect `obj/…/shaders/<name>.reflection.json` bind groups.
 - Layout entries must include compute visibility. Name-based overrides inherit the file default.
   Dawn can report a dropped dispatch asynchronously; verify a compute pass with a changed image.
-- Keep barriers in control flow FXC can prove uniform: Dawn's D3D12 backend compiles through FXC.
+- Keep barriers in control flow FXC can prove uniform: Dawn's D3D12 backend still compiles through FXC on
+  win-arm64 and wherever DXC is turned off (see *Backends*).
   A loop that holds a barrier, and any loop nested in it, runs a count that is the same for every
   thread and tests a thread's index inside with `if`, not in its condition, `continue` or `break`
   (see `sdfScanShared` in `sdfGridBuild.slang`). FXC rejects anything else (X3663). Dawn reports that
@@ -989,7 +990,7 @@ Preserve these contracts:
   its walk reaches, so it sums in the tree's order, not by slot: a hit several lights reach may differ
   from the slot-order sum in its last bits. The nodes lie in `probeUpdates`, after the probes' updates,
   because `probeTrace` has no storage buffer left. Do not move them to a uniform block: FXC, which
-  compiles Dawn's D3D12 shaders, had not finished after five minutes on a program indexing a uniform array
+  compiles Dawn's D3D12 shaders where DXC does not, had not finished after five minutes on a program indexing a uniform array
   of 2,047 nodes, where 127 took seconds.
 - Lights and shadow views are one storage buffer, `frameLights` (group 1, binding 9, `FrameLightGpu`),
   so they cost one storage buffer a stage: the frame's lights first, slot i at element i, then its
@@ -1320,9 +1321,9 @@ Preserve these contracts:
   as 62, from Dawn's threads. Keep the request there when WebGPUSharp is updated, unless its callbacks are
   fixed and its descriptor takes chained structs.
 - `WebGpuRendererOptions.PipelineCache` (`IWebGpuPipelineCache`, chained as Dawn's
-  `DawnCacheDeviceDescriptor`) keeps what Dawn compiled. The WebGPUSharp build of Dawn has no DXC, so its
-  D3D12 backend compiles with FXC, several seconds for each large SDF program, and the SDF renderer builds
-  its programs up front: a cold start on D3D12 takes minutes, and the PBR renderer's about 48 s. It defaults
+  `DawnCacheDeviceDescriptor`) keeps what Dawn compiled. With FXC, D3D12 takes several seconds for each large
+  SDF program, and the SDF renderer builds its programs up front: a cold start takes minutes, and the PBR
+  renderer's took about 48 s. It defaults
   to `WebGpuDiskPipelineCache.Default`, a per-user directory; `null` turns it off. `TestBackend` shares one
   in-memory `WebGpuPipelineCache` across a test process.
 - The WebGPU backend builds a pipeline when a submitted stream first binds it, through Dawn's asynchronous creation
@@ -1341,6 +1342,19 @@ Preserve these contracts:
   through the `IWebGpuPipelineCache` as a synchronous build does, from its worker threads. On the RX 6900 XT with
   the cache off, the PBR benchmark's first frame came in 5.1 s instead of 14.8 s, 10.1 s instead of 15.1 s with every
   feature on, and the image did not change (`Paradise.Rendering.Pbr.Benchmarks/README.md`, #566).
+- On win-x64 Dawn's D3D12 backend compiles with DXC. WebGPUSharp's Dawn is built without it and has FXC alone, so
+  `third_party/dawn/win-x64` holds the same Dawn commit built with DXC and the patches in `tools/dawn/patches`, and
+  `Paradise.Rendering.WebGPU/buildTransitive/Paradise.Rendering.WebGPU.targets` puts it and `dxcompiler.dll` in the
+  place of WebGPUSharp's library, in this repository and in package consumers. An application that builds the engine
+  from source imports that file itself. `ParadiseDawnDxc=false` keeps WebGPUSharp's library, and
+  `WebGpuRendererOptions.UseDxc = false` picks FXC in the vendored one. Other platforms, win-arm64 included, run
+  WebGPUSharp's library as it is. On the RX 6900 XT the `Main` pass took 2–40% less GPU time than with FXC, most for
+  sheen, and a first frame with no pipeline cache came in 1.7–2.5 s instead of 6.2–11.9 s (#615).
+- The vendored library fits one WebGPUSharp version's bindings, so **updating WebGPUSharp means rebuilding it**: set
+  `tools/dawn/dawn.json` to the new version and its Dawn commit, drop the patches that commit has, run the *Dawn with
+  DXC* workflow, put its artifact in `third_party/dawn`, and set `ParadiseDawnWebGpuSharpVersion` in the targets.
+  `VendoredDawnTests` in `Paradise.Architecture.Test` fails until they agree. With another version the targets replace
+  nothing, and Dawn goes back to FXC.
 - `WebGpuRendererOptions.SkipShaderOptimizations` (off by default) sets Dawn's `d3d_skip_shader_optimizations`
   device toggle: FXC compiles without optimizing, for development builds and shader hot reload (#557). The same cold
   start took 1.8 s instead of 5.1 s, for 4% more pass time with every feature on (18% in `Rtao.Trace`) and an image
