@@ -62,8 +62,9 @@ With `PackAndRegroup` as well, the groups come program by program, each program'
 first appear, instead of in the order of first appearance alone.
 
 Like regrouping, ordering can change which surface wins at equal depth: where two coplanar opaque
-surfaces of different programs overlap, the one drawn first keeps the pixel. Elsewhere the image is
-the same. The sort costs CPU time for each opaque draw, and less where nothing has to move (one
+surfaces drawn by different pipelines overlap (another program, culling, winding or vertex stream),
+the one drawn first keeps the pixel, and ordering can change which one that is. Elsewhere the image
+is the same. The sort costs CPU time for each opaque draw, and less where nothing has to move (one
 program, or instances that already come in order); `PbrRenderer.LastPathReport.Pipelines(pass)`
 counts the pipelines a pass binds, to see whether a scene has the problem. See the
 [benchmark](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#opaque-draws-ordered-by-program-613)
