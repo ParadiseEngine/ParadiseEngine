@@ -176,9 +176,11 @@ Vulkan backend submits those calls in about 25 ms, and Dawn on D3D12 in 17 secon
 calls, a millisecond or two on Vulkan and a tenth of a second on Dawn. So a GPU-driven scene wants few shadowed
 local lights, and multi-draw. One limit is not held: Dawn loses the device where one pass holds some 175,000
 multi-draw calls or more, which takes a scene whose views each draw hundreds of runs (the benchmark's 4,000 meshes
-under 60 shadowed point lights). Where the main pass reads materials from their records (#604) none of this
-changes: the shadow casters draw one program whatever the materials, and the records' indices cover the camera's
-views.
+under 60 shadowed point lights). Where the main pass reads materials from their records (#604), the views, the
+frame's limit and the calls without multi-draw stay as they are: the shadow casters draw one program whatever the
+materials, and the records' indices cover the camera's views. The multi-draw calls of a view can drop, though:
+groups read from records are ordered by their buffers, not by material, so a shadow run breaks less often (132
+calls to 28 in the benchmark's 400 materials on 400 meshes, `docs/development/rendering.md`).
 
 ## Kept local views (#523)
 
