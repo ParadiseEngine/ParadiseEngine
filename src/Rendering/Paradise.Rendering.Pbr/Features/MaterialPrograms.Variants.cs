@@ -83,8 +83,18 @@ internal sealed partial class MaterialPrograms
     private static ShaderProgramDesc LaidOutVariant(ShaderProgramDesc program)
     {
         UniformLayoutValidator.Validate(program);
-        if (ReservedBindings(program).Length > 0) UniformLayoutValidator.ValidateExtended(program);
+        ValidateReservedBlocks(program);
         return ShaderPrograms.WithDynamicDrawRing(program);
+    }
+
+    /// <summary>Validates the engine's own blocks among a program's reserved bindings, whichever of them it declares.</summary>
+    private static void ValidateReservedBlocks(ShaderProgramDesc program)
+    {
+        foreach (var entry in ReservedBindings(program))
+        {
+            if (entry.Binding == MaterialResourceCache.ReservedMaterialBindingStart) UniformLayoutValidator.ValidateExtended(program);
+            else if (entry.Binding == MaterialResourceCache.DiffuseTransmissionBinding) UniformLayoutValidator.ValidateDiffuseTransmission(program);
+        }
     }
 
     /// <summary>Takes a replaced stock variant and destroys what was built from the one it replaces.</summary>
@@ -120,7 +130,10 @@ internal sealed partial class MaterialPrograms
         if (program is null)
         {
             var whole = SurfaceOf(programId) is null;
-            unavailable = info.StockOnly || (whole && variant == PbrMaterialVariant.Layered) ? null
+            unavailable = info.Translucent
+                ? "only the stock programs have the translucent variants, which shade KHR_materials_diffuse_transmission; " +
+                    $"material program {programId} draws it without"
+                : info.StockOnly || (whole && variant == PbrMaterialVariant.Layered) ? null
                 : whole ? $"material program {programId} is a whole program, which has no {name} variant"
                 : $"surface shader '{GetCustom(programId).Program.Name}' was built without its {name} variant; rebuild it";
             return null;
@@ -157,7 +170,7 @@ internal sealed partial class MaterialPrograms
             throw new InvalidOperationException(
                 $"Material program '{program.Name}', a {variant} variant, does not declare the engine's reserved group 2 bindings as " +
                 "this engine does; rebuild it against this package's headers.");
-        if (reserved.Length > 0) UniformLayoutValidator.ValidateExtended(program);
+        ValidateReservedBlocks(program);
     }
 
     private static BindGroupLayoutEntryDesc[] ReservedBindings(ShaderProgramDesc program) =>

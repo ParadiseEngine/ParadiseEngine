@@ -17,6 +17,8 @@ public readonly record struct TraceSurface(Vector4 BaseColor, Vector3 Emissive, 
 /// <remarks>Each material uses a 352-byte uniform block (<see cref="MaterialUniformsGpu"/>) and the standard group-2 bindings.
 /// One with extension textures or feature data also uses the engine's reserved bindings, a second block
 /// (<see cref="ExtendedMaterialUniformsGpu"/>) and ten textures, where the renderer draws it through an extended program.
+/// One with <see cref="PbrMaterialDesc.DiffuseTransmission"/> has a block for it too (<see cref="DiffuseTransmissionUniformsGpu"/>),
+/// and its texture where its program is extended as well: the translucent variants' reserved bindings.
 /// Texture format and content form the sharing key: color, data and normal slots arrive in
 /// different formats, and two payloads that agree on both are one GPU texture.</remarks>
 public sealed class MaterialResourceCache : IDisposable
@@ -66,18 +68,20 @@ public sealed class MaterialResourceCache : IDisposable
     /// <param name="Displaces">Whether its surface shader moves its vertices, in every pass.</param>
     /// <param name="ParameterBuffers">One for each block of <paramref name="Parameters"/>, which the material owns.</param>
     /// <param name="Variant">The variant of its program the main pass draws it with.</param>
-    /// <param name="ExtendedUbo">The second block of a material whose variant declares the reserved bindings; invalid for
-    /// every other. <paramref name="Group"/> then holds the reserved bindings, and <paramref name="DepthGroup"/> the program's
-    /// base layout for the passes that have no variant.</param>
+    /// <param name="ExtendedUbo">The second block of a material whose variant binds the extended material; invalid for
+    /// every other.</param>
+    /// <param name="DiffuseTransmissionUbo">The block of a material whose variant is translucent; invalid for every other. With
+    /// either block <paramref name="Group"/> holds reserved bindings, and <paramref name="DepthGroup"/> the program's base
+    /// layout for the passes that have no variant.</param>
     private sealed record MaterialEntry(BufferHandle Ubo, BindGroupHandle Group, bool Blend, int ProgramId,
         BindGroupEntryDesc[] Entries, BindGroupLayoutDesc Layout, TextureKey[] Textures,
         TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull, bool Cutout,
         BindGroupHandle DepthGroup = default, int DepthProgram = 0, bool Featured = false, bool CoverageFollowsCamera = false, bool Displaces = false,
         MaterialParameters? Parameters = null, BufferHandle[]? ParameterBuffers = null, BufferHandle ExtendedUbo = default,
-        PbrMaterialVariant Variant = PbrMaterialVariant.Base)
+        PbrMaterialVariant Variant = PbrMaterialVariant.Base, BufferHandle DiffuseTransmissionUbo = default)
     {
-        /// <summary>Whether <see cref="Group"/> holds the reserved bindings, so that the passes without a variant bind another.</summary>
-        public bool Extended => ExtendedUbo.IsValid;
+        /// <summary>Whether <see cref="Group"/> holds reserved bindings, so that the passes without a variant bind another.</summary>
+        public bool BindsReserved => ExtendedUbo.IsValid || DiffuseTransmissionUbo.IsValid;
 
         /// <summary>Whether the depth passes draw it with its surface shader's extended depth program, which binds what the main
         /// pass does; the stock one binds a <see cref="DepthGroup"/> of its own.</summary>
@@ -91,6 +95,10 @@ public sealed class MaterialResourceCache : IDisposable
     /// <summary>The first group-2 binding the engine keeps for itself: a custom program's own are
     /// <see cref="StandardMaterialEntryCount"/> to the one before.</summary>
     public const int ReservedMaterialBindingStart = 32;
+
+    /// <summary>The reserved binding of the block a translucent variant declares, <c>materialDiffuseTransmission</c>: after the
+    /// extended block and its textures, <see cref="PbrMaterialTextures.DiffuseTransmission"/> the last of them.</summary>
+    internal const uint DiffuseTransmissionBinding = ReservedMaterialBindingStart + 1 + PbrMaterialTextures.DiffuseTransmissionSlot + 1;
 
     /// <summary>Uploaded textures, each shared by every material slot with its format and content.</summary>
     public int TextureCount => _textureCache.Count;
@@ -347,13 +355,14 @@ public sealed class MaterialResourceCache : IDisposable
         var detail = (textures.DetailColor is { IsEmpty: false } && material.Detail is { ColorStrength: not 0f })
             || (textures.DetailNormal is { IsEmpty: false } && material.Detail is { NormalStrength: not 0f });
         var featured = isExtended && (detail || parallax || material.Triplanar is not null);
-        // A variant without the reserved bindings has the base layout, so one group serves every pass.
-        var bindsExtended = variantLayout.Entries.Length > layout.Entries.Length;
+        // A variant without reserved bindings has the base layout, so one group serves every pass.
+        var bindsReserved = variantLayout.Entries.Length > layout.Entries.Length;
 
         var uniforms = Uniforms(material);
         var uboDesc = new BufferDesc($"PbrMaterial[{_materials.Count}]", 0, BufferUsage.Uniform);
         var ubo = _renderer.CreateBufferWithData(in uboDesc, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
         var extendedUbo = default(BufferHandle);
+        var diffuseTransmissionUbo = default(BufferHandle);
         var references = new List<TextureKey>(5);
         var group = default(BindGroupHandle);
         var depthGroup = default(BindGroupHandle);
@@ -376,13 +385,21 @@ public sealed class MaterialResourceCache : IDisposable
             entries[5] = BindGroupEntryDesc.ForTexture(5, occlusion);
             entries[6] = BindGroupEntryDesc.ForTexture(6, emissive);
             extras.CopyTo(entries, StandardMaterialEntryCount);
-            if (bindsExtended)
+            if (isExtended)
             {
                 var extended = ExtendedUniforms(material, textures);
                 extendedUbo = _renderer.CreateBufferWithData(new BufferDesc($"PbrMaterialExtended[{materialId}]", 0, BufferUsage.Uniform),
                     MemoryMarshal.CreateReadOnlySpan(ref extended, 1));
-                WriteExtendedEntries(entries.AsSpan(baseEntryCount), extendedUbo, textures, references);
             }
+            if (PbrMaterialVariants.IsTranslucent(variant))
+            {
+                var transmission = DiffuseTransmissionUniforms(material);
+                diffuseTransmissionUbo = _renderer.CreateBufferWithData(
+                    new BufferDesc($"PbrMaterialDiffuseTransmission[{materialId}]", 0, BufferUsage.Uniform),
+                    MemoryMarshal.CreateReadOnlySpan(ref transmission, 1));
+            }
+            for (var i = baseEntryCount; i < entries.Length; i++)
+                entries[i] = ReservedEntry(variantLayout.Entries[i].Binding, extendedUbo, diffuseTransmissionUbo, textures, references);
             group = _renderer.CreateBindGroup(new BindGroupDesc($"PbrMaterialGroup[{materialId}]", variantLayout, entries));
 
             // Transmission needs the alpha-blend pipeline even for AlphaMode=Opaque materials.
@@ -399,7 +416,7 @@ public sealed class MaterialResourceCache : IDisposable
             {
                 depthGroup = CreateCoverageGroup(materialId, entries);
             }
-            else if (bindsExtended)
+            else if (bindsReserved)
             {
                 if (surface || cutout) depthGroup = CreateBaseGroup(materialId, layout, entries);
             }
@@ -415,7 +432,7 @@ public sealed class MaterialResourceCache : IDisposable
                 cutout, depthGroup,
                 // The extended variants share one depth program.
                 movesCoverage ? MaterialPrograms.VariantId(programId, PbrMaterialVariant.Extended) : surface && (cutout || displaces) ? programId : 0,
-                featured, movesCoverage && parallax, displaces, parameters, parameterBuffers, extendedUbo, variant);
+                featured, movesCoverage && parallax, displaces, parameters, parameterBuffers, extendedUbo, variant, diffuseTransmissionUbo);
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
             _materialCount++;
@@ -428,6 +445,7 @@ public sealed class MaterialResourceCache : IDisposable
             if (depthGroup.IsValid) cleanup.Release(depthGroup, _renderer.DestroyBindGroup);
             if (group.IsValid) cleanup.Release(group, _renderer.DestroyBindGroup);
             ReleaseTextures(references, ref cleanup);
+            if (diffuseTransmissionUbo.IsValid) cleanup.Release(diffuseTransmissionUbo, _renderer.DestroyBuffer);
             if (extendedUbo.IsValid) cleanup.Release(extendedUbo, _renderer.DestroyBuffer);
             cleanup.Release(ubo, _renderer.DestroyBuffer);
             cleanup.ThrowIfFailed(error);
@@ -441,32 +459,55 @@ public sealed class MaterialResourceCache : IDisposable
         _renderer.CreateBindGroup(new BindGroupDesc($"PbrMaterialDepthGroup[{materialId}]", layout,
             entries.AsMemory(0, layout.Entries.Length)));
 
-    /// <summary>The group <c>depthCoverage.slang</c> binds: the standard entries, then the extended block and the height map, which
-    /// are the first and the last of the reserved ones.</summary>
+    /// <summary>The group <c>depthCoverage.slang</c> binds: the standard entries, then the extended block and the height map, the
+    /// first of the reserved ones and the last of the extended textures.</summary>
     private BindGroupHandle CreateCoverageGroup(int materialId, BindGroupEntryDesc[] entries) =>
         _renderer.CreateBindGroup(new BindGroupDesc($"PbrMaterialDepthGroup[{materialId}]", CoverageGroup!(), new[]
         {
             entries[0], entries[1], entries[2], entries[3], entries[4], entries[5], entries[6],
-            entries[StandardMaterialEntryCount] with { Binding = StandardMaterialEntryCount },
-            entries[^1] with { Binding = StandardMaterialEntryCount + 1 },
+            EntryAt(entries, ReservedMaterialBindingStart) with { Binding = StandardMaterialEntryCount },
+            EntryAt(entries, ReservedMaterialBindingStart + PbrMaterialTextures.ExtendedSlotCount) with { Binding = StandardMaterialEntryCount + 1 },
         }));
+
+    private static BindGroupEntryDesc EntryAt(BindGroupEntryDesc[] entries, uint binding)
+    {
+        foreach (var entry in entries)
+            if (entry.Binding == binding) return entry;
+        throw new InvalidOperationException($"The material binds nothing at group 2 binding {binding}.");
+    }
 
     /// <summary>The variants a material asks for, the one that draws the most of it first: it takes the first its program and
     /// the device offer, and the base program where they offer none. The one place that decides it.</summary>
     /// <remarks>A material draws through the narrowest that shades all it uses, since a lobe costs one that does not use it. Only
-    /// the stock programs have the narrow ones: a surface shader may set a sheen on any material.</remarks>
+    /// the stock programs have the narrow ones: a surface shader may set a sheen on any material. Only they have the translucent
+    /// ones too, which a material with <see cref="PbrMaterialDesc.DiffuseTransmission"/> asks for and no other does: another
+    /// program's material asks for one first, so that the renderer says what it draws without.</remarks>
     internal static ReadOnlySpan<PbrMaterialVariant> WantedVariants(PbrMaterialDesc material, in PbrMaterialTextures textures, bool stock)
     {
-        var extended = textures.ExtendedSlots != 0 || material.Detail is not null || material.Height is not null || material.Triplanar is not null;
-        const PbrMaterialExtensions coated = PbrMaterialExtensions.Specular | PbrMaterialExtensions.Ior | PbrMaterialExtensions.Clearcoat;
+        var translucent = material.DiffuseTransmission is not null;
+        var extended = textures.ExtendedSlots != 0 || (translucent && textures.HasDiffuseTransmission)
+            || material.Detail is not null || material.Height is not null || material.Triplanar is not null;
+        // Diffuse transmission is no lobe: the translucent variants have it beside either set of them.
+        const PbrMaterialExtensions coated = PbrMaterialExtensions.Specular | PbrMaterialExtensions.Ior | PbrMaterialExtensions.Clearcoat
+            | PbrMaterialExtensions.DiffuseTransmission;
         var layers = material.Extensions == PbrMaterialExtensions.None ? 0 : (material.Extensions & ~coated) == 0 ? 1 : 2;
         if (!stock)
+            return (translucent, extended, layers) switch
+            {
+                (true, true, _) => [PbrMaterialVariant.LayeredTranslucent, PbrMaterialVariant.Extended, PbrMaterialVariant.Layered],
+                (true, false, _) => [PbrMaterialVariant.LayeredTranslucent, PbrMaterialVariant.Layered],
+                (false, true, 0) => [PbrMaterialVariant.Extended],
+                (false, true, _) => [PbrMaterialVariant.Extended, PbrMaterialVariant.Layered],
+                (false, false, 0) => [],
+                _ => [PbrMaterialVariant.Layered],
+            };
+        if (translucent)
             return (extended, layers) switch
             {
-                (true, 0) => [PbrMaterialVariant.Extended],
-                (true, _) => [PbrMaterialVariant.Extended, PbrMaterialVariant.Layered],
-                (false, 0) => [],
-                _ => [PbrMaterialVariant.Layered],
+                (true, 2) => [PbrMaterialVariant.ExtendedTranslucent, PbrMaterialVariant.LayeredTranslucent],
+                (true, _) => [PbrMaterialVariant.ExtendedCoatedTranslucent, PbrMaterialVariant.CoatedTranslucent],
+                (false, 2) => [PbrMaterialVariant.LayeredTranslucent],
+                _ => [PbrMaterialVariant.CoatedTranslucent],
             };
         return (extended, layers) switch
         {
@@ -481,18 +522,33 @@ public sealed class MaterialResourceCache : IDisposable
         };
     }
 
-    private void WriteExtendedEntries(Span<BindGroupEntryDesc> entries, BufferHandle ubo, in PbrMaterialTextures textures,
-        List<TextureKey> references)
+    /// <summary>What a material binds at one of the engine's reserved bindings, those its variant declares: a block, or the
+    /// texture of the slot the binding stands for.</summary>
+    private BindGroupEntryDesc ReservedEntry(uint binding, BufferHandle extendedUbo, BufferHandle diffuseTransmissionUbo,
+        in PbrMaterialTextures textures, List<TextureKey> references)
     {
-        entries[0] = BindGroupEntryDesc.ForBuffer(ReservedMaterialBindingStart, ubo, 0,
-            (ulong)System.Runtime.CompilerServices.Unsafe.SizeOf<ExtendedMaterialUniformsGpu>());
-        // The textures' order is their bindings', and their bits' in ExtendedMaterialUniforms.textures.
-        for (var slot = 0; slot < PbrMaterialTextures.ExtendedSlotCount; slot++)
+        if (binding == ReservedMaterialBindingStart)
+            return BindGroupEntryDesc.ForBuffer(binding, extendedUbo, 0,
+                (ulong)System.Runtime.CompilerServices.Unsafe.SizeOf<ExtendedMaterialUniformsGpu>());
+        if (binding == DiffuseTransmissionBinding)
+            return BindGroupEntryDesc.ForBuffer(binding, diffuseTransmissionUbo, 0,
+                (ulong)System.Runtime.CompilerServices.Unsafe.SizeOf<DiffuseTransmissionUniformsGpu>());
+        // A texture's slot is its binding's place after the extended block, and its bit's in ExtendedMaterialUniforms.textures.
+        var slot = (int)binding - (ReservedMaterialBindingStart + 1);
+        var fallback = PbrMaterialTextures.IsExtendedNormal(slot) ? _defaultNormal : _defaultWhite;
+        return BindGroupEntryDesc.ForTexture(binding, ResolveTexture(textures.Extended(slot), fallback, references));
+    }
+
+    /// <summary>The block of a translucent material: glTF's defaults where the material does not use the extension.</summary>
+    internal static DiffuseTransmissionUniformsGpu DiffuseTransmissionUniforms(PbrMaterialDesc material)
+    {
+        var transmission = material.DiffuseTransmission ?? s_noDiffuseTransmission;
+        return new DiffuseTransmissionUniformsGpu
         {
-            var fallback = PbrMaterialTextures.IsExtendedNormal(slot) ? _defaultNormal : _defaultWhite;
-            entries[1 + slot] = BindGroupEntryDesc.ForTexture((uint)(ReservedMaterialBindingStart + 1 + slot),
-                ResolveTexture(textures.Extended(slot), fallback, references));
-        }
+            ColorFactor = transmission.ColorFactor,
+            Factor = transmission.Factor,
+            Uv = UvTransformGpu.From(transmission.UvTransform),
+        };
     }
 
     /// <summary>The second block of an extended material: every member, neutral where the material does not set it.</summary>
@@ -513,7 +569,8 @@ public sealed class MaterialResourceCache : IDisposable
             TransmissionUv = UvTransformGpu.From(material.TransmissionUvTransform),
             DetailUv = UvTransformGpu.From(detail.UvTransform),
             HeightUv = UvTransformGpu.From(height.UvTransform),
-            Textures = textures.ExtendedSlots,
+            Textures = textures.ExtendedSlots
+                | (material.DiffuseTransmission is not null && textures.HasDiffuseTransmission ? 1u << PbrMaterialTextures.DiffuseTransmissionSlot : 0u),
             DetailColorStrength = detail.ColorStrength,
             DetailNormalStrength = detail.NormalStrength,
             HeightScale = height.Scale,
@@ -575,6 +632,7 @@ public sealed class MaterialResourceCache : IDisposable
     private static readonly PbrAnisotropy s_noAnisotropy = new();
     private static readonly PbrSpecular s_noSpecular = new();
     private static readonly PbrIridescence s_noIridescence = new();
+    private static readonly PbrDiffuseTransmission s_noDiffuseTransmission = new();
     private static readonly PbrDetail s_noDetail = new() { ColorStrength = 0f, NormalStrength = 0f };
     private static readonly PbrHeight s_noHeight = new() { Scale = 0f };
     private static readonly PbrTriplanar s_noTriplanar = new();
@@ -604,7 +662,8 @@ public sealed class MaterialResourceCache : IDisposable
         if (material.DepthGroup.IsValid) cleanup.Release(material.DepthGroup, _renderer.DestroyBindGroup);
         cleanup.Release(material.Group, _renderer.DestroyBindGroup);
         cleanup.Release(material.Ubo, _renderer.DestroyBuffer);
-        if (material.Extended) cleanup.Release(material.ExtendedUbo, _renderer.DestroyBuffer);
+        if (material.ExtendedUbo.IsValid) cleanup.Release(material.ExtendedUbo, _renderer.DestroyBuffer);
+        if (material.DiffuseTransmissionUbo.IsValid) cleanup.Release(material.DiffuseTransmissionUbo, _renderer.DestroyBuffer);
         foreach (var buffer in material.ParameterBuffers ?? []) cleanup.Release(buffer, _renderer.DestroyBuffer);
         material.Parameters?.Detach();
         ReleaseTextures(material.Textures, ref cleanup);
@@ -750,7 +809,7 @@ public sealed class MaterialResourceCache : IDisposable
         var replaced = material with { Group = rebuilt, Entries = entries };
         // An extended surface material's base group holds the program's own entries too; other depth groups hold only the
         // standard ones, which nothing replaces.
-        var rebuildsBase = material.Extended && material.DepthGroup.IsValid && material.ProgramId != 0;
+        var rebuildsBase = material.BindsReserved && material.DepthGroup.IsValid && material.ProgramId != 0;
         if (rebuildsBase)
         {
             try
