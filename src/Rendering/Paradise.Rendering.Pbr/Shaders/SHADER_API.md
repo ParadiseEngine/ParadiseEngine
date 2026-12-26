@@ -40,7 +40,7 @@ without notice.
 | `shading.slang` | `shadePbrCore`, `shadePbrCoreMasked` |
 | `uniforms.slang` | `VertexInput`, `VertexOutput`, `FragmentInput`, `DrawUniforms` and its binding `draw` |
 | `froxelLights.slang` | The Forward+ light sets (included by `uniforms.slang`) and their binding `froxelLights`: `froxelAt(pixel, viewDepth)`, the froxel a fragment's pixel and view depth fall in; `froxelLightCount(froxel)` and `froxelLight(froxel, n)`, the lights that reach it, directional ones included, in ascending slot order: the lights a fragment there shades. Only while clustering is on (`frame.clusterParams.x >= 1`): without it every slot below `sceneLightCount()` shades |
-| `material.slang` | `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`), `materialCovers`, `materialCoverageAlpha`. Under `PARADISE_PBR_EXTENDED_MATERIAL` only, [the extended material](#the-extended-material): `ExtendedMaterialUniforms` and its binding `materialExtended`, the ten `material…Texture` bindings, and the bits of `materialExtended.textures` (`MaterialClearcoatTexture` to `MaterialHeightTexture`) |
+| `material.slang` | `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`, `MaterialDiffuseTransmission`), `materialCovers`, `materialCoverageAlpha`. Under `PARADISE_PBR_EXTENDED_MATERIAL` only, [the extended material](#the-extended-material): `ExtendedMaterialUniforms` and its binding `materialExtended`, the ten `material…Texture` bindings, and the bits of `materialExtended.textures` (`MaterialClearcoatTexture` to `MaterialHeightTexture`) |
 | `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `MaxShadowViews`, `sceneLightCount` |
 | `pbrInstancing.slang` | `instanceDraws`, `visibleInstances`, `InstancedFragmentInput`, `pbrInstanceSlot`, `pbrTransformVertexInstanced`, `pbrInstanceDraw` |
 | `surfaceShader.slang` | The entry point of a surface shader (a `SlangSurfaceShader` item), which includes `pbrCore.slang`: `SurfaceInput`, `SurfaceVertex`. The shader itself defines `void surface(SurfaceInput, inout PbrSurface)` and, optionally, `void displace(inout SurfaceVertex)`, which the generated programs call |
@@ -209,6 +209,12 @@ records of four words and lists now, and `FrameUniforms` ends in `lightSets` whe
 - Since #591 the stock path applies the extensions' textures to `PbrSurface`'s fields in the extended variant. A surface
   that applied one itself should stop. No declaration changed, so this is not a new version.
 - Added since, with no new version: [where a material's textures are read](#where-a-materials-textures-are-read) (#590).
+- Since #605 the stock programs have translucent variants, compiled with `PARADISE_PBR_DIFFUSE_TRANSMISSION`, which shade
+  `KHR_materials_diffuse_transmission`. What the define adds (`PbrSurface.diffuseTransmission` and
+  `diffuseTransmissionColor`, the `materialDiffuseTransmission` block at group 2 binding 44 and
+  `materialDiffuseTransmissionTexture` at 43) is not part of the API yet: no game program is compiled with the define, and a
+  program without it is compiled from the declarations it had. The extension's bit of `material.extensions`,
+  `MaterialDiffuseTransmission`, is a name added to this version, which any program may test.
 
 ### Version 3
 

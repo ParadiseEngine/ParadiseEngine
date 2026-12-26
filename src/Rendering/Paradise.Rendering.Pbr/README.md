@@ -247,6 +247,23 @@ coordinates, it leaves them out (zero) for an anisotropic material without a nor
 isotropic; any other mesh without tangents gets +X, along which its highlights would stretch. The contract is in
 [layered materials](../../../docs/development/rendering.md#layered-materials).
 
+`PbrMaterialDesc.DiffuseTransmission` (`KHR_materials_diffuse_transmission`) is for thin surfaces that let diffuse light
+through, such as leaves and paper: `Factor` of the diffuse light that falls on one side leaves the other, tinted by
+`ColorFactor`, and the rest is reflected.
+
+```csharp
+var leaf = renderer.Materials.AddMaterial(new PbrMaterialDesc
+{
+    BaseColorFactor = new Vector4(0.2f, 0.5f, 0.1f, 1), AlphaMode = PbrAlphaMode.Mask,
+    DiffuseTransmission = new PbrDiffuseTransmission { Factor = 0.6f, ColorFactor = new Vector3(0.6f, 0.9f, 0.2f) },
+}, new PbrMaterialTextures { BaseColor = leafColor });
+```
+
+A light behind the leaf lights its front, and the light's shadow is read on the light's side, so the leaf is shadowed by
+what stands between it and the light and not by itself. Only the stock programs shade it, through *translucent* variants
+that no other material draws through; a surface shader's or a whole program's material draws without it, and the renderer
+logs so. See [translucent materials](../../../docs/development/rendering.md#translucent-materials).
+
 ## Extended materials
 
 A material with a texture of one of glTF's material extensions (`PbrMaterialTextures.Clearcoat` and on), or with

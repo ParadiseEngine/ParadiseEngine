@@ -57,6 +57,11 @@ internal enum SceneFeatures
     /// texture: four programs, which the CPU path binds in the order the instances come (#609).</summary>
     MixedMaterials = 1 << 21,
 
+    /// <summary>Every material lets half of its diffuse light through (<c>KHR_materials_diffuse_transmission</c>) and draws
+    /// through a translucent program: the narrow one, or with one of the lobes' options the one with every lobe; with
+    /// <see cref="ExtendedMaterials"/> or a feature's option, the extended ones (#605).</summary>
+    TranslucentMaterials = 1 << 22,
+
     /// <summary>Everything a game ships with; <see cref="Regroup"/> is a draw-order choice, not a feature, and stays out, as
     /// do <see cref="ExtendedMaterials"/>, <see cref="LayeredMaterials"/> and the ones after it, which change the scene's
     /// materials.</summary>
@@ -100,6 +105,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         ("parallax-materials", SceneFeatures.ParallaxMaterials),
         ("coat-texture-materials", SceneFeatures.CoatTextureMaterials),
         ("mixed-materials", SceneFeatures.MixedMaterials),
+        ("translucent-materials", SceneFeatures.TranslucentMaterials),
         ("all", SceneFeatures.All),
     ];
 

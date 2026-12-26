@@ -132,9 +132,11 @@ public partial class LayeredMaterialTests
     /// <summary>The light's shadow is read on the light's side of the leaf, as a front that faced the light reads it. The leaf
     /// casts a shadow itself, and is not in it; a wall between the leaf and the light shadows what the leaf would let through.</summary>
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task a_leaf_lit_from_behind_is_shadowed_by_what_stands_between_it_and_the_light_and_not_by_itself(bool soft)
+    [Arguments(PbrLightType.Directional, false)]
+    [Arguments(PbrLightType.Directional, true)]
+    [Arguments(PbrLightType.Point, false)]
+    [Arguments(PbrLightType.Spot, false)]
+    public async Task a_leaf_lit_from_behind_is_shadowed_by_what_stands_between_it_and_the_light_and_not_by_itself(PbrLightType type, bool soft)
     {
         var backend = TryCreateHeadlessOrSkip();
         if (backend is null) return;
@@ -143,9 +145,12 @@ public partial class LayeredMaterialTests
             using var rig = new Rig(backend, null);
             var leaf = rig.Material(s_leaf);
             var wall = rig.Material(s_plain);
+            var lamp = new Vector3(0.4f, 0.6f, -2f);
             var light = new PbrLight
             {
-                Direction = Vector3.Normalize(new Vector3(0.2f, 0.3f, -1f)), Intensity = 2f, CastsShadows = true, SoftShadows = soft,
+                Type = type, Position = lamp, Range = 12f, Intensity = type == PbrLightType.Directional ? 2f : 6f,
+                Direction = Vector3.Normalize(type == PbrLightType.Directional ? new Vector3(0.2f, 0.3f, -1f) : lamp),
+                CastsShadows = true, SoftShadows = soft,
             };
             Vector4 Render(bool shadows, bool walled)
             {
@@ -160,12 +165,17 @@ public partial class LayeredMaterialTests
                 return rig.Render(scene, 2)[Middle];
             }
 
-            var transmission = s_leaf.DiffuseTransmission!;
-            var expected = transmission.ColorFactor * transmission.Factor * light.Intensity * -light.Direction.Z;
             var unshadowed = Render(shadows: false, walled: false);
-            await Assert.That(Within(unshadowed, expected)).IsTrue().Because($"{unshadowed} without shadows, the formula gives {expected}");
+            var expected = new Vector3(unshadowed.X, unshadowed.Y, unshadowed.Z);
+            await Assert.That(expected.Y).IsGreaterThan(0.2f);
+            if (type == PbrLightType.Directional)
+            {
+                var transmission = s_leaf.DiffuseTransmission!;
+                var formula = transmission.ColorFactor * transmission.Factor * light.Intensity * -light.Direction.Z;
+                await Assert.That(Within(unshadowed, formula)).IsTrue().Because($"{unshadowed} without shadows, the formula gives {formula}");
+            }
             var alone = Render(shadows: true, walled: false);
-            await Assert.That(Within(alone, expected, 0.03f)).IsTrue().Because($"{alone} with the leaf's own shadow, the formula gives {expected}");
+            await Assert.That(Within(alone, expected, 0.03f)).IsTrue().Because($"{alone} with the leaf's own shadow, {expected} without shadows");
             // Without shadows the wall changes nothing; with them the leaf is in its shadow.
             await Assert.That(Within(Render(shadows: false, walled: true), expected)).IsTrue();
             await Assert.That(Render(shadows: true, walled: true).Y).IsLessThan(expected.Y * 0.05f);
@@ -211,6 +221,50 @@ public partial class LayeredMaterialTests
             var through = Render(s_leaf with { DiffuseTransmission = transmission with { Factor = 1f, ColorFactor = Vector3.One } });
             await Assert.That(Within(through, below)).IsTrue().Because($"{through} with all of it let through, the ambient behind is {below}");
             await Assert.That(rig.Errors()).IsEmpty();
+        }
+    }
+
+    /// <summary>Inside a probe volume the ambient behind is the probes' along the flipped normal: a leaf that reflects nothing,
+    /// before a wall a lamp lights, shows the wall's light on the side that faces away from it.</summary>
+    [Test]
+    public async Task the_probes_light_a_translucent_surface_from_behind()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        using (backend)
+        {
+            float Render(bool probes, bool translucent)
+            {
+                using var rig = new Rig(backend, null);
+                var black = new PbrMaterialDesc
+                {
+                    BaseColorFactor = new Vector4(0f, 0f, 0f, 1f), RoughnessFactor = 1f, NormalScale = 0f, Specular = new PbrSpecular { Factor = 0f },
+                    DiffuseTransmission = translucent ? new PbrDiffuseTransmission { Factor = 1f } : null,
+                };
+                var (vertices, indices) = Procedural.UnitCube();
+                var scene = Dark(new Vector3(0f, 0f, 3f));
+                scene.Instances.Add(new PbrInstance
+                {
+                    Mesh = new PbrMesh([rig.Pbr.UploadPrimitive(vertices, indices, rig.Material(black))]),
+                    Model = Matrix4x4.CreateScale(1.5f, 1.5f, 0.05f),
+                });
+                var wall = black with { BaseColorFactor = Vector4.One, DiffuseTransmission = null };
+                scene.Instances.Add(new PbrInstance
+                {
+                    Mesh = new PbrMesh([rig.Pbr.UploadPrimitive(vertices, indices, rig.Material(wall))]),
+                    Model = Matrix4x4.CreateScale(6f, 4f, 0.2f) * Matrix4x4.CreateTranslation(0f, 0f, -1.5f),
+                });
+                // From the camera's side: it lights the wall, and the leaf's front only by what the leaf reflects, which is nothing.
+                scene.Lights.Add(new PbrLight { Direction = Vector3.Normalize(new Vector3(0f, 0.3f, 1f)), Intensity = 3f, Specular = 0f });
+                rig.Pbr.Pipeline.Find<ProbeGiFeature>()!.Settings = new PbrGi { Enabled = probes };
+                rig.Pbr.BuildTraceGeometry();
+                return rig.Render(scene, 12)[Middle].Y;
+            }
+
+            var lit = Render(probes: true, translucent: true);
+            await Assert.That(lit).IsGreaterThan(0.02f);
+            await Assert.That(Render(probes: false, translucent: true)).IsLessThan(lit / 20f);
+            await Assert.That(Render(probes: true, translucent: false)).IsLessThan(lit / 20f);
         }
     }
 

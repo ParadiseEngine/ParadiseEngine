@@ -46,6 +46,7 @@ material.slang: static const uint MaterialAnisotropy
 material.slang: static const uint MaterialSpecular
 material.slang: static const uint MaterialIor
 material.slang: static const uint MaterialIridescence
+material.slang: static const uint MaterialDiffuseTransmission
 material.slang: struct MaterialUniforms { float4 baseColorFactor; float metallicFactor; float roughnessFactor; float normalScale; float occlusionStrength; float3 emissiveFactor; float transmissionFactor; float alphaCutoff; uint alphaMasked; uint extensions; float ior; UvTransform baseColorUv; UvTransform metallicRoughnessUv; UvTransform normalUv; UvTransform occlusionUv; UvTransform emissiveUv; float4 procColorA; float4 procColorB; float4 procParams; float3 sheenColorFactor; float sheenRoughnessFactor; float3 specularColorFactor; float specularFactor; float clearcoatFactor; float clearcoatRoughnessFactor; float clearcoatNormalScale; float anisotropyStrength; float anisotropyRotation; float iridescenceFactor; float iridescenceIor; float iridescenceThicknessMinimum; float iridescenceThicknessMaximum; }
 material.slang: binding(0, 2) ConstantBuffer<MaterialUniforms> material
 material.slang: binding(1, 2) Texture2D<float4> baseColorTexture
