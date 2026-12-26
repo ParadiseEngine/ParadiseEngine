@@ -289,9 +289,11 @@ public sealed partial class SceneFeature : IRenderFeature, IEngineProgramUser
 
         // Pipeline is chosen per draw (rigid vs skinned need different vertex layouts, and a
         // material may select a custom program) but only re-set on a change, so an all-rigid
-        // stock-material bucket still issues exactly one SetPipeline. Bind groups persist across
-        // SetPipeline within a pass — every pipeline shares the built-in groups 1/3; group 0
-        // is rebound for each draw because the instanced layout also carries instance storage.
+        // stock-material bucket still issues exactly one SetPipeline. A draw the camera culled
+        // still asks for its pipeline, so that it is built before the draw comes into view, and
+        // binds nothing. Bind groups persist across SetPipeline within a pass — every pipeline
+        // shares the built-in groups 1/3; group 0 is rebound for each draw because the instanced
+        // layout also carries instance storage.
         var activePipeline = default(PipelineHandle);
         ref var encoder = ref pass.Encoder;
         pass.SetBindGroup(1);
@@ -316,16 +318,15 @@ public sealed partial class SceneFeature : IRenderFeature, IEngineProgramUser
             var masked = materials.IsCutout(primitive.MaterialId);
             var pipeline = count > 1 ? batch.Pipeline
                 : skinned ? ctx.Programs.GetSkinned(programId, blend, facing, masked) : ctx.Programs.Get(programId, blend, facing, masked);
+            var slot = (blend == BlendMode.Opaque ? 0 : ctx.Opaque.Count) + first;
+            var originalIndex = first;
+            first += count;
+            if (!visible) continue;
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
                 activePipeline = pipeline;
             }
-
-            var slot = (blend == BlendMode.Opaque ? 0 : ctx.Opaque.Count) + first;
-            var originalIndex = first;
-            first += count;
-            if (!visible) continue;
             if (count > 1) encoder.SetBindGroup(0, _instancing.GroupFor(opaque));
             else encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(slot * ctx.DrawStride));
             encoder.SetBindGroup(2, materials.GetBindGroup(primitive.MaterialId));
