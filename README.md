@@ -148,6 +148,8 @@ and shader/tool imports. NuGet package IDs and assembly names are unchanged.
 - `src/Slang.targets` — Slang → WGSL shader toolchain (downloads a pinned `slangc` per
   `tools/slang/slang.manifest.json`, compiles and embeds shaders at build time).
 - `src/Ktx.targets` — libktx native-library staging for platforms not covered by Ktx2.NET.
+- `third_party/dawn/` — Dawn built with DXC for win-x64, which `Paradise.Rendering.WebGPU` ships in
+  place of WebGPUSharp's; `tools/dawn/` holds its pinned commit, patches and build script.
 - `tools/slang/`, `tools/ktx/` — pinned external toolchains (manifest + bootstrap) for the
   Slang shader compiler and the `ktx create` CLI the texture step shells out to.
   `paradise tools doctor` reports both; `paradise tools install <ktx|slang>` fetches one.
@@ -457,6 +459,8 @@ Not on NuGet, vendored/downloaded by the build itself:
 | Slang (`slangc`) | Apache-2.0 WITH LLVM-exception | Slang → WGSL and SPIR-V shader compilation, via `src/Slang.targets` |
 | libktx (`ktx` CLI) | Apache-2.0 | KTX2 texture creation, via `src/Ktx.targets` |
 | libktx (static wasm archive) | Apache-2.0 | Browser KTX2 transcoding, linked into `dotnet.native.wasm` from `third_party/ktx/browser-wasm` |
+| [Dawn](https://dawn.googlesource.com/dawn) (`webgpu_dawn.dll`, win-x64) | BSD-3-Clause | WebGPU implementation built with DXC, shipped in `Paradise.Rendering.WebGPU` from `third_party/dawn` |
+| [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler) (`dxcompiler.dll`, win-x64) | NCSA | D3D12 shader compilation in that Dawn |
 | Audiokinetic Wwise | Commercial (requires a Wwise licence) | Native audio engine behind `Paradise.Audio.Wwise` (requires a licensed local SDK) |
 
 ## Releasing
