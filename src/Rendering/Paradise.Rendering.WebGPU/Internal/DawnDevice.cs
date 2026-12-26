@@ -224,8 +224,9 @@ internal static unsafe class DawnDevice
         try
         {
             if (reason is DeviceLostReason.Destroyed or DeviceLostReason.CallbackCancelled) return;
-            if (!s_sinks.TryGetValue((nint)userdata1, out var sink) || !sink.Logger.IsEnabled(LogLevel.Critical)) return;
             var text = Decode(message);
+            if (Direct3D12DeviceKeeper.IsRemoval(reason, text)) Direct3D12DeviceKeeper.MarkRemoved();
+            if (!s_sinks.TryGetValue((nint)userdata1, out var sink) || !sink.Logger.IsEnabled(LogLevel.Critical)) return;
             WebGpuDevice.LogDeviceLost(sink.Logger, reason, text.Length == 0 ? "(no message)" : text);
         }
         catch

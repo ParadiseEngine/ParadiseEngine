@@ -138,8 +138,10 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         else
         {
             var nativeSurface = SurfaceFactory.Create(instance, surface);
+            var references = new NativeReferences();
+            references.Hold(nativeSurface);
             _device = WebGpuDevice.Create(instance, nativeSurface, log, backendType, allowUnsafeApis, pipelineCache,
-                options.SkipShaderOptimizations, options.MaxSampledTexturesPerShaderStage, options.UseDxc);
+                options.SkipShaderOptimizations, options.MaxSampledTexturesPerShaderStage, options.UseDxc, references);
             _target = new SurfaceTarget(
                 new SurfaceState(_device, nativeSurface, surface.Width, surface.Height, options.AllowCapture));
         }
@@ -342,6 +344,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
             Size = size,
             Usage = WebGpuSharp.BufferUsage.MapRead | WebGpuSharp.BufferUsage.CopyDst,
         }) ?? throw new InvalidOperationException("Readback buffer creation returned null.");
+        _device.References.Hold(staging);
         try
         {
             var encoder = _device.Device.CreateCommandEncoder();
@@ -891,6 +894,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
             Usage = WebGpuSharp.BufferUsage.MapRead | WebGpuSharp.BufferUsage.CopyDst,
             MappedAtCreation = false,
         }) ?? throw new InvalidOperationException("Readback buffer creation returned null.");
+        _device.References.Hold(readback);
 
         var encoder = _device.Device.CreateCommandEncoder();
         var source = new WebGpuSharp.TexelCopyTextureInfo { Texture = readable, MipLevel = 0 };
@@ -1020,6 +1024,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                 request.TrySetException(new InvalidOperationException("Capture staging buffer creation returned null."));
                 continue;
             }
+            _device.References.Hold(staging);
 
             var source = new WebGpuSharp.TexelCopyTextureInfo { Texture = texture, MipLevel = 0 };
             var destination = new WebGpuSharp.TexelCopyBufferInfo

@@ -15,6 +15,28 @@ for `ReleasePrimitive`, `ReleaseMaterial` and `ReleaseMaterialProgram` ownership
 Storing an `IDisposable` object as an ECS managed component does not make ECS removal dispose it;
 the owning subsystem must release native resources explicitly before removing their references.
 
+On the WebGPU backend `Destroy*` and `Dispose` free GPU storage; the native objects themselves, and with the last
+of them the Dawn device, adapter and instance, are freed by WebGPUSharp's finalizers. Two things make that work
+(#612), and a third follows from it:
+
+- WebGPUSharp 0.5.8 wraps a new object with a second reference and its finalizer releases one, so an object made
+  through `Device.Create*`, `Texture.CreateView`, `Device.GetQueue` or the adapter request was never freed, and one
+  such object keeps its instance, whose backends hold a Direct3D 11 and a Vulkan device beside the one in use:
+  about 140 MB, 48 threads and 2,300 handles for every renderer created and disposed on an RX 6900 XT.
+  `WebGpuDevice` records each object it makes that way (`Internal/NativeReferences.cs`, `References.Hold`) and
+  releases the first reference when it is disposed. **A new call in the WebGPU backend that gets a wrapper from
+  WebGPUSharp holds it there**, or the renderer's instance outlives the process's use of it;
+  `RendererReleaseTests` and `DeviceReleaseTests` fail on Dawn's D3D12 backend where one is missed. The record
+  applies to the WebGPUSharp version it was verified on and to no other (`NativeReferences.VerifiedWebGpuSharp`,
+  which a test compares with the loaded assembly): read the new version's `FromHandle` methods before raising it.
+- The collector sees none of that memory, so `WebGpuDevice` reports what its adapter request and device added to
+  the process (`GC.AddMemoryPressure`, removed at disposal). Without it a host that allocates little between
+  renderers ran no collection: 24 bare renderers left 3,634 MB and 1,183 threads; with it, 40 stay between 542
+  and 591 MB.
+- A host that keeps a disposed renderer referenced keeps its instance, and so does one that makes objects on
+  `NativeDevice` through WebGPUSharp itself, which leaves the same reference behind (`Paradise.Ui.ImGui` and
+  `Paradise.Ui.Noesis` do; not addressed).
+
 Native and browser backends share the internal `RefCountedCache<TKey, TValue>` in
 `Paradise.Rendering`. Leases keep entries alive until the final release; `Clear` invalidates all
 current leases but permits new acquisitions, while `Dispose` permanently closes the cache.
@@ -1248,6 +1270,18 @@ Preserve these contracts:
   types they are not, so neither ever reached the logger. Uncaptured errors log as event 61 and a lost device
   as 62, from Dawn's threads. Keep the request there when WebGPUSharp is updated, unless its callbacks are
   fixed and its descriptor takes chained structs.
+- `Internal/Direct3D12DeviceKeeper.cs` makes, before the process's first adapter request on any backend, one Dawn
+  instance with a Direct3D 12 adapter and keeps it for the life of the process (Windows only). Since #612 a disposed
+  renderer's instance is freed, and in a process that makes renderers on two threads that cost the Direct3D 12
+  device: device creation failed with `DXGI_ERROR_DEVICE_REMOVED` in 4 or 5 of every 10 runs of
+  `Paradise.Rendering.WebGPU.Test`, two tests at a time, on an RX 6900 XT, in none of 10 with one test at a time and
+  in none before, when nothing was freed. With the instance, none of 41 runs. Taken later it does not help (after
+  the first renderer's device: 9 of 12 runs lost the device; after a renderer on Dawn's Vulkan backend: 12 of 16),
+  so **nothing may ask Dawn for an adapter before `Direct3D12DeviceKeeper.Keep`**: `WebGpuDevice.Create` calls it
+  first. Why the order matters is not known; the loss was not reproduced through Dawn's C API alone. It costs a
+  renderer on D3D12 nothing, and gives a Windows process that only uses Dawn's Vulkan backend a D3D12 device it does
+  not draw with. After Dawn reports a device removed, the instance is released before the next adapter request and
+  made again (read, not run: no device was removed on purpose).
 - `WebGpuRendererOptions.PipelineCache` (`IWebGpuPipelineCache`, chained as Dawn's
   `DawnCacheDeviceDescriptor`) keeps what Dawn compiled. With FXC, D3D12 takes several seconds for each large
   SDF program, and the SDF renderer builds its programs up front: a cold start takes minutes, and the PBR
