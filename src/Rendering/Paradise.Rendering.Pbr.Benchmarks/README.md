@@ -1576,34 +1576,37 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 # at 4K: --size 3840x2160 --frames 120 --series Main
 ```
 
-At 1080p, `Main` in ms, the median of five runs a side with their range (03:53 to 04:31 UTC, load 2.5 to 16.2). Dawn's
-timer steps by 0.066 ms, so its medians move a step at a time:
+At 1080p, `Main` in ms, the median of five runs a side with their range. Dawn's timer steps by 0.066 ms, so its
+medians move a step at a time. The stock rows were taken from 03:53 to 04:03 UTC (load 2.6 to 16.2) and the others
+from 10:51 to 11:30 (load 0.8 to 4.9), when something else was using the GPU: their ranges are wider on both sides.
 
 | Every material | Lights | Vulkan, before | Vulkan, after | Dawn, before | Dawn, after |
 |---|---|---:|---:|---:|---:|
 | stock | one sun | 1.170 [1.168–1.173] | 1.170 [1.170–1.181] | 1.704 [1.704–1.704] | 1.704 [1.704–1.769] |
 | stock | 48 point lights | 1.365 [1.362–1.369] | 1.358 [1.357–1.363] | 2.163 [2.163–2.163] | 2.228 [2.228–2.228] |
-| specular and IOR | one sun | 1.209 [1.207–1.210] | 1.213 [1.212–1.214] | 1.769 [1.769–1.769] | 1.769 [1.769–1.769] |
-| specular and IOR | 48 point lights | 1.409 [1.404–1.411] | 1.415 [1.409–1.422] | 2.294 [2.294–2.294] | 2.294 [2.294–2.294] |
-| clear coat | one sun | 1.252 [1.249–1.256] | 1.254 [1.248–1.254] | 1.901 [1.901–1.901] | 1.901 [1.835–1.901] |
-| clear coat | 48 point lights | 1.457 [1.455–1.465] | 1.461 [1.457–1.466] | 2.425 [2.425–2.425] | 2.425 [2.425–2.425] |
-| sheen | one sun | 1.329 [1.327–1.332] | 1.325 [1.320–1.333] | 1.966 [1.901–1.966] | 1.966 [1.901–1.966] |
-| sheen | 48 point lights | 1.576 [1.573–1.579] | 1.573 [1.572–1.574] | 2.490 [2.490–2.490] | 2.490 [2.490–2.556] |
+| specular and IOR | one sun | 1.209 [1.207–1.230] | 1.230 [1.206–1.234] | 1.769 [1.769–2.032] | 1.835 [1.769–2.097] |
+| specular and IOR | 48 point lights | 1.405 [1.401–1.408] | 1.408 [1.407–1.433] | 2.294 [2.294–2.294] | 2.294 [2.294–2.490] |
+| clear coat | one sun | 1.242 [1.241–1.242] | 1.245 [1.244–1.263] | 1.835 [1.835–2.097] | 1.901 [1.835–2.097] |
+| clear coat | 48 point lights | 1.451 [1.450–1.453] | 1.454 [1.452–1.456] | 2.425 [2.359–2.621] | 2.359 [2.359–2.687] |
+| sheen | one sun | 1.324 [1.323–1.325] | 1.322 [1.321–1.324] | 2.163 [1.901–2.228] | 2.163 [1.966–2.228] |
+| sheen | 48 point lights | 1.582 [1.573–1.600] | 1.578 [1.573–1.591] | 2.556 [2.490–2.687] | 2.556 [2.490–2.556] |
 
-At 4K, two runs a side (07:36 to 07:54 UTC, load 6.6 to 10.1). Each figure is the mean of a run's 120 frames from
-`--series Main` with the twelve highest and the twelve lowest left out, which resolves what a median of stepped values
-cannot: a frame on Dawn reads one of two neighbouring steps.
+At 4K, each figure is the mean of a run's 120 frames from `--series Main` with the twelve highest and the twelve lowest
+left out, which resolves what a median of stepped values cannot: a frame on Dawn reads one of two neighbouring steps.
+The stock rows are two runs a side (07:36 to 07:45 UTC, load 6.6 to 9.2) and the others five (10:31 to 10:51, load 0.9
+to 4.1), each with the runs' median and range:
 
 | Every material | Lights | Vulkan, before | Vulkan, after | | Dawn, before | Dawn, after | |
 |---|---|---:|---:|---:|---:|---:|---:|
 | stock | one sun | 1.875 [1.873–1.877] | 1.879 [1.877–1.881] | +0.2% | 3.052 [3.043–3.062] | 3.167 [3.159–3.174] | +3.8% |
 | stock | 48 point lights | 2.342 [2.341–2.342] | 2.338 [2.337–2.339] | −0.1% | 4.036 [4.012–4.060] | 4.165 [4.153–4.178] | +3.2% |
-| specular and IOR | 48 point lights | 2.460 [2.459–2.461] | 2.471 [2.470–2.472] | +0.5% | 4.315 [4.315–4.316] | 4.374 [4.340–4.408] | +1.4% |
-| sheen | 48 point lights | 2.899 [2.898–2.899] | 2.898 [2.898–2.898] | 0.0% | 4.802 [4.799–4.806] | 4.816 [4.814–4.818] | +0.3% |
+| specular and IOR | 48 point lights | 2.461 [2.458–2.476] | 2.473 [2.470–2.511] | +0.5% | 4.304 [4.286–4.309] | 4.298 [4.286–4.318] | −0.1% |
+| sheen | 48 point lights | 2.912 [2.903–2.932] | 2.917 [2.913–2.952] | +0.2% | 4.803 [4.796–5.047] | 4.831 [4.805–5.095] | +0.6% |
 
-- **The Vulkan backend pays nothing**: no row moved by more than 0.5%.
+- **The Vulkan backend pays nothing**: no row moved by more than 0.5% at 4K. At 1080p the rows moved by −0.5% to
+  +0.2%, but for specular and IOR with one sun (+1.7%), whose runs were disturbed: the two sides' ranges are the same.
 - **Dawn's base program pays 3–4%**, with one sun as with 48 lights, so it is a cost a fragment and not a cost a
-  light. The layered programs, which do the same arithmetic and more, pay 0.3–1.4%.
+  light. The layered programs, which do the same arithmetic and more, stay within 0.6%.
 - **It is a step, not a slope.** The stock row at 4K with 48 lights, on Dawn, with the term written otherwise (one or
   two pairs of runs each; the Vulkan backend's change beside it):
 

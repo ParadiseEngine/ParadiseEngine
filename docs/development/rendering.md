@@ -326,9 +326,9 @@ texel; before, a dielectric of roughness 0.04 returned 1.04 facing the viewer an
   with no reflection (`probeTrace.slang`) and keeps the whole diffuse: a bounce has no view to take an albedo at, and
   what the hit would have reflected stays in the bounce. The SDF renderer has a BRDF of its own, without the table,
   which still adds its reflection to a whole diffuse.
-- **It costs the base programs on Dawn.** On the Vulkan backend no row of the benchmark moved by more than 0.5%. On
-  Dawn (over Vulkan, RX 6900 XT through Dozen) the base program's `Main` pass is 3–4% slower at 4K and the layered
-  programs' 0.3–1.4%. It is a step, not a slope: the ambient's term alone cost 5.3% and the lights' alone 4.7%, and
+- **It costs the base programs on Dawn.** On the Vulkan backend no row of the benchmark moved by more than 0.5% at
+  4K. On Dawn (over Vulkan, RX 6900 XT through Dozen) the base program's `Main` pass is 3–4% slower at 4K, and the
+  layered programs' is within 0.6% of what it was. It is a step, not a slope: the ambient's term alone cost 5.3% and the lights' alone 4.7%, and
   seven other ways of writing the whole term cost 2.7–5.5% each, so rewriting it does not buy the step back. The
   [benchmark's README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#the-diffuse-loses-what-the-reflection-takes-593)
   has the tables and what was tried.
