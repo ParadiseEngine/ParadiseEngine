@@ -477,14 +477,16 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // surface with a specular strength or an IOR of its own has the extensions' instead: the strength.
     float f90 = clamp(dot(F0, float3(16.67, 16.67, 16.67)), metallic, 1.0);
     float f90i = clamp(50.0 * F0.g, metallic, 1.0);
-    // The reflectance of the surface's dielectric share, whose reflection its diffuse pays for.
-    float3 dielectric = float3(0.04, 0.04, 0.04);
+    // The reflectance of the surface's dielectric share, whose reflection its diffuse pays for (#593): the largest
+    // of its channels, as KHR_materials_specular has it.
+    float dielectric = 0.04;
     float dielectricF90 = 1.0;
     if (layers.hasDielectric())
     {
-        dielectric = dielectricF0(layers.ior, layers.specular, layers.specularColor);
+        float3 own = dielectricF0(layers.ior, layers.specular, layers.specularColor);
+        dielectric = max3(own);
         dielectricF90 = layers.specular;
-        F0 = lerp(dielectric, baseColor.rgb, metallic);
+        F0 = lerp(own, baseColor.rgb, metallic);
         f90 = lerp(layers.specular, 1.0, metallic);
         f90i = f90;
     }
@@ -494,9 +496,13 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     float3 lightF0 = F0;
     if (layers.isIridescent())
     {
-        float3 film = schlickF0(terms.iridescentFresnel, saturate(dot(N, V)));
-        F0 = lerp(F0, film, layers.iridescence);
-        dielectric = lerp(dielectric, film, layers.iridescence);
+        float3 filmed = lerp(F0, schlickF0(terms.iridescentFresnel, saturate(dot(N, V))), layers.iridescence);
+        // The film is worked out over the whole surface's F0, not over each share's. What it adds to that F0 it is
+        // taken to add to the dielectric share's, which is exact where `metallic` is 0; and that share reflects at
+        // least what a metal share reflecting everything would leave of the filmed F0, so that the two shares
+        // together never return more than the surface receives.
+        dielectric = saturate(max(dielectric + max3(filmed - F0), (max3(filmed) - metallic) / max(1.0 - metallic, 1e-3)));
+        F0 = filmed;
     }
 #endif
 
@@ -505,10 +511,10 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // multiplies every specular lobe — each direct light and the sky reflection.
     float2 envAb = envBrdfAb(roughness, clamp(dot(N, V), 0.0001, 1.0));
     float3 energyComp = energyCompensation(F0, envAb.x + envAb.y);
-    // What the diffuse loses to the reflection (#593). A metal has no diffuse, so it is the dielectric share's, the
-    // largest of its channels as KHR_materials_specular has it: the sum never exceeds what the surface receives.
+    // What the diffuse loses to the reflection (#593). A metal has no diffuse, so it is the dielectric share's: the
+    // sum never exceeds what the surface receives.
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
-    float reflected = reflectionAlbedo(max3(dielectric), dielectricF90, envAb);
+    float reflected = reflectionAlbedo(dielectric, dielectricF90, envAb);
 #else
     float reflected = reflectionAlbedo(0.04, 1.0, envAb);
 #endif

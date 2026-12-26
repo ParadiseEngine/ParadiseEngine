@@ -297,9 +297,14 @@ once a fragment, and depends on no light. In a white furnace a white dielectric 
 texel; before, a dielectric of roughness 0.04 returned 1.04 facing the viewer and 1.46 at its brightest texel.
 
 - **Whose reflection.** That of the surface's dielectric share: F0 0.04 and f90 1 in the base programs, and in a
-  layered program the extensions' F0 and strength, with the film's F0 mixed in by its strength. The largest channel
-  counts, as `KHR_materials_specular` has it. A metal has no diffuse, and `metallic` mixes the two as before, so a
-  white surface returns at most 1 at any `metallic`.
+  layered program the extensions' F0 and strength. The largest channel counts, as `KHR_materials_specular` has it. A
+  metal has no diffuse, and `metallic` mixes the two as before, so a white surface returns at most 1 at any `metallic`.
+- **Under a film** the share's F0 is bounded, not known: iridescence is worked out over the whole surface's F0, not
+  over each share's. What the film adds to that F0 it is taken to add to the dielectric share's, and that share
+  reflects at least what a metal share reflecting everything would leave of the filmed F0. This is exact at `metallic`
+  0, where there is one share, and keeps a partly metallic surface from returning more than it receives
+  (`the_formula_returns_no_more_than_it_receives_for_any_material`); such a surface may still return less than its two
+  shares shaded apart would, which is the film's reflection over a mixed F0 and not the diffuse.
 - **Lights.** A light draws its highlight by `PbrLight.Specular` (0.5 by default, Godot's), so the diffuse it lights
   loses that share: `1 - albedo · saturate(Specular)`. A light with no highlight leaves the diffuse whole. The albedo is
   the environment table's, not the integral of the lights' own lobe, which has another visibility term: light from

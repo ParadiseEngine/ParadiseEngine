@@ -180,6 +180,8 @@ internal static class MaterialModels
     public static float ReflectionAlbedo(float f0, float f90, Vector2 ab) =>
         Math.Clamp((1f + f0 * (1f / MathF.Max(ab.X + ab.Y, 1e-3f) - 1f)) * (f0 * ab.X + f90 * ab.Y), 0f, 1f);
 
+    private static float Max3(Vector3 v) => MathF.Max(v.X, MathF.Max(v.Y, v.Z));
+
     private static uint ReverseBits(uint bits)
     {
         bits = (bits << 16) | (bits >> 16);
@@ -203,14 +205,16 @@ internal static class MaterialModels
         var f0 = Vector3.Lerp(new Vector3(0.04f), baseColor, metallic);
         var f90 = Math.Clamp(Vector3.Dot(f0, new Vector3(16.67f)), metallic, 1f);
         var f90Environment = Math.Clamp(50f * f0.Y, metallic, 1f);
-        var dielectric = new Vector3(0.04f);
+        // The dielectric share's reflectance, the largest of its channels: what its diffuse pays for (#593).
+        var dielectric = 0.04f;
         var dielectricF90 = 1f;
         if (desc.Specular is not null || desc.Ior is not null)
         {
             var specular = desc.Specular ?? new PbrSpecular();
-            dielectric = DielectricF0(desc.Ior ?? 1.5f, specular.Factor, specular.ColorFactor);
+            var own = DielectricF0(desc.Ior ?? 1.5f, specular.Factor, specular.ColorFactor);
+            dielectric = Max3(own);
             dielectricF90 = specular.Factor;
-            f0 = Vector3.Lerp(dielectric, baseColor, metallic);
+            f0 = Vector3.Lerp(own, baseColor, metallic);
             f90 = f90Environment = float.Lerp(specular.Factor, 1f, metallic);
         }
         var ab = EnvironmentBrdf(roughness, ndv);
@@ -218,10 +222,14 @@ internal static class MaterialModels
             : IridescentFresnel(ndv, desc.Iridescence.Ior, desc.Iridescence.ThicknessMaximum, f0);
         var filmStrength = desc.Iridescence?.Factor ?? 0f;
         var environmentF0 = Vector3.Lerp(f0, SchlickF0(film, ndv), filmStrength);
-        dielectric = Vector3.Lerp(dielectric, SchlickF0(film, ndv), filmStrength);
+        // The film's change to the surface's F0 is the dielectric share's too, which reflects at least what a metal share
+        // reflecting everything would leave of it (shading.slang).
+        if (desc.Iridescence is { Factor: > 0f })
+            dielectric = Math.Clamp(MathF.Max(dielectric + Max3(environmentF0 - f0),
+                (Max3(environmentF0) - metallic) / MathF.Max(1f - metallic, 1e-3f)), 0f, 1f);
         var energy = Vector3.One + environmentF0 * (1f / MathF.Max(ab.X + ab.Y, 1e-3f) - 1f);
         // What the diffuse loses to the reflection of the surface's dielectric share (#593).
-        var reflected = ReflectionAlbedo(MathF.Max(dielectric.X, MathF.Max(dielectric.Y, dielectric.Z)), dielectricF90, ab);
+        var reflected = ReflectionAlbedo(dielectric, dielectricF90, ab);
         var diffuse = baseColor * (1f - metallic);
         var color = environment * (diffuse * (1f - reflected) + energy * (environmentF0 * ab.X + new Vector3(f90Environment * ab.Y)));
 

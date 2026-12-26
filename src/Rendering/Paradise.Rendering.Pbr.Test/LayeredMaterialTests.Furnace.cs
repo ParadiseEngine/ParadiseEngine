@@ -41,7 +41,7 @@ public partial class LayeredMaterialTests
 
             var over = new List<string>();
             foreach (var roughness in s_furnaceRoughnesses)
-                foreach (var under in new[] { White(roughness, 1f), White(roughness) })
+                foreach (var under in new[] { White(roughness, 1f), White(roughness), White(roughness, 0.5f) })
                 {
                     var models = new List<(string Name, PbrMaterialDesc Desc)> { ("bare", under) };
                     foreach (var coatRoughness in new[] { 0f, 0.5f, 1f })
@@ -179,6 +179,47 @@ public partial class LayeredMaterialTests
             await Assert.That(wrong).IsEmpty();
             await Assert.That(rig.Errors()).IsEmpty();
         }
+    }
+
+    /// <summary>The formula in C# returns no more of a uniform environment than arrived, for materials drawn at random
+    /// over every factor at once: partly metallic, colored, with any of the layered models.</summary>
+    /// <remarks>A film is the case that needs it: its reflectance is worked out over the whole surface's F0, so what the
+    /// diffuse of a partly metallic surface loses to it is bounded rather than known. The last check is a white surface,
+    /// half metal, under a thin film that lowers its F0 from 0.52 to about 0.32: less than the metal share alone could
+    /// reflect, so the diffuse stays whole and the surface returns 0.82. Charged with the whole filmed F0 the diffuse
+    /// would leave 0.5 · (1 - 0.32) + 0.32, about 0.66.</remarks>
+    [Test]
+    public async Task the_formula_returns_no_more_than_it_receives_for_any_material()
+    {
+        var random = new Random(593);
+        float Next(float from, float to) => from + (to - from) * random.NextSingle();
+        Vector3 Color() => new(random.NextSingle(), random.NextSingle(), random.NextSingle());
+        float[] cosines = [1f, 0.8f, 0.5f, 0.25f, 0.1f];
+        var over = new List<string>();
+        for (var i = 0; i < 4000; i++)
+        {
+            var white = random.Next(3) == 0;
+            var desc = new PbrMaterialDesc
+            {
+                BaseColorFactor = white ? Vector4.One : new Vector4(Color(), 1f), NormalScale = 0f,
+                MetallicFactor = random.Next(4) switch { 0 => 0f, 1 => 1f, _ => random.NextSingle() },
+                RoughnessFactor = s_furnaceRoughnesses[random.Next(s_furnaceRoughnesses.Length)],
+                Ior = random.Next(2) == 0 ? null : Next(1f, 2.6f),
+                Specular = random.Next(2) == 0 ? null : new PbrSpecular { Factor = random.NextSingle(), ColorFactor = Color() * Next(0f, 6f) },
+                Clearcoat = random.Next(2) == 0 ? null : new PbrClearcoat { Factor = random.NextSingle(), RoughnessFactor = random.NextSingle() },
+                Sheen = random.Next(2) == 0 ? null : new PbrSheen { ColorFactor = Color(), RoughnessFactor = random.NextSingle() },
+                Iridescence = random.Next(2) == 0 ? null
+                    : new PbrIridescence { Factor = random.NextSingle(), Ior = Next(1f, 2.4f), ThicknessMaximum = Next(50f, 800f) },
+            };
+            var ndv = cosines[random.Next(cosines.Length)];
+            var returned = MaterialModels.Shade(desc, Vector3.UnitZ, Vector3.UnitX, new Vector3(MathF.Sqrt(1f - ndv * ndv), 0f, ndv), null, 1f);
+            if (!(MathF.Max(returned.X, MathF.Max(returned.Y, returned.Z)) <= 1f + 1e-3f)) over.Add($"{desc} at N.V {ndv}: {returned}");
+        }
+        await Assert.That(over).IsEmpty();
+
+        var filmed = White(0.3f, 0.5f) with { Iridescence = new PbrIridescence { Factor = 1f, Ior = 1.3f, ThicknessMaximum = 100f } };
+        var halfMetal = MaterialModels.Shade(filmed, Vector3.UnitZ, Vector3.UnitX, Vector3.UnitZ, null, 1f);
+        await Assert.That(MathF.Min(halfMetal.X, MathF.Min(halfMetal.Y, halfMetal.Z))).IsGreaterThan(0.8f);
     }
 
     /// <summary>What a white dielectric returns of light of 1 arriving from every direction as directional lights of specular
