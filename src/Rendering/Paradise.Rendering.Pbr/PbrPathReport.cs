@@ -79,6 +79,8 @@ public enum PbrRecordReason : byte
     OwnBindings,
 
     /// <summary>The material's program has no record program, or none of the variant that draws the material.</summary>
+    /// <remarks>Now, or when the material was made: a record is given then and never later, so a material made while its
+    /// program had no record program keeps this reason after a reload brings one.</remarks>
     NoRecordProgram,
 
     /// <summary>The table had no room when the material was made: <see cref="PbrRenderer.MaxMaterialRecords"/> materials had a

@@ -267,6 +267,9 @@ public sealed partial class PbrRenderer : IDisposable
     /// <summary>Replaces a registered custom program's shaders and its record program together
     /// (<see cref="MaterialProgramOptions.RecordProgram"/>), as <see cref="ReloadMaterialProgram(int, ShaderProgramDesc)"/>
     /// replaces the first: its materials keep drawing from their records, with the replacement.</summary>
+    /// <remarks>A material gets its record when it is made and never later: one made while the program had no record program,
+    /// after <see cref="ReloadMaterialProgram(int, ShaderProgramDesc)"/> say, keeps its bind group when this brings one back,
+    /// and <see cref="PbrPathReport.Records"/> counts it under <see cref="PbrRecordReason.NoRecordProgram"/>.</remarks>
     /// <exception cref="InvalidOperationException">Also where <paramref name="recordProgram"/> is not a record program of
     /// this engine's headers.</exception>
     public void ReloadMaterialProgram(int programId, ShaderProgramDesc program, ShaderProgramDesc recordProgram)

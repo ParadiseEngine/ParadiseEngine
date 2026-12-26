@@ -987,6 +987,42 @@ public class MaterialRecordTests
         }
     }
 
+    /// <summary>A block larger than a record holds is no fault of the record program compiled with it: registration takes
+    /// both, on a backend with the tables and on one without, and the program's materials keep their bind groups.</summary>
+    [Test]
+    public async Task a_whole_program_whose_block_is_too_large_for_a_record_registers_and_keeps_bind_groups()
+    {
+        using var backend = CreateOrSkip();
+        if (backend is null) return;
+        var assembly = typeof(MaterialRecordTests).Assembly;
+        var wide = ShaderProgramLoader.Load(assembly, "Shaders.wideBlockFixture");
+        var options = WholeProgramOptions(recordProgram: false) with { RecordProgram = ShaderProgramLoader.Load(assembly, "Shaders.wideBlockFixture.bindless") };
+        await Assert.That(MaterialPrograms.OwnParametersOf(wide)).IsNull();
+
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var program = pbr.RegisterMaterialProgram(wide, options);
+        var (vertices, indices) = Procedural.UnitCube();
+        var scene = EmptyScene(occlusion: false, 3, 1);
+        scene.Visibility.MaterialRecords = PbrMaterialRecords.On;
+        for (var i = 0; i < 3; i++)
+        {
+            var parameters = new WideBlockFixtureParameters { Last = 0.5f + i * 0.25f };
+            parameters.SetRows(12, new Vector4(0.2f * i, 0.6f, 0.3f, 0f));
+            var material = pbr.Materials.AddMaterial(new PbrMaterialDesc { BaseColorFactor = Color(i), RoughnessFactor = 0.5f }, default, program, parameters);
+            scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]), Model = Place(i, 3) });
+        }
+        var image = RenderAndRead(backend, pbr, scene, frames: 2);
+        var report = pbr.LastPathReport;
+        await Assert.That(report.Content(PbrPathReason.None).Instances).IsEqualTo(3);
+        await Assert.That(report.Records(PbrRecordReason.OwnBindings)).IsEqualTo(new PbrRecordCounts(3, 3));
+        await Assert.That(report.MaterialRecords).IsFalse();
+        await Assert.That(image.Count(value => value > 40)).IsGreaterThan(image.Length / 16);
+
+        // The same registration where no record program is ever drawn through.
+        using var plain = new PbrRenderer(new ResourceTrackingRenderer(), new FeatureSwitches(), 16, 16);
+        await Assert.That(plain.RegisterMaterialProgram(wide, options)).IsEqualTo(1);
+    }
+
     /// <summary>Hot reload watches a whole program and its record program under one ID: an edit to the source compiles
     /// both, <see cref="MaterialProgramReloader.ApplyPending"/> replaces both, and the next frame draws the edit from the
     /// records the materials kept.</summary>

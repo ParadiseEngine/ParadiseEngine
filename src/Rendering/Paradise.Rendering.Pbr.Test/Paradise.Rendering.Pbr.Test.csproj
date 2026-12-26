@@ -14,10 +14,10 @@
   <ItemGroup>
     <!-- Compile fixtures through the include path used by game extension shaders. -->
     <SlangShader Include="Shaders/*.slang" />
-    <SlangShader Update="Shaders/lavaFixture.slang;Shaders/parameterLayoutFixture.slang;Shaders/instancedMaterialFixture.slang;Shaders/refractionFixture.slang;Shaders/recordProgramFixture.slang" MaterialParameters="true" />
+    <SlangShader Update="Shaders/lavaFixture.slang;Shaders/parameterLayoutFixture.slang;Shaders/instancedMaterialFixture.slang;Shaders/refractionFixture.slang;Shaders/recordProgramFixture.slang;Shaders/wideBlockFixture.slang" MaterialParameters="true" />
     <!-- A whole program's record program (MaterialProgramOptions.RecordProgram): the same source under
          PARADISE_PBR_BINDLESS_MATERIAL, which indexes an unbounded array of textures. -->
-    <SlangShader Update="Shaders/recordProgramFixture.bindless.slang" SpirvOnly="true" />
+    <SlangShader Update="Shaders/recordProgramFixture.bindless.slang;Shaders/wideBlockFixture.bindless.slang" SpirvOnly="true" />
     <SlangIncludeDir Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/" />
     <!-- Track shared includes so changes rebuild fixtures against the current layout. -->
     <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/Common/**/*.slang" />

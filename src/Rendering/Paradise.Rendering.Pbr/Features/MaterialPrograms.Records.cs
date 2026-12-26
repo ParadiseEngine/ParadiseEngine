@@ -132,13 +132,20 @@ internal sealed partial class MaterialPrograms
 
     private static int BytesOf(UniformBlockDesc block) => block.Fields.Length == 0 ? 0 : (int)block.Fields.Max(static field => field.Offset + field.Size);
 
+    /// <summary>The records a record program reads.</summary>
+    /// <exception cref="InvalidOperationException">It is no record program: it was not compiled under the define.</exception>
+    private static StorageBlockDesc RecordsOf(ShaderProgramDesc program) =>
+        program.StorageBlocks.FirstOrDefault(static block => block.Name == RecordBuffer)
+        ?? throw new InvalidOperationException(
+            $"Record program '{program.Name}' reflects no structured buffer named '{RecordBuffer}': compile it with " +
+            "PARADISE_PBR_BINDLESS_MATERIAL defined.");
+
     /// <summary>Checks that a record program reads <see cref="MaterialRecordGpu"/>: the engine's members where the table
     /// writes them, and records of the table's size.</summary>
     /// <exception cref="InvalidOperationException">It was built against other headers; names what differs.</exception>
     internal static void VerifyRecord(ShaderProgramDesc program)
     {
-        var records = program.StorageBlocks.FirstOrDefault(static block => block.Name == RecordBuffer)
-            ?? throw new InvalidOperationException($"Record program '{program.Name}' reflects no structured buffer named '{RecordBuffer}'.");
+        var records = RecordsOf(program);
         UniformFieldDesc[] expected =
         [
             new("uniforms", 0, (uint)Unsafe.SizeOf<MaterialUniformsGpu>()),
@@ -273,10 +280,14 @@ internal sealed partial class MaterialPrograms
         ValidateEntry(program, fragmentEntry, ShaderStage.Fragment);
         // On every backend, so that one without the tables does not take what another refuses.
         PbrShaderApi.EnsureCompatible(program);
-        VerifyRecord(program);
-        if (!SupportsRecords || custom.RecordParameters is not { } own) return custom;
+        _ = RecordsOf(program);
+        // Bindings a record does not hold leave the program on bind groups: they are no fault of its record program, which
+        // is held to the table's layout only where it could be drawn through.
+        if (custom.RecordParameters is not { } own) return custom;
         if (!SameBlock(program, own.BlockBinding is { } binding ? OwnBlock(custom.Program, binding) : null))
             return custom with { RecordParameters = null };
+        VerifyRecord(program);
+        if (!SupportsRecords) return custom;
         _ = RecordGroup;
         return custom with
         {
