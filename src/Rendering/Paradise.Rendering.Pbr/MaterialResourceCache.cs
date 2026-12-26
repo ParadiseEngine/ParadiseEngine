@@ -779,9 +779,10 @@ public sealed class MaterialResourceCache : IDisposable
     public PbrMaterialVariant VariantOf(int materialId) => GetMaterial(materialId).Variant;
 
     /// <summary>What the main pass draws the material with: its program, or a variant of it, and through which entries.</summary>
-    internal int GetDrawProgramId(int materialId)
+    internal int GetDrawProgramId(int materialId) => DrawProgramId(GetMaterial(materialId));
+
+    private static int DrawProgramId(MaterialEntry material)
     {
-        var material = GetMaterial(materialId);
         var programId = MaterialPrograms.VariantId(material.ProgramId, material.Variant);
         return material.Featured ? MaterialPrograms.FeaturedId(programId) : programId;
     }
@@ -879,10 +880,8 @@ public sealed class MaterialResourceCache : IDisposable
     internal long OpaquePipelineKey(int materialId, bool skinnedStream, bool mirrored)
     {
         var material = GetMaterial(materialId);
-        var programId = MaterialPrograms.VariantId(material.ProgramId, material.Variant);
-        if (material.Featured) programId = MaterialPrograms.FeaturedId(programId);
         var state = ((int)material.Cull << 2) | (mirrored ? 2 : 0) | (skinnedStream ? 1 : 0);
-        return ((long)state << 32) | (uint)programId;
+        return ((long)state << 32) | (uint)DrawProgramId(material);
     }
 
     private static bool EntryKindMatches(BindGroupEntryKind kind, BindingResourceType type) => type switch
