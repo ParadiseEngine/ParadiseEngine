@@ -1,6 +1,8 @@
 #ifndef PARADISE_DECALS_SLANG
 #define PARADISE_DECALS_SLANG
 
+#include "froxelLights.slang"
+
 // DecalGpu in Decals.cs: eight float4s after the inverse transform, 192 bytes per volume.
 struct DecalData
 {
@@ -15,6 +17,9 @@ struct DecalData
     float4 atlas;      // first array layer: premultiplied linear RGBA, normal, metallic/roughness
 };
 
+// settings.x: the frame's decals, in paint order: slot i is decals[i]. y: the record of froxel 0's decal set in
+// froxelLights, zero where the frame binned none and every decal is walked. z: nonzero where a set may hold a list,
+// which a frame of no more decals than the masks hold never does.
 struct DecalUniforms { float4 settings; };
 [[vk::binding(5, 1)]] ConstantBuffer<DecalUniforms> decalFrame;
 [[vk::binding(6, 1)]] StructuredBuffer<DecalData> decals;
@@ -29,8 +34,16 @@ void applyDecals(FragmentInput input, float3 geometricNormal, inout float3 N,
     float3 positionDx = ddx(input.worldPos);
     float3 positionDy = ddy(input.worldPos);
     if (decalFrame.settings.x < 1.0 || input.instanceHighlight.w > 0.5) return;
-    uint count = min((uint)decalFrame.settings.x, 32u);
-    for (uint i = 0; i < count; i++)
+    // The decals whose boxes reach this fragment's froxel, lowest slot first, which is the order they are painted in;
+    // without sets, every decal. The sets only cull: each decal's box is still tested below.
+    SlotSet nearby = everySlot((uint)decalFrame.settings.x);
+    if (decalFrame.settings.y >= 1.0)
+    {
+        float viewDepth = max(dot(input.worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), frame.cameraForward.w);
+        nearby = slotRecord((uint)decalFrame.settings.y + froxelAt(input.position.xy, viewDepth), decalFrame.settings.z >= 0.5);
+    }
+    uint i;
+    while (nearby.next(i))
     {
         DecalData decal = decals[i];
         float3 local = mul(decal.worldToLocal, float4(input.worldPos, 1.0)).xyz;

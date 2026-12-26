@@ -36,11 +36,13 @@ public sealed class RayMarchFogFeature : IRenderFeature, IEngineProgramUser
 
     public void OnEnabledChanged(bool enabled) => _medium.Reset();
 
+    public void PrepareFrame() => _medium.Prepare(PbrFogIntegration.RayMarch);
+
     public void Setup(in FrameContext frame)
     {
         if (!_medium.TryBegin(frame, PbrFogIntegration.RayMarch, out var inputs)) return;
         EnsureResources();
-        _medium.Upload(_medium.Uniforms(inputs.Settings));
+        _medium.Upload(_medium.Uniforms(inputs));
         var graph = frame.Graph;
         var output = graph.Texture(PbrTargets.FogColor);
         graph.AddRasterPass("Fog.Integrate", RenderPassEvent.AfterTransparent, 50)

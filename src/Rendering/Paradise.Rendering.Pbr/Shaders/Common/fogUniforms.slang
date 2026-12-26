@@ -18,6 +18,11 @@ struct FogUniforms
     float4x4 invViewProj;
     float4x4 previousViewProj;
     float4x4 previousInvViewProj;
+    // The local volumes' sets in froxelLights (Common/froxelLights.slang, #621), read by the programs that walk the
+    // volumes: the record of the first set, zero where the frame binned none and every volume is walked. The sets
+    // are a froxel's in a frame that integrates in froxels and a screen tile's in one that marches.
+    uint volumeRecords;
+    uint volumeLists; // nonzero where a volume set may hold a list: the frame has volumes past the masks
 };
 
 [[vk::binding(3, 0)]] ConstantBuffer<FogUniforms> fog;

@@ -25,6 +25,9 @@ public readonly record struct ShadowFrameData(
 /// <summary>The current frame's Forward+ froxel light sets (<c>froxelLights</c>) and projection range.</summary>
 /// <param name="HasLists">Whether a froxel's set may hold a list as well as its masks: the frame has lights past
 /// binning's mask limit.</param>
+/// <param name="Decals">The decals' sets, a froxel's each, in the same buffer.</param>
+/// <param name="FogVolumes">The fog volumes' sets in the same buffer: a froxel's each, or a screen tile's in a frame
+/// whose fog is marched.</param>
 public readonly record struct LightGridFrameData(
     GraphBuffer Lists,
     ulong BufferBytes,
@@ -33,7 +36,15 @@ public readonly record struct LightGridFrameData(
     int ZSlices,
     float Near,
     float Far,
-    bool HasLists = false)
+    bool HasLists = false,
+    FroxelSetTable Decals = default,
+    FroxelSetTable FogVolumes = default)
 {
     public static FrameDataKey<LightGridFrameData> Key { get; } = new("Pbr.LightGrid");
 }
+
+/// <summary>Where one kind's sets lie in the frame's <c>froxelLights</c>: the decals' or the fog volumes' (#621).</summary>
+/// <param name="FirstRecord">The record of the first set; zero where the frame binned none of the kind, and its
+/// readers walk every one.</param>
+/// <param name="HasLists">Whether a set may hold a list as well as its masks.</param>
+public readonly record struct FroxelSetTable(int FirstRecord, bool HasLists);

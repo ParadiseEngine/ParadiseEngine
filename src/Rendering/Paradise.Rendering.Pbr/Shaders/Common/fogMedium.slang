@@ -97,14 +97,29 @@ float heightFogDensity(float3 position)
 {
     return fog.colorDensity.w * exp(clamp(-(position.y - fog.heightDistance.x) * fog.heightDistance.y, -20, 20));
 }
+// The local volumes whose boxes may hold a point seen through a pixel, lowest slot first: those of the point's
+// froxel in the camera's light grid, where the frame binned them a froxel; every volume outside the grid's depths,
+// or without sets, as the lights above. For the froxel integration alone: a frame that marches bins them a tile.
+SlotSet fogVolumesNear(float3 position, float2 pixel)
+{
+    SlotSet volumes = everySlot((uint)fog.scattering.w);
+    float viewZ = dot(position - frame.cameraPos.xyz, frame.cameraForward.xyz);
+    if (fog.volumeRecords != 0u && viewZ >= frame.cameraForward.w && viewZ <= frame.clusterParams.w)
+        volumes = slotRecord(fog.volumeRecords + froxelAt(pixel, viewZ), fog.volumeLists != 0u);
+    return volumes;
+}
 // rgb: albedo-weighted extinction, a: extinction, at one point of height fog and the local boxes
-// holding it. A box thinner than the spacing between samples can fall between them.
-float4 fogMediumAt(float3 position)
+// holding it. A box thinner than the spacing between samples can fall between them. The sum runs
+// in slot order over the volumes that hold the point, as a loop over every volume would add them.
+float4 fogMediumAt(float3 position, float2 pixel)
 {
     if (fog.floor.y > 0.5 && position.y < fog.floor.x) return float4(0);
     float density = heightFogDensity(position);
     float3 albedoDensity = fog.albedo.rgb * density;
-    for (int volume = 0; volume < (int)fog.scattering.w; volume++)
+    if (fog.scattering.w < 0.5) return float4(albedoDensity, density);
+    SlotSet volumes = fogVolumesNear(position, pixel);
+    uint volume;
+    while (volumes.next(volume))
     {
         FogVolume local = fogVolumes[volume];
         float3 inside = mul(local.inverseTransform, float4(position, 1)).xyz;

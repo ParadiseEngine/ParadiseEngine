@@ -37,6 +37,9 @@ Options:
 | `--shadowed-spot-lights` | How many of `--spot-lights` cast shadows | `0` |
 | `--share-shadow-atlas` | `ShadowFeature.ShareAtlas`: lights the atlas has no room for at full resolution are lowered together rather than dropped | `false` |
 | `--light-field` | How many times larger each side of the point and spot lights' grids is, at least 1 | `1` |
+| `--decals` | Decals 2.5 m across projected down onto the field, on a grid 20–100 m ahead of the camera, four tints by turns (#621) | `0` |
+| `--fog-volumes` | Local fog volumes 5 m across standing on the field, on the same grid; they turn the fog on, as `--with fog` does (#621) | `0` |
+| `--fog-integration` | `froxels`, the fog's grid, or `march`, a march a pixel (`PbrFog.Integration`) | `froxels` |
 | `--skinned` | Skinned characters 30–130 m ahead of the camera: 4,753 vertices and 16 joints each, every one posed each frame through a palette of its own | `0` |
 | `--skinned-off-view` | The percentage of `--skinned` that stands out of the camera's view, spread evenly through the grid: in turn 15–55 m behind the camera and 150–190 m beside the field (#541) | `0` |
 | `--transparent` | Alpha-blended spheres 30–130 m ahead of the camera | `0` |
@@ -56,6 +59,7 @@ Options:
 | `--software-adapter` | `true` measures a backend that runs on a software adapter (WARP, lavapipe, SwiftShader). Without it the tool stops with the adapter's name and exit code 2, so a table is never measured on one unnoticed (#595) | `false` |
 | `--diff A B` | Compares the frames two `--out` runs saved, pixel by pixel, and writes the difference beside B. Given alone | |
 | `--light-grid [counts]` | Prints what the light grid's froxels would hold with that many point and spot lights (`63,256,1024,4096` when left out), without drawing anything ([below](#lights-beyond-64-what-the-froxels-would-hold-553)). Given alone | |
+| `--volume-grid` | Prints what the light grid's sets hold of `--decals`' and `--fog-volumes`' boxes, without drawing anything ([below](#decals-and-fog-volumes-in-the-froxels-what-the-sets-hold-621)). Given alone | |
 | `--scenario` | Comma-separated [scenarios](#scenarios-the-optimization-items-of-517), or `all`. Options given with it override the scenario's own; `--with` adds to them | none |
 
 The first renderer of each backend prints the adapter it runs on, as
@@ -493,6 +497,10 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 |---|---|---|---|
 | `lights` | Lights (#369) | 12,500 instances, 40 point and 8 spot lights in view, 15 off screen: 64 with the sun, what the froxel masks hold | `Main`, `LightCull.Bin`, `cpu.Setup` |
 | `lights-256`, `lights-1024` | Lights beyond 64 (#553) | as `lights`, with 256 and 1,024 lights in the same proportions on the same field; `--light-field 2` and `4` keep the scenario's spacing instead | as `lights` |
+| `decals` | Decals beyond 32 (#621) | 12,500 instances and 32 decals in view, the most a frame drew before their froxel sets | `Main`, `LightCull.Bin`, `cpu.Setup` |
+| `decals-256`, `decals-1024` | Decals beyond 32 (#621) | as `decals`, with 256 and 1,024 decals on the same field, where they overlap their neighbours | as `decals` |
+| `fog-volumes` | Fog volumes beyond 16 (#621) | 12,500 instances and 16 fog volumes in view, the most a scene held before their froxel sets; `--fog-integration march` marches them | `Fog.Froxels.Scatter` or `Fog.Integrate`, `LightCull.Bin`, `cpu.Setup` |
+| `fog-volumes-256` | Fog volumes beyond 16 (#621) | as `fog-volumes`, with 256 volumes on the same field | as `fog-volumes` |
 | `shadows` | Shadow caching, shadow update budget, caster culling by receivers | 12,500 static instances, the sun, 8 shadowed point and 8 shadowed spot lights | `Shadow.Atlas`, Shadow calls, `cpu.Compile` |
 | `shadows-moving` | Shadow caching, shadow update budget | `shadows` with 500 instances moving every frame | as `shadows` |
 | `culling` | Spatial index for CPU culling, screen-size culling | 50,000 instances, 1,000 of them moving, and 50,000 pieces of debris | `cpu.Partition`, `cpu.Compile`, `Main`, Scene calls |
@@ -1558,6 +1566,55 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 - **Images**, `--out` then `--diff` against b92c12a on both backends: no pixel differs in `--scenario lights`, `--scenario
   shadows`, the fog and `--with all` rows of step 2, the GI row above, and 50,000 GPU-driven multi-draw instances with
   lights. The probes sum a hit's lights in another order now, which could move last bits; it moved none here.
+
+### Decals and fog volumes in the froxels: what the sets hold (#621)
+
+Before #621 a fragment walked every decal of the frame, 32 at most, and every fog sample every volume, 16 at most.
+Now light culling bins both in its grid, and a reader walks its set. `--volume-grid` counts what the sets hold of
+`--decals`' and `--fog-volumes`' boxes, binned on the CPU by the reference the shader is tested against
+(`LightGridOccupancy.MeasureDecals` and `MeasureFogVolumes`). It draws nothing and needs no GPU, and its figures
+follow the scene and the frame size alone, so every machine prints these.
+
+```sh
+dotnet run -c Release -f net11.0 --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --volume-grid
+```
+
+At 1920x1080 (65,280 froxels, 2,040 tiles; at 1280x720 and 3840x2160 the tests and the records follow the sets, and
+the rest differs little):
+
+| Sets | Count | Tests, M | Occupied | Mean | p95 | Largest | Records, MB | Lists at most, MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| decals, a froxel | 32 | 2.1 | 1.5% | 1.1 | 2 | 2 | 1.00 | 0.00 |
+| decals, a froxel | 256 | 16.7 | 2.5% | 3.9 | 9 | 15 | 1.00 | 0.01 |
+| decals, a froxel | 1,024 | 66.8 | 2.5% | 17.0 | 36 | 60 | 1.00 | 0.05 |
+| fog volumes, a froxel (the froxel integration) | 16 | 1.0 | 1.2% | 1.0 | 1 | 1 | 1.00 | 0.00 |
+| fog volumes, a froxel | 256 | 16.7 | 3.6% | 6.6 | 12 | 20 | 1.00 | 0.03 |
+| fog volumes, a froxel | 1,024 | 66.8 | 3.7% | 24.7 | 54 | 87 | 1.00 | 0.11 |
+| fog volumes, a screen tile (the march) | 16 | 0.0 | 21.0% | 1.0 | 1 | 2 | 0.03 | 0.00 |
+| fog volumes, a screen tile | 256 | 0.5 | 47.3% | 8.1 | 17 | 23 | 0.03 | 0.01 |
+| fog volumes, a screen tile | 1,024 | 2.1 | 47.8% | 31.7 | 71 | 100 | 0.03 | 0.06 |
+
+- **Tests**: box tests a frame when every set tests every box, as `lightCull.slang` does.
+- **Occupied**: sets that name any box. **Mean**, **p95** and **Largest**: how many an occupied set names, which is what
+  a fragment, a fog cell or a marched pixel there walks.
+- **Records**: four words a set, held only in a frame that has the kind. **Lists at most**: 16 bits a set and member,
+  were every slot past the masks; a frame of up to 64 of a kind lists nothing.
+
+What they say:
+
+- **At the old limits a reader walks one or two where it walked all**: a fragment in the `decals` scenario lies in a
+  froxel no decal reaches (98.5% of them) or one that names 1.1 on average, where it walked 32; a fog cell tests 1
+  volume or none where it tested 16.
+- **More fill a set in proportion, on the same field**: 1,024 decals put 17 in the mean occupied froxel and 60 in the
+  largest. That is the scenario's layout, where they overlap their neighbours; decals spread further would not.
+- **A marched tile sees more than a froxel holds**, since it sees every depth: 32 volumes in the mean occupied tile at
+  1,024, 71 at the 95th percentile. The march keeps the clipped intervals of a tile's first 16 volumes and clips the
+  rest again at every step, so that is where many volumes cost a marched frame.
+
+Not measured here: any GPU time. This was written in a session without a GPU. What the native run has to measure is
+listed with its commands in #622: `Main`, `LightCull.Bin` and the fog passes of the `decals` and `fog-volumes`
+scenarios before and after, the larger scenarios after, and the `lights` scenario, whose scene program holds
+`applyDecals` too.
 
 ## Results
 

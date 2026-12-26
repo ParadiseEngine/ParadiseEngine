@@ -4,6 +4,10 @@
 [[vk::binding(1, 0)]] SamplerState sourceSampler;
 [[vk::binding(2, 0)]] Texture2D<float> captureDepthTexture;
 
+// The volumes of a pixel's tile whose clipped intervals its march keeps; a tile that sees more clips the rest at
+// each step. 16 was every volume a scene could hold before #621.
+static const uint KeptIntervals = 16;
+
 struct Varyings
 {
     float4 position : SV_Position;
@@ -78,9 +82,22 @@ float4 fragmentMain(Varyings input) : SV_Target
             distance = min(distance, crossing);
     }
     if (distance <= start) return color;
-    float2 intervals[16];
-    for (int volume = 0; volume < (int)fog.scattering.w; volume++)
-        intervals[volume] = volumeInterval(fogVolumes[volume], origin, direction, start, distance);
+    // The volumes this pixel's ray can cross at any depth, lowest slot first: those binned to its screen tile, or
+    // every volume where the frame binned none. A volume left out overlaps no step, and added nothing.
+    SlotSet rest = everySlot((uint)fog.scattering.w);
+    if (fog.volumeRecords != 0u)
+        rest = slotRecord(fog.volumeRecords + tileAt(input.position.xy), fog.volumeLists != 0u);
+    float2 intervals[KeptIntervals];
+    uint kept[KeptIntervals];
+    uint keptCount = 0;
+    while (keptCount < KeptIntervals)
+    {
+        uint slot;
+        if (!rest.next(slot)) break;
+        kept[keptCount] = slot;
+        intervals[keptCount] = volumeInterval(fogVolumes[slot], origin, direction, start, distance);
+        keptCount++;
+    }
     int steps = (int)fog.scattering.x;
     float stepLength = (distance - start) / steps;
     float transmission = 1;
@@ -90,12 +107,23 @@ float4 fragmentMain(Varyings input) : SV_Target
         float3 position = origin + direction * (start + (step + 0.5) * stepLength);
         float density = heightFogDensity(position);
         float3 albedoDensity = fog.albedo.rgb * density;
-        for (int volume = 0; volume < (int)fog.scattering.w; volume++)
+        float segmentStart = start + step * stepLength;
+        for (uint volume = 0; volume < keptCount; volume++)
         {
-            FogVolume local = fogVolumes[volume];
-            float segmentStart = start + step * stepLength;
+            FogVolume local = fogVolumes[kept[volume]];
             float overlap = max(0, min(segmentStart + stepLength, intervals[volume].y)
                 - max(segmentStart, intervals[volume].x));
+            float localDensity = local.albedoDensity.w * (overlap / stepLength);
+            density += localDensity;
+            albedoDensity += local.albedoDensity.rgb * localDensity;
+        }
+        SlotSet unkept = rest;
+        uint slot;
+        while (unkept.next(slot))
+        {
+            FogVolume local = fogVolumes[slot];
+            float2 interval = volumeInterval(local, origin, direction, start, distance);
+            float overlap = max(0, min(segmentStart + stepLength, interval.y) - max(segmentStart, interval.x));
             float localDensity = local.albedoDensity.w * (overlap / stepLength);
             density += localDensity;
             albedoDensity += local.albedoDensity.rgb * localDensity;

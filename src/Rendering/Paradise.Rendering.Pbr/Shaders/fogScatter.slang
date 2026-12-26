@@ -17,7 +17,7 @@ static const float MaxStoredValue = 60000;
 // neighbour's colour.
 float4 cellScattering(float3 position, float3 direction, float2 pixel)
 {
-    float4 medium = fogMediumAt(position);
+    float4 medium = fogMediumAt(position, pixel);
     if (medium.a <= 0.000001) return float4(0);
     float3 source = fog.colorDensity.rgb;
     if (fog.scattering.z > 0.5) source += medium.rgb / medium.a * incidentLight(position, direction, pixel);

@@ -131,6 +131,15 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <see cref="LightGrid"/> grows them to hold more lights at the same spacing.</summary>
     public float LightField { get; init; } = 1f;
 
+    /// <summary>Decals 2.5 m across projected down onto the visible field, on the point lights' grid.</summary>
+    public int Decals { get; init; }
+
+    /// <summary>Local fog volumes 5 m across standing on the visible field, on the point lights' grid; they turn the fog on.</summary>
+    public int FogVolumes { get; init; }
+
+    /// <summary><c>--fog-integration march</c>: <see cref="PbrFogIntegration.RayMarch"/> instead of the froxel grid.</summary>
+    public bool FogMarch { get; init; }
+
     /// <summary>Skinned characters in the near field, each posed every frame through a palette of its own.</summary>
     public int Skinned { get; init; }
 
@@ -217,6 +226,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (OffScreenLights > 0) parts.Add($"{OffScreenLights} point lights off screen");
         if (SpotLights > 0) parts.Add($"{SpotLights} spot lights in view{(ShadowedSpotLights > 0 ? $" ({ShadowedSpotLights} shadowed)" : "")}");
         if (LightField != 1f) parts.Add(FormattableString.Invariant($"light grids grown {LightField}x"));
+        if (Decals > 0) parts.Add($"{Decals} decals in view");
+        if (FogVolumes > 0) parts.Add($"{FogVolumes} fog volumes in view");
+        if (FogMarch) parts.Add("fog marched a pixel");
         if (Skinned > 0) parts.Add($"{Skinned} skinned characters of {StressScene.CharacterJoints} joints"
             + (SkinnedOffView > 0 ? $" ({SkinnedOffView}% out of view)" : ""));
         if (Transparent > 0) parts.Add($"{Transparent} transparent instances");
@@ -260,6 +272,17 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--spot-lights" => options with { SpotLights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--shadowed-spot-lights" => options with { ShadowedSpotLights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--light-field" => options with { LightField = float.Parse(value, CultureInfo.InvariantCulture) },
+                "--decals" => options with { Decals = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--fog-volumes" => options with { FogVolumes = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--fog-integration" => options with
+                {
+                    FogMarch = value.ToLowerInvariant() switch
+                    {
+                        "march" => true,
+                        "froxels" => false,
+                        _ => throw new ArgumentException($"--fog-integration is froxels or march, not '{value}'."),
+                    },
+                },
                 "--skinned" => options with { Skinned = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--skinned-off-view" => options with { SkinnedOffView = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--transparent" => options with { Transparent = int.Parse(value, CultureInfo.InvariantCulture) },
@@ -323,6 +346,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         // The sun takes one of the scene's light slots.
         if (1 + options.PointLights + options.OffScreenLights + options.SpotLights > FrameUniformsGpu.MaxSceneLights)
             throw new ArgumentException($"At most {FrameUniformsGpu.MaxSceneLights - 1} point and spot lights fit beside the sun.");
+        if (options.Decals > PbrDecals.MaxDecals)
+            throw new ArgumentException($"A frame draws at most {PbrDecals.MaxDecals} decals.");
+        if (options.FogVolumes > PbrFogVolume.MaxPerScene)
+            throw new ArgumentException($"A frame's fog holds at most {PbrFogVolume.MaxPerScene} volumes.");
         return options;
     }
 
