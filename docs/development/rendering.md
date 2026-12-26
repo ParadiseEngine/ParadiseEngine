@@ -475,7 +475,7 @@ Preserve these contracts:
 - A change to the name, signature or layout of anything in the current record is a new version: bump
   both version constants, keep each replaced name as a `[deprecated("shader API N: <old> is <new>")]` shim
   for the new version where one can be written (an `extension` property or function that reads through the
-  replacement, as `material.slang` keeps the base-color transform's old lanes), remove the previous version's shims, add the
+  replacement, or a constant that still bounds it, as `lighting.slang` keeps `MaxShadowViews`), remove the previous version's shims, add the
   changelog entry and record `v<new>.txt`. A record is frozen once merged except for added names; a name
   added to the API needs no new version. `ShaderApiTests` fails when the headers no longer declare the
   current record, when a shim names another version, or when the changelog lacks the current version.
@@ -913,6 +913,18 @@ Preserve these contracts:
   plan, the atlas allocator, the shadow view cache, the probes' light tree) start at 64 and double when a
   frame holds more. A frame past 64 lights exercises shader paths a smaller one never runs (lists, and
   without clustering the `EverySlotPosition` slots): test a change to them with more than 64 lights.
+- How many shadow views a frame plans is the host's to say as well: `ShadowFeature.ViewBudget`, 384 by default
+  and at most `FrameUniformsGpu.MaxShadowViews` (4,096, what the largest atlas holds in the smallest tiles; no
+  table or buffer is sized by it). `ShadowAtlasAllocator` spends the frame's limit in admission order, each light
+  whole, and counts the lights it leaves out for it (`PastViewLimit`); `ShadowFeature` counts them
+  (`LightsWithoutShadow`, `LightsPastViewLimit`) and logs them when a frame first leaves any out. The limit is
+  `ShadowFeature.ViewLimit`: the budget, or what `GpuShadowCasters.MaxViews` allows where GPU-driven casters'
+  visible lists (one storage binding) or indirect records (one dispatch of `resetArguments`) hold fewer. Per-view
+  tables (`ShadowFeature._redraw`, the view cache's pending, candidate and group tables) start at 64 and double
+  when a frame plans more. A new per-view table or buffer follows the frame's views the same way, never the
+  budget: `ShadowViewBudgetTests` holds that a budget reserves nothing, changes no frame within it, and that
+  warm frames of 1,020 views allocate nothing. The frame's count reaches shaders in `frame.shadowFilter.w`
+  (`shadowViewCount()`); see [SHADOWS.md](../../src/Rendering/Paradise.Rendering.Pbr/SHADOWS.md#view-budget-583).
 - The probes' light tree (`GiLightHierarchy`, `giLights.slang`) is a preorder array of nodes, first a
   leaf for each light that reaches everywhere, then a BVH of the rest. `probeTrace` shades at the leaves
   its walk reaches, so it sums in the tree's order, not by slot: a hit several lights reach may differ

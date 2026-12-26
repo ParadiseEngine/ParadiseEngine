@@ -1,18 +1,16 @@
-// deprecatedNameFixture.slang: a game shader written against shader API 3, which still reads the
-// light masks #553 replaced with lists. API 4 keeps them as deprecated shims (SHADER_API.md), so it
-// compiles with a warning naming each replacement; fragmentReplacement reads the same sets through
-// the replacements. ShaderApiTests.cs checks that the two draw the same image, and
-// tools/slang/test_shader_diagnostics.py that the build warns at each old name.
+// deprecatedNameFixture.slang: a game shader written against shader API 4, which still bounds a
+// frame's shadow views by the constant limit #583 replaced with the host's budget. API 5 keeps the
+// constant as a deprecated shim (SHADER_API.md), so it compiles with a warning naming the
+// replacement; fragmentReplacement asks the frame for its count instead. ShaderApiTests.cs checks
+// that the two draw the same image, and tools/slang/test_shader_diagnostics.py that the build warns
+// at the old name.
 #include "Common/pbrCore.slang"
 
-// The light sets made visible in the emissive: the directional and live slots, and the point and
-// spot lights of the fragment's froxel, each set by which slots it holds.
-float3 lightSetTint(uint4 lightSet, uint2 froxelSet)
+// The frame's shadow view count made visible in the emissive.
+float3 viewCountTint(int views)
 {
-    float directional = float(lightSet.x) + float(lightSet.y) * 4096.0;
-    float live = float(lightSet.z) + float(lightSet.w) * 4096.0;
-    float froxel = float(froxelSet.x) + float(froxelSet.y) * 4096.0;
-    return float3(frac(directional * 0.37), frac(live * 0.11), frac(froxel * 0.23)) * 0.2;
+    float count = float(views);
+    return float3(frac(count * 0.37), frac(count * 0.11), frac(count * 0.23)) * 0.2;
 }
 
 [shader("vertex")]
@@ -24,53 +22,23 @@ VertexOutput vertexMain(VertexInput input)
 [shader("fragment")]
 float4 fragmentMain(FragmentInput input) : SV_Target
 {
-    uint2 froxelSet = uint2(0u, 0u);
-    if (frame.clusterParams.x >= 1.0)
+    // What an API 4 shader knew of the frame's views: those of each light that has any, and never
+    // more than the limit.
+    int planned = 0;
+    for (int i = 0; i < sceneLightCount(); i++)
     {
-        // The froxel lookup an API 3 shader made itself.
-        int tilesX = (int)frame.clusterParams.x;
-        int tilesY = (int)frame.clusterParams.y;
-        int zSlices = (int)frame.clusterParams.z;
-        int tileX = clamp((int)(input.position.x / 32.0), 0, tilesX - 1);
-        int tileY = clamp((int)(input.position.y / 32.0), 0, tilesY - 1);
-        float nearZ = frame.cameraForward.w;
-        float viewZ = max(dot(input.worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), nearZ);
-        int slice = clamp((int)(log(viewZ / nearZ) / log(frame.clusterParams.w / nearZ) * (float)zSlices), 0, zSlices - 1);
-        int froxel = ((slice * tilesY + tileY) * tilesX + tileX) * 2;
-        froxelSet = uint2(clusterMasks[froxel], clusterMasks[froxel + 1]);
+        SceneLight light = sceneLight(i);
+        if (light.spotAngles.w > 0.0 && light.spotAngles.z >= 0.0) planned += (int)light.shadowAtlas.y;
     }
     PbrSurface surface = resolvePbrSurface(input);
-    surface.emissive += lightSetTint(frame.lightMasks, froxelSet);
+    surface.emissive += viewCountTint(min(planned, MaxShadowViews));
     return shadeSurface(input, surface);
-}
-
-uint2 withSlot(uint2 set, uint slot)
-{
-    if (slot < 32u) set.x |= 1u << slot;
-    else if (slot < 64u) set.y |= 1u << (slot - 32u);
-    return set;
 }
 
 [shader("fragment")]
 float4 fragmentReplacement(FragmentInput input) : SV_Target
 {
-    uint2 directional = uint2(0u, 0u);
-    uint2 live = uint2(0u, 0u);
-    uint2 froxelSet = uint2(0u, 0u);
-    for (int i = 0; i < sceneLightCount(); i++)
-    {
-        live = withSlot(live, (uint)i);
-        if (sceneLight(i).positionAndType.w < 0.5) directional = withSlot(directional, (uint)i);
-    }
-    if (frame.clusterParams.x >= 1.0)
-    {
-        // A froxel's list holds the directional lights too; its mask held only the point and spot ones.
-        float viewZ = max(dot(input.worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), frame.cameraForward.w);
-        uint froxel = froxelAt(input.position.xy, viewZ);
-        for (uint n = 0; n < froxelLightCount(froxel); n++)
-            if (sceneLight((int)froxelLight(froxel, n)).positionAndType.w > 0.5) froxelSet = withSlot(froxelSet, froxelLight(froxel, n));
-    }
     PbrSurface surface = resolvePbrSurface(input);
-    surface.emissive += lightSetTint(uint4(directional, live), froxelSet);
+    surface.emissive += viewCountTint(shadowViewCount());
     return shadeSurface(input, surface);
 }

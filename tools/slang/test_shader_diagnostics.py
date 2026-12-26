@@ -14,8 +14,7 @@ root = pathlib.Path(__file__).resolve().parents[2]
 fixture = root / "src" / "Rendering" / "Paradise.Rendering.Pbr.Test" / "Shaders" / "deprecatedNameFixture.slang"
 # Each deprecated name, how the fixture writes it, and what its warning names as the replacement.
 replacements = {
-    "clusterMasks": ("clusterMasks[froxel]", "froxelLight(f, n)"),
-    "lightMasks": ("frame.lightMasks", "sceneLightCount()"),
+    "MaxShadowViews": ("min(planned, MaxShadowViews)", "shadowViewCount()"),
 }
 
 

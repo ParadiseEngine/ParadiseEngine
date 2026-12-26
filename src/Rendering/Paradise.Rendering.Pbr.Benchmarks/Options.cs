@@ -155,6 +155,12 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary><c>ShadowFeature.ShareAtlas</c>.</summary>
     public bool ShareShadowAtlas { get; init; }
 
+    /// <summary><c>ShadowFeature.ViewBudget</c>: the most shadow views a frame plans (#583).</summary>
+    public int ShadowViews { get; init; } = ShadowFeature.DefaultViewBudget;
+
+    /// <summary><c>ShadowFeature.AtlasSize</c>.</summary>
+    public uint ShadowAtlas { get; init; } = 4096;
+
     /// <summary>A pass name, or a CPU phase as <c>cpu.Compile</c>, whose time is printed for every measured frame.</summary>
     public string? Series { get; init; }
 
@@ -225,6 +231,8 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (Features is not null) parts.Add($"switches {Features}");
         if (ShadowRedraw) parts.Add("every shadow view redrawn");
         if (ShareShadowAtlas) parts.Add("shadow atlas shared");
+        if (ShadowViews != ShadowFeature.DefaultViewBudget) parts.Add($"up to {ShadowViews} shadow views");
+        if (ShadowAtlas != 4096) parts.Add($"shadow atlas of {ShadowAtlas}");
         if (TraceGeometryAtLoad) parts.Add("trace geometry built at load");
         return parts.Count == 0 ? "one shadowed sun, nothing else" : "one shadowed sun, " + string.Join(", ", parts);
     }
@@ -268,6 +276,8 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--passes" => options with { Passes = bool.Parse(value) },
                 "--series" => options with { Series = value },
                 "--share-shadow-atlas" => options with { ShareShadowAtlas = bool.Parse(value) },
+                "--shadow-views" => options with { ShadowViews = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--shadow-atlas" => options with { ShadowAtlas = uint.Parse(value, CultureInfo.InvariantCulture) },
                 "--shadow-redraw" => options with { ShadowRedraw = bool.Parse(value) },
                 "--repeat" => options with { Repeat = Math.Max(1, int.Parse(value, CultureInfo.InvariantCulture)) },
                 "--out" => options with { OutDirectory = value },

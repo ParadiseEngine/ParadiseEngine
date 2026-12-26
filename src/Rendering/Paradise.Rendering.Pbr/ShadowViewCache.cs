@@ -81,6 +81,7 @@ internal sealed class ShadowViewCache
 {
     private const int FacesPerLight = ShadowAtlasAllocator.MaxViewsPerLight;
     private const int InitialSlots = 64 * FacesPerLight;
+    private const int InitialViews = 64;
     /// <summary>Casters a churning frame looks at, at most.</summary>
     internal const int Samples = 32;
     private const int LongestProbeInterval = 32;
@@ -149,12 +150,13 @@ internal sealed class ShadowViewCache
     // By light slot and face, and as long as the highest light slot that ever had a local view needs.
     private Entry[] _entries = new Entry[InitialSlots];
     private bool[] _planned = new bool[InitialSlots];
-    private readonly Pending[] _pending = new Pending[FrameUniformsGpu.MaxShadowViews];
+    // By view, and as long as the most views a frame has planned needs: a view is drawn or a candidate, once.
+    private Pending[] _pending = new Pending[InitialViews];
     private int _pendingCount;
     private bool _frameOpen;
 
-    private readonly Candidate[] _candidates = new Candidate[FrameUniformsGpu.MaxShadowViews];
-    private readonly Group[] _groups = new Group[FrameUniformsGpu.MaxShadowViews];
+    private Candidate[] _candidates = new Candidate[InitialViews];
+    private Group[] _groups = new Group[InitialViews];
     private int _candidateCount;
     private int _groupCount;
     private int _remaining;
@@ -497,6 +499,7 @@ internal sealed class ShadowViewCache
     private void Drawn(int slot, ShadowAtlasTile tile, Matrix4x4 vp, bool gpuReaches)
     {
         _entries[slot].Valid = false;
+        if (_pendingCount == _pending.Length) Array.Resize(ref _pending, _pending.Length * 2);
         _pending[_pendingCount++] = new Pending
         {
             Slot = slot,
@@ -506,6 +509,11 @@ internal sealed class ShadowViewCache
 
     private void AddCandidate(in ShadowView view, int index, int slot)
     {
+        if (_candidateCount == _candidates.Length)
+        {
+            Array.Resize(ref _candidates, _candidates.Length * 2);
+            Array.Resize(ref _groups, _groups.Length * 2);
+        }
         if (_groupCount == 0 || _groups[_groupCount - 1].Light != view.LightIndex)
             _groups[_groupCount++] = new Group { Light = view.LightIndex, First = _candidateCount };
         ref var group = ref _groups[_groupCount - 1];

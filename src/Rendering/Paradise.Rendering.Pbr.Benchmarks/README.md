@@ -36,6 +36,8 @@ Options:
 | `--spot-lights` | Spot lights 6 m above the field, 25–95 m ahead of the camera, pointing down | `0` |
 | `--shadowed-spot-lights` | How many of `--spot-lights` cast shadows | `0` |
 | `--share-shadow-atlas` | `ShadowFeature.ShareAtlas`: lights the atlas has no room for at full resolution are lowered together rather than dropped | `false` |
+| `--shadow-views` | `ShadowFeature.ViewBudget`: the most shadow views a frame plans, up to 4,096 ([below](#shadow-views-beyond-384-583)) | `384` |
+| `--shadow-atlas` | `ShadowFeature.AtlasSize`: 4096 holds 1,024 of the smallest tiles and 8192 holds 4,096 | `4096` |
 | `--light-field` | How many times larger each side of the point and spot lights' grids is, at least 1 | `1` |
 | `--skinned` | Skinned characters 30–130 m ahead of the camera: 4,753 vertices and 16 joints each, every one posed each frame through a palette of its own | `0` |
 | `--skinned-off-view` | The percentage of `--skinned` that stands out of the camera's view, spread evenly through the grid: in turn 15–55 m behind the camera and 150–190 m beside the field (#541) | `0` |
@@ -1201,7 +1203,8 @@ scene: the GI frame differed from run to run. On the RX 6900 XT machine above, a
 ### Lights and shadow views in a storage buffer (#545)
 
 The scene lights and shadow views moved out of the 49,616-byte frame uniform block into one storage buffer,
-`frameLights`: the lights first, then the shadow views. The limits stay at 64 lights and 384 views.
+`frameLights`: the lights first, then the shadow views. The limits stay at 64 lights and 384 views (both became
+budgets since: [lights](#step-3-up-to-1024-lights), [shadow views](#shadow-views-beyond-384-583)).
 
 Measured on the RX 6900 XT machine above (Windows 11), 1280x720, at cbc3377 (with #550 and `main` at 9b0d2ea merged
 in). Before is `main` at 9b0d2ea unless the table says otherwise. Each side ran twice, in the order before, after,
@@ -1558,6 +1561,56 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 - **Images**, `--out` then `--diff` against b92c12a on both backends: no pixel differs in `--scenario lights`, `--scenario
   shadows`, the fog and `--with all` rows of step 2, the GI row above, and 50,000 GPU-driven multi-draw instances with
   lights. The probes sum a hit's lights in another order now, which could move last bits; it moved none here.
+
+### Shadow views beyond 384 (#583)
+
+`ShadowFeature.ViewBudget` replaces the limit of 384 views: 384 by default, 4,096 at most, which is what an 8192 atlas
+holds in 128-texel tiles. `--shadow-views` sets it and `--shadow-atlas` the atlas; with `--share-shadow-atlas true` the
+scene's shadowed point lights are lowered together until they fit, so their count decides the views. Under the table,
+`--passes true` prints each row's views, the frame's limit and the lights left without a shadow.
+
+```sh
+# 63, 127, 340 and 640 shadowed point lights beside the sun: 382, 766, 2,044 and 3,844 views
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --point-lights 127 --shadowed-lights 127 --share-shadow-atlas true --shadow-views 4096 --passes true --backend dawn-d3d12,vulkan
+# the same with 340 and 640 lights and --shadow-atlas 8192; with --moving 500; with --shadow-redraw true; and --only "GPU-driven"
+```
+
+Measured so far is the CPU's side alone, on an Apple M3 Max: the scene above through `PbrRenderer.RenderFrame` on a
+backend that records and draws nothing, so without a backend's encoding and without any GPU time (the session that
+made the change had no GPU; its harness is in #620). Whole frame, ms, medians of three runs of 150 frames:
+
+| Shadowed point lights | Views | Every local view kept | 500 instances moving | Every view drawn (`--shadow-redraw true`) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 4 | 4.52 (4.52-4.63) | 4.93 (4.82-4.96) | |
+| 63 | 382 | 4.66 (4.63-4.74) | 10.66 (10.50-10.80) | 11.93 (11.91-12.55) |
+| 127 | 766 | 4.78 (4.75-4.80) | 15.97 (14.76-16.16) | 19.05 (17.50-19.14) |
+| 340 | 2,044 | 4.94 (4.94-5.02) | 30.09 (28.14-30.78) | 38.78 (35.22-38.90) |
+| 640 | 3,844 | 5.18 (5.18-5.21) | 48.86 (48.52-49.83) | 64.30 (64.20-65.55) |
+
+The machine was shared with other builds while these ran (2026-12-26, 04:13-04:17 UTC, load average 5.6-6.5 on 14
+cores).
+
+- **Kept views are nearly free**, 3,462 more of them 0.5 ms: the budget bounds the frames that draw their views.
+- **A drawn view costs the CPU 15 to 19 microseconds here**, its casters' culling and recording. That is why
+  the default stays at 384.
+- **500 moving instances cost nearly what drawing every view does**, though a third of the views are drawn (118 of 382,
+  1,127 of 3,844), on `main` as here. The figures fit what the code does, and it was not profiled: the first face a point
+  light draws lists the casters near the light by testing every caster of the frame (#506 item 4), about 0.1 ms a light
+  at 12,500 casters, and the moving instances reach a face of most lights. So the CPU's cost follows the lights that
+  draw any face, times the casters.
+- **At 382 views nothing moves**, against `main` at 9bf49c9, five alternating runs a side of 300 frames (03:47-03:50
+  UTC, load 3.8-6.0), `main` / this change: 4.28 (4.20-4.55) / 4.27 (4.23-4.61) kept, 10.59 (10.03-11.46) / 10.20
+  (10.07-10.64) with 500 instances moving, 12.19 (11.63-12.58) / 11.63 (11.50-12.20) with every view drawn, and 4.09
+  (4.03-4.35) / 4.09 (4.02-4.33) without local lights. What a backend is handed is the same too: this scene's frame is
+  79,309 commands with its 382 views kept, 98,257 with every view drawn and 693,926 GPU-driven, and each stream is
+  bit for bit `main`'s, as is every buffer the frame uploads but the 464-byte frame block, which now carries the view
+  count. Every program the engine compiles is byte for byte `main`'s.
+- **GPU-driven**, the frame's views stop at 894 with 12,500 instances at three levels, where their visible lists fill
+  one storage binding (340 lights asked for 2,044 views and 148 got their shadows), and each view records one
+  indirect call a group: 229,582 for 382 views of 600 groups, 3.98 ms a frame against 0.60 with the sun alone, 7.47
+  for 766 views and 8.92 for 892 (three runs each; 3.91 on `main` against 3.88 at 382 views, four alternating runs).
+- **GPU time is not measured**: `Shadow.Atlas` and `Main` at these view counts on a GPU are still to be taken, with
+  the commands above.
 
 ## Results
 

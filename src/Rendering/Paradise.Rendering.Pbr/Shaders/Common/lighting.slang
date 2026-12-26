@@ -9,9 +9,12 @@ static const float PI = 3.14159265359;
 // frame's own count is sceneLightCount(): loop to that. Mirrored by FrameUniformsGpu.MaxSceneLights.
 static const int MaxSceneLights = 1024;
 
-// Shadow views a frame may plan, independent of the light count and the physical atlas extent.
-// Mirrored by FrameUniformsGpu.MaxShadowViews.
-static const int MaxShadowViews = 384;
+// Shader API 5 shim (SHADER_API.md): the constant 384 views that was a frame's limit. How many views a frame plans
+// is the host's budget now (ShadowFeature.ViewBudget), and no shader table is sized by a limit: a frame's own count
+// is shadowViewCount(). Kept as the most any budget can be (FrameUniformsGpu.MaxShadowViews), so a shader that
+// bounds by it stays right, with a warning that names the replacement. Shader API 6 removes it.
+[deprecated("shader API 5: MaxShadowViews is shadowViewCount(), the views this frame planned, which the host's ShadowFeature.ViewBudget limits")]
+static const int MaxShadowViews = 4096;
 
 struct SceneLight
 {
@@ -51,7 +54,7 @@ struct FrameUniforms
     float4   clusterParams;  // x: tilesX, y: tilesY, z: zSlices, w: cluster far (x<1 disables)
     float4   shadowSettings; // x: 1/atlasSize, y: tonemap mode, z: exposure, w: white
     float4   time;           // x: elapsed seconds (procedural material animation), y: TAA sample (0 without TAA), zw unused
-    float4   shadowFilter;   // x: maximum PCSS radius in texels, y: cascade blend fraction, z: frameLights element of shadow view 0
+    float4   shadowFilter;   // x: maximum PCSS radius in texels, y: cascade blend fraction, z: frameLights element of shadow view 0, w: shadow view count
     // Inverse of the camera view-projection: how a screen-space effect turns a pre-pass depth
     // back into a world position, instead of storing positions at 32-bit float per pixel.
     float4x4 invViewProj;
@@ -96,6 +99,13 @@ SceneLight sceneLight(int i)
     return light;
 }
 
+/// The shadow views this frame planned: shadow view v is one for v from 0 to this count - 1. A light's own are
+/// light.shadowAtlas.y views from light.spotAngles.z.
+int shadowViewCount()
+{
+    return (int)frame.shadowFilter.w;
+}
+
 /// Shadow view v's element of frameLights; a light's views are v = light.spotAngles.z + face.
 int shadowViewElement(int view)
 {
@@ -118,39 +128,6 @@ float4 shadowViewData(int view) { return frameLights[shadowViewElement(view)].wo
 
 /// xy light near/far, z perspective flag, w viewport resolution.
 float4 shadowViewDepth(int view) { return frameLights[shadowViewElement(view)].words[6]; }
-
-// Shader API 4 shim (SHADER_API.md): the slot masks #553 removed from the frame uniforms, kept as a
-// property of FrameUniforms that builds them from the lights, so a game shader that still names
-// them compiles with a warning that names the replacement. It holds no data. Shader API 5 removes it.
-extension FrameUniforms
-{
-    // xy: the directional slots, zw: every live slot; word i >> 5, bit i & 31 for slot i, below 64.
-    [deprecated("shader API 4: frame.lightMasks is the slots below sceneLightCount(), directional where sceneLight(i).positionAndType.w < 0.5")]
-    property uint4 lightMasks
-    {
-        get
-        {
-            uint4 masks = uint4(0u, 0u, 0u, 0u);
-            int count = min((int)this.ambientEquator.w, 64);
-            for (int i = 0; i < count; i++)
-            {
-                uint bit = 1u << ((uint)i & 31u);
-                bool directional = sceneLight(i).positionAndType.w < 0.5;
-                if (i < 32)
-                {
-                    masks.z |= bit;
-                    if (directional) masks.x |= bit;
-                }
-                else
-                {
-                    masks.w |= bit;
-                    if (directional) masks.y |= bit;
-                }
-            }
-            return masks;
-        }
-    }
-}
 
 // Shadow atlas (a single Depth32Float 2D array with one physical layer) + comparison
 // sampler occupy group-1 bindings 1 and 2. The generated WGSL

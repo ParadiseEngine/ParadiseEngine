@@ -36,10 +36,20 @@ internal sealed class GpuShadowCasters : IDisposable
     /// <summary>The most the visible lists may take: WebGPU's default <c>maxStorageBufferBindingSize</c>.</summary>
     internal const long MaxVisibleBytes = 128L << 20;
 
-    /// <summary>The most views whose visible lists one storage binding holds: each view's has room for every instance at
-    /// every level. A frame that asks for more leaves its least important lights without a shadow.</summary>
-    public static int MaxViews(in GpuDrivenFrameData gpu) =>
-        gpu.Active ? (int)Math.Clamp(MaxVisibleBytes / (sizeof(uint) * Math.Max(1L, gpu.VisibleCapacity)), 1, int.MaxValue) : int.MaxValue;
+    /// <summary>The most indirect records, one per view and group, <c>resetArguments</c> fills in one dispatch: a thread
+    /// each, 64 a workgroup, and WebGPU's default <c>maxComputeWorkgroupsPerDimension</c> of workgroups.</summary>
+    internal const long MaxRecords = 65535L * 64;
+
+    /// <summary>The most views the cull serves: their visible lists, each with room for every instance at every level,
+    /// fit one storage binding, and their records one dispatch. A frame that asks for more leaves its least important
+    /// lights without a shadow.</summary>
+    public static int MaxViews(in GpuDrivenFrameData gpu)
+    {
+        if (!gpu.Active) return int.MaxValue;
+        var lists = MaxVisibleBytes / (sizeof(uint) * Math.Max(1L, gpu.VisibleCapacity));
+        var records = MaxRecords / Math.Max(1L, gpu.GroupCount);
+        return (int)Math.Clamp(Math.Min(lists, records), 1, int.MaxValue);
+    }
 
     /// <summary>The indirect records, one per view and group.</summary>
     public BufferHandle ArgumentBuffer => _arguments.Buffer;
@@ -157,7 +167,8 @@ internal sealed class GpuShadowCasters : IDisposable
         _viewProjections.Write<Matrix4x4>(renderer, "PbrGpuShadowViewProjections", _viewMatrices.AsSpan(0, count));
         var argumentBytes = (ulong)count * (ulong)_gpu.GroupCount * OcclusionCullingFeature.IndirectStride;
         var visibleBytes = (ulong)count * (ulong)_gpu.VisibleCapacity * sizeof(uint);
-        _arguments.Ensure(renderer, "PbrGpuShadowArguments", argumentBytes, BufferUsage.Indirect);
+        _arguments.Ensure(renderer, "PbrGpuShadowArguments", argumentBytes, BufferUsage.Indirect,
+            most: (ulong)MaxRecords * OcclusionCullingFeature.IndirectStride);
         _visible.Ensure(renderer, "PbrGpuShadowVisible", visibleBytes, most: (ulong)MaxVisibleBytes);
         var arguments = graph.ImportBuffer(_arguments.Buffer, GraphResourceScope.GraphOnly);
         var visible = graph.ImportBuffer(_visible.Buffer, GraphResourceScope.GraphOnly);
