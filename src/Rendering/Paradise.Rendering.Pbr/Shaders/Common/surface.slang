@@ -42,6 +42,8 @@ float3 sampleNormal(float2 texcoord, float3 worldNormal, float4 worldTangent)
 /// The fields of the glTF material extensions exist only in a program compiled with
 /// PARADISE_PBR_LAYERED_MATERIAL. A surface shader need not say so: the build finds that its file names
 /// one of them and compiles its programs with the define (SlangSurfaceShaders.targets).
+/// The two of KHR_materials_diffuse_transmission exist only where PARADISE_PBR_DIFFUSE_TRANSMISSION is defined too,
+/// in the translucent variants.
 #ifndef PARADISE_PBR_LAYERED_MATERIAL
 struct PbrSurface
 {
@@ -53,6 +55,7 @@ struct PbrSurface
     float3 emissive;  // HDR, added after lighting (blooms in composite)
 };
 #else
+#ifndef PARADISE_PBR_DIFFUSE_TRANSMISSION
 struct PbrSurface
 {
     // The fields above.
@@ -78,6 +81,33 @@ struct PbrSurface
     float  iridescenceIor;
     float  iridescenceThickness; // nanometres
 };
+#else
+// The layered fields, then diffuse transmission's: a struct of its own, so that the one above stays as declared.
+struct PbrSurface
+{
+    float3 N;
+    float4 baseColor;
+    float  metallic;
+    float  roughness;
+    float  occlusion;
+    float3 emissive;
+    float  specular;
+    float3 specularColor;
+    float  ior;
+    float  clearcoat;
+    float  clearcoatRoughness;
+    float3 clearcoatNormal;
+    float3 sheenColor;
+    float  sheenRoughness;
+    float  anisotropy;
+    float2 anisotropyDirection;
+    float  iridescence;
+    float  iridescenceIor;
+    float  iridescenceThickness;
+    float  diffuseTransmission;      // KHR_materials_diffuse_transmission: the share of the diffuse light that crosses
+    float3 diffuseTransmissionColor; // its tint
+};
+#endif
 
 PbrLayers surfaceLayers(PbrSurface surface)
 {
@@ -95,6 +125,10 @@ PbrLayers surfaceLayers(PbrSurface surface)
     layers.iridescence = surface.iridescence;
     layers.iridescenceIor = surface.iridescenceIor;
     layers.iridescenceThickness = surface.iridescenceThickness;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    layers.diffuseTransmission = surface.diffuseTransmission;
+    layers.diffuseTransmissionColor = surface.diffuseTransmissionColor;
+#endif
     return layers;
 }
 #endif
@@ -155,6 +189,13 @@ void applyExtensionTextures<let Featured : bool>(ExtensionTexels texels, inout P
         surface.iridescence *= texels.iridescence.r;
         surface.iridescenceThickness = lerp(material.iridescenceThicknessMinimum, material.iridescenceThicknessMaximum, texels.iridescence.g);
     }
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    if ((textures & MaterialDiffuseTransmissionTexture) != 0u)
+    {
+        surface.diffuseTransmissionColor *= texels.diffuseTransmission.rgb;
+        surface.diffuseTransmission *= texels.diffuseTransmission.a;
+    }
+#endif
 }
 #endif
 
@@ -247,6 +288,10 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
     surface.iridescence = layers.iridescence;
     surface.iridescenceIor = layers.iridescenceIor;
     surface.iridescenceThickness = layers.iridescenceThickness;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    surface.diffuseTransmission = layers.diffuseTransmission;
+    surface.diffuseTransmissionColor = layers.diffuseTransmissionColor;
+#endif
 #endif
 #if defined(PARADISE_PBR_EXTENDED_MATERIAL) && defined(PARADISE_PBR_LAYERED_MATERIAL)
     if (readsExtensions<Featured>())

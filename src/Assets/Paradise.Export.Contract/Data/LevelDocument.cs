@@ -257,9 +257,12 @@ namespace Paradise.Export.Data
         public float? IridescenceIor { get; set; }
         public float? IridescenceThicknessMinimum { get; set; }
         public float? IridescenceThicknessMaximum { get; set; }
+        public float? DiffuseTransmissionFactor { get; set; }
+        public float[]? DiffuseTransmissionColorFactor { get; set; }
         // The extensions' textures and their KHR_texture_transforms (#578), present only where the source has them. The
         // build packs glTF's pairs: an authored document also names ClearcoatRoughnessTexture, SheenRoughnessTexture,
-        // SpecularTexture and IridescenceThicknessTexture, which a built one holds in these textures' other channels.
+        // SpecularTexture, IridescenceThicknessTexture and DiffuseTransmissionTexture, which a built one holds in these textures'
+        // other channels.
         public string? ClearcoatTexture { get; set; }       // r clearcoat, g roughness
         public float[] ClearcoatUvOffset { get; set; } = [0f, 0f];
         public float[] ClearcoatUvScale { get; set; } = [1f, 1f];
@@ -288,6 +291,10 @@ namespace Paradise.Export.Data
         public float[] TransmissionUvOffset { get; set; } = [0f, 0f];
         public float[] TransmissionUvScale { get; set; } = [1f, 1f];
         public float TransmissionUvRotation { get; set; }
+        public string? DiffuseTransmissionColorTexture { get; set; } // rgb color, a diffuse transmission
+        public float[] DiffuseTransmissionUvOffset { get; set; } = [0f, 0f];
+        public float[] DiffuseTransmissionUvScale { get; set; } = [1f, 1f];
+        public float DiffuseTransmissionUvRotation { get; set; }
         // The material features (#578), which glTF has no words for: authored in the document alone. A feature none of
         // whose keys is present is one the material does not use.
         public string? DetailColorTexture { get; set; }

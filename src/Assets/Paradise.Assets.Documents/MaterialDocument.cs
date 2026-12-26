@@ -33,6 +33,8 @@ public static class MaterialDocument
         "IridescenceTexture",
         "IridescenceThicknessTexture",
         "TransmissionTexture",
+        "DiffuseTransmissionColorTexture",
+        "DiffuseTransmissionTexture",
         "DetailColorTexture",
         "DetailNormalTexture",
         "HeightTexture",

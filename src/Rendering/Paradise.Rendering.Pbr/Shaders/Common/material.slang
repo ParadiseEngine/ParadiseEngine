@@ -22,6 +22,7 @@ static const uint MaterialAnisotropy = 4u;  // KHR_materials_anisotropy
 static const uint MaterialSpecular = 8u;    // KHR_materials_specular
 static const uint MaterialIor = 16u;        // KHR_materials_ior
 static const uint MaterialIridescence = 32u; // KHR_materials_iridescence
+static const uint MaterialDiffuseTransmission = 64u; // KHR_materials_diffuse_transmission
 
 // What a pass reads for every fragment comes first; the extensions' factors, which only a program
 // compiled with PARADISE_PBR_LAYERED_MATERIAL shades with, last.
@@ -134,6 +135,8 @@ static const uint MaterialTransmissionTexture = 64u;
 static const uint MaterialDetailColorTexture = 128u;
 static const uint MaterialDetailNormalTexture = 256u;
 static const uint MaterialHeightTexture = 512u;
+// Bound by the translucent variants alone (materialDiffuseTransmissionTexture, below).
+static const uint MaterialDiffuseTransmissionTexture = 1024u;
 
 struct ExtendedMaterialUniforms
 {
@@ -205,5 +208,34 @@ Texture2D<float4> materialDetailNormalTexture;
 Texture2D<float4> materialHeightTexture;
 
 #endif // PARADISE_PBR_EXTENDED_MATERIAL
+
+// KHR_materials_diffuse_transmission (#605): the diffuse light a thin surface lets through, a leaf's or a sheet of paper's.
+// Only a program compiled with PARADISE_PBR_DIFFUSE_TRANSMISSION declares its factors and shades with them, the stock
+// programs' translucent variants (pbrCoatedTranslucent.slang and its kin). They are a block of their own because a field
+// of MaterialUniforms is in every program's block: this way a program without the define is compiled from the declarations
+// it had, and a material without the extension binds nothing more. The define needs PARADISE_PBR_LAYERED_MATERIAL.
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+
+#ifndef PARADISE_PBR_LAYERED_MATERIAL
+#error PARADISE_PBR_DIFFUSE_TRANSMISSION needs PARADISE_PBR_LAYERED_MATERIAL: the term is one of the layered shading's.
+#endif
+
+struct DiffuseTransmissionUniforms
+{
+    float3 colorFactor; // diffuseTransmissionColorFactor, linear RGB: the tint of what crosses
+    float  factor;      // diffuseTransmissionFactor: the share of the diffuse light that crosses
+    UvTransform uv;     // materialDiffuseTransmissionTexture's
+};
+
+[[vk::binding(44, 2)]]
+ConstantBuffer<DiffuseTransmissionUniforms> materialDiffuseTransmission;
+
+#ifdef PARADISE_PBR_EXTENDED_MATERIAL
+// rgb color, a factor. The eleventh of the extended textures, after materialHeightTexture, in a translucent variant alone.
+[[vk::binding(43, 2)]]
+Texture2D<float4> materialDiffuseTransmissionTexture;
+#endif
+
+#endif // PARADISE_PBR_DIFFUSE_TRANSMISSION
 
 #endif // PARADISE_PBR_MATERIAL_SLANG

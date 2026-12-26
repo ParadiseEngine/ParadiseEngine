@@ -89,8 +89,8 @@ public class TextureEncodePolicyTests
         static JsonObject Texture(int index) => new() { ["index"] = index };
         var gltf = new JsonObject
         {
-            ["images"] = new JsonArray([.. Enumerable.Range(0, 5).Select(i => (JsonNode)new JsonObject { ["name"] = $"image{i}" })]),
-            ["textures"] = new JsonArray([.. Enumerable.Range(0, 5).Select(i => (JsonNode)new JsonObject { ["source"] = i })]),
+            ["images"] = new JsonArray([.. Enumerable.Range(0, 7).Select(i => (JsonNode)new JsonObject { ["name"] = $"image{i}" })]),
+            ["textures"] = new JsonArray([.. Enumerable.Range(0, 7).Select(i => (JsonNode)new JsonObject { ["source"] = i })]),
             ["materials"] = new JsonArray(new JsonObject
             {
                 ["extensions"] = new JsonObject
@@ -98,6 +98,10 @@ public class TextureEncodePolicyTests
                     ["KHR_materials_sheen"] = new JsonObject { ["sheenColorTexture"] = Texture(0), ["sheenRoughnessTexture"] = Texture(0) },
                     ["KHR_materials_specular"] = new JsonObject { ["specularColorTexture"] = Texture(1), ["specularTexture"] = Texture(2) },
                     ["KHR_materials_clearcoat"] = new JsonObject { ["clearcoatTexture"] = Texture(3), ["clearcoatNormalTexture"] = Texture(4) },
+                    ["KHR_materials_diffuse_transmission"] = new JsonObject
+                    {
+                        ["diffuseTransmissionColorTexture"] = Texture(5), ["diffuseTransmissionTexture"] = Texture(6),
+                    },
                 },
             }),
         };
@@ -109,5 +113,7 @@ public class TextureEncodePolicyTests
         await Assert.That(presets[2]).IsEqualTo(TextureEncodingPreset.UastcDataLinear);
         await Assert.That(presets[3]).IsEqualTo(TextureEncodingPreset.UastcDataLinear);
         await Assert.That(presets[4]).IsEqualTo(TextureEncodingPreset.UastcNormalLinear);
+        await Assert.That(presets[5]).IsEqualTo(TextureEncodingPreset.UastcColorSrgb);
+        await Assert.That(presets[6]).IsEqualTo(TextureEncodingPreset.UastcDataLinear);
     }
 }

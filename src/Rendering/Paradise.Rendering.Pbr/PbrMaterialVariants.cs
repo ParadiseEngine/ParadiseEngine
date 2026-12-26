@@ -24,6 +24,20 @@ public enum PbrMaterialVariant : byte
 
     /// <summary><see cref="Extended"/> with <see cref="Coated"/>'s shading (#609). The stock programs alone have it.</summary>
     ExtendedCoated,
+
+    /// <summary><see cref="Coated"/> with <c>KHR_materials_diffuse_transmission</c>'s term (#605), for a thin surface that lets
+    /// diffuse light through and uses no more of the other extensions than <see cref="Coated"/> shades: a leaf. It binds the
+    /// extension's block besides the base bindings. The stock programs alone have the four translucent variants.</summary>
+    CoatedTranslucent,
+
+    /// <summary><see cref="Layered"/> with the term, for a translucent material that uses sheen, anisotropy or iridescence.</summary>
+    LayeredTranslucent,
+
+    /// <summary><see cref="ExtendedCoated"/> with the term and the extension's texture.</summary>
+    ExtendedCoatedTranslucent,
+
+    /// <summary><see cref="Extended"/> with the term and the extension's texture.</summary>
+    ExtendedTranslucent,
 }
 
 /// <summary>A variant of the main-pass programs: the same sources compiled under <paramref name="Defines"/>.</summary>
@@ -35,6 +49,9 @@ public sealed record PbrMaterialVariantInfo(PbrMaterialVariant Variant, string N
 {
     /// <summary>Whether it binds the textures of the glTF material extensions and of the material features.</summary>
     public bool BindsExtended { get; } = Defines.Contains("PARADISE_PBR_EXTENDED_MATERIAL");
+
+    /// <summary>Whether it shades <c>KHR_materials_diffuse_transmission</c>, and binds the extension's block.</summary>
+    public bool Translucent { get; } = Defines.Contains("PARADISE_PBR_DIFFUSE_TRANSMISSION");
 
     internal string Program { get; } = "Shaders.pbr" + Name;
     internal string InstancedProgram { get; } = "Shaders.pbrInstanced" + Name;
@@ -67,6 +84,15 @@ public static class PbrMaterialVariants
         new(PbrMaterialVariant.ExtendedPlain, "ExtendedPlain", ["PARADISE_PBR_EXTENDED_MATERIAL"]) { StockOnly = true },
         new(PbrMaterialVariant.ExtendedCoated, "ExtendedCoated",
             ["PARADISE_PBR_EXTENDED_MATERIAL", "PARADISE_PBR_LAYERED_MATERIAL", "PARADISE_PBR_COATED_MATERIAL"]) { StockOnly = true },
+        new(PbrMaterialVariant.CoatedTranslucent, "CoatedTranslucent",
+            ["PARADISE_PBR_LAYERED_MATERIAL", "PARADISE_PBR_COATED_MATERIAL", "PARADISE_PBR_DIFFUSE_TRANSMISSION"]) { StockOnly = true },
+        new(PbrMaterialVariant.LayeredTranslucent, "LayeredTranslucent",
+            ["PARADISE_PBR_LAYERED_MATERIAL", "PARADISE_PBR_DIFFUSE_TRANSMISSION"]) { StockOnly = true },
+        new(PbrMaterialVariant.ExtendedCoatedTranslucent, "ExtendedCoatedTranslucent",
+            ["PARADISE_PBR_EXTENDED_MATERIAL", "PARADISE_PBR_LAYERED_MATERIAL", "PARADISE_PBR_COATED_MATERIAL", "PARADISE_PBR_DIFFUSE_TRANSMISSION"])
+            { StockOnly = true },
+        new(PbrMaterialVariant.ExtendedTranslucent, "ExtendedTranslucent",
+            ["PARADISE_PBR_EXTENDED_MATERIAL", "PARADISE_PBR_LAYERED_MATERIAL", "PARADISE_PBR_DIFFUSE_TRANSMISSION"]) { StockOnly = true },
     ];
 
     /// <summary>Those of <see cref="All"/> a surface shader is compiled as.</summary>
@@ -74,6 +100,9 @@ public static class PbrMaterialVariants
 
     /// <summary>Whether <paramref name="variant"/> is one of the extended ones.</summary>
     internal static bool BindsExtended(PbrMaterialVariant variant) => variant != PbrMaterialVariant.Base && Of(variant).BindsExtended;
+
+    /// <summary>Whether <paramref name="variant"/> is one of the translucent ones.</summary>
+    internal static bool IsTranslucent(PbrMaterialVariant variant) => variant != PbrMaterialVariant.Base && Of(variant).Translucent;
 
     internal static PbrMaterialVariantInfo Of(PbrMaterialVariant variant)
     {

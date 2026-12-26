@@ -10,7 +10,8 @@ using Zio;
 namespace Paradise.Assets.Pipeline;
 
 /// <summary>Packs the pairs of textures glTF's material extensions lay out for one image into the one the renderer binds:
-/// clearcoat with its roughness, sheen and specular colour with their factor, iridescence with its thickness.</summary>
+/// clearcoat with its roughness, sheen, specular and diffuse transmission colour with their factor, iridescence with its
+/// thickness.</summary>
 /// <remarks>
 /// A pair that already names one image is that image. Any other is packed into a companion of the built material, a
 /// lone half too: glTF reads only its half's channels, so what the image holds in the others is not the missing factor.
@@ -38,6 +39,7 @@ internal static class TexturePacking
         new("SheenColorTexture", "SheenRoughnessTexture", 3, Color: true, "sheen"),
         new("SpecularColorTexture", "SpecularTexture", 3, Color: true, "specular"),
         new("IridescenceTexture", "IridescenceThicknessTexture", 1, Color: false, "iridescence"),
+        new("DiffuseTransmissionColorTexture", "DiffuseTransmissionTexture", 3, Color: true, "diffusetransmission"),
     ];
 
     /// <summary>The document with each pair's second texture folded away, and the built paths of the packed ones under their
