@@ -448,8 +448,9 @@ A frame shades the first lights of `scene.Lights`, so put the ones that matter f
 hold more. `LastDroppedLights` counts those left out, and the first frame that leaves any out logs a warning.
 What a light costs is mostly the pixels it reaches: on an RX 6900 XT at 1920x1080, 1,024 lights spread over
 the benchmark's field took the main pass from 1.11 to 2.10 ms, and 1,024 crowded on a sixteenth of it to
-7.54 ms (Dawn, D3D12); assigning them to froxels took 0.33 ms or less. Shadows have limits of their own
-([SHADOWS.md](SHADOWS.md)).
+7.54 ms (Dawn, D3D12); assigning them to froxels took 0.33 ms or less. Shadows have a budget of their own,
+`ShadowFeature.ViewBudget`: 384 shadow views a frame by default, up to 4,096
+([SHADOWS.md](SHADOWS.md#view-budget-583)).
 
 ## GI hit-light culling
 

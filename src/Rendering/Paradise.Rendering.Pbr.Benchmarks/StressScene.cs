@@ -366,7 +366,10 @@ internal static class StressScene
     {
         var with = options.With;
         scene.Visibility.DepthPrimingEnabled = options.DepthPriming;
-        pbr.Pipeline.Find<ShadowFeature>()!.ShareAtlas = options.ShareShadowAtlas;
+        var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
+        shadows.ShareAtlas = options.ShareShadowAtlas;
+        shadows.ViewBudget = options.ShadowViews;
+        shadows.AtlasSize = options.ShadowAtlas;
         if ((with & SceneFeatures.Ssao) != 0) scene.Ssao.Enabled = true;
         if ((with & SceneFeatures.ContactShadows) != 0) scene.ContactShadows.Enabled = true;
         if ((with & SceneFeatures.Taa) != 0) scene.Taa.Enabled = true;
