@@ -1,5 +1,5 @@
 // pbr.slang for a translucent material with extension textures or feature data that shades with no more than
-// pbrExtendedCoated.slang does: pbrExtendedCoated.slang with KHR_materials_diffuse_transmission's term and its texture (#605).
+// pbrExtendedCoated.slang does: that program with KHR_materials_diffuse_transmission's term and texture (#605).
 #define PARADISE_PBR_EXTENDED_MATERIAL
 #define PARADISE_PBR_LAYERED_MATERIAL
 #define PARADISE_PBR_COATED_MATERIAL

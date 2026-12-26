@@ -440,8 +440,10 @@ The term:
   both sides.
 - **Under the other layers.** A sheen scales what crosses by what it leaves at the view, and a clear coat lies over it as over
   all else. `KHR_materials_transmission`'s glass response applies to the sum, as before.
-- **Not shaded:** `KHR_materials_volume`'s attenuation of what crosses a thick medium, which belongs to #517's Transparency
-  group, and the screen-space diffusion of #605's second model.
+- **Not shaded:** the light a leaf lets through does not go on to the ground behind it, whose shadow of the leaf stays whole,
+  nor into the probes, which trace the base layer as for every layered material. `KHR_materials_volume`'s attenuation of
+  what crosses a thick medium belongs to #517's Transparency group, and the diffusion across a surface to #605's second
+  model.
 
 What it costs is known only in bytes: the eight programs add 10.7 MB to `Paradise.Rendering.Pbr.dll` (19.1 to 29.9 MB), of
 which 5.5 MB is SPIR-V and 4.0 MB the two copies of the reflection. The session that wrote it had no GPU, so the `Main`
