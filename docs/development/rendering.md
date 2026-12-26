@@ -418,7 +418,17 @@ Preserve these contracts:
   without the term, and the renderer says so once a program (event 92). A translucent variant declares a reserved block,
   which a surface's base program may not, so a surface needs variants of its own for it; what those cost every surface
   shader's build is not decided (#605). Until a game's shader can reach them, `PbrSurface.diffuseTransmission` and
-  `diffuseTransmissionColor`, which exist only under the define, and the block are not in the shader API's record.
+  `diffuseTransmissionColor`, which exist only under the define, and the block are not in the shader API's record. The
+  extension's bit of `material.extensions`, `MaterialDiffuseTransmission`, is: a name added to version 5's.
+- **No [record](#material-records) holds the block or the texture**, and there is no record program of a translucent
+  variant (`PbrMaterialVariantInfo.RecordProgram` is null, and the define refuses `PARADISE_PBR_BINDLESS_MATERIAL`). On the
+  GPU-driven path of a backend with bindless tables a translucent material therefore keeps its bind group and draws through
+  its own program beside the records, ending a multi-draw as a material past the table does
+  (`a_translucent_material_keeps_its_bind_group_and_draws_beside_the_records`, and without a device
+  `without_a_device_a_translucent_material_gets_no_record_and_its_own_programs_pipeline`). A leaf is mostly cut out, which
+  no record draws either. Record programs for the four variants would be four more SPIR-V programs, about 2.6 MB of the
+  DLL by the size of the four they would stand beside, and a sixteenth texture slot and 48 bytes in every material's
+  record; whether that is worth it waits on how many variants stay (#605).
 - `MaterialModels.Shade` is the term's C# twin, and `LayeredMaterialTests.Translucent.cs` holds a leaf to the extension's
   formula. The pixels it holds to a number are of a surface without reflection (a specular strength of 0), whose diffuse
   light is whole whatever the stock model takes from it for the reflection (#593).
@@ -451,7 +461,7 @@ The term:
   what crosses a thick medium belongs to #517's Transparency group, and the diffusion across a surface to #605's second
   model.
 
-What it costs is known only in bytes: the eight programs add 10.7 MB to `Paradise.Rendering.Pbr.dll` (19.1 to 29.9 MB), of
+What it costs is known only in bytes: the eight programs add 10.8 MB to `Paradise.Rendering.Pbr.dll` (22.8 to 33.6 MB), of
 which 5.5 MB is SPIR-V and 4.0 MB the two copies of the reflection. The session that wrote it had no GPU, so the `Main`
 pass's cost is the native run's to measure, with the benchmark's `--with translucent-materials`, alone and beside
 `sheen-materials`, `extended-materials` and `detail-materials`, against `coated-materials` and no option (#605).
@@ -544,7 +554,14 @@ Preserve these contracts:
   added to the API needs no new version. `ShaderApiTests` fails when the headers no longer declare the
   current record, when a shim names another version, or when the changelog lacks the current version.
 - A shim adds no data and no code that runs unless a shader names it: the stock programs' WGSL and SPIR-V
-  stay byte-identical, and `deprecatedNameFixture.slang` draws what its replacement draws.
+  stay byte-identical, and a fixture that names it draws what its replacement draws. Shader API 5 has no shim
+  (it added names and replaced none), so it has no such fixture; the next version that replaces a name adds one.
+- The stock headers read the material through the accessors of shader API 5 (`materialUniforms()`,
+  `materialExtendedUniforms()`, `materialTexture(name)`), never `material.` or a texture binding by name: the
+  [record programs](#material-records) compile the same headers without those bindings. The accessors are macros
+  for the bindings' own names in every other program, which is why those stay byte for byte what they were. The one
+  block read by its name is `materialDiffuseTransmission`, under `PARADISE_PBR_DIFFUSE_TRANSMISSION`, which no record
+  holds and no record program is compiled with ([translucent materials](#translucent-materials)).
 - Every program a game's shader can include binds at most 15 sampled textures a stage, so that a game's program
   has one of WebGPU's default 16 for itself (`SampledTextureBudgetTests`, beside `StorageBufferBudgetTests`). A
   new stock texture binding takes that slot from every game: it needs the owner's decision, not a test edit. A
@@ -552,7 +569,8 @@ Preserve these contracts:
 - `Slang.Diagnostics.targets` turns slangc's diagnostics (`-enable-machine-readable-diagnostics`, one
   `obj/…/shaders/<name>.diagnostics` per shader) into MSBuild errors at compile time and warnings on every
   build, coded `SLANG<number>`; `tools/slang/test_shader_diagnostics.py` checks the deprecation warning's
-  file, line and replacement, and `verify_staged_packages.py` the same through the packages.
+  file, line and replacement, and `verify_staged_packages.py` the same through the packages, each with a
+  shader that deprecates a name of its own while the API has no shim.
 
 ### Extended materials
 
@@ -735,7 +753,8 @@ Preserve these contracts:
   but `mvp`, which the cull pass writes per frame from the camera's view projection. Previous model
   matrices for motion follow the same change-only rule.
 - Groups are one per (primitive, winding) of every mesh in use, ordered by program, facing and
-  material, and rebuilt only when meshes or their instance counts change. Each group owns a slice of
+  material (or, for groups whose materials are read from [records](#material-records), one key between them),
+  and rebuilt only when meshes or their instance counts change. Each group owns a slice of
   every view's visible list sized for every instance that could select it, so no prefix sum runs.
 - `GpuDriven.Cull` (`Shaders/gpuCull.slang`) resets the camera's indexed-indirect records from the
   group table, selects every live slot's camera and shadow levels as `LodSelection` does (level 0's
@@ -768,8 +787,8 @@ Preserve these contracts:
   shadow views are not occlusion culled. Draws left to the CPU path are not occlusion culled in such a
   frame. Keep the pyramid test's texel reads loop-free: a loop over the texels made Mesa's Dozen hang
   compiling the pipeline.
-- Groups are numbered in draw order, so a run of groups sharing pipeline, material and buffers has its
-  indirect records end to end. On a backend with `IRenderer.SupportsMultiDrawIndirect` such a run is
+- Groups are numbered in draw order, so a run of groups sharing pipeline, material (`GpuDrawGroup.MaterialKey`)
+  and buffers has its indirect records end to end. On a backend with `IRenderer.SupportsMultiDrawIndirect` such a run is
   one `RenderCommandKind.MultiDrawIndexedIndirect` (`wgpuRenderPassEncoderMultiDrawIndexedIndirect`
   through a P/Invoke, `DawnNative`); elsewhere one indirect draw per group. Every draw of a
   multi-draw reads the same vertex and index buffers, so a renderer on such a backend uploads rigid,
@@ -807,6 +826,77 @@ Preserve these contracts:
   that ends a run in `DrawGroups` belongs in `BreakBetween`, which both forms the runs and names the
   break. Counting the draws on the first read keeps the cost off frames nobody reports on; keep it
   allocation-free (`PathReportTests` checks a read allocates nothing).
+
+### Material records
+
+Where the backend has bindless tables (`IRenderer.SupportsBindless`, the Vulkan backend alone), the GPU-driven path's
+main pass reads each instance's material from a record in one table instead of binding a group for it (#604). A run of
+groups, and a segment, then no longer ends where the material changes, so one multi-draw spans materials, in the main
+pass and in every camera pass that draws a segment a count draw. `scene.Visibility.MaterialRecords` (default true) turns
+it off for a frame, and the image is the same either way. Dawn, the browser backend and the CPU path take no part in it.
+
+Preserve these contracts:
+
+- **The table.** `MaterialTable`, which `MaterialResourceCache` makes when a material first gets a record, is one
+  storage buffer of `MaterialRecord`s (a material's `MaterialUniforms`, its `ExtendedMaterialUniforms` and a slot for each
+  of its 15 textures) and one bindless array holding each distinct texture once. `CreateMaterial` gives a record to a
+  material the path can draw from one: opaque, not cut out, of the built-in program or of a surface shader with record
+  programs, with no binding of a program's own and no vertex hook. It keeps its bind group as well, which every other
+  pass and path binds. The design size is 4,096 records (`MaterialTable.MaxRecords`, `PbrRenderer.MaxMaterialRecords`),
+  and the textures are as many as `IRenderer.BindlessCapacity` (16,384 at most): a material past either keeps its group
+  alone, for its life, and draws beside the records in the same frame
+  (`a_material_past_the_table_keeps_its_bind_group_and_draws_beside_the_records`). A record is given when the material is
+  made and never later, so the table has twice as many record slots as it lets live (`MaterialTable.RecordSlots`): a whole
+  set released and replaced between two frames, a level's, finds records while the old slots wait.
+- **Slots.** A record's index is its material's for the material's life. A released record, and a texture slot whose
+  last material left, is taken again only after four more frames were submitted (`RetiringSlots.ReuseDelayFrames`): a
+  backend keeps at most four frames unfinished, so every frame that could read the old content has passed. A freed
+  texture slot holds the white texture meanwhile, since its owner may destroy the texture at once. The table's bind
+  group is built again, in `GpuDrivenFeature.Setup` and never while recording, when its textures or its buffer changed.
+  `materials_added_and_removed_over_many_frames_leak_no_slot_and_show_no_stale_texture` churns materials for forty
+  frames beside a renderer that binds groups, and counts the slots.
+- **The programs.** `pbrBindless` and `pbrBindless<Variant>`, one for each of `PbrMaterialVariants.All` but the
+  [translucent](#translucent-materials) ones, whose block no record holds and whose materials keep their groups: the instanced
+  program compiled with `PARADISE_PBR_BINDLESS_MATERIAL`, with the rigid vertex entry and the fragment entries without the
+  cutout, which is all the path draws. Under the define `Common/material.slang` declares the records (group 2, binding 0),
+  the sampler (2) and the texture table (63, the group's highest, which a bind group sizes for itself) in place of the
+  block and the textures, and the accessors read the record the fragment entry selected (`selectMaterialRecord`). They
+  are `SpirvOnly`, loaded when a group first draws through one, and laid out by `MaterialPrograms.LaidOutRecords`, which
+  holds each to the instanced program's other groups and to one group 2 between them all.
+- **Every other program is what it was.** Without the define the accessors are macros for `material`,
+  `materialExtended` and the texture named, so `pbr`, `pbrInstanced`, their variants, the depth programs and every
+  surface compile from the tokens they had. Compare the `.wgsl` and `.spv` files under `obj/…/shaders` with `main`'s
+  after a change to these headers, as for [layered](#layered-materials) ones. A function in an accessor's place copies
+  the whole block into a local in every program (measured: `pbr.wgsl` gained a 40-field constructor).
+- **Which record.** A record's index reaches the shader as a vertex input stepped per instance (location 4,
+  `MaterialRecordLocation`), not through a buffer: `GpuScene.VisibleRecords` holds each group's record over its slice of
+  a view's visible list, `GpuDrivenFeature` uploads it for every view when the groups, the views or the buffer change,
+  and the main pass binds it as vertex buffer 1. An instance reads the element its place in the visible list names,
+  the indirect record's first instance included. So a record program binds `pbrInstanced`'s seven storage buffers and
+  the records, eight a stage, the limit `StorageBufferBudgetTests` holds every embedded program to; a surface shader's
+  record program has no room for a storage buffer of its own.
+- **Order.** `GpuDrawGroup.MaterialKey` is what ends a run (`BreakBetween`) and a segment (`SameSegment`): the
+  material's ID, or one key for every group read from a record. A new condition belongs in both, as before. Variants
+  still split draws: the group's program says which variant shades it, not its record.
+- **Surface shaders.** `Bindless="true"` on a `SlangSurfaceShader` item builds `<name>.bindless` and
+  `<name>.<variant>.bindless` from `Surface/surfaceBindless.slang` where the build emits SPIR-V; the file must read the
+  material through the accessors. A surface's `<name>.options` under `obj/…/surface` holds what of its item and of the
+  build decides its wrappers and is an input of their generation, so turning `Bindless` on for a surface already built
+  writes them (`tools/slang/test_incremental_shaders.py`). Registration takes them only for a surface without bindings of
+  its own and without a vertex hook. `MaterialResourceCache.DrawRecordOf` asks the programs each time the groups form, and
+  `ReloadSurfaceShader` has them form again: a surface replaced without its record programs, as the hot-reload compiler
+  builds it today, returns its materials to bind groups.
+- **Not there yet** (step 4 of #604): a game's own parameters in the record, so that a program with bindings of its own
+  can draw from one; record programs from `SlangCompiler.GenerateSurface`; whole programs.
+
+What it saves is per call, and what it costs is per fragment. In the benchmark's scene of 400 materials on 400 meshes
+(`--materials 400`, 2,000 instances, RX 6900 XT through Mesa's Dozen, whose indirect calls cost about 0.6 ms each) the
+main pass goes from 418 calls to 7, depth priming's count draws likewise, the shadow atlas from 132 to 28, and the frame
+from 838 ms to 42 ms, the frame of the same scene with one material. With one material, where there is nothing to save,
+`Main` is 12% slower read from records (0.274 to 0.308 ms at 1280x720), since every texture is reached through the table.
+On a driver whose calls are cheap the balance is other, and is not measured yet: the
+[benchmark README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#many-materials-on-the-gpu-driven-path-604)
+has the runs and the commands.
 
 ### Compute ray tracing and probe GI
 
@@ -1270,7 +1360,7 @@ Preserve these contracts:
   count draws (`SupportsMultiDrawIndirectCount`) are the models. Dawn and the browser backend refuse the
   commands that need one.
 - GPU-driven count draws compact each *segment* of groups (consecutive groups with the same buffers, material,
-  program and winding) in order. Every `IGpuGroupPipelines` must choose its pipeline from those alone, or a
+  program and winding; groups read from [material records](#material-records) count as one material) in order. Every `IGpuGroupPipelines` must choose its pipeline from those alone, or a
   pass's draw run would split a segment; a new per-group pipeline input belongs in `SameSegment` too.
 - The backend needs dynamic rendering, synchronization2 and timeline semaphores: Vulkan 1.3, or 1.2 with the two
   extensions (Dozen under WSL2). Host passes call the `KHR` entry points when

@@ -31,6 +31,13 @@ internal sealed class ResourceTrackingRenderer : IRenderer
     public TextureCompressionFormats SupportedTextureCompression => TextureCompressionFormats.None;
     public uint UniformBufferOffsetAlignment => 256;
     public uint MaxSampledTexturesPerShaderStage { get; init; } = IRenderer.DefaultMaxSampledTexturesPerShaderStage;
+
+    /// <summary>Whether it says it has what the GPU-driven path draws material records with (#604): bindless tables and an
+    /// indirect draw's first instance.</summary>
+    public bool Bindless { get; init; }
+    public bool SupportsBindless => Bindless;
+    public uint BindlessCapacity => Bindless ? 1024u : 0u;
+    public bool SupportsIndirectFirstInstance => Bindless;
     public int ResourceCount => Buffers.Count + Textures.Count + Views.Count + Samplers.Count
         + BindGroups.Count + Pipelines.Count + ComputePipelines.Count;
 

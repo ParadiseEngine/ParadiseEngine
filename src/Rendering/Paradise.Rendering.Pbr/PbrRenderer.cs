@@ -87,6 +87,8 @@ public sealed partial class PbrRenderer : IDisposable
             HasDepthVariant = _programs.HasDepthVariant,
             CoverageGroup = () => _programs.CoverageGroup,
             ParallaxIgnored = name => LogParallaxIgnored(_log, name ?? "(unnamed)"),
+            ReadsRecords = _programs.ReadsRecords,
+            RecordGroup = () => _programs.RecordGroup,
         };
         _ctx.Materials = Materials;
 
@@ -95,6 +97,13 @@ public sealed partial class PbrRenderer : IDisposable
     }
 
     public MaterialResourceCache Materials { get; }
+
+    /// <summary>The most materials that draw from a record at once where the backend has bindless tables
+    /// (<see cref="PbrVisibility.MaterialRecords"/>); one past them keeps its bind group.</summary>
+    public const int MaxMaterialRecords = MaterialTable.MaxRecords;
+
+    /// <summary>Whether GPU-driven instances may read their materials from records on this backend.</summary>
+    public bool SupportsMaterialRecords => _programs.SupportsRecords;
 
     /// <summary>The most scene lights a frame shades, 1 to <see cref="FrameUniformsGpu.MaxSceneLights"/>;
     /// <see cref="DefaultLightBudget"/> until set.</summary>
@@ -279,6 +288,8 @@ public sealed partial class PbrRenderer : IDisposable
         _programs.ReloadSurface(Materials, programId, surface);
         // The shadow cache compares casters, not what draws them: a surface's opacity cuts its masked materials' shadows.
         Pipeline.Find<ShadowFeature>()?.InvalidateKeptViews();
+        // Whether its materials draw from their records follows the programs it came with.
+        Pipeline.Find<GpuDrivenFeature>()?.Scene.InvalidateGroups();
     }
 
     /// <summary>Replaces one of the engine's own programs, <c>Shaders.pbr</c>, <c>Shaders.shadow</c> or
@@ -638,7 +649,11 @@ public sealed partial class PbrRenderer : IDisposable
         _rendering = true;
         var submitted = false;
         var pipelines = _renderer.PipelineCreations?.Mark() ?? default;
-        try { submitted = RenderFrameCore(scene); }
+        try
+        {
+            submitted = RenderFrameCore(scene);
+            if (submitted) Materials.Records?.FrameSubmitted();
+        }
         finally
         {
             try { Pipeline.EndFrame(submitted); }

@@ -121,6 +121,15 @@ the same frame. The path needs instancing and `IRenderer.SupportsIndirectFirstIn
 `rendering.gpuDriven` switch (on by default); without them the frame stays on the CPU path, which
 remains the default. `GpuDrivenTests` compares its frames, visible lists and uploads with the CPU path.
 
+Where the backend has bindless tables (`IRenderer.SupportsBindless`: the Vulkan backend), the main pass reads
+each of these instances' materials from a record in one table instead of binding a group for it (#604), so a
+multi-draw spans materials: a scene of 400 materials draws in the calls of one. `scene.Visibility.MaterialRecords`
+(default true) turns that off, and the image is the same either way. It serves materials of the built-in program
+and of a surface shader built with `Bindless="true"`, up to `PbrRenderer.MaxMaterialRecords` (4,096) at once; the
+others keep their bind groups in the same frame. Reading a record costs a fragment a little (12% of `Main` in the
+benchmark's scene on one device), so a scene of few materials may prefer it off: see
+[material records](../../../docs/development/rendering.md#material-records).
+
 ### What stays off the path
 
 `PbrRenderer.LastPathReport` says, for the last frame, what the GPU-driven path left to the CPU path and
@@ -262,7 +271,8 @@ var leaf = renderer.Materials.AddMaterial(new PbrMaterialDesc
 A light behind the leaf lights its front, and the light's shadow is read on the light's side, so the leaf is shadowed by
 what stands between it and the light and not by itself. Only the stock programs shade it, through *translucent* variants
 that no other material draws through; a surface shader's or a whole program's material draws without it, and the renderer
-logs so. See [translucent materials](../../../docs/development/rendering.md#translucent-materials).
+logs so. On the GPU-driven path it is not read from a material record: it keeps its bind group there and ends a
+multi-draw. See [translucent materials](../../../docs/development/rendering.md#translucent-materials).
 
 ## Extended materials
 
@@ -350,6 +360,8 @@ version it was built against (`ShaderProgramDesc.ShaderApis`), and registration 
 or none, before its layout checks, naming both versions: rebuild the shader against the package the game
 runs with. A name a version replaced stays as a deprecated shim for that version, so the shader still
 builds and draws, with an MSBuild warning (`SLANG31200`) at each use that names the replacement.
+Shader API 5 adds accessors that read a material however its program was compiled, from its bind group or
+from its record: a surface shader that reads through them can be drawn from records.
 
 ## Typed material parameters
 
