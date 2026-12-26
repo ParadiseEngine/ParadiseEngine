@@ -43,8 +43,18 @@ internal readonly record struct GpuTables(BufferHandle Buffer, ulong Bytes, GpuT
 /// <summary>One primitive in one winding that the GPU-driven path draws with one indirect call per view.</summary>
 /// <param name="Index">The group's index in the GPU tables and in each view's indirect records, which is its place in draw order.</param>
 /// <param name="VertexBuffer">The buffer the group binds whole: a pooled primitive's page, or the primitive's own.</param>
+/// <param name="Record">The record the main pass reads the group's material from (<see cref="MaterialTable"/>), or -1 where it
+/// binds the material's own group.</param>
 internal readonly record struct GpuDrawGroup(int Index, PbrPrimitive Primitive, Facing Facing, int ProgramId,
-    BufferHandle VertexBuffer = default, ulong VertexBytes = 0, BufferHandle IndexBuffer = default, ulong IndexBytes = 0);
+    BufferHandle VertexBuffer = default, ulong VertexBytes = 0, BufferHandle IndexBuffer = default, ulong IndexBytes = 0, int Record = -1)
+{
+    /// <summary><see cref="MaterialKey"/> of every group whose material is read from its record: they bind one group between them.</summary>
+    public const int RecordsKey = -1;
+
+    /// <summary>What the main pass binds as the group's material, which ends a run and a segment where it changes: the
+    /// material's ID, or <see cref="RecordsKey"/>.</summary>
+    public int MaterialKey => Record >= 0 ? RecordsKey : Primitive.MaterialId;
+}
 
 /// <summary>The persistent GPU instance store of the GPU-driven path and the group table its passes draw.</summary>
 /// <remarks>Each instance keeps one slot, keyed by its identity, for as long as it stays in the scene;
@@ -115,6 +125,8 @@ internal sealed class GpuScene : IDisposable
     private uint[] _tableWords = [];
     private int[] _remap = [];
     private GpuTableOffsetsGpu _tableOffsets;
+    private uint[] _visibleRecords = [];
+    private bool _materialRecords;
 
     private BufferHandle _drawBuffer;
     private BufferHandle _instanceBuffer;
@@ -144,6 +156,19 @@ internal sealed class GpuScene : IDisposable
 
     /// <summary>How many times the group table has been rebuilt.</summary>
     public int GroupRebuilds { get; private set; }
+
+    /// <summary>Whether any group's material is read from its record.</summary>
+    public bool UsesRecords { get; private set; }
+
+    /// <summary>For each place of a view's visible list, the record of the group that owns it: what a record program's
+    /// vertices take per instance. Empty without <see cref="UsesRecords"/>.</summary>
+    public ReadOnlySpan<uint> VisibleRecords => UsesRecords ? _visibleRecords.AsSpan(0, VisibleCapacity) : default;
+
+    /// <summary>Has the groups formed again before the next frame draws them: what decides a group's program or record changed.</summary>
+    public void InvalidateGroups()
+    {
+        if (_meshCount > 0) _structureDirty = true;
+    }
 
     public BufferHandle DrawBuffer => _drawBuffer;
     public ulong DrawBytes => (ulong)_slotCapacity * (ulong)Unsafe.SizeOf<DrawUniformsGpu>();
@@ -200,15 +225,22 @@ internal sealed class GpuScene : IDisposable
         _groups.Clear();
         _groupOf.Clear();
         VisibleCapacity = 0;
+        UsesRecords = false;
         _structureDirty = false;
         _boundsDirty = true;
     }
 
     /// <summary>Brings the store up to the frame's instances and uploads what changed.</summary>
-    public void Sync(List<PbrInstance> instances, MaterialResourceCache materials)
+    /// <param name="records">Whether groups whose materials have a record are drawn from it.</param>
+    public void Sync(List<PbrInstance> instances, MaterialResourceCache materials, bool records = false)
     {
         _frame++;
         UploadedSlots = 0;
+        if (records != _materialRecords)
+        {
+            _materialRecords = records;
+            InvalidateGroups();
+        }
         var seen = 0;
         foreach (var instance in instances)
         {
@@ -435,10 +467,12 @@ internal sealed class GpuScene : IDisposable
         Array.Sort(_drawOrder, 0, _groups.Count, DrawOrderComparer.Instance);
         if (_remap.Length < _groups.Count) _remap = new int[_drawOrder.Length];
         var offset = 0;
+        UsesRecords = false;
         for (var position = 0; position < _groups.Count; position++)
         {
             var group = _drawOrder[position];
             _remap[group.Index] = position;
+            UsesRecords |= group.Record >= 0;
             var primitive = group.Primitive;
             var pooled = primitive.Ownership?.Pooled;
             _groupRecords[position] = new GpuGroupGpu
@@ -456,7 +490,21 @@ internal sealed class GpuScene : IDisposable
         var levelGroups = CollectionsMarshal.AsSpan(_levelGroups);
         for (var i = 0; i < levelGroups.Length; i++) levelGroups[i] = (uint)_remap[levelGroups[i]];
         VisibleCapacity = offset;
+        if (UsesRecords) FillVisibleRecords();
         PackTables();
+    }
+
+    /// <summary>Writes each group's record over its slice of a view's visible list; a group without one leaves zero, which
+    /// its pipeline never reads.</summary>
+    private void FillVisibleRecords()
+    {
+        if (_visibleRecords.Length < VisibleCapacity) _visibleRecords = new uint[DrawBufferCapacity.Grow(_visibleRecords.Length, VisibleCapacity)];
+        for (var position = 0; position < _groups.Count; position++)
+        {
+            var first = (int)_groupRecords[position].VisibleOffset;
+            var end = position + 1 < _groups.Count ? (int)_groupRecords[position + 1].VisibleOffset : VisibleCapacity;
+            _visibleRecords.AsSpan(first, end - first).Fill((uint)Math.Max(0, _drawOrder[position].Record));
+        }
     }
 
     /// <summary>Writes the meshes, levels, level groups and groups into one buffer of uint4s.</summary>
@@ -523,7 +571,7 @@ internal sealed class GpuScene : IDisposable
                 group = _groups.Count;
                 _groupOf.Add((primitive, mirrored), group);
                 _groups.Add(new GpuDrawGroup(group, primitive, new Facing(materials.CullOf(primitive.MaterialId), mirrored),
-                    materials.GetDrawProgramId(primitive.MaterialId)));
+                    materials.GetDrawProgramId(primitive.MaterialId), Record: _materialRecords ? materials.DrawRecordOf(primitive.MaterialId) : -1));
                 _capacities.Add(0);
             }
             _levelGroups.Add((uint)group);
@@ -569,7 +617,7 @@ internal sealed class GpuScene : IDisposable
             if (order != 0) return order;
             order = PipelineVariants.FacingIndex(x.Facing).CompareTo(PipelineVariants.FacingIndex(y.Facing));
             if (order != 0) return order;
-            order = x.Primitive.MaterialId.CompareTo(y.Primitive.MaterialId);
+            order = x.MaterialKey.CompareTo(y.MaterialKey);
             if (order != 0) return order;
             order = x.Primitive.VertexBuffer.Index.CompareTo(y.Primitive.VertexBuffer.Index);
             return order != 0 ? order : x.Index.CompareTo(y.Index);

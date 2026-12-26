@@ -1,9 +1,8 @@
-// deprecatedNameFixture.slang: a game shader written against shader API 4, which still bounds a
-// frame's shadow views by the constant limit #583 replaced with the host's budget. API 5 keeps the
+// deprecatedNameFixture.slang: a game shader written against shader API 5, which still bounds a
+// frame's shadow views by the constant limit #583 replaced with the host's budget. API 6 keeps the
 // constant as a deprecated shim (SHADER_API.md), so it compiles with a warning naming the
 // replacement; fragmentReplacement asks the frame for its count instead. ShaderApiTests.cs checks
-// that the two draw the same image, and tools/slang/test_shader_diagnostics.py that the build warns
-// at the old name.
+// that the two draw the same image.
 #include "Common/pbrCore.slang"
 
 // The frame's shadow view count made visible in the emissive.
@@ -22,7 +21,7 @@ VertexOutput vertexMain(VertexInput input)
 [shader("fragment")]
 float4 fragmentMain(FragmentInput input) : SV_Target
 {
-    // What an API 4 shader knew of the frame's views: those of each light that has any, and never
+    // What an API 5 shader knew of the frame's views: those of each light that has any, and never
     // more than the limit.
     int planned = 0;
     for (int i = 0; i < sceneLightCount(); i++)

@@ -47,6 +47,10 @@ material.slang: static const uint MaterialSpecular
 material.slang: static const uint MaterialIor
 material.slang: static const uint MaterialIridescence
 material.slang: struct MaterialUniforms { float4 baseColorFactor; float metallicFactor; float roughnessFactor; float normalScale; float occlusionStrength; float3 emissiveFactor; float transmissionFactor; float alphaCutoff; uint alphaMasked; uint extensions; float ior; UvTransform baseColorUv; UvTransform metallicRoughnessUv; UvTransform normalUv; UvTransform occlusionUv; UvTransform emissiveUv; float4 procColorA; float4 procColorB; float4 procParams; float3 sheenColorFactor; float sheenRoughnessFactor; float3 specularColorFactor; float specularFactor; float clearcoatFactor; float clearcoatRoughnessFactor; float clearcoatNormalScale; float anisotropyStrength; float anisotropyRotation; float iridescenceFactor; float iridescenceIor; float iridescenceThicknessMinimum; float iridescenceThicknessMaximum; }
+// How a shader reads its fragment's material, bound or from its record (#604): macros.
+material.slang: #define materialUniforms
+material.slang: #define materialExtendedUniforms
+material.slang: #define materialTexture
 material.slang: binding(0, 2) ConstantBuffer<MaterialUniforms> material
 material.slang: binding(1, 2) Texture2D<float4> baseColorTexture
 material.slang: binding(2, 2) SamplerState baseColorSampler
@@ -76,6 +80,12 @@ material.slang: binding(39, 2) Texture2D<float4> materialTransmissionTexture
 material.slang: binding(40, 2) Texture2D<float4> materialDetailColorTexture
 material.slang: binding(41, 2) Texture2D<float4> materialDetailNormalTexture
 material.slang: binding(42, 2) Texture2D<float4> materialHeightTexture
+// In a program compiled with PARADISE_PBR_BINDLESS_MATERIAL, in place of the bindings above but the sampler:
+material.slang: struct MaterialTextureSlots { uint baseColorTexture; uint metallicRoughnessTexture; uint normalTexture; uint occlusionTexture; uint emissiveTexture; uint materialClearcoatTexture; uint materialClearcoatNormalTexture; uint materialSheenTexture; uint materialAnisotropyTexture; uint materialSpecularTexture; uint materialIridescenceTexture; uint materialTransmissionTexture; uint materialDetailColorTexture; uint materialDetailNormalTexture; uint materialHeightTexture; uint padding; }
+material.slang: struct MaterialRecord { MaterialUniforms uniforms; ExtendedMaterialUniforms extended; MaterialTextureSlots textures; }
+material.slang: binding(0, 2) StructuredBuffer<MaterialRecord> materialRecords
+material.slang: binding(63, 2) Texture2D<float4> materialTextures[]
+material.slang: void selectMaterialRecord(uint)
 material.slang: float2 transformUv(UvTransform, float2)
 material.slang: float2 transformBaseColorUv(float2)
 material.slang: float2 transformMetallicRoughnessUv(float2)
@@ -86,12 +96,12 @@ material.slang: bool materialCovers(float)
 material.slang: float materialCoverageAlpha(float2)
 lighting.slang: static const float PI
 lighting.slang: static const int MaxSceneLights
+lighting.slang: static const int MaxShadowViews
 lighting.slang: struct SceneLight { float4 positionAndType; float4 directionAndRange; float4 colorAndIntensity; float4 spotAngles; float4 shadowAtlas; float4 sizeParams; }
 lighting.slang: struct FrameLightSets { uint sun; uint lists; uint everyFirst; uint everyEnd; }
 lighting.slang: struct FrameUniforms { float4 cameraPos; float4 ambient; float4 ambientEquator; float4 ambientGround; float4 aaSettings; float4 ambientSh[9]; float4 cameraForward; float4 clusterParams; float4 shadowSettings; float4 time; float4 shadowFilter; float4x4 invViewProj; float4x4 viewProj; float4 contactShadowSettings; FrameLightSets lightSets; }
 lighting.slang: binding(0, 1) ConstantBuffer<FrameUniforms> frame
 lighting.slang: int sceneLightCount()
-lighting.slang: int shadowViewCount()
 lighting.slang: SceneLight sceneLight(int)
 lighting.slang: float4 shadowViewClip(int, float3)
 lighting.slang: float4 shadowViewRect(int)
@@ -106,6 +116,11 @@ pbrInstancing.slang: struct InstancedFragmentInput { FragmentInput surface; noin
 pbrInstancing.slang: uint pbrInstanceSlot(uint)
 pbrInstancing.slang: VertexOutput pbrTransformVertexInstanced(VertexInput, uint)
 pbrInstancing.slang: DrawUniforms pbrInstanceDraw(uint)
+// In a program compiled with PARADISE_PBR_BINDLESS_MATERIAL:
+pbrInstancing.slang: static const int MaterialRecordLocation
+pbrInstancing.slang: struct RecordVertexOutput { VertexOutput surface; nointerpolation uint materialRecord; }
+pbrInstancing.slang: struct RecordFragmentInput { FragmentInput surface; nointerpolation uint instanceDrawIndex; nointerpolation uint materialRecord; }
+pbrInstancing.slang: RecordVertexOutput pbrTransformVertexRecord(VertexInput, uint, uint)
 surfaceShader.slang: typealias SurfaceInput
 surfaceShader.slang: struct SurfaceVertex { float3 position; float3 normal; float4 tangent; float2 texcoord; float time; }
 materialParameters.slang: struct RangeAttribute { float minimum; float maximum; }

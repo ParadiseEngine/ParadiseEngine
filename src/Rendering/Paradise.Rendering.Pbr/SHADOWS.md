@@ -299,8 +299,9 @@ reaches a froxel, directional ones included, its slots below 64 as two mask word
 first, so it sums in the order the masks' bits gave, and finds the sun (the lowest directional slot) in
 `frame.lightSets.sun`. A
 custom shader that calls `shadePbrCore` is unaffected; one that read `clusterMasks` or `frame.lightMasks`
-itself moves to those accessors: shader API 5 removed the two names (`Shaders/SHADER_API.md`).
+itself built with shader API 4's deprecation warnings and no longer compiles against shader API 5, which
+removed those shims: it reads through those accessors (`Shaders/SHADER_API.md`).
 
 A frame's shadow views are counted in `frame.shadowFilter.w`, read through `shadowViewCount()`. The constant
-`MaxShadowViews` that bounded them at 384 is a deprecated shim of shader API 5, worth 4,096, the most a
+`MaxShadowViews` that bounded them at 384 is a deprecated shim of shader API 6, worth 4,096, the most a
 [budget](#view-budget-583) can be.

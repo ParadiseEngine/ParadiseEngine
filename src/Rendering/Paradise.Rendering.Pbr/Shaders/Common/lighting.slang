@@ -9,11 +9,11 @@ static const float PI = 3.14159265359;
 // frame's own count is sceneLightCount(): loop to that. Mirrored by FrameUniformsGpu.MaxSceneLights.
 static const int MaxSceneLights = 1024;
 
-// Shader API 5 shim (SHADER_API.md): the constant 384 views that was a frame's limit. How many views a frame plans
+// Shader API 6 shim (SHADER_API.md): the constant 384 views that was a frame's limit. How many views a frame plans
 // is the host's budget now (ShadowFeature.ViewBudget), and no shader table is sized by a limit: a frame's own count
 // is shadowViewCount(). Kept as the most any budget can be (FrameUniformsGpu.MaxShadowViews), so a shader that
-// bounds by it stays right, with a warning that names the replacement. Shader API 6 removes it.
-[deprecated("shader API 5: MaxShadowViews is shadowViewCount(), the views this frame planned, which the host's ShadowFeature.ViewBudget limits")]
+// bounds by it stays right, with a warning that names the replacement. Shader API 7 removes it.
+[deprecated("shader API 6: MaxShadowViews is shadowViewCount(), the views this frame planned, which the host's ShadowFeature.ViewBudget limits")]
 static const int MaxShadowViews = 4096;
 
 struct SceneLight

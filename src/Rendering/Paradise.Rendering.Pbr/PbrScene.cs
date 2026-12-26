@@ -464,6 +464,14 @@ public sealed class PbrVisibility
     /// instances: the CPU path's draws are frustum-culled but not occlusion-culled (#466). See
     /// <see cref="GpuDrivenFeature"/>.</remarks>
     public bool GpuDriven;
+
+    /// <summary>With <see cref="GpuDriven"/>, on a backend with bindless tables (<see cref="IRenderer.SupportsBindless"/>): the main
+    /// pass reads each instance's material from its record in one table, so that one multi-draw spans materials.</summary>
+    /// <remarks>False binds a material's own group for its draws there too, as every other backend and the CPU path do; the
+    /// image is the same. A material draws from its record when it is of the built-in program, or of a surface shader
+    /// built with <c>Bindless="true"</c> and no binding of its own, and the table has room for it
+    /// (<see cref="PbrRenderer.MaxMaterialRecords"/> materials at once); the others keep their groups in the same frame.</remarks>
+    public bool MaterialRecords = true;
 }
 
 /// <summary>Fine direct-light shadows from the visible depth buffer, complementing shadow maps.

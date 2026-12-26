@@ -6,7 +6,8 @@ namespace Paradise.Rendering.Pbr.Test;
 
 /// <summary>The PBR shader API (#554): the headers declare what the current version's record lists, a compiled
 /// program carries the version it was compiled against, registration refuses another version before any layout
-/// check, and a name kept as a deprecated shim draws what its replacement draws.</summary>
+/// check, the only deprecated shims are the current version's, and a name kept as one draws what its replacement
+/// draws.</summary>
 public partial class ShaderApiTests
 {
     /// <summary>The headers, SHADER_API.md and the version records, copied beside the tests by the project.</summary>
@@ -87,6 +88,7 @@ public partial class ShaderApiTests
         await Assert.That(PbrShaderApi.VersionOf(Fixture("waterFixture"))).IsEqualTo(PbrShaderApi.Version);
         await Assert.That(PbrShaderApi.VersionOf(Fixture("instancedMaterialFixture"))).IsEqualTo(PbrShaderApi.Version);
         await Assert.That(PbrShaderApi.VersionOf(Fixture("deprecatedNameFixture"))).IsEqualTo(PbrShaderApi.Version);
+        await Assert.That(PbrShaderApi.VersionOf(ShaderPrograms.Load(MaterialPrograms.RecordProgram))).IsEqualTo(PbrShaderApi.Version);
         await Assert.That(PbrShaderApi.VersionOf(ShaderPrograms.Load("Shaders.pbr"))).IsEqualTo(PbrShaderApi.Version);
         // A program that does not include the material block records nothing.
         await Assert.That(Fixture("gpuTablesFixture").ShaderApis).IsEmpty();
@@ -99,7 +101,7 @@ public partial class ShaderApiTests
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
 
         await Assert.That(pbr.RegisterMaterialProgram(Fixture("surfaceFixture"))).IsEqualTo(1);
-        await Assert.That(pbr.RegisterMaterialProgram(Fixture("deprecatedNameFixture"), "vertexMain", "fragmentMain")).IsEqualTo(2);
+        await Assert.That(pbr.RegisterMaterialProgram(Fixture("waterFixture"))).IsEqualTo(2);
     }
 
     /// <summary>The refusal comes before the layout checks, whose messages name an offset or a binding rather than the

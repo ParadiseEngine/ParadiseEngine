@@ -16,8 +16,8 @@ float3 sampleNormal(float2 texcoord, float3 worldNormal, float4 worldTangent)
 {
     // Normal maps are two-channel (BC5, or the RGBA fallback's swizzled equivalent): only R/G
     // carry data. Reconstruct Z from the scaled XY: z = sqrt(1 - x*x - y*y).
-    float2 nxy = normalTexture.Sample(baseColorSampler, transformNormalUv(texcoord)).xy * 2.0 - 1.0;
-    nxy *= material.normalScale;
+    float2 nxy = materialTexture(normalTexture).Sample(baseColorSampler, transformNormalUv(texcoord)).xy * 2.0 - 1.0;
+    nxy *= materialUniforms().normalScale;
     float nz = sqrt(saturate(1.0 - dot(nxy, nxy)));
     float3 normalSample = float3(nxy, nz);
 
@@ -121,7 +121,7 @@ MaterialSampling surfaceSampling(FragmentInput input)
 /// has no field here; shading.slang takes it.
 void applyExtensionTextures<let Featured : bool>(ExtensionTexels texels, inout PbrSurface surface)
 {
-    uint textures = materialExtended.textures;
+    uint textures = materialExtendedUniforms().textures;
     if ((textures & MaterialClearcoatTexture) != 0u)
     {
         surface.clearcoat *= texels.clearcoat.r;
@@ -134,7 +134,7 @@ void applyExtensionTextures<let Featured : bool>(ExtensionTexels texels, inout P
         surface.sheenColor *= texels.sheen.rgb;
         surface.sheenRoughness *= texels.sheen.a;
     }
-    if (Featured && materialIsTriplanar() && (material.extensions & MaterialAnisotropy) != 0u)
+    if (Featured && materialIsTriplanar() && (materialUniforms().extensions & MaterialAnisotropy) != 0u)
     {
         // Along the projections, with a texture and without, and turned by the material's angle already.
         surface.anisotropyDirection = texels.anisotropyDirection.xy;
@@ -153,7 +153,7 @@ void applyExtensionTextures<let Featured : bool>(ExtensionTexels texels, inout P
     if ((textures & MaterialIridescenceTexture) != 0u)
     {
         surface.iridescence *= texels.iridescence.r;
-        surface.iridescenceThickness = lerp(material.iridescenceThicknessMinimum, material.iridescenceThicknessMaximum, texels.iridescence.g);
+        surface.iridescenceThickness = lerp(materialUniforms().iridescenceThicknessMinimum, materialUniforms().iridescenceThicknessMaximum, texels.iridescence.g);
     }
 }
 #endif
@@ -192,43 +192,43 @@ PbrSurface resolvePbrSurfaceUnmasked(FragmentInput input)
     float4 metallicRoughnessSample = texels.metallicRoughness;
 #else
     float2 baseUv = transformBaseColorUv(input.texcoord);
-    float4 baseColorSample = baseColorTexture.Sample(baseColorSampler, baseUv);
-    surface.baseColor = baseColorSample * material.baseColorFactor;
+    float4 baseColorSample = materialTexture(baseColorTexture).Sample(baseColorSampler, baseUv);
+    surface.baseColor = baseColorSample * materialUniforms().baseColorFactor;
 
-    float4 metallicRoughnessSample = metallicRoughnessTexture.Sample(baseColorSampler, transformMetallicRoughnessUv(input.texcoord));
+    float4 metallicRoughnessSample = materialTexture(metallicRoughnessTexture).Sample(baseColorSampler, transformMetallicRoughnessUv(input.texcoord));
 #endif
-    surface.metallic = saturate(material.metallicFactor * metallicRoughnessSample.b);
-    surface.roughness = max(material.roughnessFactor * metallicRoughnessSample.g, 0.04); // clamp to avoid division by zero
+    surface.metallic = saturate(materialUniforms().metallicFactor * metallicRoughnessSample.b);
+    surface.roughness = max(materialUniforms().roughnessFactor * metallicRoughnessSample.g, 0.04); // clamp to avoid division by zero
 
     // Procedural material: override the sampled surface from a noise recipe (object-space, animated
     // by frame.time). The result then flows through the normal PBR lighting.
     float3 procEmissive = float3(0.0, 0.0, 0.0);
-    int procKind = int(material.procParams.x + 0.5);
+    int procKind = int(materialUniforms().procParams.x + 0.5);
     if (procKind >= 1)
     {
         ProcResult pr = evalProcedural(
-            procKind, input.objectPos * material.procParams.y, frame.time.x * material.procParams.z,
-            material.procColorA.rgb, material.procColorB.rgb);
+            procKind, input.objectPos * materialUniforms().procParams.y, frame.time.x * materialUniforms().procParams.z,
+            materialUniforms().procColorA.rgb, materialUniforms().procColorB.rgb);
         surface.baseColor = float4(pr.albedo, surface.baseColor.a);
         surface.roughness = max(pr.roughness, 0.04);
         surface.metallic = pr.metallic;
-        procEmissive = pr.emissive * material.procParams.w;
+        procEmissive = pr.emissive * materialUniforms().procParams.w;
     }
 
     // Back-facing fragments shade with the negated geometric normal (Godot's double-sided
     // convention: `normal_interp * (FRONT_FACING ? 1.0 : -1.0)` before normal mapping).
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL
     surface.N = texels.normal;
-    surface.occlusion = lerp(1.0, texels.occlusion, material.occlusionStrength);
-    surface.emissive = texels.emissive * material.emissiveFactor + procEmissive;
+    surface.occlusion = lerp(1.0, texels.occlusion, materialUniforms().occlusionStrength);
+    surface.emissive = texels.emissive * materialUniforms().emissiveFactor + procEmissive;
 #else
     float3 geometricNormal = input.isFrontFace ? input.worldNormal : -input.worldNormal;
     surface.N = sampleNormal(input.texcoord, geometricNormal, input.worldTangent);
 
-    float occlusionSample = occlusionTexture.Sample(baseColorSampler, transformOcclusionUv(input.texcoord)).r;
-    surface.occlusion = lerp(1.0, occlusionSample, material.occlusionStrength);
+    float occlusionSample = materialTexture(occlusionTexture).Sample(baseColorSampler, transformOcclusionUv(input.texcoord)).r;
+    surface.occlusion = lerp(1.0, occlusionSample, materialUniforms().occlusionStrength);
 
-    surface.emissive = emissiveTexture.Sample(baseColorSampler, transformEmissiveUv(input.texcoord)).rgb * material.emissiveFactor
+    surface.emissive = materialTexture(emissiveTexture).Sample(baseColorSampler, transformEmissiveUv(input.texcoord)).rgb * materialUniforms().emissiveFactor
                      + procEmissive;
 #endif
 

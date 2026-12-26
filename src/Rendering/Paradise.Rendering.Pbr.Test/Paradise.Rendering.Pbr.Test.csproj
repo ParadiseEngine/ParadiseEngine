@@ -7,8 +7,7 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <Nullable>enable</Nullable>
-    <!-- deprecatedNameFixture.slang names the shader API 5 shim on purpose;
-         tools/slang/test_shader_diagnostics.py checks the warnings it builds with. -->
+    <!-- deprecatedNameFixture.slang names the shader API 6 shim on purpose. -->
     <NoWarn>$(NoWarn);SLANG31200</NoWarn>
   </PropertyGroup>
 
@@ -29,6 +28,8 @@
          each with bindings of its own; rawSurface opts out, for a binding the generator would refuse. -->
     <SlangSurfaceShader Include="Shaders/Surfaces/*.slang" />
     <SlangSurfaceShader Update="Shaders/Surfaces/rawSurface.slang" MaterialParameters="false" />
+    <!-- Reads its material through the accessors, so it is built to read records too (MaterialRecordTests). -->
+    <SlangSurfaceShader Update="Shaders/Surfaces/recordSurface.slang" Bindless="true" />
   </ItemGroup>
 
   <ItemGroup>
