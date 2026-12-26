@@ -346,6 +346,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         // The sun takes one of the scene's light slots.
         if (1 + options.PointLights + options.OffScreenLights + options.SpotLights > FrameUniformsGpu.MaxSceneLights)
             throw new ArgumentException($"At most {FrameUniformsGpu.MaxSceneLights - 1} point and spot lights fit beside the sun.");
+        if (options.Decals > PbrDecals.MaxDecals)
+            throw new ArgumentException($"A frame draws at most {PbrDecals.MaxDecals} decals.");
+        if (options.FogVolumes > PbrFogVolume.MaxPerScene)
+            throw new ArgumentException($"A frame's fog holds at most {PbrFogVolume.MaxPerScene} volumes.");
         return options;
     }
 

@@ -497,7 +497,9 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 | `lights` | Lights (#369) | 12,500 instances, 40 point and 8 spot lights in view, 15 off screen: 64 with the sun, what the froxel masks hold | `Main`, `LightCull.Bin`, `cpu.Setup` |
 | `lights-256`, `lights-1024` | Lights beyond 64 (#553) | as `lights`, with 256 and 1,024 lights in the same proportions on the same field; `--light-field 2` and `4` keep the scenario's spacing instead | as `lights` |
 | `decals` | Decals beyond 32 (#621) | 12,500 instances and 32 decals in view, the most a frame drew before their froxel sets | `Main`, `LightCull.Bin`, `cpu.Setup` |
+| `decals-256`, `decals-1024` | Decals beyond 32 (#621) | as `decals`, with 256 and 1,024 decals on the same field, where they overlap their neighbours | as `decals` |
 | `fog-volumes` | Fog volumes beyond 16 (#621) | 12,500 instances and 16 fog volumes in view, the most a scene held before their froxel sets; `--fog-integration march` marches them | `Fog.Froxels.Scatter` or `Fog.Integrate`, `LightCull.Bin`, `cpu.Setup` |
+| `fog-volumes-256` | Fog volumes beyond 16 (#621) | as `fog-volumes`, with 256 volumes on the same field | as `fog-volumes` |
 | `shadows` | Shadow caching, shadow update budget, caster culling by receivers | 12,500 static instances, the sun, 8 shadowed point and 8 shadowed spot lights | `Shadow.Atlas`, Shadow calls, `cpu.Compile` |
 | `shadows-moving` | Shadow caching, shadow update budget | `shadows` with 500 instances moving every frame | as `shadows` |
 | `culling` | Spatial index for CPU culling, screen-size culling | 50,000 instances, 1,000 of them moving, and 50,000 pieces of debris | `cpu.Partition`, `cpu.Compile`, `Main`, Scene calls |

@@ -40,7 +40,7 @@ internal sealed class PbrFallbackResources : IDisposable
     public ProbeFrameData Probes() => new(_zero, 144, _zero, 16, _linear, 0, _zero, 8);
 
     public DecalFrameData Decals() => new(_zero, 16, _zero,
-        (ulong)(PbrDecals.MaxDecals * Unsafe.SizeOf<DecalDataGpu>()), _targets.ArrayView(_targets.Black), _linear);
+        (ulong)(DecalFeature.InitialDecals * Unsafe.SizeOf<DecalDataGpu>()), _targets.ArrayView(_targets.Black), _linear);
 
     public BufferHandle Ssao => _zero;
 

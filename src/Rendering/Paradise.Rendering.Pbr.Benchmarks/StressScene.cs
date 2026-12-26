@@ -57,6 +57,8 @@ internal static class StressScene
         pbr.LightBudget = Math.Max(pbr.LightBudget, scene.Lights.Count);
         AddDecals(scene, options);
         AddFogVolumes(scene, options);
+        pbr.DecalBudget = Math.Max(pbr.DecalBudget, options.Decals);
+        pbr.FogVolumeBudget = Math.Max(pbr.FogVolumeBudget, options.FogVolumes);
         AddDebris(pbr, scene, options, materials[3]);
         AddTransparent(pbr, scene, options, random);
         var characters = AddCharacters(pbr, scene, options, materials[5]);
@@ -375,8 +377,9 @@ internal static class StressScene
     }
 
     /// <summary>Decals 2.5 m across and 2 m deep projected down onto the ground and the instances standing on it, four
-    /// tints by turns, each painted over the one before it where they overlap.</summary>
-    private static void AddDecals(PbrScene scene, Options options)
+    /// tints by turns, each painted over the one before it where they overlap. Needs no renderer, so
+    /// <see cref="VolumeGrid"/> places the same decals without drawing anything.</summary>
+    public static void AddDecals(PbrScene scene, Options options)
     {
         var materials = new PbrDecalMaterial[4];
         for (var m = 0; m < materials.Length; m++)
@@ -404,7 +407,7 @@ internal static class StressScene
     }
 
     /// <summary>Fog volumes 5 m across and 4 m high standing on the ground, in the fog <c>--with fog</c> turns on.</summary>
-    private static void AddFogVolumes(PbrScene scene, Options options)
+    public static void AddFogVolumes(PbrScene scene, Options options)
     {
         for (var i = 0; i < options.FogVolumes; i++)
         {

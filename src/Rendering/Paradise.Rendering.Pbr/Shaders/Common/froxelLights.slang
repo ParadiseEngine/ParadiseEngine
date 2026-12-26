@@ -17,6 +17,12 @@
 // directional ones included. Binned conservatively (a light's sphere against the froxel's bounding box), so a set may
 // hold a light that adds nothing there (its attenuation is zero), never miss one that adds something: the sets cull
 // and must not change a pixel. Valid while clustering is on (frame.clusterParams.x >= 1).
+//
+// After the lights' records the buffer holds a table of records for each other kind of thing a frame bins (#621): the
+// decals a froxel's fragments may lie in, and the fog volumes a froxel's points may lie in or, in a frame that marches
+// its fog, the fog volumes a screen tile's rays may cross. Each record is a light record's four words over that kind's
+// slots, its list among the lights' lists. Where a table starts is told to its readers (decalFrame.settings.y, the
+// fog's uniforms), zero where the frame holds none; read one through slotRecord.
 [[vk::binding(3, 1)]]
 StructuredBuffer<uint> froxelLights;
 
@@ -128,7 +134,9 @@ struct LightSet
     [mutating]
     bool next(out uint slot)
     {
-        return nextMasked(slot) || (nextWindow() && nextMasked(slot));
+        if (nextMasked(slot)) return true;
+        if (!nextWindow()) return false;
+        return nextMasked(slot);
     }
 };
 
@@ -161,6 +169,47 @@ LightSet everySceneLight()
     set.base = 0u;
     set.list = uint2(frame.lightSets.everyFirst, frame.lightSets.everyEnd);
     return set;
+}
+
+/// A set of decals or of fog volumes: slots, lowest first, as a light set is.
+typealias SlotSet = LightSet;
+
+/// The set a record of a decal or fog volume table holds. Its list is read only where `lists` says the frame's sets
+/// of that kind hold any, as a light record's is.
+SlotSet slotRecord(uint record, bool lists)
+{
+    uint at = record * LightRecordWords;
+    SlotSet set;
+    set.mask = uint2(froxelLights[at], froxelLights[at + 1u]);
+    set.base = 0u;
+    set.list = uint2(0u, 0u);
+    if (lists)
+    {
+        uint first = froxelLights[at + 2u] * 2u;
+        set.list = uint2(first, first + froxelLights[at + 3u]);
+    }
+    return set;
+}
+
+/// Every slot below a count: what a reader walks where the frame binned no sets of its kind.
+SlotSet everySlot(uint count)
+{
+    SlotSet set;
+    set.mask.x = count >= 32u ? 0xffffffffu : (1u << count) - 1u;
+    set.mask.y = count >= MaskedSlots ? 0xffffffffu : count > 32u ? (1u << (count - 32u)) - 1u : 0u;
+    set.base = 0u;
+    set.list = count > MaskedSlots ? uint2(EverySlotPosition + MaskedSlots, EverySlotPosition + count) : uint2(0u, 0u);
+    return set;
+}
+
+/// The screen tile under a pixel: the record, within its table, of a set binned by tile column.
+uint tileAt(float2 pixel)
+{
+    int tilesX = (int)frame.clusterParams.x;
+    int tilesY = (int)frame.clusterParams.y;
+    int tileX = clamp((int)(pixel.x / 32.0), 0, tilesX - 1);
+    int tileY = clamp((int)(pixel.y / 32.0), 0, tilesY - 1);
+    return (uint)(tileY * tilesX + tileX);
 }
 
 /// The lights that reach froxel f, lowest slot first, while clustering is on: the lights a point there shades.

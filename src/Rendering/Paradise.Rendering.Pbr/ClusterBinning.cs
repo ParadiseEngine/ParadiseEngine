@@ -72,7 +72,13 @@ internal static class ClusterBinning
     /// froxel's frustum, never smaller than it.</summary>
     public static void FroxelBounds(
         in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, int tileX, int tileY, int slice,
-        out Vector3 min, out Vector3 max)
+        out Vector3 min, out Vector3 max) =>
+        TileBounds(grid, tileX, tileY, sliceDepths[slice], sliceDepths[slice + 1], out min, out max);
+
+    /// <summary>The view-space bounding box of one tile between two view depths: a froxel's between its slice's, a
+    /// tile column's between the depths a box spans.</summary>
+    public static void TileBounds(
+        in ClusterGrid grid, int tileX, int tileY, float near, float far, out Vector3 min, out Vector3 max)
     {
         var x0 = tileX * (float)TileSize;
         var y0 = tileY * (float)TileSize;
@@ -81,8 +87,6 @@ internal static class ClusterBinning
 
         var corner00 = NdcCorner(grid, x0, y0);
         var corner11 = NdcCorner(grid, x1, y1);
-        var near = sliceDepths[slice];
-        var far = sliceDepths[slice + 1];
         var mapping = grid.Mapping;
 
         // Validated projections have no XY mixing, so these diagonals contain every axis extremum.
@@ -104,6 +108,109 @@ internal static class ClusterBinning
             : new Vector4(Vector3.Transform(light.Position, view), MathF.Max(light.Range, 0.01f)),
         Slot = (uint)slot,
     };
+
+    /// <summary>A unit cube under <paramref name="transform"/>, which a decal and a fog volume both are (#621), as binning
+    /// sees it: its centre in view space, half its view-space bounding box and the radius of its bounding sphere.</summary>
+    /// <remarks>Padded by the float steps a reader's position may be off by: a fragment finds its froxel from its pixel
+    /// and tests the box with its interpolated world position, which agree to a few steps of the coordinates'
+    /// magnitude, and a decal's edge, unlike a light's range, can be hard. A box that is not finite reaches every
+    /// froxel.</remarks>
+    public static CullBoxGpu CullBox(in Matrix4x4 transform, in Matrix4x4 view, Vector3 eye, int slot)
+    {
+        var toView = transform * view;
+        var centre = toView.Translation;
+        var x = new Vector3(toView.M11, toView.M12, toView.M13) * 0.5f;
+        var y = new Vector3(toView.M21, toView.M22, toView.M23) * 0.5f;
+        var z = new Vector3(toView.M31, toView.M32, toView.M33) * 0.5f;
+        var extent = Vector3.Abs(x) + Vector3.Abs(y) + Vector3.Abs(z);
+        var radius = MathF.Sqrt(MathF.Max(
+            MathF.Max((x + y + z).LengthSquared(), (x + y - z).LengthSquared()),
+            MathF.Max((x - y + z).LengthSquared(), (x - y - z).LengthSquared())));
+        var pad = radius * 1e-4f + (eye.Length() + centre.Length() + radius) * 1e-5f + 1e-5f;
+        if (!float.IsFinite(pad) || !(radius + pad < UnboundedRange))
+            return new CullBoxGpu { Extent = new Vector3(UnboundedRange), Radius = UnboundedRange, Slot = (uint)slot };
+        return new CullBoxGpu { Centre = centre, Radius = radius + pad, Extent = extent + new Vector3(pad), Slot = (uint)slot };
+    }
+
+    /// <summary>Whether a box may reach bounds, by its bounding box and its bounding sphere: the test binning makes of
+    /// a decal or a fog volume against a froxel.</summary>
+    public static bool Reaches(in CullBoxGpu box, Vector3 min, Vector3 max)
+    {
+        var delta = Vector3.Abs(box.Centre - Vector3.Clamp(box.Centre, min, max));
+        return delta.X <= box.Extent.X && delta.Y <= box.Extent.Y && delta.Z <= box.Extent.Z
+            && Vector3.Dot(delta, delta) <= box.Radius * box.Radius;
+    }
+
+    /// <summary>Whether a box may reach a tile's column: the tile's bounds over the depths the box spans, in front of
+    /// the eye. What a ray through any pixel of the tile can meet of the box lies there, whatever the camera's near
+    /// and far planes.</summary>
+    public static bool ReachesColumn(in ClusterGrid grid, in CullBoxGpu box, int tileX, int tileY)
+    {
+        var near = MathF.Max(-box.Centre.Z - box.Extent.Z, 0f);
+        var far = -box.Centre.Z + box.Extent.Z;
+        if (far < 0f) return false;
+        TileBounds(grid, tileX, tileY, near, far, out var min, out var max);
+        return Reaches(box, min, max);
+    }
+
+    /// <summary>How many of <paramref name="boxes"/> reach one froxel: the length of its set from <see cref="BinBoxes"/>.</summary>
+    public static int CountBoxes(
+        in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, ReadOnlySpan<CullBoxGpu> boxes, int froxel)
+    {
+        var tileX = froxel % grid.TilesX;
+        var tileY = froxel / grid.TilesX % grid.TilesY;
+        var slice = froxel / (grid.TilesX * grid.TilesY);
+        FroxelBounds(grid, sliceDepths, tileX, tileY, slice, out var min, out var max);
+        var count = 0;
+        foreach (ref readonly var box in boxes)
+            if (Reaches(box, min, max)) count++;
+        return count;
+    }
+
+    /// <summary>How many of <paramref name="boxes"/> reach one tile's column: the length of its set from
+    /// <see cref="BinColumns"/>.</summary>
+    public static int CountColumn(in ClusterGrid grid, ReadOnlySpan<CullBoxGpu> boxes, int tile)
+    {
+        var count = 0;
+        foreach (ref readonly var box in boxes)
+            if (ReachesColumn(grid, box, tile % grid.TilesX, tile / grid.TilesX)) count++;
+        return count;
+    }
+
+    /// <summary>Every froxel's set of boxes, exactly as the compute pass writes it: froxel f's slots are
+    /// <c>slots[starts[f]..starts[f + 1]]</c>, in the order of <paramref name="boxes"/> (ascending slots).</summary>
+    public static void BinBoxes(
+        in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, ReadOnlySpan<CullBoxGpu> boxes,
+        Span<int> starts, List<ushort> slots)
+    {
+        slots.Clear();
+        for (var froxel = 0; froxel < grid.FroxelCount; froxel++)
+        {
+            starts[froxel] = slots.Count;
+            var tileX = froxel % grid.TilesX;
+            var tileY = froxel / grid.TilesX % grid.TilesY;
+            var slice = froxel / (grid.TilesX * grid.TilesY);
+            FroxelBounds(grid, sliceDepths, tileX, tileY, slice, out var min, out var max);
+            foreach (ref readonly var box in boxes)
+                if (Reaches(box, min, max)) slots.Add((ushort)box.Slot);
+        }
+        starts[grid.FroxelCount] = slots.Count;
+    }
+
+    /// <summary>Every tile column's set of boxes, as the compute pass writes it for a frame that marches its fog: tile
+    /// t's slots are <c>slots[starts[t]..starts[t + 1]]</c>, t being <c>tileY · tilesX + tileX</c>.</summary>
+    public static void BinColumns(in ClusterGrid grid, ReadOnlySpan<CullBoxGpu> boxes, Span<int> starts, List<ushort> slots)
+    {
+        slots.Clear();
+        var tiles = grid.TilesX * grid.TilesY;
+        for (var tile = 0; tile < tiles; tile++)
+        {
+            starts[tile] = slots.Count;
+            foreach (ref readonly var box in boxes)
+                if (ReachesColumn(grid, box, tile % grid.TilesX, tile / grid.TilesX)) slots.Add((ushort)box.Slot);
+        }
+        starts[tiles] = slots.Count;
+    }
 
     /// <summary>Whether a light's sphere reaches a froxel's bounding box: the one test binning makes.</summary>
     private static bool Reaches(in CullLightGpu light, Vector3 min, Vector3 max)
@@ -170,17 +277,68 @@ internal static class ClusterBinning
         return bound;
     }
 
+    /// <summary><see cref="SlotBound"/> for boxes binned a froxel (<see cref="BinBoxes"/>): each box's extent in
+    /// froxels by its view-space bounding box, never fewer than its sets name it in.</summary>
+    public static long BoxSlotBound(in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, ReadOnlySpan<CullBoxGpu> boxes)
+    {
+        var bound = 0L;
+        foreach (ref readonly var box in boxes)
+        {
+            bound += box.Radius >= UnboundedRange
+                ? grid.FroxelCount
+                : FroxelExtent(grid, sliceDepths, box.Centre, Widened(box.Extent.X), Widened(box.Extent.Y), Widened(box.Extent.Z));
+        }
+        return bound;
+    }
+
+    /// <summary><see cref="SlotBound"/> for boxes binned a tile column (<see cref="BinColumns"/>): the tiles each box's
+    /// bounding box can meet over the depths it spans.</summary>
+    public static long ColumnSlotBound(in ClusterGrid grid, ReadOnlySpan<CullBoxGpu> boxes)
+    {
+        var bound = 0L;
+        var tiles = (long)grid.TilesX * grid.TilesY;
+        foreach (ref readonly var box in boxes)
+        {
+            var depth = Widened(box.Extent.Z);
+            var far = -box.Centre.Z + depth;
+            if (box.Radius >= UnboundedRange || !double.IsFinite(far) || !float.IsFinite(box.Centre.X) || !float.IsFinite(box.Centre.Y))
+            {
+                bound += tiles;
+                continue;
+            }
+            if (far < 0) continue;
+            var near = (float)Math.Max(-box.Centre.Z - depth, 0.0);
+            var columns = TileSpan(grid.Mapping.OriginScale.X, grid.Mapping.OriginOffset.X, grid.Mapping.DepthScale.X,
+                grid.Mapping.DepthOffset.X, box.Centre.X, Widened(box.Extent.X), near, (float)far, grid.Width, grid.TilesX, flip: false);
+            var rows = TileSpan(grid.Mapping.OriginScale.Y, grid.Mapping.OriginOffset.Y, grid.Mapping.DepthScale.Y,
+                grid.Mapping.DepthOffset.Y, box.Centre.Y, Widened(box.Extent.Y), near, (float)far, grid.Height, grid.TilesY, flip: true);
+            bound += (long)columns * rows;
+        }
+        return bound;
+    }
+
+    /// <summary>A reach a hair wider than the compute pass's count takes (1.0001 times), for a bound.</summary>
+    private static double Widened(float reach) => (double)reach * 1.001 + 1e-4;
+
     private static long FroxelExtent(in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, in CullLightGpu light)
     {
         if (light.ViewPositionRange.W >= UnboundedRange) return grid.FroxelCount;
-        var radius = (double)light.ViewPositionRange.W * 1.001 + 1e-4;
+        var radius = Widened(light.ViewPositionRange.W);
         var centre = new Vector3(light.ViewPositionRange.X, light.ViewPositionRange.Y, light.ViewPositionRange.Z);
-        if (!double.IsFinite(radius) || !float.IsFinite(centre.X) || !float.IsFinite(centre.Y) || !float.IsFinite(centre.Z))
+        return FroxelExtent(grid, sliceDepths, centre, radius, radius, radius);
+    }
+
+    /// <summary>The froxels the box of half extents <paramref name="reachX"/>, <paramref name="reachY"/> and
+    /// <paramref name="reachZ"/> about a view-space centre can meet.</summary>
+    private static long FroxelExtent(
+        in ClusterGrid grid, ReadOnlySpan<float> sliceDepths, Vector3 centre, double reachX, double reachY, double reachZ)
+    {
+        if (!double.IsFinite(reachX + reachY + reachZ) || !float.IsFinite(centre.X) || !float.IsFinite(centre.Y) || !float.IsFinite(centre.Z))
             return (long)grid.FroxelCount;
 
-        // View space looks down -Z: the sphere spans depths -z - r to -z + r.
-        var nearest = -centre.Z - radius;
-        var farthest = -centre.Z + radius;
+        // View space looks down -Z: the box spans depths -z - r to -z + r.
+        var nearest = -centre.Z - reachZ;
+        var farthest = -centre.Z + reachZ;
         var firstSlice = 0;
         while (firstSlice < ZSlices && sliceDepths[firstSlice + 1] < nearest) firstSlice++;
         var lastSlice = ZSlices - 1;
@@ -192,9 +350,9 @@ internal static class ClusterBinning
         for (var slice = firstSlice; slice <= lastSlice; slice++)
         {
             var columns = TileSpan(grid.Mapping.OriginScale.X, grid.Mapping.OriginOffset.X, grid.Mapping.DepthScale.X,
-                grid.Mapping.DepthOffset.X, centre.X, radius, sliceDepths[slice], sliceDepths[slice + 1], grid.Width, grid.TilesX, flip: false);
+                grid.Mapping.DepthOffset.X, centre.X, reachX, sliceDepths[slice], sliceDepths[slice + 1], grid.Width, grid.TilesX, flip: false);
             var rows = TileSpan(grid.Mapping.OriginScale.Y, grid.Mapping.OriginOffset.Y, grid.Mapping.DepthScale.Y,
-                grid.Mapping.DepthOffset.Y, centre.Y, radius, sliceDepths[slice], sliceDepths[slice + 1], grid.Height, grid.TilesY, flip: true);
+                grid.Mapping.DepthOffset.Y, centre.Y, reachY, sliceDepths[slice], sliceDepths[slice + 1], grid.Height, grid.TilesY, flip: true);
             froxels += (long)columns * rows;
         }
         return froxels;
@@ -227,6 +385,25 @@ internal static class ClusterBinning
         var last = (int)Math.Clamp(Math.Floor(high) + 1, 0, tiles - 1);
         return Math.Max(last - first + 1, 0);
     }
+}
+
+/// <summary>The tables of records one frame's <c>froxelLights</c> holds (#621): the lights' records, then a record a
+/// froxel for the decals where the frame has any, then one a froxel for the fog volumes or, where the fog is marched,
+/// one a screen tile. The lists follow the last table.</summary>
+internal readonly record struct FroxelTables(int Froxels, int Tiles, bool Decals, bool FogVolumes, bool FogColumns)
+{
+    /// <summary>The record of froxel 0's decal set; zero where the frame has no decal table.</summary>
+    public int DecalRecord => Decals ? FroxelLightLayout.FirstFroxelRecord + Froxels : 0;
+
+    /// <summary>The record of the first fog volume set, froxel 0's or tile 0's; zero where the frame has no such table.</summary>
+    public int FogVolumeRecord => FogVolumes ? FroxelLightLayout.FirstFroxelRecord + Froxels + (Decals ? Froxels : 0) : 0;
+
+    /// <summary>The sets the fog volumes' table holds: a froxel's each, or a tile's.</summary>
+    public int FogVolumeSets => !FogVolumes ? 0 : FogColumns ? Tiles : Froxels;
+
+    /// <summary>The words every record takes, before the first slot word.</summary>
+    public int RecordsWords =>
+        (FroxelLightLayout.FirstFroxelRecord + Froxels + (Decals ? Froxels : 0) + FogVolumeSets) * FroxelLightLayout.RecordWords;
 }
 
 /// <summary>The layout of <c>froxelLights</c> (Common/froxelLights.slang), which <c>lightCull.slang</c> writes and
@@ -263,7 +440,7 @@ internal static class FroxelLightLayout
         record[3] = (uint)listed;
     }
 
-    /// <summary>The words every record takes, before the first slot word.</summary>
+    /// <summary>The words the lights' records take: all of the records of a frame without decals or fog volumes.</summary>
     public static int RecordsWords(int froxels) => (FirstFroxelRecord + froxels) * RecordWords;
 
     /// <summary>Words a list of <paramref name="slots"/> slots takes.</summary>

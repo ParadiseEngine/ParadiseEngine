@@ -1,16 +1,25 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
 using Paradise.Features;
 using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Projects ordered decal materials in the forward lighting path using one shared texture array.</summary>
-public sealed class DecalFeature : IRenderFeature
+/// <remarks>A frame draws the scene's first valid, enabled volumes up to <see cref="PbrRenderer.DecalBudget"/>, in
+/// paint order, and leaves their boxes on <see cref="PbrContext.Decals"/> for light culling to bin a froxel (#621):
+/// a fragment then walks the decals of its froxel, or every decal in a frame without the light grid.</remarks>
+public sealed partial class DecalFeature : IRenderFeature
 {
+    /// <summary>The decals the buffer holds before it first grows: all a frame drew before #621.</summary>
+    internal const int InitialDecals = 32;
+
     private readonly PbrContext _ctx;
-    private readonly DecalDataGpu[] _decals = new DecalDataGpu[PbrDecals.MaxDecals];
+    private DecalDataGpu[] _decals = new DecalDataGpu[InitialDecals];
+    private int _bufferCapacity = InitialDecals;
+    private bool _materialsDroppedReported;
     private readonly List<(PbrDecal Decal, int Index)> _ordered = [];
     private readonly List<PbrDecalMaterial> _materials = [];
     private readonly List<PbrDecalMaterial> _nextMaterials = [];
@@ -23,7 +32,7 @@ public sealed class DecalFeature : IRenderFeature
         _ctx = ctx;
         ValidateLayout(ctx.Programs.BuiltIn);
         UniformBuffer = ctx.Renderer.CreateBuffer(new BufferDesc("PbrDecalUniforms", 16, BufferUsage.Uniform | BufferUsage.CopyDst));
-        DecalBuffer = ctx.Renderer.CreateBuffer(new BufferDesc("PbrDecals", DecalBufferBytes, BufferUsage.Storage | BufferUsage.CopyDst));
+        DecalBuffer = CreateDecalBuffer();
         Sampler = ctx.Renderer.CreateSampler(new SamplerDesc(
             "PbrDecalSampler", SamplerAddressMode.ClampToEdge, SamplerAddressMode.ClampToEdge, SamplerAddressMode.ClampToEdge,
             SamplerFilterMode.Linear, SamplerFilterMode.Linear, SamplerFilterMode.Linear));
@@ -47,8 +56,16 @@ public sealed class DecalFeature : IRenderFeature
     public uint TextureWidth { get; private set; }
     public uint TextureHeight { get; private set; }
     internal BufferHandle UniformBuffer { get; }
-    internal BufferHandle DecalBuffer { get; }
-    internal static ulong DecalBufferBytes => (ulong)(PbrDecals.MaxDecals * Unsafe.SizeOf<DecalDataGpu>());
+    internal BufferHandle DecalBuffer { get; private set; }
+
+    /// <summary>The decal buffer's size, which changes only when it grows.</summary>
+    internal ulong DecalBufferBytes => (ulong)(_bufferCapacity * Unsafe.SizeOf<DecalDataGpu>());
+
+    /// <summary>Decals the buffer holds; it starts at <see cref="InitialDecals"/> and doubles, never shrinks.</summary>
+    internal int DecalCapacity => _bufferCapacity;
+
+    private BufferHandle CreateDecalBuffer() => _ctx.Renderer.CreateBuffer(
+        new BufferDesc("PbrDecals", DecalBufferBytes, BufferUsage.Storage | BufferUsage.CopyDst));
     internal TextureViewHandle TextureView { get; private set; }
     internal SamplerHandle Sampler { get; }
 
@@ -57,56 +74,107 @@ public sealed class DecalFeature : IRenderFeature
         if (!enabled) UploadCount(0);
     }
 
-    public void Setup(in FrameContext frame)
+    /// <summary>Chooses and packs the frame's decals, before any feature sets up: the scene's valid, enabled volumes in
+    /// list order up to the budget, then in paint order, which is the order of their slots.</summary>
+    /// <remarks>A volume past the budget is left out and counted, as is one whose material would be the texture
+    /// array's <see cref="DecalAtlas.MaxMaterials"/> + 1st. Materials take their layers in the order the kept volumes
+    /// first name them, so repainting volumes in another order leaves the array as it is.</remarks>
+    public void PrepareFrame()
     {
         var settings = _ctx.Scene.Decals;
         _ordered.Clear();
-        if (!settings.Enabled)
-        {
-            UploadCount(0);
-            return;
-        }
+        _materialSlots.Clear();
+        _nextMaterials.Clear();
+        if (!settings.Enabled) return;
         ArgumentOutOfRangeException.ThrowIfLessThan(settings.TextureSize, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(settings.TextureSize, 512);
         if (!BitOperations.IsPow2((uint)settings.TextureSize))
             throw new ArgumentException("Decal texture size must be a power of two.");
+        var budget = _ctx.DecalBudget;
+        var pastBudget = 0;
+        var pastMaterials = 0;
         for (var i = 0; i < settings.Volumes.Count; i++)
         {
             var decal = settings.Volumes[i];
-            if (decal.Enabled && DecalPacking.TryPack(decal, 0, out _)) _ordered.Add((decal, i));
+            if (!decal.Enabled || !DecalPacking.TryPack(decal, 0, out _)) continue;
+            if (_ordered.Count == budget)
+            {
+                pastBudget++;
+                continue;
+            }
+            if (!_materialSlots.ContainsKey(decal.Material))
+            {
+                if (_nextMaterials.Count == DecalAtlas.MaxMaterials)
+                {
+                    pastMaterials++;
+                    continue;
+                }
+                _materialSlots.Add(decal.Material, _nextMaterials.Count);
+                _nextMaterials.Add(decal.Material);
+            }
+            _ordered.Add((decal, i));
         }
-        if (_ordered.Count > PbrDecals.MaxDecals)
-            throw new InvalidOperationException($"A frame supports at most {PbrDecals.MaxDecals} valid enabled decal volumes; found {_ordered.Count}.");
         _ordered.Sort(static (a, b) => a.Decal.Order != b.Decal.Order ? a.Decal.Order.CompareTo(b.Decal.Order) : a.Index.CompareTo(b.Index));
-        _materialSlots.Clear();
-        _nextMaterials.Clear();
+        if (_ordered.Count > _decals.Length)
+        {
+            var capacity = _decals.Length;
+            while (capacity < _ordered.Count) capacity *= 2;
+            _decals = new DecalDataGpu[capacity];
+        }
+        var boxes = _ctx.Decals;
         for (var i = 0; i < _ordered.Count; i++)
         {
             var decal = _ordered[i].Decal;
-            if (!_materialSlots.TryGetValue(decal.Material, out var slot))
-            {
-                slot = _nextMaterials.Count;
-                _nextMaterials.Add(decal.Material);
-                _materialSlots.Add(decal.Material, slot);
-            }
-            DecalPacking.TryPack(decal, slot * DecalAtlas.LayersPerMaterial, out _decals[i]);
+            DecalPacking.TryPack(decal, _materialSlots[decal.Material] * DecalAtlas.LayersPerMaterial, out _decals[i]);
+            boxes.Add(decal.Model);
+        }
+        boxes.PastBudget = pastBudget;
+        boxes.Dropped = pastBudget + pastMaterials;
+        if (pastMaterials > 0 && !_materialsDroppedReported)
+            LogMaterialsDropped(_ctx.Log, DecalAtlas.MaxMaterials, pastMaterials);
+        _materialsDroppedReported = pastMaterials > 0;
+    }
+
+    public void Setup(in FrameContext frame)
+    {
+        var settings = _ctx.Scene.Decals;
+        var count = settings.Enabled ? _ordered.Count : 0;
+        if (count == 0)
+        {
+            UploadFrame(0, default);
+            return;
         }
         var changed = settings.TextureSize != _textureSize || _nextMaterials.Count != _materials.Count;
         for (var i = 0; !changed && i < _materials.Count; i++) changed = !ReferenceEquals(_nextMaterials[i], _materials[i]);
         if (changed) RebuildAtlas(settings.TextureSize);
-        if (_ordered.Count > 0) _ctx.Renderer.UpdateBuffer<DecalDataGpu>(DecalBuffer, 0, _decals.AsSpan(0, _ordered.Count));
-        UploadCount(_ordered.Count);
-        if (_ordered.Count > 0)
-            frame.Blackboard.Publish(DecalFrameData.Key,
-                new DecalFrameData(UniformBuffer, 16, DecalBuffer, DecalBufferBytes, TextureView, Sampler));
+        if (_decals.Length != _bufferCapacity)
+        {
+            // Before any pass of the frame binds it; work already submitted keeps the old one alive.
+            _ctx.Renderer.DestroyBuffer(DecalBuffer);
+            _bufferCapacity = _decals.Length;
+            DecalBuffer = CreateDecalBuffer();
+        }
+        _ctx.Renderer.UpdateBuffer<DecalDataGpu>(DecalBuffer, 0, _decals.AsSpan(0, count));
+        // The decals' froxel sets, where light culling binned them in this frame; elsewhere a fragment walks every decal.
+        UploadFrame(count, frame.Blackboard.TryGet(LightGridFrameData.Key, out var grid) ? grid.Decals : default);
+        frame.Blackboard.Publish(DecalFrameData.Key,
+            new DecalFrameData(UniformBuffer, 16, DecalBuffer, DecalBufferBytes, TextureView, Sampler));
     }
 
-    private void UploadCount(int count)
+    private void UploadCount(int count) => UploadFrame(count, default);
+
+    /// <summary><c>decalFrame.settings</c>: the count, the record of the decals' first froxel set (zero for none) and
+    /// whether a set may hold a list.</summary>
+    private void UploadFrame(int count, FroxelSetTable sets)
     {
         ActiveDecalCount = count;
-        var settings = new Vector4(count, 0f, 0f, 0f);
+        var settings = new Vector4(count, sets.FirstRecord, sets.HasLists ? 1f : 0f, 0f);
         _ctx.Renderer.UpdateBuffer<Vector4>(UniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref settings, 1));
     }
+
+    [LoggerMessage(EventId = 99, Level = LogLevel.Warning,
+        Message = "The frame's decals name more than the {Max} materials the decal texture array holds: {Dropped} decals of the materials past them draw nothing. Share materials between decals.")]
+    private static partial void LogMaterialsDropped(ILogger logger, int max, int dropped);
 
     private void RebuildAtlas(int textureSize)
     {
@@ -161,6 +229,10 @@ public sealed class DecalFeature : IRenderFeature
 internal sealed record DecalAtlas(int Width, int Height, int Layers, List<Half[]> Mips)
 {
     internal const int LayersPerMaterial = 3;
+
+    /// <summary>The materials one array holds: WebGPU's default <c>maxTextureArrayLayers</c>, 256, the limit the
+    /// renderer's devices run at, in layers of three.</summary>
+    internal const int MaxMaterials = 256 / LayersPerMaterial;
 
     internal static DecalAtlas Build(IReadOnlyList<PbrDecalMaterial> materials, int maxSize)
     {

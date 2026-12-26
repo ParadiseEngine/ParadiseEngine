@@ -30,6 +30,12 @@ public sealed partial class PbrRenderer : IDisposable
     /// <summary>The scene lights a frame shades until a host sets <see cref="LightBudget"/>.</summary>
     public const int DefaultLightBudget = 256;
 
+    /// <summary>The decals a frame draws until a host sets <see cref="DecalBudget"/>.</summary>
+    public const int DefaultDecalBudget = 256;
+
+    /// <summary>The fog volumes a frame's fog holds until a host sets <see cref="FogVolumeBudget"/>.</summary>
+    public const int DefaultFogVolumeBudget = 256;
+
     private readonly IRenderer _renderer;
     private readonly ILogger _log;
     private readonly PbrContext _ctx;
@@ -44,6 +50,7 @@ public sealed partial class PbrRenderer : IDisposable
     // Variants a program's materials wanted and could not have, reported once each.
     private readonly HashSet<(int ProgramId, PbrMaterialVariant Variant)> _variantUnavailableReported = [];
     private bool _jointOverflowReported;  // report a full palette buffer once, not per instance
+    private int _decalsPastBudget;  // the last frame's, so that the first frame to leave decals out reports them
     // Palette writes made after extraction posed the frame's boxes wait for the frame to end, so the frame
     // uploads the matrices its culling bounded.
     private bool _palettesCaptured;
@@ -117,6 +124,50 @@ public sealed partial class PbrRenderer : IDisposable
 
     /// <summary>The scene lights the last <see cref="RenderFrame"/> left out, past <see cref="LightBudget"/>.</summary>
     public int LastDroppedLights { get; private set; }
+
+    /// <summary>The most decals a frame draws, 1 to <see cref="PbrDecals.MaxDecals"/>; <see cref="DefaultDecalBudget"/>
+    /// until set.</summary>
+    /// <remarks>A frame draws the first valid, enabled volumes of <see cref="PbrDecals.Volumes"/> up to it and leaves out
+    /// the rest, which <see cref="LastDroppedDecals"/> counts and a warning reports. A limit, not a reservation: the
+    /// decal buffer follows the decals frames hold. The decals are binned in the light grid's froxels, so a fragment
+    /// pays for those near it; binning tests every decal against every froxel.</remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is below 1 or above the maximum.</exception>
+    public int DecalBudget
+    {
+        get => _ctx.DecalBudget;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, PbrDecals.MaxDecals);
+            if (_rendering) throw new InvalidOperationException("Set the decal budget between frames.");
+            _ctx.DecalBudget = value;
+        }
+    }
+
+    /// <summary>The decals the last <see cref="RenderFrame"/> left out: valid, enabled volumes past
+    /// <see cref="DecalBudget"/>, and those whose material the decal texture array had no layers left for.</summary>
+    public int LastDroppedDecals { get; private set; }
+
+    /// <summary>The most local fog volumes a frame's fog holds, 1 to <see cref="PbrFogVolume.MaxPerScene"/>;
+    /// <see cref="DefaultFogVolumeBudget"/> until set.</summary>
+    /// <remarks>A frame with fog takes the first volumes of <see cref="PbrScene.FogVolumes"/> up to it and leaves out the
+    /// rest, which <see cref="LastDroppedFogVolumes"/> counts and a warning reports. The volumes are binned in the light
+    /// grid, a froxel for the froxel integration and a screen tile for the march, so a sample pays for those near it.</remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is below 1 or above the maximum.</exception>
+    public int FogVolumeBudget
+    {
+        get => _ctx.FogVolumeBudget;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, PbrFogVolume.MaxPerScene);
+            if (_rendering) throw new InvalidOperationException("Set the fog volume budget between frames.");
+            _ctx.FogVolumeBudget = value;
+        }
+    }
+
+    /// <summary>The fog volumes the last <see cref="RenderFrame"/> left out, past <see cref="FogVolumeBudget"/>.</summary>
+    public int LastDroppedFogVolumes { get; private set; }
 
     /// <summary>CPU time the last <see cref="RenderFrame"/> spent in each of its phases. Filled
     /// only by a build with <c>-p:ParadiseProfiling=true</c>; zero otherwise.</summary>
@@ -668,6 +719,7 @@ public sealed partial class PbrRenderer : IDisposable
         Pipeline.BeginFrame();
         Pipeline.PrepareFrame();
         ReportDroppedLights(scene.Lights.Count - _ctx.LightCount);
+        ReportDroppedVolumes();
         ValidateGeometry(scene);
         var gpuPath = !(scene.Visibility.GpuDriven && Pipeline.IsEnabled(PbrFeatures.GpuDriven.Id)) ? PbrPathReason.PathOff
             : !_renderer.SupportsIndirectFirstInstance ? PbrPathReason.NoIndirectFirstInstance
@@ -729,6 +781,22 @@ public sealed partial class PbrRenderer : IDisposable
         if (dropped > 0 && LastDroppedLights == 0)
             LogLightsDropped(_log, _ctx.LightCount + dropped, _ctx.LightBudget, dropped, FrameUniformsGpu.MaxSceneLights);
         LastDroppedLights = dropped;
+    }
+
+    /// <summary>Counts the decals and fog volumes their features left out while packing the frame's, and logs each
+    /// kind when a frame first leaves any out.</summary>
+    private void ReportDroppedVolumes()
+    {
+        // The decals a full texture array left out are in the count too; DecalFeature reports those itself.
+        var decals = _ctx.Decals.PastBudget;
+        if (decals > 0 && _decalsPastBudget == 0)
+            LogDecalsDropped(_log, _ctx.Decals.Count + decals, _ctx.DecalBudget, decals, PbrDecals.MaxDecals);
+        _decalsPastBudget = decals;
+        LastDroppedDecals = _ctx.Decals.Dropped;
+        var fogVolumes = _ctx.FogVolumes.Dropped;
+        if (fogVolumes > 0 && LastDroppedFogVolumes == 0)
+            LogFogVolumesDropped(_log, _ctx.FogVolumes.Count + fogVolumes, _ctx.FogVolumeBudget, fogVolumes, PbrFogVolume.MaxPerScene);
+        LastDroppedFogVolumes = fogVolumes;
     }
 
     /// <summary>Milliseconds since the previous lap; 0 in a build without profiling.</summary>
@@ -800,4 +868,16 @@ public sealed partial class PbrRenderer : IDisposable
         Level = LogLevel.Warning,
         Message = "The scene holds {Lights} lights and the light budget is {Budget}: the last {Dropped} light nothing. Raise PbrRenderer.LightBudget (at most {Max}), or put the lights that matter first.")]
     private static partial void LogLightsDropped(ILogger logger, int lights, int budget, int dropped, int max);
+
+    [LoggerMessage(
+        EventId = 98,
+        Level = LogLevel.Warning,
+        Message = "The scene holds {Decals} valid, enabled decals and the decal budget is {Budget}: {Dropped} of them draw nothing. Raise PbrRenderer.DecalBudget (at most {Max}), or put the decals that matter first.")]
+    private static partial void LogDecalsDropped(ILogger logger, int decals, int budget, int dropped, int max);
+
+    [LoggerMessage(
+        EventId = 100,
+        Level = LogLevel.Warning,
+        Message = "The scene holds {Volumes} fog volumes and the fog volume budget is {Budget}: the last {Dropped} hold no fog. Raise PbrRenderer.FogVolumeBudget (at most {Max}), or put the volumes that matter first.")]
+    private static partial void LogFogVolumesDropped(ILogger logger, int volumes, int budget, int dropped, int max);
 }
