@@ -134,6 +134,12 @@ float3 applyGlassResponse(float3 litColor, float3 baseColor, float fresnel)
     return litColor * (0.20 + fresnel * 0.30) + surfaceTint + reflectedEdge;
 }
 
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+/// How fast a translucent surface's light fades once the light has left that side of the surface itself: gone 1/16 of a
+/// cosine, 3.6 degrees, past the light's edge. A step there would show as a line across a normal-mapped surface.
+static const float TranslucentSideFade = 16.0;
+#endif
+
 float3 evaluateDirectLight(
     SceneLight light,
     int lightIndex,
@@ -193,8 +199,15 @@ float3 evaluateDirectLight(
     float coatNdotL = layers.clearcoat > 0.0 ? saturate(min(sizeA + dot(layers.clearcoatNormal, L), 1.0)) : 0.0;
 #ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
     // So may one behind a surface that lets light through: the diffuse lobe's cosine about the flipped normal.
-    float backNdotL = layers.isTranslucent() ? saturate(min(sizeA - dot(N, L), 1.0)) : 0.0;
-    if (attenuation <= 0.0 || max(max(NdotL, coatNdotL), backNdotL) <= 0.0)
+    // Which side of such a surface a light is on is the surface's own to say and not a normal map's: the shadow below is
+    // read on that side, so the surface's own shadow no longer hides a light that the map alone turns to the other side.
+    // Each side's light fades out past the light's edge, where a normal without a map has none left.
+    float lightSide = dot(geoN, L);
+    bool translucent = layers.isTranslucent();
+    float frontSide = translucent ? saturate(1.0 + (sizeA + lightSide) * TranslucentSideFade) : 1.0;
+    float backNdotL = translucent
+        ? saturate(min(sizeA - dot(N, L), 1.0)) * saturate(1.0 + (sizeA - lightSide) * TranslucentSideFade) : 0.0;
+    if (attenuation <= 0.0 || max(max(NdotL, coatNdotL) * frontSide, backNdotL) <= 0.0)
 #else
     if (attenuation <= 0.0 || max(NdotL, coatNdotL) <= 0.0)
 #endif
@@ -280,7 +293,7 @@ float3 evaluateDirectLight(
     // vector has no direction, and what it makes of them must not reach the sum.
     float3 lit = transmitted * radiance * backNdotL;
     if (NdotL > 0.0)
-        lit += (diffuse + specular + sheen) * radiance * NdotL;
+        lit += (diffuse + specular + sheen) * radiance * (NdotL * frontSide);
 #else
     float3 lit = (diffuse + specular + sheen) * radiance * NdotL;
 #endif
@@ -290,13 +303,16 @@ float3 evaluateDirectLight(
         float lobe = ggxLobe(coatNdotL, max(dot(layers.clearcoatNormal, V), 0.0),
             saturate(sizeA + dot(layers.clearcoatNormal, H)), layers.clearcoatRoughness);
         coat = lobe * specularAmount * radiance * coatNdotL;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+        coat *= frontSide;
+#endif
     }
 #endif
 #ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
     // A translucent surface reads the shadow on the light's side of it, as a front that faced the light does: lifted
     // along its own normal there, the lookup would land behind the surface, in the shadow it casts itself. The contact
     // shadow below marches the depth buffer from the visible side, and leaves a light behind the surface alone.
-    float3 shadowN = layers.isTranslucent() && dot(geoN, L) < 0.0 ? -geoN : geoN;
+    float3 shadowN = translucent && lightSide < 0.0 ? -geoN : geoN;
     float shadow = sampleSceneLightShadow(light, lightIndex, worldPos, shadowN, L, fragCoord);
 #else
     float shadow = sampleSceneLightShadow(light, lightIndex, worldPos, geoN, L, fragCoord);

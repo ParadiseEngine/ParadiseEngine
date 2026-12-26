@@ -181,8 +181,10 @@ internal static class MaterialModels
 
     /// <summary>The radiance a flat, untextured surface of <paramref name="desc"/> with normal <paramref name="n"/> and tangent
     /// <paramref name="t"/> sends toward <paramref name="v"/>, under one punctual directional light and an environment of
-    /// <paramref name="environment"/> in every direction. <paramref name="coatNormal"/> is the clear coat's, where it is another.</summary>
-    public static Vector3 Shade(PbrMaterialDesc desc, Vector3 n, Vector3 t, Vector3 v, PbrLight? light, float environment, Vector3? coatNormal = null)
+    /// <paramref name="environment"/> in every direction. <paramref name="coatNormal"/> is the clear coat's, where it is another,
+    /// and <paramref name="surfaceNormal"/> the surface's own, where a normal map leans <paramref name="n"/> from it.</summary>
+    public static Vector3 Shade(PbrMaterialDesc desc, Vector3 n, Vector3 t, Vector3 v, PbrLight? light, float environment, Vector3? coatNormal = null,
+        Vector3? surfaceNormal = null)
     {
         var cn = coatNormal ?? n;
         var coatNdv = Vector3.Dot(cn, v);
@@ -233,7 +235,12 @@ internal static class MaterialModels
             var ndl = Math.Clamp(size + Vector3.Dot(n, l), 0f, 1f);
             var ndh = Math.Clamp(size + Vector3.Dot(n, h), 0f, 1f);
             var ldh = Math.Clamp(size + Vector3.Dot(l, h), 0f, 1f);
-            var radiance = light.Color * light.Intensity * ndl;
+            // Which side of a surface that lets light through the light is on is the surface's own to say, and not a normal
+            // map's (shading.slang's TranslucentSideFade): each side's light is gone 1/16 of a cosine past the light's edge.
+            var side = Vector3.Dot(surfaceNormal ?? n, l);
+            var front = transmission > 0f ? Math.Clamp(1f + (size + side) * 16f, 0f, 1f) : 1f;
+            var back = Math.Clamp(1f + (size - side) * 16f, 0f, 1f);
+            var radiance = light.Color * light.Intensity * (ndl * front);
             var alpha = roughness * roughness;
             var a2 = alpha * alpha;
             var d = ndh * ndh * (a2 - 1f) + 1f;
@@ -258,10 +265,10 @@ internal static class MaterialModels
             var scale = MathF.Min(sheenView, 1f - sheenMost * SheenAlbedo(ndl, sheenRoughness));
             color += ((diffuse + lobe * fresnel * energy) * scale + sheen) * radiance;
             // What crosses is the diffuse lobe about the flipped normal, and leaves through the sheen on the view's side.
-            color += crossing * sheenView * light.Color * light.Intensity * Math.Clamp(size - Vector3.Dot(n, l), 0f, 1f);
+            color += crossing * sheenView * light.Color * light.Intensity * (Math.Clamp(size - Vector3.Dot(n, l), 0f, 1f) * back);
             var coatNdl = Math.Clamp(size + Vector3.Dot(cn, l), 0f, 1f);
             var coatNdh = Math.Clamp(size + Vector3.Dot(cn, h), 0f, 1f);
-            coat += GgxLobe(coatNdl, coatNdv, coatNdh, coatRoughness) * light.Specular * light.Color * light.Intensity * coatNdl;
+            coat += GgxLobe(coatNdl, coatNdv, coatNdh, coatRoughness) * light.Specular * light.Color * light.Intensity * (coatNdl * front);
         }
         color += desc.EmissiveFactor;
         return Vector3.Lerp(color, coat, ClearcoatWeight(clearcoat, coatNdv));

@@ -183,6 +183,59 @@ public partial class LayeredMaterialTests
         }
     }
 
+    /// <summary>Which side of a leaf a light is on is the leaf's own to say, and not its normal map's. The shadow of a light
+    /// behind is read behind, so the leaf's own shadow no longer hides the reflection that a map leaning toward that light would
+    /// add; nor does a map leaning away from a light in front let any of that light through.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task a_normal_map_does_not_move_a_light_to_the_other_side_of_a_leaf(bool shadows)
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        using (backend)
+        {
+            using var rig = new Rig(backend, null);
+            // One normal everywhere, leaning 64 degrees toward +X: the quad faces +Z with its tangent along +X.
+            byte[] texels = [242, 128, 255, 255, 242, 128, 255, 255, 242, 128, 255, 255, 242, 128, 255, 255];
+            var map = new CompressedTextureData(texels, 4, 1, TextureFormat.Rgba8Unorm, 1, 1, 4,
+                [new CompressedTextureMipLevel(4, 1, 0, texels.Length, texels.Length, 1, 4, 1)]);
+            var lean = new Vector2(texels[0], texels[1]) / 255f * 2f - Vector2.One;
+            var mapped = new Vector3(lean, MathF.Sqrt(1f - lean.LengthSquared()));
+            var desc = s_leaf with { NormalScale = 1f };
+            var material = rig.Material(desc, textures: new PbrMaterialTextures { Normal = map });
+            await Assert.That(rig.Pbr.Materials.VariantOf(material)).IsEqualTo(PbrMaterialVariant.CoatedTranslucent);
+            var quad = new PbrInstance { Mesh = Quad(rig, material) };
+            var transmission = desc.DiffuseTransmission!;
+            var tolerance = shadows ? 0.03f : 0.01f;
+            var wrong = new List<string>();
+            // Behind the leaf and toward the map's lean, behind and away from it, and the same two in front.
+            foreach (var toLight in new[] { new Vector3(0.8f, 0f, -0.6f), new Vector3(-0.8f, 0f, -0.6f), new Vector3(0.8f, 0f, 0.6f), new Vector3(-0.8f, 0f, 0.6f) })
+            {
+                var light = new PbrLight { Direction = toLight, Color = new Vector3(1f, 0.9f, 0.7f), Intensity = 1.5f, CastsShadows = shadows };
+                var view = new Vector3(0f, 0f, 1f);
+                var scene = Dark(view * 3f);
+                scene.Lights.Add(light);
+                scene.Instances.Add(quad);
+                var actual = rig.Render(scene, shadows ? 2 : 1)[Middle];
+
+                // The side is the quad's, the cosine the map's.
+                var cosine = Vector3.Dot(mapped, toLight);
+                var radiance = light.Color * light.Intensity;
+                var expected = toLight.Z < 0f
+                    ? transmission.ColorFactor * transmission.Factor * radiance * MathF.Max(-cosine, 0f)
+                    : s_leafColor * (1f - transmission.Factor) * radiance * MathF.Max(cosine, 0f);
+                if (!Within(actual, expected, tolerance))
+                    wrong.Add($"light {toLight}: {actual}, the formula gives {expected}");
+                var twin = MaterialModels.Shade(desc, mapped, Vector3.UnitX, view, light, 0f, surfaceNormal: Vector3.UnitZ);
+                if (!Within(actual, twin, tolerance))
+                    wrong.Add($"light {toLight}: {actual}, the C# twin gives {twin}");
+            }
+            await Assert.That(rig.Errors()).IsEmpty();
+            await Assert.That(wrong).IsEmpty();
+        }
+    }
+
     /// <summary>The ambient behind the surface is what it lets through: the hemisphere's ground under a leaf that faces the sky,
     /// and the harmonics about the flipped normal.</summary>
     [Test]

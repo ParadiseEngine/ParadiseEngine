@@ -435,6 +435,12 @@ The term:
   surface casts itself. So a leaf is not shadowed by itself and is by what stands between it and the light, which a closed
   mesh's far wall does: light does not cross two walls. Contact shadows march the depth buffer from the visible side, and
   leave a light behind the surface alone.
+- **The side** a light is on is the surface's own to say, by its geometric normal, and not a normal map's. With the shadow
+  read on the light's side, the surface's own shadow no longer hides a reflection that a map leaning toward a light behind
+  would add, so the front's lobes and the coat fade out once the light has left the front, and what crosses once it has
+  left the back: gone 1/16 of a cosine (3.6°) past the light's edge (`TranslucentSideFade`), where a normal without a map
+  has no light left. A step would draw a line across a mapped surface. This holds for a light without shadows too, which
+  is where a translucent surface differs from the same surface with a factor of 0.
 - **The ambient** behind the surface is the hemisphere, the harmonics or the probes about the flipped normal. The harmonics'
   linear band changes sign; the probes are those the front weighs, read along the opposite direction. One occlusion serves
   both sides.
