@@ -51,7 +51,7 @@ public struct FrameLightGpu
 
 /// <summary>lighting.slang's <c>FrameUniforms</c>: the camera and frame constants.</summary>
 /// <remarks>The lights and shadow views travel in the <c>frameLights</c> storage buffer
-/// (<see cref="FrameLightGpu"/>); <see cref="ShadowFilter"/>.z says where the views start.</remarks>
+/// (<see cref="FrameLightGpu"/>); <see cref="ShadowFilter"/>.z says where the views start and .w how many the frame planned.</remarks>
 public partial struct FrameUniformsGpu
 {
     /// <summary>The most scene lights any frame shades, whatever its <see cref="PbrRenderer.LightBudget"/>. No table or

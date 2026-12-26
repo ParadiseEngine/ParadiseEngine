@@ -125,6 +125,35 @@ public class ShadowViewBudgetTests
             .And.Contains("the 512-texel atlas had no room for 18");
     }
 
+    /// <summary>GPU-driven casters list what each view keeps in one binding, which holds fewer views than the budget asks
+    /// for here: the frame's limit is theirs, the lights past it go without a shadow, and the log names the cause.</summary>
+    [Test]
+    public async Task gpu_driven_casters_lower_the_frames_limit_and_the_log_says_so()
+    {
+        var log = new Capture();
+        using var pbr = new PbrRenderer(new ResourceTrackingRenderer { SupportsIndirectFirstInstance = true }, new FeatureSwitches(), 16, 16, logger: log);
+        var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
+        shadows.ViewBudget = FrameUniformsGpu.MaxShadowViews;
+        shadows.ShareAtlas = true;
+        var scene = Grid(pbr, 17, 10);
+        var post = scene.Instances[1];
+        for (var i = 0; i < 40_000; i++)
+            scene.Instances.Add(new PbrInstance { Mesh = post.Mesh, Model = post.Model * Matrix4x4.CreateTranslation(0f, 0f, 0.001f * i) });
+        scene.Visibility.GpuDriven = true;
+
+        pbr.RenderFrame(scene);
+        pbr.RenderFrame(scene);
+        var gpu = pbr.Pipeline.Find<GpuDrivenFeature>()!;
+        await Assert.That(gpu.Active).IsTrue();
+        var limit = (int)(GpuShadowCasters.MaxVisibleBytes / (sizeof(uint) * (long)gpu.Scene.VisibleCapacity));
+        await Assert.That(limit).IsLessThan(1020).And.IsGreaterThan(384);
+        await Assert.That(shadows.ViewLimit).IsEqualTo(limit);
+        await Assert.That(shadows.Views.Count).IsEqualTo(limit / 6 * 6);
+        await Assert.That(shadows.LightsWithoutShadow).IsEqualTo(170 - limit / 6);
+        await Assert.That(shadows.LightsPastViewLimit).IsEqualTo(shadows.LightsWithoutShadow);
+        await Assert.That(log.Warnings.Single()).Contains($"would pass the frame's limit of {limit} (what the GPU-driven casters' lists and records hold)");
+    }
+
     [Test]
     [Arguments(0)]
     [Arguments(-1)]

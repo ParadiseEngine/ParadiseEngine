@@ -7,7 +7,7 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <Nullable>enable</Nullable>
-    <!-- deprecatedNameFixture.slang names the shader API 4 shims on purpose;
+    <!-- deprecatedNameFixture.slang names the shader API 5 shim on purpose;
          tools/slang/test_shader_diagnostics.py checks the warnings it builds with. -->
     <NoWarn>$(NoWarn);SLANG31200</NoWarn>
   </PropertyGroup>

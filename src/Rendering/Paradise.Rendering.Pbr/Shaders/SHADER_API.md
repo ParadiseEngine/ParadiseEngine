@@ -41,7 +41,7 @@ without notice.
 | `uniforms.slang` | `VertexInput`, `VertexOutput`, `FragmentInput`, `DrawUniforms` and its binding `draw` |
 | `froxelLights.slang` | The Forward+ light sets (included by `uniforms.slang`) and their binding `froxelLights`: `froxelAt(pixel, viewDepth)`, the froxel a fragment's pixel and view depth fall in; `froxelLightCount(froxel)` and `froxelLight(froxel, n)`, the lights that reach it, directional ones included, in ascending slot order: the lights a fragment there shades. Only while clustering is on (`frame.clusterParams.x >= 1`): without it every slot below `sceneLightCount()` shades |
 | `material.slang` | `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`), `materialCovers`, `materialCoverageAlpha`. Under `PARADISE_PBR_EXTENDED_MATERIAL` only, [the extended material](#the-extended-material): `ExtendedMaterialUniforms` and its binding `materialExtended`, the ten `material…Texture` bindings, and the bits of `materialExtended.textures` (`MaterialClearcoatTexture` to `MaterialHeightTexture`) |
-| `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `MaxShadowViews`, `sceneLightCount` |
+| `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `sceneLightCount`, `shadowViewCount` |
 | `pbrInstancing.slang` | `instanceDraws`, `visibleInstances`, `InstancedFragmentInput`, `pbrInstanceSlot`, `pbrTransformVertexInstanced`, `pbrInstanceDraw` |
 | `surfaceShader.slang` | The entry point of a surface shader (a `SlangSurfaceShader` item), which includes `pbrCore.slang`: `SurfaceInput`, `SurfaceVertex`. The shader itself defines `void surface(SurfaceInput, inout PbrSurface)` and, optionally, `void displace(inout SurfaceVertex)`, which the generated programs call |
 | `materialParameters.slang` | The annotations a generated parameters type reads from a game's own uniform fields: `[Range(min, max)]`, `[Default(x)]` to `[Default4(x, y, z, w)]` (`RangeAttribute`, `DefaultAttribute` to `Default4Attribute`) |
@@ -146,7 +146,7 @@ version removes it. A shader that uses one compiles, draws what its replacement 
 warning at the use's file, line and column that names the replacement:
 
 ```
-Shaders/water.slang(25,30,25,40): Slang warning SLANG31200: use of deprecated declaration: lightMasks has been deprecated: shader API 4: frame.lightMasks is the slots below sceneLightCount(), directional where sceneLight(i).positionAndType.w < 0.5
+Shaders/water.slang(13,55,13,69): Slang warning SLANG31200: use of deprecated declaration: MaxShadowViews has been deprecated: shader API 5: MaxShadowViews is shadowViewCount(), the views this frame planned, which the host's ShadowFeature.ViewBudget limits
 ```
 
 The package's Slang build reports every Slang diagnostic this way, as `SLANG<number>` (it used to print
@@ -169,6 +169,25 @@ the current record. `ShaderApiTests` fails when a header no longer declares the 
 names another version, or when the changelog has no entry for the current version.
 
 ## Changelog
+
+### Version 5
+
+#583: how many shadow views a frame plans is the host's to say, `ShadowFeature.ViewBudget` (384 by default, 4,096 at
+most), where it was the constant 384. Programs compiled against version 4 are refused at registration: a frame may hold
+views past the 384 they were compiled with, and `frame.shadowFilter.w` carries the frame's count where it was unused.
+
+- `MaxShadowViews` is gone: no table or buffer is sized by a limit any more. A frame's own count is
+  `shadowViewCount()`, new in this version. A light's views are still `light.shadowAtlas.y` of them from
+  `light.spotAngles.z`, read through the shadow-view accessors.
+- The old name is a deprecated shim in this version: a constant of 4,096, the most a budget can be, so a shader that
+  bounded a view index by it stays right, and one that sized a table by it gets a table ten times as long.
+
+  | Version 4 | Version 5 |
+  | --- | --- |
+  | `MaxShadowViews` (384) | `shadowViewCount()`, the views this frame planned |
+
+- A shader that calls `shadePbrCore`, `shadeSurface` or `sampleSceneLightShadow` needs no change.
+- The version 4 shims (`clusterMasks` and `frame.lightMasks`) are removed.
 
 ### Version 4
 

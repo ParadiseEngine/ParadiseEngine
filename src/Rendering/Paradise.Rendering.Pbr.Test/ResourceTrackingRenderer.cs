@@ -31,6 +31,9 @@ internal sealed class ResourceTrackingRenderer : IRenderer
     public TextureCompressionFormats SupportedTextureCompression => TextureCompressionFormats.None;
     public uint UniformBufferOffsetAlignment => 256;
     public uint MaxSampledTexturesPerShaderStage { get; init; } = IRenderer.DefaultMaxSampledTexturesPerShaderStage;
+
+    /// <summary>True where a test plans GPU-driven frames, whose commands this renderer records and never runs.</summary>
+    public bool SupportsIndirectFirstInstance { get; init; }
     public int ResourceCount => Buffers.Count + Textures.Count + Views.Count + Samplers.Count
         + BindGroups.Count + Pipelines.Count + ComputePipelines.Count;
 
