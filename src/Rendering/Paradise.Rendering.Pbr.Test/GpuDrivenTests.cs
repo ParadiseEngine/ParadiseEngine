@@ -154,8 +154,9 @@ public class GpuDrivenTests
         await Assert.That(feature.InstanceCount).IsEqualTo(scene.Instances.Count - fixture.CpuInstances);
         await Assert.That(pbr.FrameForTest.Opaque.Count).IsEqualTo(1);
         await Assert.That(pbr.FrameForTest.Blend.Count).IsEqualTo(1);
-        // Four level primitives, the box in both windings and the ground, then the dynamic and blended draws.
-        await Assert.That(pbr.Pipeline.Find<InstancingFeature>()!.DrawCalls).IsEqualTo(9);
+        // Four level primitives, the box in both windings and the ground, then the dynamic and blended draws. Read from
+        // their records (#604), the level primitives and the ground are one run, and the single-sided box one a winding.
+        await Assert.That(pbr.Pipeline.Find<InstancingFeature>()!.DrawCalls).IsEqualTo(pbr.SupportsMaterialRecords ? 5 : 9);
         await Assert.That(cpu.Count(value => value > 40)).IsGreaterThan(cpu.Length / 4);
         AssertNearlySame(cpu, gpu);
 
