@@ -233,5 +233,5 @@ reaches a froxel, directional ones included, its slots below 64 as two mask word
 first, so it sums in the order the masks' bits gave, and finds the sun (the lowest directional slot) in
 `frame.lightSets.sun`. A
 custom shader that calls `shadePbrCore` is unaffected; one that read `clusterMasks` or `frame.lightMasks`
-itself builds with shader API 4's deprecation warnings, and should move to those accessors
-(`Shaders/SHADER_API.md`).
+itself built with shader API 4's deprecation warnings and no longer compiles against shader API 5, which
+removed those shims: it reads through those accessors (`Shaders/SHADER_API.md`).

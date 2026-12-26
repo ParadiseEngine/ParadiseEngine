@@ -41,6 +41,8 @@ Options:
 | `--skinned-off-view` | The percentage of `--skinned` that stands out of the camera's view, spread evenly through the grid: in turn 15–55 m behind the camera and 150–190 m beside the field (#541) | `0` |
 | `--transparent` | Alpha-blended spheres 30–130 m ahead of the camera | `0` |
 | `--debris` | Objects 5–20 cm across over the whole field, most of them a few pixels or less on screen | `0` |
+| `--materials` | Materials the field's meshes take in turn; with as many as `--meshes`, every mesh has its own ([below](#many-materials-on-the-gpu-driven-path-604)) | `8` |
+| `--material-records` | `false` binds a group for each material where the GPU-driven path would read them from records (`PbrVisibility.MaterialRecords`) | `true` |
 | `--gi-probes-per-frame` | `PbrGi.ProbesPerFrame` with `--with gi`; `0` traces the whole volume every frame | `0` |
 | `--features` | Engine switches for the run, as `FeatureOverrides.Parse` reads them, such as `-rendering.depthNormalPrepass` | none |
 | `--passes` | `true` prints, under the table, each pass's median GPU ms and each CPU phase's median ms for every row | `false` |
@@ -107,6 +109,54 @@ compute queue.
 `--with motion-vectors` turns on `PbrMotionVectors` without a temporal consumer, so the
 `MotionVectors.Geometry` pass can be measured alone; `taa` turns it on as well, and `all` includes
 it.
+
+## Many materials on the GPU-driven path (#604)
+
+A scene of many materials with a few instances each is what [material records](../../../docs/development/rendering.md#material-records)
+are for: bound a group each, every material ends a multi-draw; read from records, none does.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --backend vulkan --only multi-draw --meshes 400 --instances 2000 --materials 400 --passes true --report true --frames 40 --warmup 10
+```
+
+`--materials 1` is the same scene with one material, the most there is to gain, and `--material-records false` the bind
+groups' path in the same build. 400 meshes of three levels, 2,000 instances, one shadowed sun, 1280x720, Vulkan backend
+with multi-draw and indirect counts on an RX 6900 XT through Mesa's Dozen (WSL2). Medians of alternating runs with their
+ranges, 40 frames after 10 warm-up (26 December 2026, 05:14 to 05:41 UTC, 1-minute load 3 to 10 on 12 threads; `main` is
+9bf49c9 with the `--materials` option):
+
+| GPU-driven, multi-draw (5 runs) | `main`, 400 materials | records, 400 materials | records off, 400 | `main`, 1 material | records, 1 material |
+|---|---:|---:|---:|---:|---:|
+| Engine ms | 1.43 (1.41–1.45) | 1.45 (1.40–1.50) | 1.34 (1.30–1.46) | 1.39 (1.32–1.57) | 1.40 (1.21–1.50) |
+| Submit ms | 611.4 (574.3–621.6) | 28.6 (26.2–38.2) | 576.3 (573.5–612.1) | 28.9 (26.0–31.5) | 29.3 (26.5–30.8) |
+| Frame ms | 838.4 (772.4–852.7) | 41.8 (37.7–58.6) | 794.4 (770.1–840.0) | 41.8 (36.4–45.5) | 42.5 (37.6–46.4) |
+| Pass sum, GPU ms | 2.41 (2.40–4.19) | 1.43 (1.42–1.44) | 2.40 (2.38–3.75) | 1.39 (1.37–1.41) | 1.43 (1.43–1.44) |
+| `Main`, GPU ms | 0.719 (0.715–1.093) | 0.311 (0.309–0.324) | 0.710 (0.706–1.096) | 0.274 (0.270–0.281) | 0.308 (0.307–0.312) |
+| `Main.DepthPrime`, GPU ms | 0.702 (0.699–1.416) | 0.130 (0.129–0.130) | 0.696 (0.693–1.507) | 0.129 (0.128–0.131) | 0.130 (0.128–0.132) |
+| Scene calls | 418 | 7 | 418 | 7 | 7 |
+| Shadow calls | 132 | 28 | 132 | 28 | 28 |
+
+| GPU-driven, occlusion, multi-draw (3 runs) | `main`, 400 materials | records, 400 materials | records, 1 material |
+|---|---:|---:|---:|
+| Engine ms | 1.61 (1.43–1.68) | 1.49 (1.27–1.63) | 1.45 (1.32–1.48) |
+| Submit ms | 1182.4 (1143.6–1282.5) | 35.7 (35.2–39.8) | 36.6 (36.6–37.2) |
+| Frame ms | 1611.8 (1594.5–1820.6) | 51.7 (51.6–59.7) | 52.6 (52.0–53.0) |
+| `Main`, GPU ms | 1.088 (1.034–1.324) | 0.311 (0.306–0.315) | 0.309 (0.308–0.312) |
+| Scene calls | 836 | 14 | 14 |
+
+- The frame of 400 materials is the frame of one: 7 calls where `main` issues 418 in the main pass and 418 count draws in
+  depth priming, and 28 in the shadow atlas where it issues 132, since the draw order no longer sorts by material before
+  buffer. `--out` and `--diff` find no pixel that differs between `main` and the records, in either configuration.
+- **The factor is Dozen's.** An indirect call costs about 0.6 ms there whatever it draws, which is nearly all of `Submit`;
+  a native driver's call costs far less, and what the records save there is not measured here. The renderer's own CPU time
+  does not change.
+- **A record costs the fragment.** With one material, where there is nothing to gain, `Main` is 12% slower read from
+  records (0.274 to 0.308 ms): every texture of the material is reached through the table. Copying the record at the
+  selection instead of indexing it at each read measured the same (0.305 against 0.308). That is per fragment, whatever
+  the count of materials; what records save is per call.
+- Shorter runs mislead here: with 20 frames after 5 warm-up the records' `Engine` read 4.0 ms against `main`'s 1.7, because
+  frames that take 40 ms leave the runtime's tiered compiler less time before the measured ones than frames that take
+  1.5 s. From 40 frames after 10 they agree, and at 120 after 30 the records' is 1.0 ms.
 
 ## Motion vectors in batches (#525)
 

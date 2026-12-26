@@ -1,8 +1,10 @@
 """Verify that Slang's diagnostics reach MSBuild as warnings and errors with their file and line.
 
-A game shader that names a deprecated PBR shader API name builds with a warning at each use that names the
-replacement, on every build, and MSBuild's warning settings apply to it; a shader that does not compile
-fails the build with an error at its file and line (#554).
+A game shader that names a deprecated name builds with a warning at each use that names the replacement, on
+every build, and MSBuild's warning settings apply to it; a shader that does not compile fails the build with
+an error at its file and line (#554). That is how a PBR shader API version's shims warn; shader API 5 has
+none, so the shader here deprecates two names of its own, a function and a property of the frame uniforms,
+as a shim would.
 """
 
 import pathlib
@@ -11,11 +13,36 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 root = pathlib.Path(__file__).resolve().parents[2]
-fixture = root / "src" / "Rendering" / "Paradise.Rendering.Pbr.Test" / "Shaders" / "deprecatedNameFixture.slang"
-# Each deprecated name, how the fixture writes it, and what its warning names as the replacement.
+DEPRECATED = '''#include "Common/pbrCore.slang"
+
+[deprecated("shader API 0: oldGlow is materialUniforms().emissiveFactor")]
+float3 oldGlow() { return materialUniforms().emissiveFactor; }
+
+extension FrameUniforms
+{
+    [deprecated("shader API 0: frame.seconds is frame.time.x")]
+    property float seconds { get { return this.time.x; } }
+}
+
+[shader("vertex")]
+VertexOutput vertexMain(VertexInput input)
+{
+    return pbrTransformVertex(input, float3(0.0, 0.0, 0.0));
+}
+
+[shader("fragment")]
+float4 fragmentMain(FragmentInput input) : SV_Target
+{
+    PbrSurface surface = resolvePbrSurface(input);
+    surface.emissive += oldGlow() * 0.5;
+    surface.emissive *= frac(frame.seconds);
+    return shadeSurface(input, surface);
+}
+'''
+# Each deprecated name, how the shader writes its use, and what its warning names as the replacement.
 replacements = {
-    "clusterMasks": ("clusterMasks[froxel]", "froxelLight(f, n)"),
-    "lightMasks": ("frame.lightMasks", "sceneLightCount()"),
+    "oldGlow": ("oldGlow() * 0.5", "materialUniforms().emissiveFactor"),
+    "seconds": ("frac(frame.seconds)", "frame.time.x"),
 }
 
 
@@ -53,6 +80,8 @@ with tempfile.TemporaryDirectory(prefix="slang-diagnostics-") as directory:
         ], capture_output=True, text=True)
         return run.returncode, run.stdout + run.stderr
 
+    fixture = temporary / "deprecatedNameFixture.slang"
+    fixture.write_text(DEPRECATED)
     deprecated = consumer("deprecated", fixture)
     expected = uses(fixture, replacements)
     assert len(expected) == len(replacements), expected

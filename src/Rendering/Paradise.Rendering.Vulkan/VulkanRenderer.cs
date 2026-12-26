@@ -182,8 +182,8 @@ public sealed unsafe partial class VulkanRenderer : IReadbackRenderer
     /// <summary>Whether the device was created with a task stage for mesh pipelines.</summary>
     public bool SupportsTaskShaders => _device.Features.TaskShaders;
 
-    /// <summary>The most elements an unbounded (bindless) binding holds.</summary>
-    public uint BindlessCapacity => _descriptors.BindlessCapacity;
+    /// <summary>The most elements an unbounded (bindless) binding holds; zero without <see cref="SupportsBindless"/>.</summary>
+    public uint BindlessCapacity => SupportsBindless ? _descriptors.BindlessCapacity : 0;
 
     /// <summary>Errors the validation layer has reported so far; zero without <see cref="VulkanRendererOptions.Validation"/>.</summary>
     public int ValidationErrorCount => _device.Validation.ErrorCount;

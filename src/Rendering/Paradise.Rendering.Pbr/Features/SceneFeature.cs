@@ -146,6 +146,7 @@ public sealed partial class SceneFeature : IRenderFeature, IEngineProgramUser
             return;
         }
         pass.SetBindGroup(3);
+        if (_gpu.RecordIndexBuffer.IsValid) encoder.SetVertexBuffer(1, _gpu.RecordIndexBuffer, 0, _gpu.RecordIndexBytes);
         var calls = _gpu.DrawGroups(ref encoder, view, new ShadedPipelines(_ctx), _ctx.Materials);
         for (var call = 0; call < calls; call++) _ctx.Frame.DrawStatistics.CountIndirectDraw();
     }
@@ -164,9 +165,10 @@ public sealed partial class SceneFeature : IRenderFeature, IEngineProgramUser
     {
         public static PbrGeometryPass Pass => PbrGeometryPass.Main;
 
-        public PipelineHandle Pipeline(in GpuDrawGroup group) =>
+        public PipelineHandle Pipeline(in GpuDrawGroup group) => group.Record >= 0
+            ? ctx.Programs.GetRecordPipeline(group.ProgramId, group.Facing)
             // The GPU-driven path takes no cutout material (PbrFrameData.PrimitivePathOf).
-            ctx.Programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing, masked: false);
+            : ctx.Programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing, masked: false);
     }
 
     private void DeclareGpuMaterialReads(FrameGraph graph, FrameGraph.PassBuilder pass)

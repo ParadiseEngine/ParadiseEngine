@@ -60,6 +60,9 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// <remarks>Vulkan's descriptor indexing. WebGPU allows neither.</remarks>
     bool SupportsBindless => false;
 
+    /// <summary>The most elements a bindless table holds where <see cref="SupportsBindless"/>; zero elsewhere.</summary>
+    uint BindlessCapacity => 0;
+
     /// <summary>True when compute passes begun with <see cref="RenderCommandEncoder.BeginComputePass(bool)"/> run on
     /// a separate compute queue, overlapping the graphics work that does not touch their resources.</summary>
     /// <remarks>Without it such passes run in stream order, which is always correct.</remarks>

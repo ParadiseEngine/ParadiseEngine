@@ -217,8 +217,9 @@ public class PathReportTests
         // Every group draws in the main pass, so each view's runs are its breaks plus one.
         await Assert.That(main.Runs).IsEqualTo(main.Breaks + main.Views);
         await Assert.That(main.Runs).IsLessThanOrEqualTo(groups * main.Views);
-        // Each of the fixture's level primitives has a material of its own; the box draws in both windings.
-        await Assert.That(main.MaterialBreaks).IsGreaterThan(0);
+        // Each of the fixture's level primitives has a material of its own, which ends a run unless they are read from
+        // their records (#604); the box draws in both windings.
+        await Assert.That(main.MaterialBreaks > 0).IsEqualTo(!pbr.SupportsMaterialRecords);
         await Assert.That(main.PipelineBreaks).IsGreaterThan(0);
         var shadows = report.Runs(PbrGeometryPass.Shadows);
         await Assert.That(shadows.Views).IsEqualTo(pbr.Pipeline.Find<ShadowFeature>()!.CascadeCount);

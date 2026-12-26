@@ -39,6 +39,9 @@ public sealed record PbrMaterialVariantInfo(PbrMaterialVariant Variant, string N
     internal string Program { get; } = "Shaders.pbr" + Name;
     internal string InstancedProgram { get; } = "Shaders.pbrInstanced" + Name;
 
+    /// <summary>The stock program of this variant that reads its materials from their records (<c>MaterialTable</c>).</summary>
+    internal string RecordProgram { get; } = "Shaders.pbrBindless" + Name;
+
     /// <summary>Whether only the stock programs are compiled as this variant, and no surface shader is.</summary>
     public bool StockOnly { get; init; }
 
@@ -51,6 +54,9 @@ public sealed record PbrMaterialVariantInfo(PbrMaterialVariant Variant, string N
 
     /// <summary>What that program appends to the surface's name.</summary>
     public string SurfaceDepthSuffix => SurfaceSuffix + ".depth";
+
+    /// <summary>What a surface shader's record program of this variant appends to the surface's name.</summary>
+    public string SurfaceRecordSuffix => SurfaceSuffix + PbrMaterialVariants.RecordSuffix;
 }
 
 /// <summary>Every variant besides <see cref="PbrMaterialVariant.Base"/>.</summary>
@@ -68,6 +74,10 @@ public static class PbrMaterialVariants
         new(PbrMaterialVariant.ExtendedCoated, "ExtendedCoated",
             ["PARADISE_PBR_EXTENDED_MATERIAL", "PARADISE_PBR_LAYERED_MATERIAL", "PARADISE_PBR_COATED_MATERIAL"]) { StockOnly = true },
     ];
+
+    /// <summary>What a surface shader's record program appends to the name of the program it stands in for: the one built
+    /// from the same source with <c>PARADISE_PBR_BINDLESS_MATERIAL</c>, for the item's <c>Bindless="true"</c>.</summary>
+    public const string RecordSuffix = ".bindless";
 
     /// <summary>Those of <see cref="All"/> a surface shader is compiled as.</summary>
     public static IReadOnlyList<PbrMaterialVariantInfo> OfSurfaces { get; } = [.. All.Where(static info => !info.StockOnly)];

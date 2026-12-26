@@ -17,7 +17,9 @@ second, net10.0 consumer: one of them depending on a package without a net10.0 b
 The consumer also compiles a game shader that includes the PBR and SDF packages' shader headers,
 so both packages must bring their include paths and the Slang toolchain whichever imports first,
 and a PBR material shader that tests the packaged headers' shader API version and names a deprecated
-shim: its build must warn at that name with the replacement, and its reflection record the version.
+name, as a version's shim is (shader API 5 has none, so the shader deprecates one of its own, written with
+the material accessors): its build must warn at that name with the replacement, and its reflection record
+the version.
 It also builds a PBR surface shader, which the PBR package's build targets generate every pass's
 program from; it has a binding of its own, so it gets a generated parameters type too.
 A custom material program marked MaterialParameters="true" must get its generated parameters type
@@ -119,9 +121,13 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 }
 """, encoding="utf-8")
     (work / "consumerPbr.slang").write_text("""#include "Common/pbrCore.slang"
-#if !defined(PARADISE_PBR_SHADER_API) || PARADISE_PBR_SHADER_API < 4
+#if !defined(PARADISE_PBR_SHADER_API) || PARADISE_PBR_SHADER_API < 5
 #error "The packaged PBR headers define no shader API version"
 #endif
+
+// Shader API 5 deprecates no name: the packaged targets must report this one as they would a shim.
+[deprecated("consumer: oldGlow is materialUniforms().emissiveFactor")]
+float3 oldGlow() { return materialUniforms().emissiveFactor; }
 
 [shader("vertex")]
 VertexOutput vertexMain(VertexInput input)
@@ -133,7 +139,7 @@ VertexOutput vertexMain(VertexInput input)
 float4 fragmentMain(FragmentInput input) : SV_Target
 {
     PbrSurface surface = resolvePbrSurface(input);
-    surface.emissive += float3(float2(frame.lightMasks.zw), 0.0) * 0.001;
+    surface.emissive += oldGlow() * 0.001;
     return shadeSurface(input, surface);
 }
 """, encoding="utf-8")
@@ -202,12 +208,12 @@ public static class LavaUse
 
 
 def check_consumer_shader(work: Path, framework: str, output: str) -> bool:
-    """The packaged PBR headers' deprecated shim warned at its use, and the program recorded their version."""
+    """The shader's deprecated name warned at its use, and the program recorded the packaged headers' version."""
     warnings = [line for line in output.splitlines()
-                if "consumerPbr.slang(16," in line and "warning SLANG31200:" in line and "sceneLightCount()" in line]
+                if "consumerPbr.slang(20," in line and "warning SLANG31200:" in line and "materialUniforms().emissiveFactor" in line]
     if not warnings:
-        print("::error::Building a shader that names a deprecated PBR shader API name gave no SLANG31200 warning at "
-              "its line naming the replacement.")
+        print("::error::Building a shader that names a deprecated name gave no SLANG31200 warning at its line naming "
+              "the replacement.")
         return False
     reflection = json.loads((work / "obj" / "Release" / framework / "shaders" / "consumerPbr.reflection.json")
                             .read_text(encoding="utf-8"))
@@ -216,7 +222,7 @@ def check_consumer_shader(work: Path, framework: str, output: str) -> bool:
     if not recorded or recorded[0][0] != "Paradise.Rendering.Pbr":
         print("::error::A shader compiled against the packaged PBR headers records no shader API version.")
         return False
-    print(f"The packaged PBR headers are shader API {recorded[0][1]}, and their deprecated shim warns: {warnings[0].strip()}")
+    print(f"The packaged PBR headers are shader API {recorded[0][1]}, and a deprecated name warns: {warnings[0].strip()}")
     return True
 
 

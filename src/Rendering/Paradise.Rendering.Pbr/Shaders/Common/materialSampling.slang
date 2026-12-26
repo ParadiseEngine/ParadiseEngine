@@ -73,14 +73,14 @@ float3 tangentToWorld(float3 tangentNormal, MaterialSampling sampling)
 // Both read the uniform block alone, so that a branch on them leaves control flow uniform for implicit derivatives.
 bool materialIsTriplanar()
 {
-    return materialExtended.triplanar != 0u;
+    return materialExtendedUniforms().triplanar != 0u;
 }
 
 /// A triplanar material has no texture coordinate to shift: its height map is ignored.
 bool materialHasParallax()
 {
-    return !materialIsTriplanar() && (materialExtended.textures & MaterialHeightTexture) != 0u
-        && materialExtended.heightSteps != 0u && materialExtended.heightScale != 0.0;
+    return !materialIsTriplanar() && (materialExtendedUniforms().textures & MaterialHeightTexture) != 0u
+        && materialExtendedUniforms().heightSteps != 0u && materialExtendedUniforms().heightScale != 0.0;
 }
 
 float2 transformUvGradient(UvTransform transform, float2 gradient)
@@ -137,17 +137,17 @@ float2 parallaxTexcoord(FragmentInput input, float2 texcoordDdx, float2 texcoord
 
     // How far the coordinate moves over the map's whole depth. v runs against the bitangent. The floor bounds the
     // shift at grazing angles, where it would grow without limit.
-    float2 reach = float2(-dot(V, T), dot(V, B)) / max(abs(dot(V, N)), 0.1) * materialExtended.heightScale;
-    float2 heightDdx = transformUvGradient(materialExtended.heightUv, texcoordDdx);
-    float2 heightDdy = transformUvGradient(materialExtended.heightUv, texcoordDdy);
+    float2 reach = float2(-dot(V, T), dot(V, B)) / max(abs(dot(V, N)), 0.1) * materialExtendedUniforms().heightScale;
+    float2 heightDdx = transformUvGradient(materialExtendedUniforms().heightUv, texcoordDdx);
+    float2 heightDdy = transformUvGradient(materialExtendedUniforms().heightUv, texcoordDdy);
 
-    float stepDepth = 1.0 / float(materialExtended.heightSteps);
+    float stepDepth = 1.0 / float(materialExtendedUniforms().heightSteps);
     float above = 0.0; // how far the ray was above the map at the step before
-    for (uint i = 0u; i <= materialExtended.heightSteps; i++)
+    for (uint i = 0u; i <= materialExtendedUniforms().heightSteps; i++)
     {
         float depth = float(i) * stepDepth;
-        float2 at = transformUv(materialExtended.heightUv, input.texcoord + reach * depth);
-        float gap = 1.0 - materialHeightTexture.SampleGrad(baseColorSampler, at, heightDdx, heightDdy).r - depth;
+        float2 at = transformUv(materialExtendedUniforms().heightUv, input.texcoord + reach * depth);
+        float gap = 1.0 - materialTexture(materialHeightTexture).SampleGrad(baseColorSampler, at, heightDdx, heightDdy).r - depth;
         if (gap <= 0.0)
         {
             float crossing = i == 0u ? 0.0 : depth - stepDepth * (gap / (gap - above));
@@ -187,7 +187,7 @@ MaterialSampling materialSampling(FragmentInput input)
 #ifdef PARADISE_PBR_MAPPED_MATERIAL
     if (materialIsTriplanar())
     {
-        sampling.position = input.worldPos * materialExtended.triplanarScale;
+        sampling.position = input.worldPos * materialExtendedUniforms().triplanarScale;
         sampling.positionDdx = ddx(sampling.position);
         sampling.positionDdy = ddy(sampling.position);
         // The outward normal, not the viewer's: both sides of a cutout have their holes in the same place.
@@ -195,7 +195,7 @@ MaterialSampling materialSampling(FragmentInput input)
         sampling.side = float3(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0, n.z >= 0.0 ? 1.0 : -1.0);
         // Over the largest component, which a high exponent then leaves at 1.
         float3 facing = abs(n) / max(max(abs(n.x), abs(n.y)), max(abs(n.z), 1e-20));
-        float3 weights = pow(max(facing, 1e-4), max(materialExtended.triplanarSharpness, 0.0));
+        float3 weights = pow(max(facing, 1e-4), max(materialExtendedUniforms().triplanarSharpness, 0.0));
         weights /= weights.x + weights.y + weights.z;
         // A projection too faint to show in 8 bits is not read at all.
         weights = float3(weights.x < 0.002 ? 0.0 : weights.x, weights.y < 0.002 ? 0.0 : weights.y, weights.z < 0.002 ? 0.0 : weights.z);
@@ -251,7 +251,7 @@ float3 sampleMaterialNormal(Texture2D<float4> texture, SamplerState samplerState
 /// The base-color alpha there: what every pass of a masked material tests.
 float materialCoverageAlpha(MaterialSampling sampling)
 {
-    return sampleMaterialColor(baseColorTexture, baseColorSampler, material.baseColorUv, sampling).a * material.baseColorFactor.a;
+    return sampleMaterialColor(materialTexture(baseColorTexture), baseColorSampler, materialUniforms().baseColorUv, sampling).a * materialUniforms().baseColorFactor.a;
 }
 
 #ifdef PARADISE_PBR_EXTENDED_MATERIAL
@@ -280,21 +280,21 @@ float4 readMapped<let Mapping : int>(Texture2D<float4> texture, UvTransform tran
 MaterialTexels readTexels<let Mapping : int, let Detailed : bool>(MaterialSampling sampling, int axis)
 {
     MaterialTexels texels;
-    texels.baseColor = readMapped<Mapping>(baseColorTexture, material.baseColorUv, sampling, axis) * material.baseColorFactor;
-    if (Detailed && (materialExtended.textures & MaterialDetailColorTexture) != 0u && materialExtended.detailColorStrength != 0.0)
+    texels.baseColor = readMapped<Mapping>(materialTexture(baseColorTexture), materialUniforms().baseColorUv, sampling, axis) * materialUniforms().baseColorFactor;
+    if (Detailed && (materialExtendedUniforms().textures & MaterialDetailColorTexture) != 0u && materialExtendedUniforms().detailColorStrength != 0.0)
     {
-        float3 detail = readMapped<Mapping>(materialDetailColorTexture, materialExtended.detailUv, sampling, axis).rgb;
-        texels.baseColor.rgb = lerp(texels.baseColor.rgb, detail, materialExtended.detailColorStrength);
+        float3 detail = readMapped<Mapping>(materialTexture(materialDetailColorTexture), materialExtendedUniforms().detailUv, sampling, axis).rgb;
+        texels.baseColor.rgb = lerp(texels.baseColor.rgb, detail, materialExtendedUniforms().detailColorStrength);
     }
-    texels.metallicRoughness = readMapped<Mapping>(metallicRoughnessTexture, material.metallicRoughnessUv, sampling, axis);
-    texels.normal = unpackNormal(readMapped<Mapping>(normalTexture, material.normalUv, sampling, axis).xy, material.normalScale);
-    if (Detailed && (materialExtended.textures & MaterialDetailNormalTexture) != 0u && materialExtended.detailNormalStrength != 0.0)
+    texels.metallicRoughness = readMapped<Mapping>(materialTexture(metallicRoughnessTexture), materialUniforms().metallicRoughnessUv, sampling, axis);
+    texels.normal = unpackNormal(readMapped<Mapping>(materialTexture(normalTexture), materialUniforms().normalUv, sampling, axis).xy, materialUniforms().normalScale);
+    if (Detailed && (materialExtendedUniforms().textures & MaterialDetailNormalTexture) != 0u && materialExtendedUniforms().detailNormalStrength != 0.0)
     {
-        float2 detail = readMapped<Mapping>(materialDetailNormalTexture, materialExtended.detailUv, sampling, axis).xy;
-        texels.normal = reorientNormal(texels.normal, unpackNormal(detail, materialExtended.detailNormalStrength));
+        float2 detail = readMapped<Mapping>(materialTexture(materialDetailNormalTexture), materialExtendedUniforms().detailUv, sampling, axis).xy;
+        texels.normal = reorientNormal(texels.normal, unpackNormal(detail, materialExtendedUniforms().detailNormalStrength));
     }
-    texels.occlusion = readMapped<Mapping>(occlusionTexture, material.occlusionUv, sampling, axis).r;
-    texels.emissive = readMapped<Mapping>(emissiveTexture, material.emissiveUv, sampling, axis).rgb;
+    texels.occlusion = readMapped<Mapping>(materialTexture(occlusionTexture), materialUniforms().occlusionUv, sampling, axis).r;
+    texels.emissive = readMapped<Mapping>(materialTexture(emissiveTexture), materialUniforms().emissiveUv, sampling, axis).rgb;
     return texels;
 }
 
@@ -346,33 +346,33 @@ bool readsExtensions<let Featured : bool>()
 {
     const uint any = MaterialClearcoatTexture | MaterialClearcoatNormalTexture | MaterialSheenTexture | MaterialAnisotropyTexture
         | MaterialSpecularTexture | MaterialIridescenceTexture | MaterialTransmissionTexture;
-    return (materialExtended.textures & any) != 0u
-        || (Featured && materialIsTriplanar() && (material.extensions & MaterialAnisotropy) != 0u);
+    return (materialExtendedUniforms().textures & any) != 0u
+        || (Featured && materialIsTriplanar() && (materialUniforms().extensions & MaterialAnisotropy) != 0u);
 }
 
 ExtensionTexels readExtensionTexels<let Mapping : int>(MaterialSampling sampling, int axis)
 {
-    uint textures = materialExtended.textures;
+    uint textures = materialExtendedUniforms().textures;
     ExtensionTexels texels;
     texels.clearcoat = float2(1.0, 1.0);
     if ((textures & MaterialClearcoatTexture) != 0u)
-        texels.clearcoat = readMapped<Mapping>(materialClearcoatTexture, materialExtended.clearcoatUv, sampling, axis).rg;
+        texels.clearcoat = readMapped<Mapping>(materialTexture(materialClearcoatTexture), materialExtendedUniforms().clearcoatUv, sampling, axis).rg;
     texels.clearcoatNormal = float3(0.0, 0.0, 1.0);
     if ((textures & MaterialClearcoatNormalTexture) != 0u)
-        texels.clearcoatNormal = unpackNormal(readMapped<Mapping>(materialClearcoatNormalTexture, materialExtended.clearcoatNormalUv, sampling, axis).xy,
-            material.clearcoatNormalScale);
+        texels.clearcoatNormal = unpackNormal(readMapped<Mapping>(materialTexture(materialClearcoatNormalTexture), materialExtendedUniforms().clearcoatNormalUv, sampling, axis).xy,
+            materialUniforms().clearcoatNormalScale);
     // The coated variant leaves out the lobes of the next three.
     texels.sheen = float4(1.0, 1.0, 1.0, 1.0);
 #ifndef PARADISE_PBR_COATED_MATERIAL
     if ((textures & MaterialSheenTexture) != 0u)
-        texels.sheen = readMapped<Mapping>(materialSheenTexture, materialExtended.sheenUv, sampling, axis);
+        texels.sheen = readMapped<Mapping>(materialTexture(materialSheenTexture), materialExtendedUniforms().sheenUv, sampling, axis);
 #endif
     texels.anisotropy = 1.0;
     texels.anisotropyDirection = float3(1.0, 0.0, 0.0);
 #ifndef PARADISE_PBR_COATED_MATERIAL
     if ((textures & MaterialAnisotropyTexture) != 0u)
     {
-        float3 texel = readMapped<Mapping>(materialAnisotropyTexture, materialExtended.anisotropyUv, sampling, axis).rgb;
+        float3 texel = readMapped<Mapping>(materialTexture(materialAnisotropyTexture), materialExtendedUniforms().anisotropyUv, sampling, axis).rgb;
         texels.anisotropy = texel.b;
         // One of no length leaves the material's angle alone.
         float2 direction = texel.rg * 2.0 - 1.0;
@@ -383,15 +383,15 @@ ExtensionTexels readExtensionTexels<let Mapping : int>(MaterialSampling sampling
 #endif
     texels.specular = float4(1.0, 1.0, 1.0, 1.0);
     if ((textures & MaterialSpecularTexture) != 0u)
-        texels.specular = readMapped<Mapping>(materialSpecularTexture, materialExtended.specularUv, sampling, axis);
+        texels.specular = readMapped<Mapping>(materialTexture(materialSpecularTexture), materialExtendedUniforms().specularUv, sampling, axis);
     texels.iridescence = float2(1.0, 1.0);
 #ifndef PARADISE_PBR_COATED_MATERIAL
     if ((textures & MaterialIridescenceTexture) != 0u)
-        texels.iridescence = readMapped<Mapping>(materialIridescenceTexture, materialExtended.iridescenceUv, sampling, axis).rg;
+        texels.iridescence = readMapped<Mapping>(materialTexture(materialIridescenceTexture), materialExtendedUniforms().iridescenceUv, sampling, axis).rg;
 #endif
     texels.transmission = 1.0;
     if ((textures & MaterialTransmissionTexture) != 0u)
-        texels.transmission = readMapped<Mapping>(materialTransmissionTexture, materialExtended.transmissionUv, sampling, axis).r;
+        texels.transmission = readMapped<Mapping>(materialTexture(materialTransmissionTexture), materialExtendedUniforms().transmissionUv, sampling, axis).r;
     return texels;
 }
 
@@ -402,7 +402,7 @@ ExtensionTexels readExtensions<let Featured : bool>(MaterialSampling sampling)
     if (Featured && materialIsTriplanar())
     {
         // Turned in the projections' own frames, which a mirrored mesh's is not like.
-        float2 angle = float2(cos(material.anisotropyRotation), sin(material.anisotropyRotation));
+        float2 angle = float2(cos(materialUniforms().anisotropyRotation), sin(materialUniforms().anisotropyRotation));
         texels.clearcoat = float2(0.0, 0.0);
         texels.clearcoatNormal = float3(0.0, 0.0, 0.0);
         texels.sheen = float4(0.0, 0.0, 0.0, 0.0);

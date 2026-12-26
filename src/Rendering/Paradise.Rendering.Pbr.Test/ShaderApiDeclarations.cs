@@ -6,7 +6,8 @@ namespace Paradise.Rendering.Pbr.Test;
 /// <summary>The top-level declarations of a Slang header, one canonical line each, which the shader API records
 /// (<c>Shaders/ShaderApi/v*.txt</c>) are compared with.</summary>
 /// <remarks>A struct is its name and fields in order, a function its return type, name and parameter types, a
-/// binding its slot and type, a constant its type and name, a macro with a value its name. Comments, attributes,
+/// binding its slot and type, a constant its type and name, a macro with a value its name, whether or not it takes
+/// arguments. Comments, attributes,
 /// semantics, parameter names, initializers and bodies are left out, and so are <c>extension</c> blocks, where the
 /// deprecated shims live. Not a Slang parser: it reads the subset the PBR headers are written in.</remarks>
 internal static partial class ShaderApiDeclarations
@@ -243,7 +244,7 @@ internal static partial class ShaderApiDeclarations
         return Comma().Replace(collapsed, ", ");
     }
 
-    [GeneratedRegex(@"^#\s*define\s+([A-Za-z_]\w*)\s+\S")]
+    [GeneratedRegex(@"^#\s*define\s+([A-Za-z_]\w*)(?:\([^)]*\))?\s+\S")]
     private static partial Regex DefineWithValue();
 
     [GeneratedRegex(@"\[\[\s*vk::binding\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*\]\]")]

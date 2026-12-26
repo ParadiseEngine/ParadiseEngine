@@ -3,12 +3,15 @@ using System.Numerics;
 namespace Paradise.Rendering.Pbr.Benchmarks;
 
 /// <summary>The stress scene: a ground plane and instances of displaced spheres at three tessellations
-/// over eight shared materials, scattered over a 400 m square under a shadowing sun. Options add the
-/// workloads the #517 items act on: spot lights, skinned characters, transparent instances and debris.</summary>
+/// over eight shared materials (or <c>--materials</c> of them), scattered over a 400 m square under a shadowing sun.
+/// Options add the workloads the #517 items act on: spot lights, skinned characters, transparent instances and debris.</summary>
 internal static class StressScene
 {
     /// <summary>Joints in each skinned character, a chain up its body.</summary>
     public const int CharacterJoints = 16;
+
+    /// <summary>The materials the field's meshes take in turn unless <c>--materials</c> says otherwise.</summary>
+    public const int DefaultMaterials = 8;
 
     public const float CharacterHeight = 1.8f;
     // The ground is a unit cube scaled to half a metre high and lowered a metre.
@@ -18,7 +21,7 @@ internal static class StressScene
     public static StressSceneContent Build(PbrRenderer pbr, Options options, int instanceCount)
     {
         var random = new Random(457);
-        var materials = Enumerable.Range(0, 8).Select(i => Material(pbr, OfMaterial(options, i), i)).ToArray();
+        var materials = Enumerable.Range(0, options.Materials).Select(i => Material(pbr, OfMaterial(options, i), i)).ToArray();
         var meshes = new PbrMesh[options.Meshes];
         for (var m = 0; m < meshes.Length; m++)
         {
@@ -55,9 +58,9 @@ internal static class StressScene
         }
         AddLights(scene, options);
         pbr.LightBudget = Math.Max(pbr.LightBudget, scene.Lights.Count);
-        AddDebris(pbr, scene, options, materials[3]);
+        AddDebris(pbr, scene, options, materials[3 % materials.Length]);
         AddTransparent(pbr, scene, options, random);
-        var characters = AddCharacters(pbr, scene, options, materials[5]);
+        var characters = AddCharacters(pbr, scene, options, materials[5 % materials.Length]);
         ApplyFeatures(pbr, scene, options);
         if (options.TraceGeometryAtLoad) pbr.BuildTraceGeometry();
         return new StressSceneContent(scene, characters, GeometryBytes(scene));
@@ -146,15 +149,28 @@ internal static class StressScene
         },
     };
 
-    private static int Material(PbrRenderer pbr, Options options, int i) => pbr.Materials.AddMaterial(new PbrMaterialDesc
+    /// <summary>Material <paramref name="i"/>: one of eight looks, tinted from the ninth on by how many times round it is, so
+    /// that no two materials draw alike.</summary>
+    private static int Material(PbrRenderer pbr, Options options, int i)
     {
-        Name = $"stress{i}",
-        BaseColorFactor = new Vector4(0.3f + 0.08f * i, 0.8f - 0.06f * i, 0.4f + (i % 3) * 0.2f, 1f),
-        RoughnessFactor = 0.4f + 0.06f * i,
-        Ior = Ior(options), Specular = Specular(options), Clearcoat = Clearcoat(options),
-        Sheen = Sheen(options), Anisotropy = Anisotropy(options), Iridescence = Iridescence(options),
-        Detail = Detail(options), Triplanar = Triplanar(options), Height = Height(options),
-    }, Textures(options));
+        var (look, round) = (i % DefaultMaterials, i / DefaultMaterials);
+        var color = new Vector4(0.3f + 0.08f * look, 0.8f - 0.06f * look, 0.4f + (look % 3) * 0.2f, 1f);
+        if (round > 0)
+        {
+            var hue = round * 0.618034f % 1f;
+            color *= new Vector4(0.7f + 0.3f * MathF.Cos(MathF.Tau * hue), 0.7f + 0.3f * MathF.Cos(MathF.Tau * (hue - 1f / 3f)),
+                0.7f + 0.3f * MathF.Cos(MathF.Tau * (hue + 1f / 3f)), 1f);
+        }
+        return pbr.Materials.AddMaterial(new PbrMaterialDesc
+        {
+            Name = $"stress{i}",
+            BaseColorFactor = color,
+            RoughnessFactor = 0.4f + 0.06f * look,
+            Ior = Ior(options), Specular = Specular(options), Clearcoat = Clearcoat(options),
+            Sheen = Sheen(options), Anisotropy = Anisotropy(options), Iridescence = Iridescence(options),
+            Detail = Detail(options), Triplanar = Triplanar(options), Height = Height(options),
+        }, Textures(options));
+    }
 
     private static float? Ior(Options options) => (options.With & SceneFeatures.LayeredMaterials) != 0 ? 1.7f : null;
 
@@ -366,6 +382,7 @@ internal static class StressScene
     {
         var with = options.With;
         scene.Visibility.DepthPrimingEnabled = options.DepthPriming;
+        scene.Visibility.MaterialRecords = options.MaterialRecords;
         pbr.Pipeline.Find<ShadowFeature>()!.ShareAtlas = options.ShareShadowAtlas;
         if ((with & SceneFeatures.Ssao) != 0) scene.Ssao.Enabled = true;
         if ((with & SceneFeatures.ContactShadows) != 0) scene.ContactShadows.Enabled = true;
