@@ -451,6 +451,24 @@ the benchmark's field took the main pass from 1.11 to 2.10 ms, and 1,024 crowded
 7.54 ms (Dawn, D3D12); assigning them to froxels took 0.33 ms or less. Shadows have limits of their own
 ([SHADOWS.md](SHADOWS.md)).
 
+## How many decals and fog volumes a frame holds
+
+`PbrRenderer.DecalBudget` and `PbrRenderer.FogVolumeBudget` are the same kind of limit for decals and local fog
+volumes (#621): 256 by default, up to 1,024 (`PbrDecals.MaxDecals`, `PbrFogVolume.MaxPerScene`), and no
+reservation.
+
+```csharp
+renderer.DecalBudget = 1024;
+renderer.FogVolumeBudget = 512;
+```
+
+A frame draws the first valid, enabled decals of `scene.Decals.Volumes` and holds the first volumes of
+`scene.FogVolumes`; `LastDroppedDecals` and `LastDroppedFogVolumes` count the rest, and the first frame that leaves
+any out logs a warning. Both are assigned to the light grid's froxels with the lights, so a fragment pays for the
+decals near it and a fog sample for the volumes near it, not for every one in the scene. Decals also share one
+texture array of 85 materials; a decal whose material does not fit is counted and reported the same way
+([decals](../../../docs/rendering/decals.md), [fog](FOG.md)).
+
 ## GI hit-light culling
 
 GI ray hits use a conservative world-space light BVH, independent of camera froxels. Directional

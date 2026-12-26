@@ -177,8 +177,14 @@ public class FroxelBoxTests
         return Boxes([.. transforms]);
     }
 
-    /// <summary>The compute pass counts a list's slots by a test a hair wider than the one it fills by.</summary>
-    private static CullBoxGpu Widened(CullBoxGpu box) => box with { Extent = box.Extent * 1.0001f, Radius = box.Radius * MathF.Sqrt(1.0001f) };
+    /// <summary>The compute pass counts a list's slots by a test a hair wider than the one it fills by: the box's
+    /// reach by 1.0001 and, for a tile column, the tile's bounds by a hundred-thousandth of their size, which a
+    /// reach wider by twice that of the box's own coordinates stands for here.</summary>
+    private static CullBoxGpu Widened(CullBoxGpu box) => box with
+    {
+        Extent = box.Extent * 1.0001f + (Vector3.Abs(box.Centre) + box.Extent) * 2e-5f,
+        Radius = box.Radius * MathF.Sqrt(1.0001f) + (box.Centre.Length() + box.Radius) * 2e-5f,
+    };
 
     [Test]
     [Arguments(ProjectionCase.Perspective)]

@@ -912,6 +912,54 @@ Preserve these contracts:
   plan, the atlas allocator, the shadow view cache, the probes' light tree) start at 64 and double when a
   frame holds more. A frame past 64 lights exercises shader paths a smaller one never runs (lists, and
   without clustering the `EverySlotPosition` slots): test a change to them with more than 64 lights.
+- Decals and fog volumes are binned with the lights (#621). Both are unit cubes under a transform, so
+  binning takes each as a view-space box (`CullBox` in `lightCull.slang`, `ClusterBinning.CullBox`: its
+  centre, half its bounding box, the radius of its bounding sphere) and tests box and sphere against the
+  froxel's bounds, in the dispatch that bins the lights. Each kind has a table of records in `froxelLights`
+  after the lights' records, in their format (two mask words below slot 64, a list past it, the lists
+  reserved with the lights' in the group's one reservation): `FroxelTables` says where, and
+  `LightGridFrameData.Decals` and `.FogVolumes` tell the readers. A frame that has none of a kind holds
+  no table of it and runs none of its loops, so a scene without decals or fog volumes bins and reads what
+  it did before. The storage buffer budget is why they are here: `pbrInstanced` leaves a game's
+  material one buffer, which sets in a buffer of their own would take.
+- Those sets only cull. A reader still tests each box it is handed (`applyDecals`, `fogMediumAt`, the
+  march's `volumeInterval`), and walks its set lowest slot first, which is a decal's paint order and the
+  order a fog's densities were summed in: a box a set leaves out added exactly nothing before, so the
+  picture is the one drawn by walking every slot, which is what a reader does without the light grid
+  (`everySlot`). `FroxelVolumeTests` compares the two, and the GPU's sets with `ClusterBinning`'s. A
+  decal's edge can be hard (`EdgeFade` 0) where a light's range fades to zero, so `CullBox` pads each
+  box by the float steps a fragment's froxel (from its pixel) and its test (from its interpolated world
+  position) can disagree by. Keep the pad when changing either.
+- A marched fog bins its volumes by screen tile, not by froxel (`cull.fogColumns`, record t for tile t,
+  `ClusterBinning.BinColumns`): a marched pixel clips its whole ray against each box, before the
+  camera's near plane and past its far plane too, and a step's segment crosses several depth slices, so
+  what it needs is every box a ray through its tile can cross at any depth. The froxel integration
+  samples points and reads the froxel its lights come from; outside the grid's depths it tests every
+  volume, as it shades every light. `fog.slang` keeps the clipped intervals of its tile's first 16
+  volumes (`KeptIntervals`, every volume a scene held before) and clips the rest again at each step.
+- The features pack before any feature sets up: light culling (450) sets up before the decals (560) and
+  the fog (710), and sizes the buffer then. `DecalFeature.PrepareFrame` and the fog features' choose and
+  pack the frame's volumes and leave their transforms on `PbrContext.Decals` and `.FogVolumes`
+  (`FroxelBoxes`), as `ProbeGiFeature.PrepareFrame` leaves `TraceGlobalIllumination`; their `Setup`
+  reads where light culling put the sets. A feature that is switched off leaves nothing, so nothing is
+  binned for it.
+- How many a frame holds is the host's to say, as for lights: `PbrRenderer.DecalBudget` and
+  `FogVolumeBudget`, 256 by default and at most `PbrDecals.MaxDecals` and `PbrFogVolume.MaxPerScene`
+  (1,024; nothing is sized by them). A frame takes the first valid, enabled decals of the list and the
+  first fog volumes; the rest are counted (`LastDroppedDecals`, `LastDroppedFogVolumes`) and logged
+  when a frame first drops any, where a frame threw before. Decals are bounded a second way: one
+  texture array holds `DecalAtlas.MaxMaterials` (85) materials at WebGPU's default 256 layers, and a
+  decal whose material does not fit is counted and reported too. The `decals` and `fogVolumes` buffers
+  start at the 32 and 16 they always held and double. `LightCullingFeature.MaskedSlots` lowers the mask
+  limit of all three kinds, for tests.
+- `decalFrame.settings` carries the count (x), the record of froxel 0's decal set (y, zero where the
+  frame binned none) and whether a set may hold a list (z), in lanes that were unused, so no declaration
+  of the shader API changed and the version did not. A game program compiled against the headers
+  before #621 still loops to `min(count, 32)`: it draws the first 32 decals of a frame that has more.
+- `applyDecals` is in every scene program, and those are the programs whose live registers decide
+  `Main` on D3D12 (above). A change to how it finds or walks its set is measured there with the
+  benchmark's `--scenario lights --passes true` and `--scenario decals --passes true`, against its
+  parent commit.
 - The probes' light tree (`GiLightHierarchy`, `giLights.slang`) is a preorder array of nodes, first a
   leaf for each light that reaches everywhere, then a BVH of the rest. `probeTrace` shades at the leaves
   its walk reaches, so it sums in the tree's order, not by slot: a hit several lights reach may differ

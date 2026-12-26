@@ -147,6 +147,14 @@ bool boxReachesColumn(CullBox box, int tileX, int tileY, float widen)
     float3 aabbMin;
     float3 aabbMax;
     tileBounds(tileX, tileY, near, max(far, 0.0), aabbMin, aabbMax);
+    // The count and the fill each work these bounds out, where a froxel's are worked out once for both: the count
+    // takes them wider by more than two compilations of the same arithmetic can differ by.
+    if (widen > 1.0)
+    {
+        float3 slack = (abs(aabbMin) + abs(aabbMax)) * 0.00001;
+        aabbMin -= slack;
+        aabbMax += slack;
+    }
     return far >= 0.0 && boxReaches(box, aabbMin, aabbMax, widen);
 }
 

@@ -209,6 +209,12 @@ records of four words and lists now, and `FrameUniforms` ends in `lightSets` whe
 - Since #591 the stock path applies the extensions' textures to `PbrSurface`'s fields in the extended variant. A surface
   that applied one itself should stop. No declaration changed, so this is not a new version.
 - Added since, with no new version: [where a material's textures are read](#where-a-materials-textures-are-read) (#590).
+- Since #621 a frame draws more than 32 decals, and `shadePbrCore` and `shadeSurface` walk the decals of the
+  fragment's froxel. No declaration changed, so this is not a new version: `decals` holds as many elements as the
+  frame has decals, `froxelLights` holds the decals' sets after the lights' records, which stay where they were,
+  and `decalFrame.settings.y` and `.z`, unused until now, say where those sets are and whether they hold lists. A
+  shader should not read any of it. A program compiled against the headers before #621 draws the first 32 decals
+  of a frame that has more; rebuilt, it draws them all.
 
 ### Version 3
 
