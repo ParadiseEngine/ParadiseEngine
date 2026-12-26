@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 
 namespace Paradise.Rendering.WebGPU.Test;
@@ -14,6 +15,14 @@ public class VendoredDawnTests
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
         {
             Skip.Test("third_party/dawn holds win-x64 libraries only.");
+            return;
+        }
+
+        var vendored = typeof(VendoredDawnTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .Single(metadata => metadata.Key == "ParadiseDawnDxc").Value;
+        if (vendored != "true")
+        {
+            Skip.Test("Built with ParadiseDawnDxc=false, which keeps WebGPUSharp's library.");
             return;
         }
 
