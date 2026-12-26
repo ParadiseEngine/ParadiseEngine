@@ -72,8 +72,9 @@ internal static unsafe class Direct3D12DeviceKeeper
             WebGPU_FFI.InstanceWaitAny(instance, 1, &wait, TimeoutNs);
             if (AdapterHandle.IsNull(s_requested))
             {
-                // No Direct3D 12 here: nothing to keep, and no reason to ask again.
-                s_unavailable = true;
+                // Never had one: no Direct3D 12 here, and no reason to ask again. Had one: after a removal
+                // D3D12CreateDevice fails for a while, so the next request asks again.
+                s_unavailable = TimesTaken == 0;
                 WebGPU_FFI.InstanceRelease(instance);
                 return;
             }
