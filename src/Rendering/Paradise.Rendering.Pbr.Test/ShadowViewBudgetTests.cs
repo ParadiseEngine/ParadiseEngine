@@ -157,6 +157,39 @@ public class ShadowViewBudgetTests
         await Assert.That(log.Warnings.Single()).Contains($"would pass the frame's limit of {limit} (what the GPU-driven casters' lists and records hold)");
     }
 
+    /// <summary>Where the main pass reads materials from their records (#604), the shadow casters are planned as without:
+    /// the same views, limit and draws, and the records' indices cover the camera's views, not the shadow views.</summary>
+    [Test]
+    public async Task material_records_leave_the_shadow_views_and_their_limit_as_they_are()
+    {
+        (int Views, int Limit, int Draws, bool Records, int VisibleCapacity, long RecordIndexBytes) Plan(bool records)
+        {
+            var backend = new ResourceTrackingRenderer { SupportsIndirectFirstInstance = true, SupportsBindless = true };
+            using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+            var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
+            shadows.ViewBudget = FrameUniformsGpu.MaxShadowViews;
+            shadows.ShareAtlas = true;
+            var scene = Grid(pbr, 17, 10);
+            scene.Visibility.GpuDriven = true;
+            scene.Visibility.MaterialRecords = records;
+            pbr.RenderFrame(scene);
+            pbr.RenderFrame(scene);
+            var gpu = pbr.Pipeline.Find<GpuDrivenFeature>()!;
+            var indices = backend.Buffers.Values.Where(buffer => buffer.Name == "PbrGpuRecordIndices").Sum(buffer => (long)buffer.Size);
+            return (shadows.Views.Count, shadows.ViewLimit, shadows.DrawCalls, gpu.Active && gpu.Scene.UsesRecords, gpu.Scene.VisibleCapacity, indices);
+        }
+
+        var bound = Plan(records: false);
+        var fromRecords = Plan(records: true);
+        await Assert.That(bound.Records).IsFalse();
+        await Assert.That(fromRecords.Records).IsTrue();
+        await Assert.That(bound.RecordIndexBytes).IsEqualTo(0L);
+        await Assert.That(fromRecords.Views).IsEqualTo(1020);
+        await Assert.That((fromRecords.Views, fromRecords.Limit, fromRecords.Draws)).IsEqualTo((bound.Views, bound.Limit, bound.Draws));
+        await Assert.That(fromRecords.RecordIndexBytes).IsGreaterThan(0L)
+            .And.IsLessThanOrEqualTo(GpuDrivenFrameData.OcclusionViewCount * (long)fromRecords.VisibleCapacity * sizeof(uint) + 16);
+    }
+
     [Test]
     [Arguments(0)]
     [Arguments(-1)]

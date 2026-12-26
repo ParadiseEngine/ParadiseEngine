@@ -34,6 +34,12 @@ internal sealed class ResourceTrackingRenderer : IRenderer
 
     /// <summary>True where a test plans GPU-driven frames, whose commands this renderer records and never runs.</summary>
     public bool SupportsIndirectFirstInstance { get; init; }
+
+    /// <summary>True where a test plans frames whose main pass reads materials from their records, as a backend with
+    /// bindless tables draws them.</summary>
+    public bool SupportsBindless { get; init; }
+
+    public uint BindlessCapacity => SupportsBindless ? 16384u : 0u;
     public int ResourceCount => Buffers.Count + Textures.Count + Views.Count + Samplers.Count
         + BindGroups.Count + Pipelines.Count + ComputePipelines.Count;
 

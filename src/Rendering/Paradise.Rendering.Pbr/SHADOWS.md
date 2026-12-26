@@ -137,7 +137,9 @@ shadows.ViewBudget = 1024;
 
 - **What a view costs is its drawing.** A view that keeps its tile ([below](#kept-local-views-523)) costs the CPU
   under a microsecond and the GPU nothing; a view that is drawn costs the CPU its casters' culling and
-  recording, and the GPU its tile. CPU time of a whole frame of the benchmark's 12,500-instance field under one sun,
+  recording, and the GPU its tile (on an RX 6900 XT `Shadow.Atlas` stays at the sun's 0.8 ms however many views are
+  kept, and takes 8 to 9 ms to draw 3,844; the benchmark README has the rows). CPU time of a whole frame of the
+  benchmark's 12,500-instance field under one sun,
   on an Apple M3 Max, with a backend that records and draws nothing (so without a backend's own encoding and
   without any GPU time; medians of three runs of 150 frames, the machine shared with other builds):
 
@@ -169,8 +171,14 @@ And they reset one indirect record per view and group in a single dispatch, whic
 views of 2,000 groups. A frame that asks for more views has as many as fit, the least important lights go without a
 shadow, and the warning names the cause. Each view also costs one indirect call per group every frame, since a
 view they reach is never kept: 382 views of the benchmark's 600 groups are 229,582 calls, 3.9 ms of the CPU's
-recording on that machine against 0.6 ms with the sun alone, before a backend encodes them. So a GPU-driven scene
-wants few shadowed local lights, or multi-draw.
+recording on that machine against 0.6 ms with the sun alone, before a backend encodes them. On an RX 6900 XT the
+Vulkan backend submits those calls in about 25 ms, and Dawn on D3D12 in 17 seconds; with multi-draw they are 10,314
+calls, a millisecond or two on Vulkan and a tenth of a second on Dawn. So a GPU-driven scene wants few shadowed
+local lights, and multi-draw. One limit is not held: Dawn loses the device where one pass holds some 175,000
+multi-draw calls or more, which takes a scene whose views each draw hundreds of runs (the benchmark's 4,000 meshes
+under 60 shadowed point lights). Where the main pass reads materials from their records (#604) none of this
+changes: the shadow casters draw one program whatever the materials, and the records' indices cover the camera's
+views.
 
 ## Kept local views (#523)
 

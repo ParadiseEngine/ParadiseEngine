@@ -1625,9 +1625,9 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 # the same with 340 and 640 lights and --shadow-atlas 8192; with --moving 500; with --shadow-redraw true; and --only "GPU-driven"
 ```
 
-Measured so far is the CPU's side alone, on an Apple M3 Max: the scene above through `PbrRenderer.RenderFrame` on a
-backend that records and draws nothing, so without a backend's encoding and without any GPU time (the session that
-made the change had no GPU; its harness is in #620). Whole frame, ms, medians of three runs of 150 frames:
+**The CPU's side alone, on an Apple M3 Max**: the scene above through `PbrRenderer.RenderFrame` on a backend that
+records and draws nothing, so without a backend's encoding and without any GPU time (the session that made the
+change had no GPU; its harness is in #620). Whole frame, ms, medians of three runs of 150 frames:
 
 | Shadowed point lights | Views | Every local view kept | 500 instances moving | Every view drawn (`--shadow-redraw true`) |
 | ---: | ---: | ---: | ---: | ---: |
@@ -1659,8 +1659,38 @@ cores).
   one storage binding (340 lights asked for 2,044 views and 148 got their shadows), and each view records one
   indirect call a group: 229,582 for 382 views of 600 groups, 3.98 ms a frame against 0.60 with the sun alone, 7.47
   for 766 views and 8.92 for 892 (three runs each; 3.91 on `main` against 3.88 at 382 views, four alternating runs).
-- **GPU time is not measured**: `Shadow.Atlas` and `Main` at these view counts on a GPU are still to be taken, with
-  the commands above.
+
+**On the RX 6900 XT**, native Windows, Dawn on D3D12 (the vendored library) / the Vulkan backend, at a92c683, the
+commands above, one run each of 60 frames after 10 with the CPU 5-17% busy before it (the whole run is in
+[#620](https://github.com/ParadiseEngine/ParadiseEngine/pull/620#issuecomment-8090108358)). No device error in any
+row. CPU path, ms:
+
+| Lights | Views | Drawn a frame | `Shadow.Atlas` | `Main` | `cpu.Compile` | Frame |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 127 | 766 | 4, the rest kept | 0.786 / 0.762 | 1.704 / 1.420 | 3.83 / 3.57 | 26.22 / 14.63 |
+| 127 | 766 | 294 (`--moving 500`) | 1.573 / 1.486 | 1.704 / 1.442 | 21.66 / 21.14 | 48.34 / 33.12 |
+| 127 | 766 | all (`--shadow-redraw true`) | 2.359 / 2.179 | 1.704 / 1.418 | 27.83 / 26.37 | 56.53 / 38.73 |
+| 340 | 2,044 | 4, the rest kept | 0.786 / 0.762 | 3.867 / 3.240 | 4.21 / 5.05 | 30.09 / 20.95 |
+| 340 | 2,044 | 771 (`--moving 500`) | 2.949 / 2.713 | 3.932 / 3.305 | 52.37 / 50.95 | 88.85 / 67.28 |
+| 340 | 2,044 | all (`--shadow-redraw true`) | 5.046 / 4.539 | 3.867 / 3.268 | 66.29 / 67.47 | 110.53 / 86.09 |
+| 640 | 3,844 | 4, the rest kept | 0.786 / 0.762 | 7.274 / 6.108 | 4.19 / 3.48 | 34.05 / 19.50 |
+| 640 | 3,844 | 1,461 (`--moving 500`) | 5.046 / 4.567 | 7.406 / 6.255 | 96.69 / 98.46 | 146.26 / 122.50 |
+| 640 | 3,844 | all (`--shadow-redraw true`) | 8.913 / 8.060 | 7.340 / 6.178 | 118.73 / 120.14 | 183.01 / 149.49 |
+
+- **Kept views cost the GPU nothing**: `Shadow.Atlas` is the sun's 0.79 / 0.76 ms at every count. Drawing all 3,844
+  takes it 8.9 / 8.1 ms. `Main` grows with the lights that shade, which grow with the views here.
+- **At 382 views nothing moves on a GPU either**, `main` at fa3bb01 against a92c683, four alternating runs a side:
+  `Shadow.Atlas` 0.786 / 0.760 and `Main` 1.049 / 0.89 on both sides, within a timer step on D3D12 and 0.01 ms on
+  Vulkan, kept, moving and redrawn, and the images are `main`'s bit for bit.
+- **GPU-driven wants multi-draw.** 766 views are 460,366 indirect calls a frame: the Vulkan backend submits them in
+  48 ms (`Shadow.Atlas` 16.6 ms), and with multi-draw 20,682 calls in 2.7 ms (11.6 ms). Dawn on D3D12 takes 17 s a
+  frame for 382 views without multi-draw, on `main` as here, and 0.1 to 0.4 s with it.
+- **Dawn loses the device where one pass holds too many multi-draw calls** (`Too many multiDrawIndexedIndirect calls to
+  validate`): between 174,704 and 177,632 of them, on `main` as here. The stock scene's 27 runs a view stay under it
+  at 4,096 views; `--meshes 4000` with 60 shadowed lights passes it. Nothing limits the views for it.
+- **The records' dispatch** (above 4,194,240 records): `main` at 382 views and `--meshes 4000` (some 11,450 groups) is
+  refused every frame on D3D12 (`Dispatch workgroup count X (68337) exceeds max compute workgroups per dimension`);
+  a92c683 draws `364 views of at most 366`.
 
 ## Results
 
