@@ -987,6 +987,78 @@ public class MaterialRecordTests
         }
     }
 
+    /// <summary>Hot reload watches a whole program and its record program under one ID: an edit to the source compiles
+    /// both, <see cref="MaterialProgramReloader.ApplyPending"/> replaces both, and the next frame draws the edit from the
+    /// records the materials kept.</summary>
+    [Test]
+    public async Task a_watched_whole_program_reloads_with_its_record_program_and_keeps_its_records()
+    {
+        using var backend = CreateOrSkip();
+        if (backend is null) return;
+        var manifest = SlangShaderManifest.ForAssembly(typeof(MaterialRecordTests).Assembly);
+        var bound = manifest.Find("recordProgramFixture");
+        var record = manifest.Find("recordProgramFixture.bindless");
+        await Assert.That(record.SpirvOnly).IsTrue();
+        using var workspace = new Workspace();
+        const string Dim = "procColorA.rgb * 0.25;";
+        // Copies of both, side by side: the record program's source includes the other by its name.
+        var source = workspace.Edited(bound.Path, Dim, Dim);
+        var wrapper = workspace.Edited(record.Path, "#include", "#include");
+        var map = OwnTexture(backend, 0, out var handle);
+        try
+        {
+            using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+            var program = pbr.RegisterMaterialProgram(WholeProgram, WholeProgramOptions(recordProgram: true));
+            var (vertices, indices) = Procedural.UnitCube();
+            var scene = EmptyScene(occlusion: false, 2, 2);
+            scene.Visibility.MaterialRecords = PbrMaterialRecords.On;
+            for (var i = 0; i < 4; i++)
+            {
+                var material = pbr.Materials.AddMaterial(
+                    new PbrMaterialDesc { BaseColorFactor = Color(i), RoughnessFactor = 0.5f, ProcColorA = new Vector3(0.2f, 0.1f, 0.4f) }, default,
+                    program, Stripes(i, [map]));
+                scene.Instances.Add(new PbrInstance
+                {
+                    Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]),
+                    Model = Matrix4x4.CreateScale(0.45f) * Matrix4x4.CreateTranslation((i % 2 - 0.5f) * 1.15f, 0f, -(i / 2) * 1.15f),
+                });
+            }
+            var before = RenderAndRead(backend, pbr, scene, frames: 2);
+
+            using var reload = new MaterialProgramReloader(pbr, manifest, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+                new ShaderWatcherOptions { Debounce = TimeSpan.FromMilliseconds(50) });
+            reload.Watch(program, bound with { Path = source }, record with { Path = wrapper });
+            var replaced = 0;
+            async Task Until(Func<bool> done, string what)
+            {
+                var waited = System.Diagnostics.Stopwatch.StartNew();
+                while (!done())
+                {
+                    if (waited.Elapsed > TimeSpan.FromMinutes(5)) throw new TimeoutException(what);
+                    replaced += reload.ApplyPending();
+                    await Task.Delay(10).ConfigureAwait(false);
+                }
+            }
+            await Until(() => reload.Outstanding == 0, "The first compile never finished.").ConfigureAwait(false);
+            await Assert.That(replaced).IsEqualTo(0);
+
+            File.WriteAllText(source, File.ReadAllText(source).Replace(Dim, "procColorA.rgb * 2.0;", StringComparison.Ordinal));
+            await Until(() => replaced > 0, "The edit never replaced the program.").ConfigureAwait(false);
+            var after = RenderAndRead(backend, pbr, scene);
+            await Assert.That(replaced).IsEqualTo(1);
+            await Assert.That(pbr.LastPathReport.Records(PbrRecordReason.None)).IsEqualTo(new PbrRecordCounts(4, 4));
+            await Assert.That(after.AsSpan().SequenceEqual(before)).IsFalse().Because("the edit changes the image");
+
+            // The bound program was replaced with the same edit: bind groups draw what the records do.
+            scene.Visibility.MaterialRecords = PbrMaterialRecords.Off;
+            GpuDrivenTests.AssertNearlySame(after, RenderAndRead(backend, pbr, scene), tolerance: 0, allowed: 0);
+        }
+        finally
+        {
+            backend.DestroyTexture(handle);
+        }
+    }
+
     /// <summary>One scene with a material for each reason a material has of its own, drawn with the records on.</summary>
     [Test]
     public async Task the_path_report_says_why_each_material_keeps_its_bind_group()
@@ -1188,5 +1260,31 @@ public class MaterialRecordTests
         // A sampler of its own has no place in a record, nor has a second block.
         await Assert.That(MaterialPrograms.OwnParametersOf(ShaderProgramLoader.Load(assembly, "Shaders.lavaFixture"))).IsNull();
         await Assert.That(MaterialPrograms.OwnParametersOf(ShaderProgramLoader.Load(assembly, "Shaders.parameterLayoutFixture"))).IsNull();
+
+        // Nor has what these add to the glow surface's group 2: a record's texture slots end with binding 22, and it holds
+        // plain 2D textures and no buffer but the one block, whose fields end within its bytes for them.
+        var main = GlowSurfaceParameters.LoadSurfaceShader().Main;
+        const ShaderStage Stages = ShaderStage.Vertex | ShaderStage.Fragment;
+        ShaderProgramDesc With(BindGroupLayoutEntryDesc entry) => main with
+        {
+            Layout = main.Layout with
+            {
+                Groups = [.. main.Layout.Groups.Select(group => group.GroupIndex != 2 ? group : group with { Entries = [.. group.Entries, entry] })],
+            },
+        };
+        ShaderProgramDesc Ending(uint end) => main with
+        {
+            UniformBlocks = [.. main.UniformBlocks.Select(block => block is not { Group: 2, Binding: 7 } ? block
+                : block with { Fields = [.. block.Fields, new UniformFieldDesc("more", end - 16, 16)] })],
+        };
+        await Assert.That(MaterialPrograms.OwnParametersOf(With(new(22, Stages, BindingResourceType.SampledTexture)))!.TextureBindings)
+            .IsEquivalentTo(new[] { 9u, 22u });
+        await Assert.That(MaterialPrograms.OwnParametersOf(With(new(23, Stages, BindingResourceType.SampledTexture)))).IsNull();
+        await Assert.That(MaterialPrograms.OwnParametersOf(With(new(10, Stages, BindingResourceType.SampledTexture, Count: 4)))).IsNull();
+        await Assert.That(MaterialPrograms.OwnParametersOf(With(new(10, Stages, BindingResourceType.SampledTexture3D)))).IsNull();
+        await Assert.That(MaterialPrograms.OwnParametersOf(With(new(10, Stages, BindingResourceType.ReadonlyStorageBuffer)))).IsNull();
+        await Assert.That(MaterialPrograms.OwnParametersOf(With(new(10, Stages, BindingResourceType.Sampler)))).IsNull();
+        await Assert.That(MaterialPrograms.OwnParametersOf(Ending(MaterialTable.ParameterBytes))!.BlockBytes).IsEqualTo(MaterialTable.ParameterBytes);
+        await Assert.That(MaterialPrograms.OwnParametersOf(Ending(MaterialTable.ParameterBytes + 16))).IsNull();
     }
 }

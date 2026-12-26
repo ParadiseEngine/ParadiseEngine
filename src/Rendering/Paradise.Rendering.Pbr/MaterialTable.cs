@@ -123,8 +123,9 @@ internal sealed class MaterialTable : IDisposable
     /// <summary>Where the member that holds a record to its size is; a program's own block ends before it.</summary>
     public const int ReservedOffset = RecordBytes - sizeof(uint);
 
-    /// <summary>The bytes of a record its program's own block may take.</summary>
-    public const int ParameterBytes = ReservedOffset - ParametersOffset;
+    /// <summary>The bytes of a record its program's own block may take (<c>MaterialRecordParameterBytes</c>): what is left
+    /// before <see cref="ReservedOffset"/>, in whole <c>float4</c>s.</summary>
+    public const int ParameterBytes = 208;
 
     private const int InitialRecords = 64;
     private const uint RecordBinding = 0;

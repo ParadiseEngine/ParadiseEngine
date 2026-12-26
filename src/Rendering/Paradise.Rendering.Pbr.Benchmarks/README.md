@@ -192,6 +192,54 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 - `--report true` prints the decision under each row: `Materials of the GPU-driven groups: 8 in 1198 groups read from
   records`, or `bind groups (BelowThreshold)`, with the other reasons a material keeps its group.
 
+### A game's parameters in the record: before and after
+
+Step 4 of #604 made a record 1,024 bytes where it was 736 (a program's own block and texture slots), and the switch
+automatic. `main` is a68ca34, where records were on by default; the branch is the pull request's, with its defaults.
+The same command for both, `--materials 400`, `8` and `1`, 120 frames after 30 warm-up, 5 alternating runs each, medians
+with ranges (26 December 2026, 15:42 to 15:47 UTC, 1-minute load 0.8 to 1.1 on 12 threads; no run failed), on the
+adapter above:
+
+| GPU-driven, multi-draw | `main`, 400 | branch, 400 | `main`, 8 | branch, 8 | `main`, 1 | branch, 1 (automatic) | branch, 1, `--material-records on` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Engine ms | 0.69 (0.63–1.06) | 0.66 (0.64–0.91) | 0.67 (0.57–0.70) | 0.65 (0.60–0.72) | 0.61 (0.59–0.70) | 0.60 (0.59–0.94) | 0.66 (0.59–1.02) |
+| Submit ms | 22.21 (21.80–24.13) | 22.24 (21.63–27.16) | 22.65 (21.41–23.85) | 22.40 (21.25–24.11) | 22.40 (21.39–24.36) | 22.13 (21.70–25.49) | 24.49 (22.09–24.91) |
+| Frame ms | 30.37 (29.79–33.26) | 30.37 (30.26–38.04) | 30.60 (29.42–32.41) | 30.65 (29.84–32.29) | 30.36 (29.07–32.62) | 30.00 (29.65–35.43) | 32.68 (29.91–34.61) |
+| `Main`, GPU ms | 0.312 (0.308–0.314) | 0.313 (0.307–0.316) | 0.312 (0.307–0.314) | 0.313 (0.308–0.315) | 0.306 (0.306–0.312) | 0.273 (0.270–0.275) | 0.310 (0.306–0.314) |
+| Main / shadow calls | 7 / 28 | 7 / 28 | 7 / 28 | 7 / 28 | 7 / 28 | 7 / 28 | 7 / 28 |
+
+- The larger record costs nothing measurable: `Main` 0.312 to 0.313 ms with 400 materials and with 8.
+- With one material automatic binds the group, and `Main` is the bind groups' 0.273 ms where `main` read the record at
+  0.306.
+- `--out` and `--diff` find no pixel that differs between `main` and the branch with 400, 8 and 1 materials, nor between
+  `main` and the branch with `--material-records off`, in either multi-draw configuration.
+
+### Folding the extended variants on the record path (#604, proposal 4): measured, not built
+
+A record holds every texture slot whatever the material has, so a record program of an extended variant can draw the
+materials of its plain twin too (`ExtendedPlain` for the base program's, `ExtendedCoated` for `Coated`, `Extended` for
+`Layered`), which would halve the stock record programs and the pipelines a mixed scene breaks its runs on. Measured in a
+scratch build that sends each group read from a record through the twin (not in the tree): 64 materials,
+`--material-records on`, 5 alternating runs, 120 frames after 30 warm-up (26 December 2026, 15:51 to 16:01 UTC, load 0.9 to
+2.9), same adapter:
+
+| Scene | `Main` GPU ms, its own program | through the extended twin |
+|---|---:|---:|
+| stock materials (`pbrBindless` / `pbrBindlessExtendedPlain`) | 0.312 (0.308–0.314) | 0.301 (0.300–0.302) |
+| `--with coated-materials` (`Coated` / `ExtendedCoated`) | 0.339 (0.335–0.348) | 0.335 (0.332–0.340) |
+| `--with sheen-materials` (`Layered` / `Extended`) | 0.352 (0.351–0.365) | 0.369 (0.365–0.380) |
+| `--with mixed-materials` | 0.376 (0.374–0.379) | 0.378 (0.377–0.382) |
+
+- The images are the same, pixel for pixel, in all four scenes (`--diff`, maximum difference 0).
+- Folding costs the fragment nothing for stock and coated materials here, and 4.8% of `Main` for sheen ones.
+- It saved no call in `--with mixed-materials` (28 main-pass calls either way): that scene's four kinds are four pipelines
+  folded too, because a material with detail maps draws through its program's featured entries. Where a variant occurs
+  beside its twin, a coated material beside one with a textured coat say, folding would leave one pipeline for the two;
+  going by this scene's 28 main-pass and 112 shadow calls over four pipelines against 7 and 28 over one, that is 7
+  main-pass calls, 7 count draws and 28 shadow calls a pair. That was not measured: no option of the tool makes such a
+  scene.
+- Not decided here: it is three programs fewer against 5% on one of them, read through Dozen.
+
 ## Motion vectors in batches (#525)
 
 Since #525 the motion pass draws its CPU-path draws in instanced batches when instancing is on, as the
