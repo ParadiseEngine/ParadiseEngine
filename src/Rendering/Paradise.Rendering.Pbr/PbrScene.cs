@@ -43,7 +43,8 @@ public sealed record PbrLight
     public float ShadowSourceRadius { get; set; } = 0.1f;
     /// <summary>PCSS directional emitter angular diameter in degrees (the sun is about 0.53°).</summary>
     public float ShadowAngularDiameter { get; set; } = 0.53f;
-    // Godot LIGHT_PARAM_SPECULAR: scales the specular lobe only (default 0.5 — Godot's own).
+    // Godot LIGHT_PARAM_SPECULAR: scales the specular lobe (default 0.5 — Godot's own), and with it what a
+    // dielectric's diffuse loses to that lobe under this light, up to all of it at 1 (#593).
     public float Specular { get; set; } = 0.5f;
     // Godot LIGHT_PARAM_SIZE: directional = angular diameter in DEGREES; point/spot = world
     // radius in meters. 0 = punctual (no highlight softening).

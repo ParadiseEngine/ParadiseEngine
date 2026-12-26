@@ -263,4 +263,53 @@ public partial class LayeredMaterialTests
             await Assert.That(rig.Errors()).IsEmpty();
         }
     }
+
+    /// <summary>Where the screen-space reflection is the environment's only one, the diffuse loses that pass's weight of
+    /// the albedo: a white floor under white ambient light that reflects a wall as bright returns what it receives, and
+    /// loses to a black wall's reflection what it no longer gets from the ambient.</summary>
+    [Test]
+    public async Task a_screen_space_reflection_alone_takes_its_weight_of_the_diffuse()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        using (backend)
+        {
+            using var rig = new Rig(backend, null);
+            var (vertices, indices) = Procedural.UnitCube();
+            Vector4[] Floor(float wallRadiance, bool reflections)
+            {
+                var scene = Dark(new Vector3(0f, 0.3f, 3f));
+                scene.Ambient = new PbrAmbient { Flat = true, Sky = Vector3.One };
+                scene.Ssr.Enabled = reflections;
+                scene.Instances.Add(new PbrInstance
+                {
+                    Mesh = new PbrMesh([rig.Pbr.UploadPrimitive(vertices, indices, rig.Material(White(0.1f)))]),
+                    Model = Matrix4x4.CreateScale(6f, 0.1f, 6f) * Matrix4x4.CreateTranslation(0f, -0.55f, 0f),
+                });
+                // A wall that sends its emission alone, whatever lights it.
+                var wall = new PbrMaterialDesc
+                {
+                    BaseColorFactor = new Vector4(0f, 0f, 0f, 1f), RoughnessFactor = 1f, Specular = new PbrSpecular { Factor = 0f },
+                    EmissiveFactor = new Vector3(wallRadiance),
+                };
+                scene.Instances.Add(new PbrInstance
+                {
+                    Mesh = new PbrMesh([rig.Pbr.UploadPrimitive(vertices, indices, rig.Material(wall))]),
+                    Model = Matrix4x4.CreateScale(5f, 2f, 0.2f) * Matrix4x4.CreateTranslation(0f, 0.5f, -1.5f),
+                });
+                // The floor below the wall's foot: the lower part of the frame.
+                return rig.Render(scene, 3)[(int)(Size * Size * 3 / 4)..];
+            }
+
+            var unreflecting = Floor(1f, reflections: false);
+            await Assert.That(Darkest(unreflecting)).IsGreaterThanOrEqualTo(1f - FurnaceSlack);
+            await Assert.That(Brightest(unreflecting)).IsLessThanOrEqualTo(1f + FurnaceSlack);
+            var bright = Floor(1f, reflections: true);
+            await Assert.That(Darkest(bright)).IsGreaterThanOrEqualTo(1f - 2f * FurnaceSlack);
+            await Assert.That(Brightest(bright)).IsLessThanOrEqualTo(1f + FurnaceSlack);
+            // The pass does reflect the wall there: a black one takes from the floor what the diffuse gave up for it.
+            await Assert.That(Floor(0f, reflections: true).Count(static c => c.Y < 0.97f)).IsGreaterThan(100);
+            await Assert.That(rig.Errors()).IsEmpty();
+        }
+    }
 }
