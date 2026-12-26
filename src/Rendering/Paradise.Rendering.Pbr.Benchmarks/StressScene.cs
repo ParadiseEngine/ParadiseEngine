@@ -55,6 +55,8 @@ internal static class StressScene
         }
         AddLights(scene, options);
         pbr.LightBudget = Math.Max(pbr.LightBudget, scene.Lights.Count);
+        AddDecals(scene, options);
+        AddFogVolumes(scene, options);
         AddDebris(pbr, scene, options, materials[3]);
         AddTransparent(pbr, scene, options, random);
         var characters = AddCharacters(pbr, scene, options, materials[5]);
@@ -362,6 +364,61 @@ internal static class StressScene
         }
     }
 
+    /// <summary>Where the <paramref name="index"/>-th of <paramref name="count"/> things stands on the point lights' grid:
+    /// 60 m across, between 20 and 100 m ahead of the camera.</summary>
+    private static (float X, float Z) OnVisibleField(int index, int count)
+    {
+        var columns = (int)MathF.Ceiling(MathF.Sqrt(count));
+        var rows = (count + columns - 1) / columns;
+        return (columns == 1 ? 0f : -30f + 60f * (index % columns) / (columns - 1),
+            rows == 1 ? 100f : 140f - 80f * (index / columns) / (rows - 1));
+    }
+
+    /// <summary>Decals 2.5 m across and 2 m deep projected down onto the ground and the instances standing on it, four
+    /// tints by turns, each painted over the one before it where they overlap.</summary>
+    private static void AddDecals(PbrScene scene, Options options)
+    {
+        var materials = new PbrDecalMaterial[4];
+        for (var m = 0; m < materials.Length; m++)
+        {
+            var hue = m * 0.25f;
+            materials[m] = new PbrDecalMaterial
+            {
+                Color = new Vector4(0.6f + 0.4f * MathF.Cos(MathF.Tau * hue), 0.6f + 0.4f * MathF.Cos(MathF.Tau * (hue - 1f / 3f)),
+                    0.6f + 0.4f * MathF.Cos(MathF.Tau * (hue + 1f / 3f)), 0.8f),
+                MaterialWeight = 0.5f,
+                Roughness = 0.4f,
+            };
+        }
+        // A decal projects along its local -Z: turned to point down.
+        var down = Matrix4x4.CreateScale(2.5f, 2.5f, 2f) * Matrix4x4.CreateRotationX(-MathF.PI / 2f);
+        for (var i = 0; i < options.Decals; i++)
+        {
+            var (x, z) = OnVisibleField(i, options.Decals);
+            scene.Decals.Volumes.Add(new PbrDecal
+            {
+                Material = materials[i % materials.Length],
+                Model = down * Matrix4x4.CreateRotationY(i * 0.7f) * Matrix4x4.CreateTranslation(x, GroundTop + 0.5f, z),
+            });
+        }
+    }
+
+    /// <summary>Fog volumes 5 m across and 4 m high standing on the ground, in the fog <c>--with fog</c> turns on.</summary>
+    private static void AddFogVolumes(PbrScene scene, Options options)
+    {
+        for (var i = 0; i < options.FogVolumes; i++)
+        {
+            var (x, z) = OnVisibleField(i, options.FogVolumes);
+            scene.FogVolumes.Add(new PbrFogVolume
+            {
+                Transform = Matrix4x4.CreateScale(5f, 4f, 5f) * Matrix4x4.CreateRotationY(i * 0.7f)
+                    * Matrix4x4.CreateTranslation(x, GroundTop + 2f, z),
+                Density = 0.15f,
+                Albedo = new Vector3(0.9f, 0.95f, 1f),
+            });
+        }
+    }
+
     private static void ApplyFeatures(PbrRenderer pbr, PbrScene scene, Options options)
     {
         var with = options.With;
@@ -375,12 +432,13 @@ internal static class StressScene
         if ((with & SceneFeatures.RayTracedAo) != 0) scene.RayTracedAo.Enabled = true;
         if ((with & SceneFeatures.Regroup) != 0) scene.Instancing.PackAndRegroup = true;
         if ((with & SceneFeatures.MotionVectors) != 0) scene.MotionVectors.Enabled = true;
-        if ((with & SceneFeatures.Fog) != 0)
+        if ((with & SceneFeatures.Fog) != 0 || options.FogVolumes > 0)
         {
             // Thin enough that the field stays visible to its far edge.
             scene.Fog.Enabled = true;
             scene.Fog.Density = 0.004f;
             scene.Fog.MaxDistance = 300f;
+            if (options.FogMarch) scene.Fog.Integration = PbrFogIntegration.RayMarch;
         }
         if ((with & SceneFeatures.Gi) != 0)
         {
