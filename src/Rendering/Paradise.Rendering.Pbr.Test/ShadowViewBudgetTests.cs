@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
+using Paradise.Rendering.WebGPU;
 
 namespace Paradise.Rendering.Pbr.Test;
 
@@ -14,11 +15,13 @@ public class ShadowViewBudgetTests
     private sealed class Capture : ILogger
     {
         public List<string> Warnings { get; } = [];
+        public List<string> Errors { get; } = [];
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            if (logLevel >= LogLevel.Warning) Warnings.Add(formatter(state, exception));
+            if (logLevel >= LogLevel.Error) lock (Errors) Errors.Add(formatter(state, exception));
+            else if (logLevel == LogLevel.Warning) lock (Warnings) Warnings.Add(formatter(state, exception));
         }
     }
 
@@ -238,6 +241,133 @@ public class ShadowViewBudgetTests
             await Assert.That(records[170 + first].View.ViewProj).IsEqualTo(views[first].Vp);
             await Assert.That(records[170 + first + 5].View.Rect.Z).IsEqualTo(126f / 4096f);
         }
+    }
+
+    // A cell is this many pixels a side in the frames drawn on a GPU, its post's shadow a dozen or more of them.
+    private const int CellPixels = 24;
+    // A shadowed texel of the lit floor is darker by far more than this, and a light drawn the same differs by far less.
+    private const int ShadowStep = 16;
+    private const int MinShadowPixels = 4;
+
+    private static int Difference(byte[] a, byte[] b, int pixel)
+    {
+        var most = 0;
+        for (var channel = 0; channel < 3; channel++) most = Math.Max(most, Math.Abs(a[pixel * 4 + channel] - b[pixel * 4 + channel]));
+        return most;
+    }
+
+    /// <summary>In each cell of the grid, the pixels where two frames differ by more than a shadow's step.</summary>
+    /// <remarks>The camera stands 4% higher than the grid needs, so the grid is the frame but for a margin; it is
+    /// symmetric, so the count holds whichever way up a backend hands the image back.</remarks>
+    private static int[] ShadowPixels(byte[] a, byte[] b, int columns, int rows)
+    {
+        var width = columns * CellPixels;
+        var height = rows * CellPixels;
+        var counts = new int[columns * rows];
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+            {
+                var u = ((x + 0.5f) / width - 0.5f) * 1.04f + 0.5f;
+                var v = ((y + 0.5f) / height - 0.5f) * 1.04f + 0.5f;
+                if (u < 0f || u >= 1f || v < 0f || v >= 1f) continue;
+                if (Difference(a, b, y * width + x) > ShadowStep) counts[(int)(v * rows) * columns + (int)(u * columns)]++;
+            }
+        return counts;
+    }
+
+    /// <summary>Frames past 384 views on a GPU, the atlas shared: 65 point lights' 390 views, and 170 lights' 1,020,
+    /// which fill the default atlas with the smallest tiles. Every light's post casts its shadow; a light whose views
+    /// lie past 384 draws its cell as it does alone, where its views are the first; and under the default budget the
+    /// frame still draws, the lights past it without a shadow.</summary>
+    [Test]
+    [Arguments(13, 5, false)]
+    [Arguments(13, 5, true)]
+    [Arguments(17, 10, false)]
+    [Arguments(17, 10, true)]
+    public async Task a_frame_past_384_views_draws_every_lights_shadow(int columns, int rows, bool gpuDriven)
+    {
+        var width = (uint)(columns * CellPixels);
+        var height = (uint)(rows * CellPixels);
+        var log = new Capture();
+        IReadbackRenderer backend;
+        try { backend = TestBackend.CreateHeadless(width, height, log); }
+        catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
+        {
+            GpuRequirement.Skip($"No WebGPU adapter available: {error.Message}");
+            return;
+        }
+        using var lifetime = backend;
+        var lights = columns * rows;
+        var onGpuPath = true;
+
+        (byte[] Pixels, int Views, int Without, uint SmallestTile, uint LargestTile) Render(int budget, bool shadows = true, int only = -1)
+        {
+            using var pbr = new PbrRenderer(backend, new FeatureSwitches(), width, height, logger: log);
+            var feature = pbr.Pipeline.Find<ShadowFeature>()!;
+            feature.ViewBudget = budget;
+            feature.ShareAtlas = true;
+            var scene = Grid(pbr, columns, rows);
+            scene.Visibility.GpuDriven = gpuDriven;
+            for (var light = 0; light < lights; light++)
+            {
+                scene.Lights[light].CastsShadows = shadows && (only < 0 || light == only);
+                // Alone, a light is given what it asks for: the tile the shared atlas leaves it.
+                if (only >= 0) scene.Lights[light].ShadowResolution = 128;
+            }
+            for (var frame = 0; frame < 3; frame++) GpuDrivenTests.Render(backend, pbr, scene);
+            onGpuPath &= pbr.Pipeline.Find<GpuDrivenFeature>()!.Active;
+            var pixels = backend.ReadbackColor(out var readWidth, out var readHeight).ToArray();
+            if (readWidth != width || readHeight != height) throw new InvalidOperationException($"Read back {readWidth}x{readHeight}.");
+            var sizes = feature.Views.Select(view => view.Tile.Size).DefaultIfEmpty(0u).ToArray();
+            return (pixels, feature.Views.Count, feature.LightsWithoutShadow, sizes.Min(), sizes.Max());
+        }
+
+        var none = Render(FrameUniformsGpu.MaxShadowViews, shadows: false);
+        if (gpuDriven && !onGpuPath)
+        {
+            Skip.Test("The backend has no indirect first instance: the frame stays on the CPU path.");
+            return;
+        }
+        var all = Render(FrameUniformsGpu.MaxShadowViews);
+        await Assert.That(none.Views).IsEqualTo(0);
+        await Assert.That(all.Views).IsEqualTo(lights * 6);
+        await Assert.That(all.Views).IsGreaterThan(384);
+        await Assert.That(all.Without).IsEqualTo(0);
+        await Assert.That((all.SmallestTile, all.LargestTile)).IsEqualTo((128u, 128u));
+
+        var shadowed = ShadowPixels(all.Pixels, none.Pixels, columns, rows);
+        var missing = Enumerable.Range(0, lights).Where(cell => shadowed[cell] < MinShadowPixels).ToArray();
+        if (missing.Length > 0)
+            Assert.Fail($"{missing.Length} of {lights} cells show no shadow (pixels changed per cell: {string.Join(" ", shadowed)}).");
+
+        // The first light's views are 0 to 5 either way; the last light's are the frame's last six, past 384.
+        foreach (var light in new[] { 0, lights - 1 })
+        {
+            var alone = Render(FrameUniformsGpu.MaxShadowViews, only: light);
+            await Assert.That(alone.Views).IsEqualTo(6);
+            await Assert.That((alone.SmallestTile, alone.LargestTile)).IsEqualTo((128u, 128u));
+            var cells = ShadowPixels(alone.Pixels, none.Pixels, columns, rows);
+            await Assert.That(cells.Count(count => count > 0)).IsEqualTo(1);
+            var compared = 0;
+            var worst = 0;
+            for (var pixel = 0; pixel < width * height; pixel++)
+            {
+                if (Difference(alone.Pixels, none.Pixels, pixel) <= ShadowStep) continue;
+                compared++;
+                worst = Math.Max(worst, Difference(all.Pixels, alone.Pixels, pixel));
+            }
+            await Assert.That(compared).IsGreaterThanOrEqualTo(MinShadowPixels);
+            await Assert.That(worst).IsLessThanOrEqualTo(2);
+        }
+
+        // 64 point lights' faces are the default budget: the frame draws, the lights past it lit and unshadowed.
+        var budgeted = Render(ShadowFeature.DefaultViewBudget);
+        await Assert.That(budgeted.Views).IsEqualTo(384);
+        await Assert.That(budgeted.Without).IsEqualTo(lights - 64);
+        var underBudget = ShadowPixels(budgeted.Pixels, none.Pixels, columns, rows);
+        await Assert.That(underBudget.Count(count => count >= MinShadowPixels)).IsEqualTo(64);
+        await Assert.That(underBudget.Count(count => count == 0)).IsEqualTo(lights - 64);
+        await Assert.That(string.Join("\n", log.Errors)).IsEqualTo(string.Empty);
     }
 
     /// <summary>A warm frame past 384 views allocates nothing: while its views keep their tiles, while a caster moves
