@@ -42,6 +42,10 @@ internal sealed class ShadowAtlasAllocator
     private int _cells;
     private int _freeCells;
 
+    /// <summary>Lights the last <see cref="Allocate"/> left without a tile because their views would have passed its view
+    /// limit, whatever room the atlas had.</summary>
+    public int PastViewLimit { get; private set; }
+
     /// <summary>Admits one request per light into a square atlas of <paramref name="size"/> texels, and no more than
     /// <paramref name="maxViews"/> views; <see cref="Tiles"/> reads the result until the next call.</summary>
     /// <remarks>Both limits are spent in admission order, so the lights left without a shadow are the least important
@@ -84,6 +88,7 @@ internal sealed class ShadowAtlasAllocator
         requests.CopyTo(order);
         order.Sort(s_admission);
         _freeCells = area;
+        PastViewLimit = 0;
         var views = maxViews;
         for (var first = 0; first < order.Length;)
         {
@@ -106,7 +111,11 @@ internal sealed class ShadowAtlasAllocator
     /// <summary>Places one light at the highest resolution it can get, up to what it asks for.</summary>
     private void PlaceInTurn(in ShadowAtlasRequest request, ref int views)
     {
-        if (request.Views > views) return;
+        if (request.Views > views)
+        {
+            PastViewLimit++;
+            return;
+        }
         for (var resolution = Resolution(request, _size); resolution >= MinimumResolution; resolution /= 2)
         {
             if (!TryPlace(request, resolution)) continue;
@@ -157,15 +166,21 @@ internal sealed class ShadowAtlasAllocator
             if (!lowest && Cells(group, ceiling, views) > _freeCells) continue;
             var left = views;
             var placed = 0;
+            var pastLimit = 0;
             for (; placed < group.Length; placed++)
             {
-                if (group[placed].Views > left) continue;
+                if (group[placed].Views > left)
+                {
+                    pastLimit++;
+                    continue;
+                }
                 if (TryPlace(group[placed], Resolution(group[placed], ceiling))) left -= group[placed].Views;
                 else if (!lowest) break;
             }
             if (placed == group.Length)
             {
                 views = left;
+                PastViewLimit += pastLimit;
                 return;
             }
             for (var i = 0; i < placed; i++) Release(group[i].Light);

@@ -193,7 +193,13 @@ internal sealed class ResourceTrackingRenderer : IRenderer
     /// <summary>How many coming submissions to drop, as a lost or outdated surface does.</summary>
     public int SubmissionsToDrop { get; set; }
 
-    public void Submit(in RenderCommandStream stream) => LastCommands = stream.Commands.ToArray();
+    /// <summary>False where a test measures what a frame allocates: the copy of its commands is this renderer's own.</summary>
+    public bool KeepCommands { get; init; } = true;
+
+    public void Submit(in RenderCommandStream stream)
+    {
+        if (KeepCommands) LastCommands = stream.Commands.ToArray();
+    }
 
     public bool TrySubmit(in RenderCommandStream stream)
     {
@@ -205,7 +211,7 @@ internal sealed class ResourceTrackingRenderer : IRenderer
         Submit(in stream);
         return true;
     }
-    public void SubmitOffscreen(in RenderCommandStream stream) => LastCommands = stream.Commands.ToArray();
+    public void SubmitOffscreen(in RenderCommandStream stream) => Submit(in stream);
 
     private static void Remove<THandle, TDesc>(Dictionary<THandle, TDesc> resources, THandle handle)
         where THandle : notnull

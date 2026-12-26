@@ -151,9 +151,10 @@ public class ShadowPagesTests
         await Assert.That(shadow.Max(buffer => (long)buffer.Size)).IsLessThanOrEqualTo(32L << 20);
     }
 
-    /// <summary>The GPU-driven casters' lists are bound whole, so the views stop where they would pass the binding.</summary>
+    /// <summary>The GPU-driven casters' lists are bound whole, so the views stop where they would pass the binding; their
+    /// records are reset in one dispatch, so the views stop where it would need more workgroups than a dimension has.</summary>
     [Test]
-    public async Task gpu_driven_views_stop_where_their_lists_fill_a_binding()
+    public async Task gpu_driven_views_stop_where_their_lists_fill_a_binding_or_their_records_a_dispatch()
     {
         await Assert.That(GpuShadowCasters.MaxViews(default)).IsEqualTo(int.MaxValue);
         var gpu = default(GpuDrivenFrameData) with { ArgumentBuffer = new BufferHandle(1, 1), VisibleCapacity = 150_000 };
@@ -161,5 +162,15 @@ public class ShadowPagesTests
         await Assert.That(most).IsEqualTo(223);
         await Assert.That((long)most * gpu.VisibleCapacity * sizeof(uint)).IsLessThanOrEqualTo(GpuShadowCasters.MaxVisibleBytes);
         await Assert.That(GpuShadowCasters.MaxViews(gpu with { VisibleCapacity = int.MaxValue })).IsEqualTo(1);
+
+        // 600 groups, the benchmark's 200 meshes at three levels: more views than any budget. 2,000 groups: fewer.
+        var few = gpu with { VisibleCapacity = 1000, GroupCount = 600 };
+        await Assert.That(GpuShadowCasters.MaxViews(few)).IsGreaterThan(FrameUniformsGpu.MaxShadowViews);
+        var many = few with { GroupCount = 2000 };
+        most = GpuShadowCasters.MaxViews(many);
+        await Assert.That(most).IsEqualTo(2097);
+        await Assert.That(((long)most * many.GroupCount + 63) / 64).IsLessThanOrEqualTo(65535L);
+        await Assert.That(((long)(most + 1) * many.GroupCount + 63) / 64).IsGreaterThan(65535L);
+        await Assert.That((long)most * many.GroupCount * OcclusionCullingFeature.IndirectStride).IsLessThanOrEqualTo(GpuShadowCasters.MaxVisibleBytes);
     }
 }
