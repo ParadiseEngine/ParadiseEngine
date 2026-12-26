@@ -6,7 +6,7 @@
 #ifndef PARADISE_PBR_SHADER_API_SLANG
 #define PARADISE_PBR_SHADER_API_SLANG
 
-#define PARADISE_PBR_SHADER_API 4
+#define PARADISE_PBR_SHADER_API 5
 
 // Reflected on the parameter it marks as userAttribs, which ShaderProgramLoader reads into
 // ShaderProgramDesc.ShaderApis. A front-end attribute: it changes no generated code.

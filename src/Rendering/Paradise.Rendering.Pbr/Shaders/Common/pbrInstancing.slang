@@ -40,4 +40,36 @@ DrawUniforms pbrInstanceDraw(uint instanceDrawIndex)
     return instanceDraws[instanceDrawIndex];
 }
 
+#ifdef PARADISE_PBR_BINDLESS_MATERIAL
+
+// A program that reads its materials from their records (material.slang) draws many materials in one call, so each
+// instance says which record is its own: MaterialRecordLocation is a vertex input stepped per instance, which the
+// renderer fills for every place of the visible list, and the vertex stage hands it to the fragments.
+static const int MaterialRecordLocation = 4;
+
+struct RecordVertexOutput
+{
+    VertexOutput surface;
+    nointerpolation uint materialRecord : MATERIALRECORD;
+};
+
+/// What a fragment entry of such a program takes: it calls selectMaterialRecord(input.materialRecord) before it reads
+/// the material, then shades input.surface.
+struct RecordFragmentInput
+{
+    FragmentInput surface;
+    nointerpolation uint instanceDrawIndex : INSTANCEDRAWINDEX;
+    nointerpolation uint materialRecord : MATERIALRECORD;
+};
+
+RecordVertexOutput pbrTransformVertexRecord(VertexInput input, uint instanceId, uint materialRecord)
+{
+    RecordVertexOutput output;
+    output.surface = pbrTransformVertexInstanced(input, instanceId);
+    output.materialRecord = materialRecord;
+    return output;
+}
+
+#endif // PARADISE_PBR_BINDLESS_MATERIAL
+
 #endif // PARADISE_PBR_INSTANCING_SLANG

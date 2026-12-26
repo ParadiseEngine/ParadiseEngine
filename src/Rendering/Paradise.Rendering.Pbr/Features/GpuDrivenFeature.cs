@@ -46,6 +46,9 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
     private GpuCullUniformsGpu _cull;
     private GrowableBuffer _arguments;
     private GrowableBuffer _visible;
+    private GrowableBuffer _recordIndices;
+    private int _recordIndexRebuild = -1;
+    private int _recordIndexViews;
     private bool _wasActive;
     private PbrScene? _source;
 
@@ -105,7 +108,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
             _scene.Clear();
         }
         EnsurePipelines();
-        _scene.Sync(_ctx.Frame.GpuInstances, _ctx.Materials);
+        _scene.Sync(_ctx.Frame.GpuInstances, _ctx.Materials, records: _ctx.Scene.Visibility.MaterialRecords && _ctx.Programs.SupportsRecords);
         if (_scene.LiveCount == 0 || _scene.GroupCount == 0) return;
         Active = true;
 
@@ -116,6 +119,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
         pyramid.Ensure(_ctx.Width, _ctx.Height);
         var visibleCapacity = Math.Max(1, _scene.VisibleCapacity);
         EnsureOutputs(views * groups, views * visibleCapacity);
+        if (_scene.UsesRecords) PrepareRecords(views);
         _cull = new GpuCullUniformsGpu
         {
             ViewProj = _ctx.ViewProjection,
@@ -200,12 +204,32 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
                 ? new GpuDrawCounts(_countedArguments.Buffer, _drawCounts.Buffer, _groupSegments, _segmentStarts, _compactCounts.Segments)
                 : default,
             Runs = _ctx.Frame.GpuRuns,
+            RecordIndexBuffer = _scene.UsesRecords ? _recordIndices.Buffer : default,
+            RecordIndexBytes = (ulong)(views * _scene.VisibleRecords.Length) * sizeof(uint),
         });
     }
 
+    /// <summary>Builds the material table's bind group if it changed, and uploads each group's record over its slice of
+    /// every view's visible list when the groups, the views or the buffer changed.</summary>
+    /// <remarks>A record program's instance reads the element its place in the visible list names, the indirect record's
+    /// first instance included, so every view's slice holds the same records.</remarks>
+    private void PrepareRecords(int views)
+    {
+        _ctx.Materials.PrepareRecordGroup();
+        var records = _scene.VisibleRecords;
+        var before = _recordIndices.Buffer;
+        _recordIndices.Ensure(_ctx.Renderer, "PbrGpuRecordIndices", (ulong)(views * records.Length) * sizeof(uint), BufferUsage.Vertex);
+        if (_recordIndices.Buffer == before && _recordIndexRebuild == _scene.GroupRebuilds && _recordIndexViews == views) return;
+        for (var view = 0; view < views; view++)
+            _ctx.Renderer.UpdateBuffer(_recordIndices.Buffer, (ulong)(view * records.Length) * sizeof(uint), records);
+        _recordIndexRebuild = _scene.GroupRebuilds;
+        _recordIndexViews = views;
+    }
+
     /// <summary>Splits the groups into segments and uploads them, and sizes the counted records and counts.</summary>
-    /// <remarks>A segment is a run of consecutive groups with the same buffers, material, program and winding: all a
-    /// pass chooses a pipeline or binds by, so every pass's draw runs are whole segments.</remarks>
+    /// <remarks>A segment is a run of consecutive groups with the same buffers, material (or all read from their records,
+    /// <see cref="GpuDrawGroup.MaterialKey"/>), program and winding: all a pass chooses a pipeline or binds by, so every
+    /// pass's draw runs are whole segments.</remarks>
     private void PrepareCounting(int views, int groups)
     {
         if (!_compact.IsValid)
@@ -245,7 +269,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
     }
 
     private static bool SameSegment(in GpuDrawGroup a, in GpuDrawGroup b) =>
-        a.VertexBuffer == b.VertexBuffer && a.IndexBuffer == b.IndexBuffer && a.Primitive.MaterialId == b.Primitive.MaterialId
+        a.VertexBuffer == b.VertexBuffer && a.IndexBuffer == b.IndexBuffer && a.MaterialKey == b.MaterialKey
         && a.ProgramId == b.ProgramId && a.Facing == b.Facing;
 
     private void DeclareCompaction(FrameGraph graph, string name, RenderPassEvent when, int offset, GraphBuffer arguments, ulong argumentBytes,
@@ -356,6 +380,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
         _scene.Dispose();
         _arguments.Dispose(_ctx.Renderer);
         _visible.Dispose(_ctx.Renderer);
+        _recordIndices.Dispose(_ctx.Renderer);
         _countedArguments.Dispose(_ctx.Renderer);
         _drawCounts.Dispose(_ctx.Renderer);
         _segmentTable.Dispose(_ctx.Renderer);

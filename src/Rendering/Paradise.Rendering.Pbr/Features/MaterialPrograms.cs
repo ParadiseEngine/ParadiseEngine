@@ -34,6 +34,9 @@ internal sealed partial class MaterialPrograms : IDisposable
 
         /// <summary>A surface shader's variants of its main program; none for a whole program.</summary>
         public Dictionary<PbrMaterialVariant, CustomProgram> Variants { get; init; } = [];
+
+        /// <summary>A surface shader's record programs, by the variant each stands in for (<see cref="PrepareRecords"/>).</summary>
+        public Dictionary<PbrMaterialVariant, ShaderProgramDesc> Records { get; init; } = [];
     }
 
     /// <param name="shaders">Where the built-in programs load from; the embedded ones when null.</param>
@@ -75,7 +78,7 @@ internal sealed partial class MaterialPrograms : IDisposable
             _instanced = program;
             DestroyBuiltInPipelines(instanced: true);
         }
-        else
+        else if (!RecordProgramReplaced(name, program))
         {
             VariantReplaced(name, program);
         }
@@ -311,6 +314,8 @@ internal sealed partial class MaterialPrograms : IDisposable
                 _instancedPipelines.Remove(key, out var pipeline);
                 _renderer.DestroyPipeline(pipeline);
             }
+            // A custom program's record programs are replaced with it; the stock ones have names of their own.
+            if (!IsBuiltIn(programId)) DestroyRecordPipelines(programId);
             return;
         }
         ReleaseSurfacePipelines(programId);
@@ -470,6 +475,7 @@ internal sealed partial class MaterialPrograms : IDisposable
         foreach (var pipeline in _instancedPipelines.Values) _renderer.DestroyPipeline(pipeline);
         foreach (var pipeline in _depthPrimePipelines.Values) _renderer.DestroyPipeline(pipeline);
         DisposeSurfacePipelines();
+        DisposeRecordPipelines();
         _pipelines.Clear();
         _skinnedPipelines.Clear();
         _instancedPipelines.Clear();
