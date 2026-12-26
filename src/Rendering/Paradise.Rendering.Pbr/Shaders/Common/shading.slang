@@ -477,19 +477,19 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // surface with a specular strength or an IOR of its own has the extensions' instead: the strength.
     float f90 = clamp(dot(F0, float3(16.67, 16.67, 16.67)), metallic, 1.0);
     float f90i = clamp(50.0 * F0.g, metallic, 1.0);
-    // The reflectance of the surface's dielectric share, whose reflection its diffuse pays for (#593): the largest
-    // of its channels, as KHR_materials_specular has it.
-    float dielectric = 0.04;
+    // The reflectance of the surface's dielectric share, whose reflection its diffuse pays for (#593).
+    float3 dielectricReflectance = float3(0.04, 0.04, 0.04);
     float dielectricF90 = 1.0;
     if (layers.hasDielectric())
     {
-        float3 own = dielectricF0(layers.ior, layers.specular, layers.specularColor);
-        dielectric = max3(own);
+        dielectricReflectance = dielectricF0(layers.ior, layers.specular, layers.specularColor);
         dielectricF90 = layers.specular;
-        F0 = lerp(own, baseColor.rgb, metallic);
+        F0 = lerp(dielectricReflectance, baseColor.rgb, metallic);
         f90 = lerp(layers.specular, 1.0, metallic);
         f90i = f90;
     }
+    // The largest of its channels, as KHR_materials_specular has it.
+    float dielectric = max3(dielectricReflectance);
     float3 coatLight = float3(0.0, 0.0, 0.0);
     PbrLayerTerms terms = pbrLayerTerms(input, N, V, F0, layers);
     // The lights take the film's reflectance itself, the environment the F0 that stands for it.
@@ -498,10 +498,11 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     {
         float3 filmed = lerp(F0, schlickF0(terms.iridescentFresnel, saturate(dot(N, V))), layers.iridescence);
         // The film is worked out over the whole surface's F0, not over each share's. What it adds to that F0 it is
-        // taken to add to the dielectric share's, which is exact where `metallic` is 0; and that share reflects at
-        // least what a metal share reflecting everything would leave of the filmed F0, so that the two shares
-        // together never return more than the surface receives.
-        dielectric = saturate(max(dielectric + max3(filmed - F0), (max3(filmed) - metallic) / max(1.0 - metallic, 1e-3)));
+        // taken to add to the dielectric share's, channel by channel, which is exact where `metallic` is 0; and that
+        // share reflects at least what a metal share reflecting everything would leave of the filmed F0, so that the
+        // two shares together never return more than the surface receives.
+        dielectric = saturate(max(max3(dielectricReflectance + (filmed - F0)),
+            (max3(filmed) - metallic) / max(1.0 - metallic, 1e-3)));
         F0 = filmed;
     }
 #endif

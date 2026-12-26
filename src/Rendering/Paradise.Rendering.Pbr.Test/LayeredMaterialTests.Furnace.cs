@@ -182,7 +182,8 @@ public partial class LayeredMaterialTests
     }
 
     /// <summary>The formula in C# returns no more of a uniform environment than arrived, for materials drawn at random
-    /// over every factor at once: partly metallic, colored, with any of the layered models.</summary>
+    /// over every factor at once: partly metallic, colored, with any of the layered models. And no less than all of it,
+    /// in the channel it reflects most, for a white dielectric whose reflection a specular color or a film tints.</summary>
     /// <remarks>A film is the case that needs it: its reflectance is worked out over the whole surface's F0, so what the
     /// diffuse of a partly metallic surface loses to it is bounded rather than known. The last check is a white surface,
     /// half metal, under a thin film that lowers its F0 from 0.52 to about 0.32: less than the metal share alone could
@@ -216,6 +217,23 @@ public partial class LayeredMaterialTests
             if (!(MathF.Max(returned.X, MathF.Max(returned.Y, returned.Z)) <= 1f + 1e-3f)) over.Add($"{desc} at N.V {ndv}: {returned}");
         }
         await Assert.That(over).IsEmpty();
+
+        // With one share the loss is known: a white dielectric returns all of what it receives in the channel it
+        // reflects most, whatever tints its reflection, a specular color or a film or both.
+        var darker = new List<string>();
+        for (var i = 0; i < 1000; i++)
+        {
+            var desc = White(s_furnaceRoughnesses[random.Next(s_furnaceRoughnesses.Length)]) with
+            {
+                NormalScale = 0f, Ior = Next(1f, 2.6f), Specular = new PbrSpecular { Factor = random.NextSingle(), ColorFactor = Color() * Next(0f, 6f) },
+                Iridescence = random.Next(3) == 0 ? null
+                    : new PbrIridescence { Factor = random.NextSingle(), Ior = Next(1f, 2.4f), ThicknessMaximum = Next(50f, 800f) },
+            };
+            var ndv = cosines[random.Next(cosines.Length)];
+            var returned = MaterialModels.Shade(desc, Vector3.UnitZ, Vector3.UnitX, new Vector3(MathF.Sqrt(1f - ndv * ndv), 0f, ndv), null, 1f);
+            if (!(MathF.Abs(MathF.Max(returned.X, MathF.Max(returned.Y, returned.Z)) - 1f) <= 2e-3f)) darker.Add($"{desc} at N.V {ndv}: {returned}");
+        }
+        await Assert.That(darker).IsEmpty();
 
         var filmed = White(0.3f, 0.5f) with { Iridescence = new PbrIridescence { Factor = 1f, Ior = 1.3f, ThicknessMaximum = 100f } };
         var halfMetal = MaterialModels.Shade(filmed, Vector3.UnitZ, Vector3.UnitX, Vector3.UnitZ, null, 1f);
