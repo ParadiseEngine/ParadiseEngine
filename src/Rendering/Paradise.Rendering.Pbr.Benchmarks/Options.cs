@@ -143,6 +143,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>Small objects, 5 to 20 cm across, scattered over the whole field.</summary>
     public int Debris { get; init; }
 
+    /// <summary>Materials the field's meshes take in turn: with as many as <c>--meshes</c>, every mesh has its own (#604).</summary>
+    public int Materials { get; init; } = StressScene.DefaultMaterials;
+
     /// <summary><c>PbrGi.ProbesPerFrame</c> with <c>--with gi</c>; 0, the renderer's default, traces the whole volume each frame.</summary>
     public int GiProbesPerFrame { get; init; }
 
@@ -221,6 +224,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
             + (SkinnedOffView > 0 ? $" ({SkinnedOffView}% out of view)" : ""));
         if (Transparent > 0) parts.Add($"{Transparent} transparent instances");
         if (Debris > 0) parts.Add($"{Debris} small objects");
+        if (Materials != StressScene.DefaultMaterials) parts.Add($"{Materials} material{(Materials == 1 ? "" : "s")} over the field's meshes");
         if ((With & SceneFeatures.Gi) != 0) parts.Add(GiProbesPerFrame > 0 ? $"{GiProbesPerFrame} probes a frame" : "whole probe volume each frame");
         if (Features is not null) parts.Add($"switches {Features}");
         if (ShadowRedraw) parts.Add("every shadow view redrawn");
@@ -264,6 +268,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--skinned-off-view" => options with { SkinnedOffView = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--transparent" => options with { Transparent = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--debris" => options with { Debris = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--materials" => options with { Materials = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--gi-probes-per-frame" => options with { GiProbesPerFrame = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--passes" => options with { Passes = bool.Parse(value) },
                 "--series" => options with { Series = value },
@@ -314,6 +319,8 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
             throw new ArgumentException($"Unknown CPU phase '{series[4..]}' in --series; use cpu. and one of {string.Join(", ", CpuPhases.Names)}.");
         if (options.ShadowedLights > options.PointLights)
             throw new ArgumentException("--shadowed-lights counts among --point-lights, so it cannot exceed them.");
+        if (options.Materials < 1)
+            throw new ArgumentException("--materials is how many materials the field's meshes take in turn, at least 1.");
         if (options.SkinnedOffView is < 0 or > 100)
             throw new ArgumentException("--skinned-off-view is a percentage, 0 to 100.");
         if (options.ShadowedSpotLights > options.SpotLights)
