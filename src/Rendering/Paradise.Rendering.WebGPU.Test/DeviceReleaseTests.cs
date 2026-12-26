@@ -12,7 +12,7 @@ public class DeviceReleaseTests
 {
     private const int WarmUp = 2;
     private const int Renderers = 8;
-    private const long BytesARenderer = 32L << 20;
+    private const long BytesARenderer = 100L << 20;
 
     /// <summary>The engine releases the references WebGPUSharp leaves behind only for the version it was verified on.</summary>
     /// <remarks>On any other WebGPUSharp the engine releases nothing and a disposed renderer's device chain is never
@@ -27,13 +27,18 @@ public class DeviceReleaseTests
         await Assert.That(NativeReferences.AppliesToLoadedWebGpuSharp).IsTrue();
     }
 
-    /// <summary>Eight renderers created, used and disposed one after another add less than 32 MB each to the process,
-    /// and on Windows fewer than 24 threads and 512 handles between them.</summary>
-    /// <remarks>Collected after the loop, since finalizers are what free WebGPUSharp's objects. Before #612's fix each
+    /// <summary>Eight renderers created, used and disposed one after another leave on Windows fewer than 24 threads and
+    /// 512 handles behind between them, and add less than 100 MB each to the process.</summary>
+    /// <remarks>
+    /// <para>Collected after the loop, since finalizers are what free WebGPUSharp's objects. Before #612's fix each
     /// renderer kept about 140 MB, 48 threads and 2,300 handles on Dawn's D3D12 backend (RX 6900 XT): its instance never
-    /// died, and held the Direct3D 11 and Vulkan devices Dawn had made while choosing an adapter. With it, five runs of
-    /// this loop added 45 to 75 MB in all, and no thread or handle. Where an instance is cheaper than the bound, only
-    /// the thread and handle counts would show the leak.</remarks>
+    /// died, and held the Direct3D 11 and Vulkan devices Dawn had made while choosing an adapter. Eight added 1,134 MB,
+    /// 392 threads and 18,275 handles.</para>
+    /// <para>The threads and handles are the exact measure: a device chain that is still alive holds its driver's. With
+    /// the fix eight runs of this loop added none of either. The memory bound is a coarse one, because private bytes
+    /// move with the allocator: those runs added 27 to 75 MB in all. Where an instance costs less than the bound, only
+    /// the threads and handles show a leak.</para>
+    /// </remarks>
     [Test]
     [NotInParallel]
     public async Task renderers_created_and_disposed_one_after_another_do_not_accumulate()
@@ -48,10 +53,12 @@ public class DeviceReleaseTests
 
         Console.WriteLine($"{Renderers} renderers created and disposed: {(after.Bytes - before.Bytes) / 1048576.0:F1} MB, "
             + $"{after.Threads - before.Threads} threads, {after.Handles - before.Handles} handles");
+        if (OperatingSystem.IsWindows())
+        {
+            await Assert.That(after.Threads - before.Threads).IsLessThan(24);
+            await Assert.That(after.Handles - before.Handles).IsLessThan(512);
+        }
         await Assert.That(after.Bytes - before.Bytes).IsLessThan(Renderers * BytesARenderer);
-        if (!OperatingSystem.IsWindows()) return;
-        await Assert.That(after.Threads - before.Threads).IsLessThan(24);
-        await Assert.That(after.Handles - before.Handles).IsLessThan(512);
     }
 
     /// <summary>A device records each object made on it, keeps the record when the object is destroyed, and holds

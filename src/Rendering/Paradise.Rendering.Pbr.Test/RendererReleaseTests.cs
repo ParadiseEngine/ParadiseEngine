@@ -11,14 +11,19 @@ public class RendererReleaseTests
     private const uint Size = 64;
     private const int WarmUp = 2;
     private const int Renderers = 6;
-    private const long BytesARenderer = 32L << 20;
+    private const long BytesARenderer = 100L << 20;
 
-    /// <summary>Six PBR renderers, each on a backend of its own, drawn once and disposed one after another, add less
-    /// than 32 MB each to the process, and on Windows fewer than 24 threads and 512 handles between them.</summary>
-    /// <remarks>Collected after the loop, since finalizers are what free the WebGPU backend's native objects. Before
-    /// #612's fix each renderer kept about 150 MB, 50 threads and 2,300 handles on Dawn's D3D12 backend (RX 6900 XT), and
-    /// a test class with a renderer a test ran out of memory. Where a Dawn instance is cheaper than the bound, only the
-    /// thread and handle counts would show the leak.</remarks>
+    /// <summary>Six PBR renderers, each on a backend of its own, drawn once and disposed one after another, leave on
+    /// Windows fewer than 24 threads and 512 handles behind between them, and add less than 100 MB each to the process.</summary>
+    /// <remarks>
+    /// <para>Collected after the loop, since finalizers are what free the WebGPU backend's native objects. Before #612's
+    /// fix each renderer kept about 150 MB, 50 threads and 2,300 handles on Dawn's D3D12 backend (RX 6900 XT): six added
+    /// 878 MB, 300 threads and 13,738 handles, and a test class with a renderer a test ran out of memory.</para>
+    /// <para>The threads and handles are the exact measure: a device chain that is still alive holds its driver's. The
+    /// memory bound is a coarse one, because private bytes move with the allocator: with the fix the six added -39 MB
+    /// run alone, and 219 MB with 2 threads and -2 handles at the end of this whole project's run. Where a Dawn instance
+    /// costs less than the bound, only the threads and handles show a leak.</para>
+    /// </remarks>
     [Test]
     [NotInParallel]
     public async Task renderers_created_and_disposed_one_after_another_do_not_accumulate()
@@ -33,10 +38,12 @@ public class RendererReleaseTests
 
         Console.WriteLine($"{Renderers} renderers created and disposed: {(after.Bytes - before.Bytes) / 1048576.0:F1} MB, "
             + $"{after.Threads - before.Threads} threads, {after.Handles - before.Handles} handles");
+        if (OperatingSystem.IsWindows())
+        {
+            await Assert.That(after.Threads - before.Threads).IsLessThan(24);
+            await Assert.That(after.Handles - before.Handles).IsLessThan(512);
+        }
         await Assert.That(after.Bytes - before.Bytes).IsLessThan(Renderers * BytesARenderer);
-        if (!OperatingSystem.IsWindows()) return;
-        await Assert.That(after.Threads - before.Threads).IsLessThan(24);
-        await Assert.That(after.Handles - before.Handles).IsLessThan(512);
     }
 
     // In a frame of its own, so that nothing of the renderer stays referenced when it returns.
