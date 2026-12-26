@@ -10,4 +10,7 @@
           EnvironmentVariables="DOTNET_ROLL_FORWARD=Major" />
   </Target>
 
+  <!-- Acts only in projects that resolve WebGPUSharp's native library. -->
+  <Import Project="$(MSBuildThisFileDirectory)Rendering/Paradise.Rendering.WebGPU/buildTransitive/Paradise.Rendering.WebGPU.targets" />
+
 </Project>
