@@ -28,6 +28,22 @@
     <PackageReference Include="WebGPUSharp" />
   </ItemGroup>
 
+  <!-- Beside the targets that put them in a consumer's output, not under runtimes/, where they would
+       collide with WebGPUSharp's own webgpu_dawn.dll. -->
+  <ItemGroup>
+    <None Include="buildTransitive\Paradise.Rendering.WebGPU.targets"
+          Pack="true"
+          PackagePath="buildTransitive" />
+    <None Include="..\..\..\third_party\dawn\win-x64\*.dll"
+          Pack="true"
+          PackagePath="buildTransitive/win-x64"
+          Visible="false" />
+    <None Include="..\..\..\third_party\dawn\NOTICE;..\..\..\third_party\dawn\LICENSE.*.txt"
+          Pack="true"
+          PackagePath="third_party/dawn"
+          Visible="false" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="Paradise.Rendering.WebGPU.Test" />
     <InternalsVisibleTo Include="Paradise.Rendering.WebGPU.CoyoteTest" />

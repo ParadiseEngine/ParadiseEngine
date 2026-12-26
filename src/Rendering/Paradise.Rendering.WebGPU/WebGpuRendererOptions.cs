@@ -17,8 +17,8 @@ public sealed record WebGpuRendererOptions
 
     /// <summary>Where Dawn keeps the shaders and pipelines it compiled, and looks for them before compiling;
     /// <see cref="WebGpuDiskPipelineCache.Default"/>, a per-user directory, by default, and null for none.</summary>
-    /// <remarks>Without one, Dawn's D3D12 backend compiles every program through FXC again for each renderer, which
-    /// takes tens of seconds for the PBR renderer. <see cref="WebGpuDiskPipelineCache.For"/> keeps one in another
+    /// <remarks>Without one, Dawn's D3D12 backend compiles every program again for each renderer, which takes
+    /// seconds for the PBR renderer with DXC and tens of seconds with FXC. <see cref="WebGpuDiskPipelineCache.For"/> keeps one in another
     /// directory, <see cref="WebGpuPipelineCache"/> only in memory, and a host can implement
     /// <see cref="IWebGpuPipelineCache"/> over its own storage.</remarks>
     public IWebGpuPipelineCache? PipelineCache { get; init; } = WebGpuDiskPipelineCache.Default;
@@ -38,10 +38,10 @@ public sealed record WebGpuRendererOptions
     /// time; on by default. Off, Dawn builds each one in the call that creates it.</summary>
     /// <remarks>
     /// <para>What a frame draws does not change, only when a pipeline is compiled: a stream that binds a pipeline not yet
-    /// built waits for it there, while Dawn builds the others the stream binds beside it. Dawn's D3D12 backend compiles
-    /// with FXC, seconds for the PBR renderer's largest programs and on one thread, so with an empty
-    /// <see cref="PipelineCache"/> the PBR renderer's first frame came 2.9 times sooner on an RX 6900 XT (#566). With a filled
-    /// cache there is little to compile, and nothing changes.</para>
+    /// built waits for it there, while Dawn builds the others the stream binds beside it. FXC takes seconds for the PBR
+    /// renderer's largest programs, on one thread, so with it and an empty <see cref="PipelineCache"/> the PBR renderer's
+    /// first frame came 2.9 times sooner on an RX 6900 XT (#566). With a filled cache there is little to compile, and
+    /// nothing changes.</para>
     /// <para>A pipeline no stream has bound is not built: the first frame that binds one, a feature turned on in play,
     /// waits for it then rather than at start-up, and a renderer is disposed without waiting for builds nobody asked
     /// for. A creation error Dawn reports is reported as before, when the pipeline is first bound rather than created.
@@ -61,8 +61,9 @@ public sealed record WebGpuRendererOptions
 
     /// <summary>Which compiler Dawn's D3D12 backend hands its HLSL to (its <c>use_dxc</c> toggle): true for DXC, false for
     /// FXC, and null, the default, for what the Dawn library chooses, which is DXC where the library was built with it.</summary>
-    /// <remarks>Only a Dawn library built with DXC (<c>tools/dawn</c>) has the choice: WebGPUSharp's own has FXC alone and
-    /// ignores this. With DXC, <c>dxcompiler.dll</c> has to lie beside the Dawn library, or no device can be created.
+    /// <remarks>On win-x64 this package brings a Dawn library built with DXC, with <c>dxcompiler.dll</c>, which has to lie
+    /// beside it or no device can be created. WebGPUSharp's own library, which win-arm64 and builds with
+    /// <c>ParadiseDawnDxc=false</c> use, has FXC alone and ignores this.
     /// What one compiler compiled is cached under other keys than the other's. Other backends ignore it.</remarks>
     public bool? UseDxc { get; init; }
 }

@@ -92,6 +92,28 @@ public class StorageBufferBudgetTests
         await Assert.That(over).IsEmpty();
     }
 
+    /// <summary>A record program (#604) binds what the instanced scene program does and one storage buffer more, every
+    /// material's record: eight a stage, the default limit, with none left for a material's own. It is drawn only where
+    /// the backend has bindless tables, which no device held to WebGPU's limits has.</summary>
+    [Test]
+    public async Task a_record_program_binds_the_material_records_as_its_one_storage_buffer_more()
+    {
+        var instanced = ShaderPrograms.Load("Shaders.pbrInstanced");
+        var names = PbrMaterialVariants.All.Select(static info => info.RecordProgram).Prepend(MaterialPrograms.RecordProgram).ToArray();
+        foreach (var name in names)
+        {
+            var program = ShaderPrograms.Load(name);
+            var records = ShaderPrograms.FindGroup(program, 2).Entries.Single(static entry => entry.Binding == 0);
+            await Assert.That(records.Type).IsEqualTo(BindingResourceType.ReadonlyStorageBuffer).Because(name);
+            foreach (var stage in new[] { ShaderStage.Vertex, ShaderStage.Fragment })
+            {
+                await Assert.That(StorageBuffers(program, stage)).IsEqualTo(StorageBuffers(instanced, stage) + 1).Because(name);
+                await Assert.That(StorageBuffers(program, stage)).IsEqualTo(DefaultLimit).Because(name);
+            }
+        }
+        await Assert.That(names.Length).IsEqualTo(6);
+    }
+
     /// <summary>A custom instanced material program shares the built-in groups 0, 1 and 3 of the instanced program,
     /// and may add storage buffers of its own in group 2 only as far as these leave room.</summary>
     [Test]

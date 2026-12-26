@@ -1,0 +1,50 @@
+<Project>
+
+  <!--
+    Replaces WebGPUSharp's win-x64 Dawn with the one vendored in third_party/dawn, which is the same Dawn
+    commit built with DXC, and puts the dxcompiler.dll it loads beside it.
+
+    WebGPUSharp already ships a runtimes/win-x64/native/webgpu_dawn.dll, and two packages with the same native
+    asset have no defined winner, so this swaps the resolved item instead of packing a second one. Keeping the
+    item's metadata makes build, publish and deps.json treat the vendored file as WebGPUSharp's own.
+
+    The library matches one WebGPUSharp version's bindings only: with any other version nothing is replaced
+    and Dawn compiles with FXC. ParadiseDawnDxc=false keeps WebGPUSharp's library.
+
+    NuGet imports this into package consumers, where the libraries lie beside this file. src/Directory.Build.targets
+    imports it for this repository; an application that builds the engine from source must import it itself.
+  -->
+  <PropertyGroup>
+    <ParadiseDawnDxc Condition="'$(ParadiseDawnDxc)' == ''">true</ParadiseDawnDxc>
+    <ParadiseDawnWebGpuSharpVersion>0.5.8</ParadiseDawnWebGpuSharpVersion>
+    <_ParadiseDawnDirectory>$(MSBuildThisFileDirectory)win-x64/</_ParadiseDawnDirectory>
+    <_ParadiseDawnDirectory Condition="!Exists('$(_ParadiseDawnDirectory)webgpu_dawn.dll')">$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)../../../../third_party/dawn/win-x64'))</_ParadiseDawnDirectory>
+  </PropertyGroup>
+
+  <Target Name="ParadiseUseVendoredDawn"
+          AfterTargets="ResolvePackageAssets"
+          Condition="'$(ParadiseDawnDxc)' == 'true'">
+    <!-- A build without a RuntimeIdentifier resolves every platform's library as a runtime target, one with it
+         resolves its own as a native asset. dxcompiler.dll needs its own DestinationSubPath: with Dawn's, the SDK
+         takes the two for one file and drops the library with the lower version, Dawn. -->
+    <ItemGroup>
+      <_ParadiseDawnRuntimeTarget Include="@(RuntimeTargetsCopyLocalItems)"
+                                  Condition="'%(RuntimeTargetsCopyLocalItems.NuGetPackageId)' == 'WebGPUSharp' and '%(RuntimeTargetsCopyLocalItems.NuGetPackageVersion)' == '$(ParadiseDawnWebGpuSharpVersion)' and '%(RuntimeTargetsCopyLocalItems.PathInPackage)' == 'runtimes/win-x64/native/webgpu_dawn.dll'" />
+      <_ParadiseDawnNative Include="@(NativeCopyLocalItems)"
+                           Condition="'%(NativeCopyLocalItems.NuGetPackageId)' == 'WebGPUSharp' and '%(NativeCopyLocalItems.NuGetPackageVersion)' == '$(ParadiseDawnWebGpuSharpVersion)' and '%(NativeCopyLocalItems.PathInPackage)' == 'runtimes/win-x64/native/webgpu_dawn.dll'" />
+
+      <RuntimeTargetsCopyLocalItems Remove="@(_ParadiseDawnRuntimeTarget)" />
+      <RuntimeTargetsCopyLocalItems Include="@(_ParadiseDawnRuntimeTarget->'$(_ParadiseDawnDirectory)webgpu_dawn.dll')" />
+      <RuntimeTargetsCopyLocalItems Include="@(_ParadiseDawnRuntimeTarget->'$(_ParadiseDawnDirectory)dxcompiler.dll')"
+                                    PathInPackage="runtimes/win-x64/native/dxcompiler.dll"
+                                    DestinationSubPath="runtimes/win-x64/native/dxcompiler.dll" />
+
+      <NativeCopyLocalItems Remove="@(_ParadiseDawnNative)" />
+      <NativeCopyLocalItems Include="@(_ParadiseDawnNative->'$(_ParadiseDawnDirectory)webgpu_dawn.dll')" />
+      <NativeCopyLocalItems Include="@(_ParadiseDawnNative->'$(_ParadiseDawnDirectory)dxcompiler.dll')"
+                            PathInPackage="runtimes/win-x64/native/dxcompiler.dll"
+                            DestinationSubPath="dxcompiler.dll" />
+    </ItemGroup>
+  </Target>
+
+</Project>

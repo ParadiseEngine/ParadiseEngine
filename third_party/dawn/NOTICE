@@ -1,0 +1,18 @@
+Dawn, Copyright 2017-2026 The Dawn & Tint Authors
+DirectX Shader Compiler, Copyright (c) Microsoft Corporation
+
+This directory vendors prebuilt Windows libraries for the WebGPU backend's D3D12 path:
+
+- win-x64/webgpu_dawn.dll, Dawn at the commit WebGPUSharp ships (tools/dawn/dawn.json),
+  built with DXC and modified by the patches in tools/dawn/patches
+- win-x64/dxcompiler.dll, the DirectX Shader Compiler it loads, from the same build
+
+win-x64/dawn-dxc.json records the commit, options, patches and SHA-256 of that build.
+tools/dawn/build-dawn-dxc.ps1 makes them; the "Dawn with DXC" workflow runs it, and these
+come from https://github.com/ParadiseEngine/ParadiseEngine/actions/runs/51821493414.
+
+Dawn is licensed under the BSD 3-Clause License (LICENSE.dawn.txt), the DirectX Shader
+Compiler under the University of Illinois/NCSA Open Source License (LICENSE.dxc.txt).
+
+Sources: https://dawn.googlesource.com/dawn
+         https://github.com/microsoft/DirectXShaderCompiler

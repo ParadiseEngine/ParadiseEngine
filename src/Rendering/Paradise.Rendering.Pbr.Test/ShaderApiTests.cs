@@ -1,12 +1,10 @@
-using System.Numerics;
 using System.Text.RegularExpressions;
-using Paradise.Rendering.WebGPU;
 
 namespace Paradise.Rendering.Pbr.Test;
 
 /// <summary>The PBR shader API (#554): the headers declare what the current version's record lists, a compiled
 /// program carries the version it was compiled against, registration refuses another version before any layout
-/// check, and a name kept as a deprecated shim draws what its replacement draws.</summary>
+/// check, and the only deprecated shims are the current version's (shader API 5 has none).</summary>
 public partial class ShaderApiTests
 {
     /// <summary>The headers, SHADER_API.md and the version records, copied beside the tests by the project.</summary>
@@ -86,7 +84,7 @@ public partial class ShaderApiTests
     {
         await Assert.That(PbrShaderApi.VersionOf(Fixture("waterFixture"))).IsEqualTo(PbrShaderApi.Version);
         await Assert.That(PbrShaderApi.VersionOf(Fixture("instancedMaterialFixture"))).IsEqualTo(PbrShaderApi.Version);
-        await Assert.That(PbrShaderApi.VersionOf(Fixture("deprecatedNameFixture"))).IsEqualTo(PbrShaderApi.Version);
+        await Assert.That(PbrShaderApi.VersionOf(ShaderPrograms.Load(MaterialPrograms.RecordProgram))).IsEqualTo(PbrShaderApi.Version);
         await Assert.That(PbrShaderApi.VersionOf(ShaderPrograms.Load("Shaders.pbr"))).IsEqualTo(PbrShaderApi.Version);
         // A program that does not include the material block records nothing.
         await Assert.That(Fixture("gpuTablesFixture").ShaderApis).IsEmpty();
@@ -99,7 +97,7 @@ public partial class ShaderApiTests
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
 
         await Assert.That(pbr.RegisterMaterialProgram(Fixture("surfaceFixture"))).IsEqualTo(1);
-        await Assert.That(pbr.RegisterMaterialProgram(Fixture("deprecatedNameFixture"), "vertexMain", "fragmentMain")).IsEqualTo(2);
+        await Assert.That(pbr.RegisterMaterialProgram(Fixture("waterFixture"))).IsEqualTo(2);
     }
 
     /// <summary>The refusal comes before the layout checks, whose messages name an offset or a binding rather than the
@@ -139,79 +137,6 @@ public partial class ShaderApiTests
         var layoutRefusal = await Assert.That(() => pbr.RegisterMaterialProgram(stale with { ShaderApis = fixture.ShaderApis }))
             .Throws<InvalidOperationException>();
         await Assert.That(layoutRefusal!.Message).Contains("not layout-compatible");
-    }
-
-    /// <summary>deprecatedNameFixture.slang reads the light sets through the masks #553 replaced (fragmentMain) and
-    /// through the lists that replaced them (fragmentReplacement): the two draw the same image, and the sets they
-    /// read show in it.</summary>
-    [Test]
-    public async Task a_deprecated_name_draws_what_its_replacement_draws()
-    {
-        IReadbackRenderer backend;
-        try
-        {
-            backend = TestBackend.CreateHeadless(64, 64);
-        }
-        catch (Exception ex) when (ex is AdapterUnavailableException or DllNotFoundException)
-        {
-            GpuRequirement.Skip($"No WebGPU adapter available: {ex.Message}");
-            return;
-        }
-
-        using (backend)
-        {
-            byte[] Render(string? fragmentEntryPoint)
-            {
-                using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 64, 64);
-                var desc = new PbrMaterialDesc { BaseColorFactor = new Vector4(0.6f, 0.5f, 0.4f, 1f), RoughnessFactor = 0.5f };
-                var material = fragmentEntryPoint is null
-                    ? pbr.Materials.AddMaterial(desc)
-                    : pbr.Materials.AddMaterial(desc, default,
-                        pbr.RegisterMaterialProgram(Fixture("deprecatedNameFixture"), "vertexMain", fragmentEntryPoint));
-                var floor = pbr.Materials.AddDefaultMaterial(new Vector4(0.4f, 0.4f, 0.4f, 1f), roughness: 1);
-                var (vertices, indices) = Procedural.UnitCube();
-                var eye = new Vector3(0f, 1.5f, 3f);
-                var scene = new PbrScene
-                {
-                    Camera = new PbrCamera
-                    {
-                        View = PbrMath.LookAt(eye, Vector3.Zero, Vector3.UnitY),
-                        Projection = PbrMath.Perspective(MathF.PI / 3f, 1f, 0.1f, 100f),
-                        Position = eye,
-                    },
-                };
-                scene.Lights.Add(new PbrLight
-                {
-                    Direction = Vector3.Normalize(new Vector3(0.4f, 1f, 0.5f)),
-                    Color = new Vector3(1f, 0.8f, 0.6f),
-                    Intensity = 1.2f,
-                    CastsShadows = true,
-                });
-                scene.Lights.Add(new PbrLight
-                {
-                    Type = PbrLightType.Point,
-                    Position = new Vector3(0.6f, 0.9f, 0.8f),
-                    Color = new Vector3(0.5f, 0.7f, 1f),
-                    Intensity = 0.8f,
-                    Range = 2.5f,
-                });
-                scene.Instances.Add(new PbrInstance { Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]) });
-                scene.Instances.Add(new PbrInstance
-                {
-                    Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, floor)]),
-                    Model = Matrix4x4.CreateScale(6f, 0.1f, 6f) * Matrix4x4.CreateTranslation(0f, -0.55f, 0f),
-                });
-                for (var i = 0; i < 3; i++) pbr.RenderFrame(scene);
-                return (byte[])backend.ReadbackColor(out _, out _).Clone();
-            }
-
-            var deprecated = Render("fragmentMain");
-            var replacement = Render("fragmentReplacement");
-            var stock = Render(null);
-
-            await Assert.That(deprecated.AsSpan().SequenceEqual(replacement)).IsTrue();
-            await Assert.That(replacement.AsSpan().SequenceEqual(stock)).IsFalse();
-        }
     }
 
     [GeneratedRegex(@"#define\s+PARADISE_PBR_SHADER_API\s+(\d+)")]
