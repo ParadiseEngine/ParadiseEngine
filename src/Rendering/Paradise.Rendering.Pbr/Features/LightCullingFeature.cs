@@ -60,6 +60,7 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
     private bool _enabled = true;
     private bool _validProjection = true;
     private bool _listsFit = true;
+    private bool _boxSetsFit = true;
     private ViewDepthMapping _mapping;
     // Defaults matter: they are what the frame uniforms carry until the first Setup extracts the
     // real pair from a projection, and a zero near would divide by zero in the slice depths.
@@ -218,18 +219,23 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
 
         var froxels = FroxelCount;
         var fogColumns = _ctx.FogVolumes.Columns;
-        _tables = new FroxelTables(froxels, _tilesX * _tilesY, _decals.End > _decals.First, _fogVolumes.End > _fogVolumes.First, fogColumns);
-        _decals.Records = (uint)_tables.DecalRecord;
-        _fogVolumes.Records = (uint)_tables.FogVolumeRecord;
-        _firstFroxelSlotWord = _tables.RecordsWords + FroxelLightLayout.SlotWords(_unboundedListedCount);
         var grid = Grid;
         var slotBound = ClusterBinning.SlotBound(grid, _sliceDepths, _lights.AsSpan(_firstListed, _lightCount - _firstListed));
-        var decalBound = ClusterBinning.BoxSlotBound(grid, _sliceDepths, Listed(_decals));
-        var fogBound = fogColumns
-            ? ClusterBinning.ColumnSlotBound(grid, Listed(_fogVolumes))
-            : ClusterBinning.BoxSlotBound(grid, _sliceDepths, Listed(_fogVolumes));
-        var words = _firstFroxelSlotWord + FroxelLightLayout.SlotWordsBound(slotBound, froxels)
-            + FroxelLightLayout.SlotWordsBound(decalBound, froxels) + FroxelLightLayout.SlotWordsBound(fogBound, _tables.FogVolumeSets);
+        var lightWords = FroxelLightLayout.SlotWords(_unboundedListedCount) + FroxelLightLayout.SlotWordsBound(slotBound, froxels);
+        var words = LayOutTables(grid, fogColumns, lightWords);
+        // The decals' and fog volumes' sets are the first to go: without them their readers test every one, which
+        // draws the same, and the lights keep their grid.
+        var boxesFit = words * sizeof(uint) <= ListBytesLimit || _tables.RecordsWords == FroxelLightLayout.RecordsWords(froxels);
+        if (!boxesFit)
+        {
+            if (_boxSetsFit)
+                LogBoxSetsTooLarge(_ctx.Log, _ctx.Width, _ctx.Height, (int)(_decals.End - _decals.First),
+                    (int)(_fogVolumes.End - _fogVolumes.First), words * sizeof(uint), ListBytesLimit);
+            _decals = default;
+            _fogVolumes = default;
+            words = LayOutTables(grid, fogColumns, lightWords);
+        }
+        _boxSetsFit = boxesFit;
         var fit = words * sizeof(uint) <= ListBytesLimit;
         if (!fit && _listsFit)
             LogListsTooLarge(_ctx.Log, _ctx.Width, _ctx.Height, _lightCount, words * sizeof(uint), ListBytesLimit);
@@ -300,6 +306,23 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
         foreach (var slot in _unbounded.AsSpan(0, _unboundedCount))
             if (slot >= _maskedSlots) _unboundedListed[_unboundedListedCount++] = slot;
         if (_lightCount > 0) _ctx.Renderer.UpdateBuffer<CullLightGpu>(_lightBuffer, 0, _lights.AsSpan(0, _lightCount));
+    }
+
+    /// <summary>Lays out the tables of the kinds the frame bins, and returns the words the buffer needs for them and
+    /// every list: the lights' <paramref name="lightWords"/> and a bound on the decals' and the fog volumes'.</summary>
+    private long LayOutTables(in ClusterGrid grid, bool fogColumns, long lightWords)
+    {
+        var froxels = grid.FroxelCount;
+        _tables = new FroxelTables(froxels, _tilesX * _tilesY, _decals.End > _decals.First, _fogVolumes.End > _fogVolumes.First, fogColumns);
+        _decals.Records = (uint)_tables.DecalRecord;
+        _fogVolumes.Records = (uint)_tables.FogVolumeRecord;
+        _firstFroxelSlotWord = _tables.RecordsWords + FroxelLightLayout.SlotWords(_unboundedListedCount);
+        var decalBound = ClusterBinning.BoxSlotBound(grid, _sliceDepths, Listed(_decals));
+        var fogBound = fogColumns
+            ? ClusterBinning.ColumnSlotBound(grid, Listed(_fogVolumes))
+            : ClusterBinning.BoxSlotBound(grid, _sliceDepths, Listed(_fogVolumes));
+        return _tables.RecordsWords + lightWords
+            + FroxelLightLayout.SlotWordsBound(decalBound, froxels) + FroxelLightLayout.SlotWordsBound(fogBound, _tables.FogVolumeSets);
     }
 
     /// <summary>Packs the frame's decals and fog volumes into view space, each kind in slot order, and finds where each
@@ -394,6 +417,10 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
     [LoggerMessage(EventId = 96, Level = LogLevel.Warning,
         Message = "The froxel light lists of a {Width}x{Height} frame of {Lights} lights could take {Bytes} bytes, past the {Limit} a storage binding holds; frames like it shade every light everywhere until they fit.")]
     private static partial void LogListsTooLarge(ILogger logger, uint width, uint height, int lights, long bytes, long limit);
+
+    [LoggerMessage(EventId = 101, Level = LogLevel.Warning,
+        Message = "The froxel sets of a {Width}x{Height} frame of {Decals} decals and {FogVolumes} fog volumes could take {Bytes} bytes with the lights', past the {Limit} a storage binding holds; frames like it test every decal and fog volume everywhere until they fit.")]
+    private static partial void LogBoxSetsTooLarge(ILogger logger, uint width, uint height, int decals, int fogVolumes, long bytes, long limit);
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {

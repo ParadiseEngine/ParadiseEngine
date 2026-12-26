@@ -138,15 +138,21 @@ public sealed partial class DecalFeature : IRenderFeature
     public void Setup(in FrameContext frame)
     {
         var settings = _ctx.Scene.Decals;
-        var count = settings.Enabled ? _ordered.Count : 0;
+        if (!settings.Enabled)
+        {
+            UploadFrame(0, default);
+            return;
+        }
+        // An enabled scene whose decals are all gone gives the array back; a disabled one keeps it for when it returns.
+        var changed = settings.TextureSize != _textureSize || _nextMaterials.Count != _materials.Count;
+        for (var i = 0; !changed && i < _materials.Count; i++) changed = !ReferenceEquals(_nextMaterials[i], _materials[i]);
+        if (changed) RebuildAtlas(settings.TextureSize);
+        var count = _ordered.Count;
         if (count == 0)
         {
             UploadFrame(0, default);
             return;
         }
-        var changed = settings.TextureSize != _textureSize || _nextMaterials.Count != _materials.Count;
-        for (var i = 0; !changed && i < _materials.Count; i++) changed = !ReferenceEquals(_nextMaterials[i], _materials[i]);
-        if (changed) RebuildAtlas(settings.TextureSize);
         if (_decals.Length != _bufferCapacity)
         {
             // Before any pass of the frame binds it; work already submitted keeps the old one alive.

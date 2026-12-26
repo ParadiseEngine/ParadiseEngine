@@ -921,7 +921,10 @@ Preserve these contracts:
   `LightGridFrameData.Decals` and `.FogVolumes` tell the readers. A frame that has none of a kind holds
   no table of it and runs none of its loops, so a scene without decals or fog volumes bins and reads what
   it did before. The storage buffer budget is why they are here: `pbrInstanced` leaves a game's
-  material one buffer, which sets in a buffer of their own would take.
+  material one buffer, which sets in a buffer of their own would take. They share the binding's limit
+  too (`MaxListBytes`), and give way first: a frame whose tables and lists together would pass it bins
+  no decals and no fog volumes, whose readers then test every one, and keeps the lights' grid if that
+  fits alone; the first such frame logs a warning of its own.
 - Those sets only cull. A reader still tests each box it is handed (`applyDecals`, `fogMediumAt`, the
   march's `volumeInterval`), and walks its set lowest slot first, which is a decal's paint order and the
   order a fog's densities were summed in: a box a set leaves out added exactly nothing before, so the

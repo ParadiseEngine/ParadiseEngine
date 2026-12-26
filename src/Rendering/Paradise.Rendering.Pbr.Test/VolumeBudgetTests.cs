@@ -267,6 +267,75 @@ public class VolumeBudgetTests
         await Assert.That(Read<Vector4>(backend, "PbrDecalUniforms")).IsEqualTo(Vector4.Zero);
     }
 
+    /// <summary>The texture array follows the frame's materials: an enabled scene whose decals are all gone gives it
+    /// back, and a disabled one keeps it for when it returns.</summary>
+    [Test]
+    public async Task the_decal_array_is_given_back_when_the_decals_go_and_kept_while_they_are_disabled()
+    {
+        using var pbr = new PbrRenderer(new ResourceTrackingRenderer(), new FeatureSwitches(), 16, 16);
+        var decals = pbr.Pipeline.Find<DecalFeature>()!;
+        var scene = Scene(decals: 3);
+        scene.Decals.Volumes.Add(new PbrDecal { Material = new PbrDecalMaterial { Roughness = 0.5f } });
+
+        pbr.RenderFrame(scene);
+        await Assert.That(decals.ResidentMaterialCount).IsEqualTo(2);
+
+        scene.Decals.Enabled = false;
+        pbr.RenderFrame(scene);
+        await Assert.That(decals.ActiveDecalCount).IsEqualTo(0);
+        await Assert.That(decals.ResidentMaterialCount).IsEqualTo(2);
+
+        scene.Decals.Enabled = true;
+        scene.Decals.Volumes.Clear();
+        pbr.RenderFrame(scene);
+        await Assert.That(decals.ActiveDecalCount).IsEqualTo(0);
+        await Assert.That(decals.ResidentMaterialCount).IsEqualTo(0);
+    }
+
+    /// <summary>Sets that would pass what a storage binding holds are the decals' and the fog volumes' to give up
+    /// first: their readers then test every one, and the lights keep their grid. Lights whose own lists do not fit
+    /// leave the frame unbinned, as before.</summary>
+    [Test]
+    public async Task sets_past_the_binding_limit_leave_the_decals_and_fog_volumes_unbinned_before_the_lights()
+    {
+        var log = new Capture();
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16, logger: log);
+        var culling = pbr.Pipeline.Find<LightCullingFeature>()!;
+        culling.MaskedSlots = 0;
+        var scene = Scene(decals: 40, fogVolumes: 20);
+        for (var i = 0; i < 3; i++) scene.Lights.Add(new PbrLight { Type = PbrLightType.Point, Range = 1f });
+
+        pbr.RenderFrame(scene);
+        await Assert.That((culling.Active, culling.Tables.Decals, culling.Tables.FogVolumes)).IsEqualTo((true, true, true));
+
+        // Room for the lights' records and for three lights in every froxel's list, and for no other table.
+        culling.ListBytesLimit = (FroxelLightLayout.RecordsWords(Froxels) + 64) * sizeof(uint);
+        pbr.RenderFrame(scene);
+        pbr.RenderFrame(scene);
+        await Assert.That((culling.Active, culling.Tables.Decals, culling.Tables.FogVolumes)).IsEqualTo((true, false, false));
+        await Assert.That(culling.LightsForTest.Length).IsEqualTo(3);
+        await Assert.That(culling.DecalBoxesForTest.Length).IsEqualTo(0);
+        var cull = Read<LightCullUniformsGpu>(backend, "PbrLightCullUniforms");
+        await Assert.That((cull.Decals.Records, cull.Decals.End, cull.FogVolumes.Records, cull.FogVolumes.End)).IsEqualTo((0u, 0u, 0u, 0u));
+        await Assert.That(Read<Vector4>(backend, "PbrDecalUniforms")).IsEqualTo(new Vector4(40f, 0f, 0f, 0f));
+        var fog = Read<FogUniformsGpu>(backend, "PbrFogUniforms");
+        await Assert.That((fog.Scattering.W, fog.VolumeRecords)).IsEqualTo((20f, 0u));
+        await Assert.That(log.Warnings.Count).IsEqualTo(1);
+        await Assert.That(log.Warnings[0]).Contains("40 decals").And.Contains("20 fog volumes").And.Contains("test every decal and fog volume");
+
+        culling.ListBytesLimit = LightCullingFeature.MaxListBytes;
+        pbr.RenderFrame(scene);
+        await Assert.That((culling.Active, culling.Tables.Decals, culling.Tables.FogVolumes)).IsEqualTo((true, true, true));
+
+        culling.ListBytesLimit = 16;
+        pbr.RenderFrame(scene);
+        await Assert.That(culling.Active).IsFalse();
+        await Assert.That(Read<Vector4>(backend, "PbrDecalUniforms")).IsEqualTo(new Vector4(40f, 0f, 0f, 0f));
+        await Assert.That(log.Warnings.Count).IsEqualTo(3);
+        await Assert.That(log.Warnings[2]).Contains("3 lights").And.Contains("shade every light everywhere");
+    }
+
     /// <summary>A marched fog's sets are a screen tile's: one record in a frame of one tile, after the decals'.</summary>
     [Test]
     public async Task a_marched_frame_asks_for_its_fog_volumes_a_tile()
