@@ -42,7 +42,8 @@ Options:
 | `--transparent` | Alpha-blended spheres 30–130 m ahead of the camera | `0` |
 | `--debris` | Objects 5–20 cm across over the whole field, most of them a few pixels or less on screen | `0` |
 | `--materials` | Materials the field's meshes take in turn; with as many as `--meshes`, every mesh has its own ([below](#many-materials-on-the-gpu-driven-path-604)) | `8` |
-| `--material-records` | `false` binds a group for each material where the GPU-driven path would read them from records (`PbrVisibility.MaterialRecords`) | `true` |
+| `--material-records` | `PbrVisibility.MaterialRecords`: `auto` reads the GPU-driven path's materials from records where the groups hold at least `--material-record-threshold` of them, `on` always, `off` binds a group for each (`true` and `false` are `on` and `off`) | `auto` |
+| `--material-record-threshold` | `PbrVisibility.MaterialRecordThreshold`: the distinct materials from which `auto` reads records | `2` |
 | `--gi-probes-per-frame` | `PbrGi.ProbesPerFrame` with `--with gi`; `0` traces the whole volume every frame | `0` |
 | `--features` | Engine switches for the run, as `FeatureOverrides.Parse` reads them, such as `-rendering.depthNormalPrepass` | none |
 | `--passes` | `true` prints, under the table, each pass's median GPU ms and each CPU phase's median ms for every row | `false` |
@@ -119,8 +120,9 @@ are for: bound a group each, every material ends a multi-draw; read from records
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --backend vulkan --only multi-draw --meshes 400 --instances 2000 --materials 400 --passes true --report true --frames 40 --warmup 10
 ```
 
-`--materials 1` is the same scene with one material, the most there is to gain, and `--material-records false` the bind
-groups' path in the same build. 400 meshes of three levels, 2,000 instances, one shadowed sun, 1280x720, Vulkan backend
+`--materials 1` is the same scene with one material, the most there is to gain, and `--material-records off` the bind
+groups' path in the same build (`on` in the tables below, which were measured when the switch had two positions and
+records were its default). 400 meshes of three levels, 2,000 instances, one shadowed sun, 1280x720, Vulkan backend
 with multi-draw and indirect counts on an RX 6900 XT through Mesa's Dozen (WSL2). Medians of alternating runs with their
 ranges, 40 frames after 10 warm-up (26 December 2026, 05:14 to 05:41 UTC, 1-minute load 3 to 10 on 12 threads; `main` is
 9bf49c9 with the `--materials` option):
@@ -157,6 +159,38 @@ ranges, 40 frames after 10 warm-up (26 December 2026, 05:14 to 05:41 UTC, 1-minu
 - Shorter runs mislead here: with 20 frames after 5 warm-up the records' `Engine` read 4.0 ms against `main`'s 1.7, because
   frames that take 40 ms leave the runtime's tiered compiler less time before the measured ones than frames that take
   1.5 s. From 40 frames after 10 they agree, and at 120 after 30 the records' is 1.0 ms.
+
+### From how many materials records pay
+
+`PbrVisibility.MaterialRecords` is `Automatic` by default: records where the GPU-driven groups hold at least
+`MaterialRecordThreshold` distinct materials with a record. The same scene over one to eight materials, records on and
+off, `--only "GPU-driven, multi-draw"`, 120 frames after 30 warm-up, 5 alternating runs each, medians with ranges
+(26 December 2026, 13:31 to 13:43 UTC, 1-minute load 0.6 to 1.4 on 12 threads; no run failed):
+
+`Vulkan adapter: Vulkan, Microsoft Direct3D12 (AMD Radeon RX 6900 XT), driver Dozen, Mesa 27.0.0-devel (git-ccce802877), Discrete, hardware`
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --backend vulkan --only "GPU-driven, multi-draw" --meshes 400 --instances 2000 --materials 2 --material-records on --passes true --report true --frames 120 --warmup 30
+```
+
+| Materials | Frame ms, groups | Frame ms, records | Submit ms, groups | Submit ms, records | `Main` GPU ms, groups | `Main` GPU ms, records | Main calls | Shadow calls |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 30.67 (30.10–32.09) | 33.00 (31.61–34.87) | 22.72 (21.79–23.32) | 23.95 (23.41–24.87) | 0.268 (0.267–0.272) | 0.307 (0.306–0.311) | 7 / 7 | 28 / 28 |
+| 2 | 59.50 (56.53–65.92) | 31.73 (29.11–35.34) | 44.75 (42.17–48.81) | 23.11 (21.22–25.63) | 0.273 (0.270–0.278) | 0.306 (0.304–0.312) | 14 / 7 | 56 / 28 |
+| 3 | 88.43 (87.03–96.01) | 34.80 (30.28–37.64) | 66.61 (63.16–71.51) | 24.77 (21.82–27.07) | 0.274 (0.274–0.281) | 0.309 (0.305–0.310) | 21 / 7 | 84 / 28 |
+| 4 | 113.40 (110.64–124.62) | 29.63 (27.96–31.02) | 84.55 (81.62–93.13) | 21.44 (20.18–22.29) | 0.277 (0.274–0.278) | 0.307 (0.306–0.313) | 28 / 7 | 112 / 28 |
+| 8 | 217.57 (211.74–227.48) | 30.06 (28.40–31.49) | 165.10 (158.50–169.74) | 22.00 (20.61–23.23) | 0.283 (0.282–0.287) | 0.307 (0.307–0.308) | 54 / 7 | 216 / 28 |
+
+- Read through Dozen, records pay from the second material: it costs 42 more calls a frame (7 in the main pass, 7 count
+  draws in depth priming, 28 in the four shadow views), about 0.5 ms each, against 0.039 ms of `Main` that records cost
+  every frame. With one material they lose, `Main` 14% and nothing saved. So `DefaultMaterialRecordThreshold` is 2.
+- **That threshold is Dozen's and provisional.** A native driver's call costs far less, and what it saves is CPU time while
+  what records cost is GPU time, so the count from which records pay there may be higher. A native run gives it with the
+  command above for `--materials 1`, `2`, `3`, `4`, `8` and `400`, each with `--material-records on` and `off`, in
+  alternating runs: the threshold is the smallest count from which the frame with records is not slower than the frame
+  with groups, and `--material-records auto --material-record-threshold N` then checks it.
+- `--report true` prints the decision under each row: `Materials of the GPU-driven groups: 8 in 1198 groups read from
+  records`, or `bind groups (BelowThreshold)`, with the other reasons a material keeps its group.
 
 ## Motion vectors in batches (#525)
 

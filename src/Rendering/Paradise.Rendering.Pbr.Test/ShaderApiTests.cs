@@ -4,7 +4,7 @@ namespace Paradise.Rendering.Pbr.Test;
 
 /// <summary>The PBR shader API (#554): the headers declare what the current version's record lists, a compiled
 /// program carries the version it was compiled against, registration refuses another version before any layout
-/// check, and the only deprecated shims are the current version's (shader API 5 has none).</summary>
+/// check, and the only deprecated shims are the current version's (shader API 6 has none).</summary>
 public partial class ShaderApiTests
 {
     /// <summary>The headers, SHADER_API.md and the version records, copied beside the tests by the project.</summary>

@@ -51,6 +51,40 @@ internal sealed class RetiringSlots(int capacity, int mostLive = int.MaxValue)
     }
 }
 
+/// <summary>Mirror of material.slang <c>MaterialTextureSlots</c>: where each texture of a record is in the table.</summary>
+[InlineArray(MaterialTable.SlotsPerRecord)]
+internal struct MaterialTextureSlotsGpu
+{
+    private uint _slot;
+}
+
+/// <summary>The bytes of a record that hold its program's own block (material.slang <c>MaterialRecord.parameters</c>).</summary>
+[InlineArray(MaterialTable.ParameterBytes)]
+internal struct MaterialRecordParametersGpu
+{
+    private byte _byte;
+}
+
+/// <summary>Mirror of material.slang <c>MaterialRecord</c>, written by hand: its last member's type is each program's own,
+/// and Slang's reflection does not report the offset that holds the record to its size, so no struct is generated for it.</summary>
+/// <remarks><c>MaterialPrograms.VerifyRecord</c> holds every record program to these offsets and to the size.</remarks>
+[StructLayout(LayoutKind.Explicit, Size = MaterialTable.RecordBytes)]
+internal struct MaterialRecordGpu
+{
+    [FieldOffset(0)] public MaterialUniformsGpu Uniforms;
+    [FieldOffset(MaterialTable.ExtendedOffset)] public ExtendedMaterialUniformsGpu Extended;
+    [FieldOffset(MaterialTable.TexturesOffset)] public MaterialTextureSlotsGpu Textures;
+    [FieldOffset(MaterialTable.ParametersOffset)] public MaterialRecordParametersGpu Parameters;
+}
+
+/// <summary>A texture of the table: a texture through its default view, or a view.</summary>
+internal readonly record struct TableTexture(TextureHandle Texture, TextureViewHandle View = default)
+{
+    public bool IsValid => Texture.IsValid || View.IsValid;
+
+    public static implicit operator TableTexture(TextureHandle texture) => new(texture);
+}
+
 /// <summary>Every material's record in one storage buffer and their textures in one bindless table, which the GPU-driven
 /// path's record programs read (<c>Common/material.slang</c>, #604), so that one multi-draw spans materials.</summary>
 /// <remarks>Exists only where <see cref="IRenderer.SupportsBindless"/>. A material keeps its record's index for its life; a
@@ -66,8 +100,31 @@ internal sealed class MaterialTable : IDisposable
     /// <summary>Record slots: the live ones and as many again for those that wait to be reused.</summary>
     public const int RecordSlots = MaxRecords * 2;
 
-    /// <summary>Textures a record names: the stock five, then <see cref="PbrMaterialTextures.Extended"/>'s in their order.</summary>
+    /// <summary>Textures of the engine's a record names: the stock five, then <see cref="PbrMaterialTextures.Extended"/>'s in their order.</summary>
     public const int TexturesPerRecord = 5 + PbrMaterialTextures.ExtendedSlotCount;
+
+    /// <summary>Where a record's slots for its program's own textures start: after the engine's and a spare one.</summary>
+    public const int ParameterTextureStart = 16;
+
+    /// <summary>Textures of its program's own a record names, the one at group-2 binding <c>b</c> in slot
+    /// <c>b - <see cref="MaterialResourceCache.StandardMaterialEntryCount"/></c> of them (<c>MaterialParameterTextureCount</c>).</summary>
+    public const int ParameterTextures = 16;
+
+    /// <summary>Texture slots of a record: <c>MaterialTextureSlots</c>' fields.</summary>
+    public const int SlotsPerRecord = ParameterTextureStart + ParameterTextures;
+
+    /// <summary>A record's size, whatever its program's own block (<c>MaterialRecordBytes</c>).</summary>
+    public const int RecordBytes = 1024;
+
+    public const int ExtendedOffset = 352;
+    public const int TexturesOffset = 672;
+    public const int ParametersOffset = 800;
+
+    /// <summary>Where the member that holds a record to its size is; a program's own block ends before it.</summary>
+    public const int ReservedOffset = RecordBytes - sizeof(uint);
+
+    /// <summary>The bytes of a record its program's own block may take.</summary>
+    public const int ParameterBytes = ReservedOffset - ParametersOffset;
 
     private const int InitialRecords = 64;
     private const uint RecordBinding = 0;
@@ -78,9 +135,9 @@ internal sealed class MaterialTable : IDisposable
     private readonly SamplerHandle _sampler;
     private readonly RetiringSlots _recordSlots = new(RecordSlots, MaxRecords);
     private readonly RetiringSlots _textureSlots;
-    private readonly Dictionary<TextureHandle, (int Slot, int References)> _slotOf = [];
-    private readonly TextureHandle _white;
-    private TextureHandle[] _textures = [];
+    private readonly Dictionary<TableTexture, (int Slot, int References)> _slotOf = [];
+    private readonly TableTexture _white;
+    private TableTexture[] _textures = [];
     private MaterialRecordGpu[] _records = [];
     private BufferHandle _buffer;
     private BindGroupLayoutDesc? _layout;
@@ -123,16 +180,21 @@ internal sealed class MaterialTable : IDisposable
     public void FrameSubmitted() => _frame++;
 
     /// <summary>Gives a material a record, or -1 when the table is full.</summary>
-    /// <param name="textures">Its <see cref="TexturesPerRecord"/> textures, each the one its bind group binds.</param>
-    public int Add(in MaterialUniformsGpu uniforms, in ExtendedMaterialUniformsGpu extended, ReadOnlySpan<TextureHandle> textures)
+    /// <param name="textures">Its <see cref="SlotsPerRecord"/> textures in <c>MaterialTextureSlots</c>' order, each the one
+    /// its bind group binds; an invalid one, as the spare slot and a binding its program lacks are, reads white.</param>
+    /// <param name="parameters">Its program's own block, as its bind group's buffer holds it; at most <see cref="ParameterBytes"/>.</param>
+    public int Add(in MaterialUniformsGpu uniforms, in ExtendedMaterialUniformsGpu extended, ReadOnlySpan<TableTexture> textures,
+        ReadOnlySpan<byte> parameters = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (textures.Length != TexturesPerRecord) throw new ArgumentException($"A record names {TexturesPerRecord} textures.", nameof(textures));
+        if (textures.Length != SlotsPerRecord) throw new ArgumentException($"A record names {SlotsPerRecord} textures.", nameof(textures));
+        if (parameters.Length > ParameterBytes)
+            throw new ArgumentException($"A record holds {ParameterBytes} bytes of its program's own.", nameof(parameters));
         if (!_recordSlots.TryTake(_frame, out var record)) return -1;
-        Span<uint> slots = stackalloc uint[TexturesPerRecord];
+        Span<uint> slots = stackalloc uint[SlotsPerRecord];
         for (var i = 0; i < textures.Length; i++)
         {
-            var slot = TakeTexture(textures[i]);
+            var slot = TakeTexture(textures[i].IsValid ? textures[i] : _white);
             if (slot >= 0)
             {
                 slots[i] = (uint)slot;
@@ -146,26 +208,61 @@ internal sealed class MaterialTable : IDisposable
         EnsureRecords(record + 1);
         ref var stored = ref _records[record];
         stored = new MaterialRecordGpu { Uniforms = uniforms, Extended = extended };
-        slots.CopyTo(MemoryMarshal.Cast<MaterialTextureSlotsGpu, uint>(MemoryMarshal.CreateSpan(ref stored.Textures, 1)));
+        slots.CopyTo(SlotsOf(ref stored));
+        parameters.CopyTo(ParametersOf(ref stored));
         if (_buffer.IsValid) _renderer.UpdateBuffer<MaterialRecordGpu>(_buffer, RecordOffset(record), MemoryMarshal.CreateReadOnlySpan(ref stored, 1));
         return record;
+    }
+
+    /// <summary>Writes a record's block of its program's own again, in place: the frames submitted before read what it held.</summary>
+    public void SetParameters(int record, ReadOnlySpan<byte> parameters)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ref var stored = ref _records[record];
+        var bytes = ParametersOf(ref stored)[..parameters.Length];
+        parameters.CopyTo(bytes);
+        if (_buffer.IsValid) _renderer.UpdateBuffer<byte>(_buffer, RecordOffset(record) + ParametersOffset, bytes);
+    }
+
+    /// <summary>Has slot <paramref name="slot"/> of a record name another texture; false, changing nothing, when the
+    /// table has no place for it.</summary>
+    /// <remarks>The slot the record leaves holds white from here on, and waits like any freed one.</remarks>
+    public bool SetTexture(int record, int slot, TableTexture texture)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var slots = SlotsOf(ref _records[record]);
+        var taken = TakeTexture(texture.IsValid ? texture : _white);
+        if (taken < 0) return false;
+        ReleaseTexture((int)slots[slot]);
+        slots[slot] = (uint)taken;
+        if (_buffer.IsValid)
+            _renderer.UpdateBuffer<uint>(_buffer, RecordOffset(record) + TexturesOffset + (ulong)(slot * sizeof(uint)), slots.Slice(slot, 1));
+        return true;
     }
 
     /// <summary>Frees a material's record and the texture slots it alone used, for reuse once no frame reads them.</summary>
     public void Remove(int record)
     {
         if (_disposed) return;
-        var slots = MemoryMarshal.Cast<MaterialTextureSlotsGpu, uint>(MemoryMarshal.CreateSpan(ref _records[record].Textures, 1));
-        for (var i = 0; i < TexturesPerRecord; i++) ReleaseTexture((int)slots[i]);
+        var slots = SlotsOf(ref _records[record]);
+        for (var i = 0; i < SlotsPerRecord; i++) ReleaseTexture((int)slots[i]);
         _recordSlots.Release(record, _frame);
     }
 
-    /// <summary>The texture slots <paramref name="record"/> names, in the order <see cref="Add"/> took them.</summary>
-    internal ReadOnlySpan<uint> TextureSlotsOf(int record) =>
-        MemoryMarshal.Cast<MaterialTextureSlotsGpu, uint>(MemoryMarshal.CreateSpan(ref _records[record].Textures, 1))[..TexturesPerRecord];
+    private static Span<uint> SlotsOf(ref MaterialRecordGpu record) =>
+        MemoryMarshal.Cast<MaterialTextureSlotsGpu, uint>(MemoryMarshal.CreateSpan(ref record.Textures, 1));
+
+    private static Span<byte> ParametersOf(ref MaterialRecordGpu record) =>
+        MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref record.Parameters, 1));
+
+    /// <summary>The texture slots <paramref name="record"/> names, in <c>MaterialTextureSlots</c>' order.</summary>
+    internal ReadOnlySpan<uint> TextureSlotsOf(int record) => SlotsOf(ref _records[record]);
+
+    /// <summary>The bytes <paramref name="record"/> holds of its program's own block.</summary>
+    internal ReadOnlySpan<byte> ParametersOf(int record) => ParametersOf(ref _records[record]);
 
     /// <summary>The texture slot <paramref name="slot"/> holds now.</summary>
-    internal TextureHandle TextureAt(int slot) => _textures[slot];
+    internal TableTexture TextureAt(int slot) => _textures[slot];
 
     /// <summary>The group a record program binds as its group 2: the records, the sampler and the texture table.</summary>
     /// <param name="layout">That group's layout, as the record programs reflect it.</param>
@@ -179,7 +276,9 @@ internal sealed class MaterialTable : IDisposable
         entries[0] = BindGroupEntryDesc.ForBuffer(RecordBinding, _buffer, 0, (ulong)_records.Length * RecordBytes);
         entries[1] = BindGroupEntryDesc.ForSampler(SamplerBinding, _sampler);
         for (var slot = 0; slot < count; slot++)
-            entries[2 + slot] = BindGroupEntryDesc.ForTextureElement(TextureBinding, (uint)slot, _textures[slot]);
+            entries[2 + slot] = _textures[slot].View.IsValid
+                ? BindGroupEntryDesc.ForTextureViewElement(TextureBinding, (uint)slot, _textures[slot].View)
+                : BindGroupEntryDesc.ForTextureElement(TextureBinding, (uint)slot, _textures[slot].Texture);
         var group = _renderer.CreateBindGroup(new BindGroupDesc("PbrMaterialTable", layout, entries));
         if (_group.IsValid) _renderer.DestroyBindGroup(_group);
         _group = group;
@@ -189,11 +288,9 @@ internal sealed class MaterialTable : IDisposable
         return _group;
     }
 
-    private static ulong RecordBytes => (ulong)Unsafe.SizeOf<MaterialRecordGpu>();
-
     private static ulong RecordOffset(int record) => (ulong)record * RecordBytes;
 
-    private int TakeTexture(TextureHandle texture)
+    private int TakeTexture(TableTexture texture)
     {
         if (_slotOf.TryGetValue(texture, out var held))
         {

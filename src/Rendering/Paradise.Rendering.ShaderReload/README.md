@@ -34,6 +34,17 @@ var burn = pbr.RegisterSurfaceShader(PbrSurfaceShader.Load(typeof(Game).Assembly
 reload.Watch(burn, "burn");             // a surface's name: its programs are generated again
 ```
 
+A surface built to read [material records](../../../docs/development/rendering.md#material-records) as well
+(`Bindless="true"`) keeps them through a reload: its record programs are generated and compiled with the
+others and replaced together. A whole program registered with a record program
+(`MaterialProgramOptions.RecordProgram`) keeps its records when both shaders are watched under its ID;
+watched alone, its first edit leaves it without a record program and its materials draw from their bind
+groups from then on:
+
+```csharp
+reload.Watch(lava, manifest.Find("lava"), manifest.Find("lava.bindless"));
+```
+
 The engine's own programs (`pbr`, `shadow`, `depthNormalPrepass`, `bloom`, the post effects and the
 rest) reload too, for a game built against the engine's source (a project reference, outside
 Release), whose build copies `Paradise.Rendering.Pbr.slang-shaders.json` beside the application; the
@@ -61,7 +72,8 @@ or not; nothing in the engine turns it on.
    worker thread with the build's arguments and WGSL patch. The frame never waits for it.
    A surface shader is generated first, as `SlangSurfaceShaders.targets` generates it: the probe
    compiles again to learn whether the file defines `displace`, and the main, depth and motion
-   programs' sources are written (byte for byte the build's) and compiled at once. The generated
+   programs' sources, with those of its record programs where the build made them, are written
+   (byte for byte the build's) and compiled at once. The generated
    sources are not watched; the surface's file and what its programs include are.
 3. `ApplyPending` hands the program to `PbrRenderer.ReloadMaterialProgram`, a surface's to
    `PbrRenderer.ReloadSurfaceShader`, or an engine program to `PbrRenderer.ReloadEngineProgram`

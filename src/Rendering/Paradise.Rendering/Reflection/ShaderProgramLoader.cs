@@ -348,16 +348,32 @@ public static class ShaderProgramLoader
         if (element.Fields is not { Length: > 0 } source || AlignmentOf(element) is not { } alignment) return null;
 
         var fields = new UniformFieldDesc[source.Length];
+        var structs = new Dictionary<string, UniformFieldDesc[]>(StringComparer.Ordinal);
         var end = 0u;
         for (var i = 0; i < source.Length; i++)
         {
             if (source[i].Binding is not { Kind: "uniform", Offset: { } offset, Size: { } size }) return null;
             fields[i] = new UniformFieldDesc(source[i].Name, offset, size);
             end = Math.Max(end, offset + size);
+            if (source[i].Type is { Kind: "struct", Fields: { } members } && StructFields(members) is { } nested)
+                structs[source[i].Name] = nested;
         }
 
         var stride = (end + alignment - 1) / alignment * alignment;
-        return new StorageBlockDesc(name, binding.Space ?? 0, binding.Index, stride, fields);
+        return new StorageBlockDesc(name, binding.Space ?? 0, binding.Index, stride, fields) { StructFields = structs };
+    }
+
+    /// <summary>A struct's fields at their offsets from its start; null when one reflects none.</summary>
+    private static UniformFieldDesc[]? StructFields(SlangField[] members)
+    {
+        var fields = new UniformFieldDesc[members.Length];
+        for (var i = 0; i < members.Length; i++)
+        {
+            if (members[i].Binding is not { Kind: "uniform", Offset: { } offset, Size: { } size }) return null;
+            fields[i] = new UniformFieldDesc(members[i].Name, offset, size);
+        }
+
+        return fields;
     }
 
     /// <summary>WGSL's alignment of a reflected type, which rounds a struct's size up to its array

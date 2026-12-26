@@ -30,4 +30,23 @@ public readonly record struct MaterialProgramOptions
     /// <remarks>When omitted, instanced draws use the ordinary fragment entry. That entry must
     /// not read the single-draw uniform; varyings already carry the instance highlight flags.</remarks>
     public string? InstancedFragmentEntryPoint { get; init; }
+
+    /// <summary>The program compiled once more with <c>PARADISE_PBR_BINDLESS_MATERIAL</c> defined, SPIR-V alone, which reads
+    /// a material from its record: the GPU-driven path draws the program's materials through it where the backend has
+    /// bindless tables, so that one multi-draw spans them (#604).</summary>
+    /// <remarks>The source reads the material through the accessors of Common/material.slang (<c>materialUniforms()</c>,
+    /// <c>materialTexture(name)</c>) and declares bindings of its own with <c>materialParameterBlock</c> and
+    /// <c>materialParameterTexture</c>, reading its block through <c>materialParameters(name)</c>. Its vertex entry takes the
+    /// record's index at <c>MaterialRecordLocation</c> and returns <c>pbrTransformVertexRecord</c>'s result; its fragment entry
+    /// takes <c>RecordFragmentInput</c> and calls <c>selectMaterialRecord</c> before it reads the material. Needs
+    /// <see cref="InstancedVertexEntryPoint"/> and <see cref="PreservesMeshBounds"/>, without which the path does not draw the
+    /// program. Ignored on a backend without the tables. A program whose own bindings a record does not hold keeps bind
+    /// groups, as one registered without this does.</remarks>
+    public ShaderProgramDesc? RecordProgram { get; init; }
+
+    /// <summary><see cref="RecordProgram"/>'s vertex entry; <c>vertexMain</c> when null.</summary>
+    public string? RecordVertexEntryPoint { get; init; }
+
+    /// <summary><see cref="RecordProgram"/>'s fragment entry; <c>fragmentMain</c> when null.</summary>
+    public string? RecordFragmentEntryPoint { get; init; }
 }

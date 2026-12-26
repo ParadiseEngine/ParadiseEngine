@@ -144,6 +144,7 @@ internal sealed class GpuScene : IDisposable
     private GpuTableOffsetsGpu _tableOffsets;
     private uint[] _visibleRecords = [];
     private GpuRecordUse _recordUse = new(PbrRecordReason.NoBindlessTables, 0);
+    private int _recordsLost;
     // Each material of the groups with why it binds its own group, or None where it has a record to read.
     private readonly Dictionary<int, PbrRecordReason> _materialReasons = [];
     private readonly PbrRecordCounts[] _recordCounts = new PbrRecordCounts[PbrPathReport.RecordReasonCount];
@@ -261,9 +262,10 @@ internal sealed class GpuScene : IDisposable
     {
         _frame++;
         UploadedSlots = 0;
-        if (records != _recordUse)
+        if (records != _recordUse || materials.RecordsLost != _recordsLost)
         {
             _recordUse = records;
+            _recordsLost = materials.RecordsLost;
             InvalidateGroups();
         }
         var seen = 0;

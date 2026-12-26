@@ -35,8 +35,17 @@ internal sealed partial class MaterialPrograms : IDisposable
         /// <summary>A surface shader's variants of its main program; none for a whole program.</summary>
         public Dictionary<PbrMaterialVariant, CustomProgram> Variants { get; init; } = [];
 
-        /// <summary>A surface shader's record programs, by the variant each stands in for (<see cref="PrepareRecords"/>).</summary>
+        /// <summary>Its record programs, by the variant each stands in for: a surface shader's, or a whole program's one
+        /// under <see cref="PbrMaterialVariant.Base"/> (<see cref="WithRecords(PbrSurfaceShader, CustomProgram)"/>).</summary>
         public Dictionary<PbrMaterialVariant, ShaderProgramDesc> Records { get; init; } = [];
+
+        /// <summary>What a record holds of its own group-2 bindings; null where they do not ride in one.</summary>
+        public RecordParameterLayout? RecordParameters { get; init; } = RecordParameterLayout.None;
+
+        /// <summary>The entries a whole program's record program draws through.</summary>
+        public string RecordVertexEntry { get; init; } = MaterialPrograms.RecordVertexEntry;
+
+        public string RecordFragmentEntry { get; init; } = MaterialPrograms.RecordFragmentEntry;
     }
 
     /// <param name="shaders">Where the built-in programs load from; the embedded ones when null.</param>
@@ -116,7 +125,7 @@ internal sealed partial class MaterialPrograms : IDisposable
         string fragmentEntryPoint, MaterialProgramOptions options = default, int replacedProgramId = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var custom = Prepare(program, vertexEntryPoint, fragmentEntryPoint, options, PbrMaterialVariant.Base);
+        var custom = WithRecords(Prepare(program, vertexEntryPoint, fragmentEntryPoint, options, PbrMaterialVariant.Base), options);
         if (replacedProgramId != 0)
         {
             Replace(materials, replacedProgramId, custom);
@@ -248,7 +257,10 @@ internal sealed partial class MaterialPrograms : IDisposable
                 if (instancedGroups[i].GroupIndex == 0) instancedGroups[i] = ShaderPrograms.FindGroup(Instanced, 0);
             instanced = merged with { Layout = new PipelineLayoutDesc(instancedGroups, BuiltIn.Layout.PushConstants) };
         }
-        return new CustomProgram(merged, vertexEntryPoint, fragmentEntryPoint, instanced, instancedVertex, instancedFragment);
+        return new CustomProgram(merged, vertexEntryPoint, fragmentEntryPoint, instanced, instancedVertex, instancedFragment)
+        {
+            RecordParameters = OwnParametersOf(merged),
+        };
     }
 
     /// <summary>Puts <paramref name="replacement"/> under <paramref name="programId"/> once its materials can draw with it,
@@ -276,12 +288,14 @@ internal sealed partial class MaterialPrograms : IDisposable
         return true;
     }
 
-    /// <summary>Replaces a registered program's shaders under its ID. See <see cref="PbrRenderer.ReloadMaterialProgram"/>
+    /// <summary>Replaces a registered program's shaders under its ID. See <see cref="PbrRenderer.ReloadMaterialProgram(int, ShaderProgramDesc)"/>
     /// for the contract.</summary>
     /// <remarks>The replacement is validated with the entry points and options the program was registered with,
     /// before anything changes: a refused one leaves the registered program and its pipelines as they were.
     /// A surface shader is refused: its passes' programs are replaced together, by <see cref="ReloadSurface"/>.</remarks>
-    public void Reload(MaterialResourceCache materials, int programId, ShaderProgramDesc program)
+    /// <param name="recordProgram">The replacement of its record program, compiled from the same edit; null leaves the
+    /// program without one, and its materials to their bind groups.</param>
+    public void Reload(MaterialResourceCache materials, int programId, ShaderProgramDesc program, ShaderProgramDesc? recordProgram = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var current = GetCustom(programId);
@@ -289,7 +303,8 @@ internal sealed partial class MaterialPrograms : IDisposable
             throw new InvalidOperationException(
                 $"Material program {programId} is a surface shader: its passes' programs are replaced together, with " +
                 $"{nameof(PbrRenderer)}.{nameof(PbrRenderer.ReloadSurfaceShader)}.");
-        Register(materials, program, current.VertexEntry, current.FragmentEntry, materials.ProgramOptions(programId), programId);
+        Register(materials, program, current.VertexEntry, current.FragmentEntry,
+            materials.ProgramOptions(programId) with { RecordProgram = recordProgram }, programId);
     }
 
     private void DestroyPipelines(int programId)

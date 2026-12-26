@@ -52,7 +52,7 @@ public sealed record SlangShaderManifest(
             var surface = document.Surfaces![i];
             if (string.IsNullOrEmpty(surface.Name) || string.IsNullOrEmpty(surface.Source))
                 throw new InvalidDataException($"Shader manifest '{path}' has a surface shader with no name or source.");
-            surfaces[i] = new SlangSurfaceSource(surface.Name, surface.Source);
+            surfaces[i] = new SlangSurfaceSource(surface.Name, surface.Source) { Bindless = surface.Bindless };
         }
 
         return new SlangShaderManifest(document.Compiler, document.EmitSpirv, document.IncludeDirectories ?? [], shaders)
@@ -116,7 +116,12 @@ public sealed record SlangShaderSource(string Name, string Path, bool SpirvOnly 
 /// <param name="Name">Its file name without extension: its programs are <c>Shaders.&lt;name&gt;</c>, one with each variant's suffix (<c>.extended</c>), <c>.depth</c> and
 /// <c>.motion</c>.</param>
 /// <param name="Path">The game's file, which defines the surface and, optionally, the vertex hook.</param>
-public sealed record SlangSurfaceSource(string Name, string Path);
+public sealed record SlangSurfaceSource(string Name, string Path)
+{
+    /// <summary>Whether its item says <c>Bindless="true"</c>: where the build emits SPIR-V, its record programs are generated
+    /// too, <c>Shaders.&lt;name&gt;.bindless</c> and one for each variant.</summary>
+    public bool Bindless { get; init; }
+}
 
 internal sealed class ManifestDocument
 {
@@ -132,6 +137,7 @@ internal sealed class ManifestSurface
 {
     public string? Name { get; set; }
     public string? Source { get; set; }
+    public bool Bindless { get; set; }
 }
 
 internal sealed class ManifestShader
