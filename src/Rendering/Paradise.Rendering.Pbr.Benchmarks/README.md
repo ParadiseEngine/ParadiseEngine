@@ -1559,6 +1559,89 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
   shadows`, the fog and `--with all` rows of step 2, the GI row above, and 50,000 GPU-driven multi-draw instances with
   lights. The probes sum a hit's lights in another order now, which could move last bits; it moved none here.
 
+### The diffuse loses what the reflection takes (#593)
+
+What the term costs the `Main` pass: the base program and the layered ones, with one sun and with 48 point lights.
+Before is 9bf49c9 and after is #593 as merged, in alternating runs that swap who goes first, on the RX 6900 XT under
+WSL2 on 2026-12-26 while two other sessions built on the machine (the load is its one-minute average):
+
+```
+Vulkan adapter: Vulkan, Microsoft Direct3D12 (AMD Radeon RX 6900 XT), driver Dozen, Mesa 27.0.0-devel (git-ccce802877), Discrete, hardware
+Dawn (Vulkan) adapter: Dawn on Vulkan, Microsoft Direct3D12 (AMD Radeon RX 6900 XT), driver Dozen: Mesa 27.0.0-devel (git-ccce802877) 26.99.99, Discrete, hardware
+```
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --frames 60 --warmup 20 --passes true --backend vulkan,dawn-vulkan --size 1920x1080
+# the same with --point-lights 48, and each with --with layered-materials, coated-materials and sheen-materials
+# at 4K: --size 3840x2160 --frames 120 --series Main
+```
+
+At 1080p, `Main` in ms, the median of five runs a side with their range. Dawn's timer steps by 0.066 ms, so its
+medians move a step at a time. The stock rows were taken from 03:53 to 04:03 UTC (load 2.6 to 16.2) and the others
+from 10:51 to 11:30 (load 0.8 to 4.9), when something else was using the GPU: their ranges are wider on both sides.
+
+| Every material | Lights | Vulkan, before | Vulkan, after | Dawn, before | Dawn, after |
+|---|---|---:|---:|---:|---:|
+| stock | one sun | 1.170 [1.168–1.173] | 1.170 [1.170–1.181] | 1.704 [1.704–1.704] | 1.704 [1.704–1.769] |
+| stock | 48 point lights | 1.365 [1.362–1.369] | 1.358 [1.357–1.363] | 2.163 [2.163–2.163] | 2.228 [2.228–2.228] |
+| specular and IOR | one sun | 1.209 [1.207–1.230] | 1.230 [1.206–1.234] | 1.769 [1.769–2.032] | 1.835 [1.769–2.097] |
+| specular and IOR | 48 point lights | 1.405 [1.401–1.408] | 1.408 [1.407–1.433] | 2.294 [2.294–2.294] | 2.294 [2.294–2.490] |
+| clear coat | one sun | 1.242 [1.241–1.242] | 1.245 [1.244–1.263] | 1.835 [1.835–2.097] | 1.901 [1.835–2.097] |
+| clear coat | 48 point lights | 1.451 [1.450–1.453] | 1.454 [1.452–1.456] | 2.425 [2.359–2.621] | 2.359 [2.359–2.687] |
+| sheen | one sun | 1.324 [1.323–1.325] | 1.322 [1.321–1.324] | 2.163 [1.901–2.228] | 2.163 [1.966–2.228] |
+| sheen | 48 point lights | 1.582 [1.573–1.600] | 1.578 [1.573–1.591] | 2.556 [2.490–2.687] | 2.556 [2.490–2.556] |
+
+At 4K, each figure is the mean of a run's 120 frames from `--series Main` with the twelve highest and the twelve lowest
+left out, which resolves what a median of stepped values cannot: a frame on Dawn reads one of two neighbouring steps.
+The stock rows are two runs a side (07:36 to 07:45 UTC, load 6.6 to 9.2) and the others five (10:31 to 10:51, load 0.9
+to 4.1), each with the runs' median and range:
+
+| Every material | Lights | Vulkan, before | Vulkan, after | | Dawn, before | Dawn, after | |
+|---|---|---:|---:|---:|---:|---:|---:|
+| stock | one sun | 1.875 [1.873–1.877] | 1.879 [1.877–1.881] | +0.2% | 3.052 [3.043–3.062] | 3.167 [3.159–3.174] | +3.8% |
+| stock | 48 point lights | 2.342 [2.341–2.342] | 2.338 [2.337–2.339] | −0.1% | 4.036 [4.012–4.060] | 4.165 [4.153–4.178] | +3.2% |
+| specular and IOR | 48 point lights | 2.461 [2.458–2.476] | 2.473 [2.470–2.511] | +0.5% | 4.304 [4.286–4.309] | 4.298 [4.286–4.318] | −0.1% |
+| sheen | 48 point lights | 2.912 [2.903–2.932] | 2.917 [2.913–2.952] | +0.2% | 4.803 [4.796–5.047] | 4.831 [4.805–5.095] | +0.6% |
+
+- **The Vulkan backend pays nothing**: no row moved by more than 0.5% at 4K. At 1080p the rows moved by −0.5% to
+  +0.2%, but for specular and IOR with one sun (+1.7%), whose runs were disturbed: the two sides' ranges are the same.
+- **Dawn's base program pays 3–4%**, with one sun as with 48 lights, so it is a cost a fragment and not a cost a
+  light. The layered programs, which do the same arithmetic and more, stay within 0.6%.
+- **It is a step, not a slope.** The stock row at 4K with 48 lights, on Dawn, with the term written otherwise (one or
+  two pairs of runs each; the Vulkan backend's change beside it):
+
+  | The term | Dawn | Vulkan |
+  |---|---:|---:|
+  | as merged, in an earlier pair of runs | +4.0% | −0.1% |
+  | the ambient's loss written into the branches that add the reflection | +4.4% | −0.2% |
+  | one reciprocal shared with the energy compensation | +4.7% | −0.2% |
+  | the albedo baked into the DFG table's unused blue channel | +2.7% | +0.4% |
+  | without the energy compensation, which is no longer exact | +2.8% | +0.5% |
+  | with the compensation's green channel, exact only at `metallic` 0 | +3.5% | +1.1% |
+  | the lights take the whole albedo, whatever their specular amount | +4.2% | +0.6% |
+  | the lights subtract a loss worked out before the loop | +5.5% | +0.5% |
+  | the ambient's term alone, the lights as they were | +5.3% | −0.4% |
+  | the lights' term alone, the ambient as it was | +4.7% | +0.5% |
+  | the ambient worked out ahead of the light loop | +9.9% | +1.7% |
+
+  Half the term costs as much as all of it, and a table read costs as much as the arithmetic. What cost nothing on
+  Dawn was a constant in the albedo's place, or an expression of values the code after the loop already had
+  (`0.04 · scale + bias`) in the ambient alone. Summing a light's lobes before its shadow lookups in the base program,
+  as the layered ones do, gained nothing on Dawn and cost the Vulkan backend 0.8%. So the base program on Dawn sits
+  at an edge that any new value in it crosses, as the layered materials' work found when refactoring alone cost it up
+  to 5% ([layered materials](../../../docs/development/rendering.md#layered-materials)). Native D3D12 compiles other code
+  and has to be measured by itself.
+- **The images** change little in this tool's scenes, which are overexposed: frames saved with `--out` before and after
+  and compared with `--diff` (Vulkan backend, 1280x720):
+
+  | Scene | Pixels > 2/255 | > 8/255 | > 32/255 | Max |
+  |---|---:|---:|---:|---:|
+  | `--instances 12500 --only "CPU path"` | 21,804 (2.37%) | 0 | 0 | 7 |
+  | the same `--with all --point-lights 48` | 56,148 (6.09%) | 489 (0.05%) | 0 | 16 |
+  | `--scenario lights` | 27,757 (3.01%) | 0 | 0 | 7 |
+  | `--scenario transparency` | 42,510 (4.61%) | 1,647 (0.18%) | 0 | 16 |
+  | `--scenario skinning` | 189,746 (20.59%) | 0 | 0 | 5 |
+
 ## Results
 
 ### AMD RX 6900 XT, native Windows: Dawn and the Vulkan backend

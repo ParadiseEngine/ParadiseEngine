@@ -288,6 +288,58 @@ Preserve these contracts:
   placed at the seconds of the frame that became the previous one (`params.w` of its draw record), so
   a time-animated hook has motion vectors.
 
+### Diffuse and reflection
+
+A dielectric's diffuse is what its reflection leaves (#593). `lightPbrSurface` in `Common/shading.slang` scales it by 1
+minus the reflection's directional albedo, `reflectionAlbedo`: the environment's split sum with the energy compensation,
+at the fragment's view angle and roughness. It comes from the one read of the DFG table the reflection already makes,
+once a fragment, and depends on no light. In a white furnace a white dielectric and white metal return 1.000 at every
+texel; before, a dielectric of roughness 0.04 returned 1.04 facing the viewer and 1.46 at its brightest texel.
+
+- **Whose reflection.** That of the surface's dielectric share: F0 0.04 and f90 1 in the base programs, and in a
+  layered program the extensions' F0 and strength. The largest channel counts, as `KHR_materials_specular` has it. A
+  metal has no diffuse, and `metallic` mixes the two as before, so a white surface returns at most 1 at any `metallic`.
+- **Under a film** the share's F0 is bounded, not known: iridescence is worked out over the whole surface's F0, not
+  over each share's. What the film adds to that F0 it is taken to add to the dielectric share's, and that share
+  reflects at least what a metal share reflecting everything would leave of the filmed F0. This is exact at `metallic`
+  0, where there is one share, and keeps a partly metallic surface from returning more than it receives
+  (`the_formula_returns_no_more_than_it_receives_for_any_material`); such a surface may still return less than its two
+  shares shaded apart would, which is the film's reflection over a mixed F0 and not the diffuse.
+- **Lights.** A light draws its highlight by `PbrLight.Specular` (0.5 by default, Godot's), so the diffuse it lights
+  loses that share: `1 - albedo · saturate(Specular)`. A light with no highlight leaves the diffuse whole. The albedo is
+  the environment table's, not the integral of the lights' own lobe, which has another visibility term: light from
+  every direction returns up to 1.0104 of a white dielectric at roughness 1 near grazing, and less than 1 of a smooth
+  one, whose highlight the floored distribution and the capped visibility cut
+  (`lights_from_every_direction_return_no_more_than_arrived`).
+- **Environment.** The ambient's diffuse loses all of the albedo where the probes or the sky are reflected, the
+  screen-space reflection's weight of it where that pass stands alone, and nothing where the environment has no
+  reflection to pay for: under an ambient light with `SkyReflections` off a surface is shaded as before.
+- **Layered models** attenuate what lies under them as before, and nothing is reduced twice. The coat's weight and the
+  sheen's scale apply to the base's sum, whose diffuse has already lost the base reflection's share. Specular strength,
+  color and IOR change the albedo with the reflection, and a strength of 0 leaves the diffuse whole.
+- **Every path agrees**, since every main-pass program compiles this one function.
+  `a_white_sphere_returns_what_it_receives_on_every_path` draws the furnace through the base, coated, layered and three
+  extended variants and through a plain and a layered surface shader, each as single draws, instanced, GPU-driven,
+  skinned and alpha-masked; `in_a_white_furnace_no_surface_returns_more_than_it_receives` adds each layered model over
+  white metal and a white dielectric. `MaterialModels.Shade` in the tests is the C# twin: change the two together.
+- **What does not share it.** Probe GI shades what its rays hit as a Lambert surface of `baseColor · (1 - metallic)`
+  with no reflection (`probeTrace.slang`) and keeps the whole diffuse: a bounce has no view to take an albedo at, and
+  what the hit would have reflected stays in the bounce. The SDF renderer has a BRDF of its own, without the table,
+  which still adds its reflection to a whole diffuse.
+- **It costs the base programs on Dawn.** On the Vulkan backend no row of the benchmark moved by more than 0.5% at
+  4K. On Dawn (over Vulkan, RX 6900 XT through Dozen) the base program's `Main` pass is 3–4% slower at 4K, and the
+  layered programs' is within 0.6% of what it was. It is a step, not a slope: the ambient's term alone cost 5.3% and the lights' alone 4.7%, and
+  seven other ways of writing the whole term cost 2.7–5.5% each, so rewriting it does not buy the step back. The
+  [benchmark's README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#the-diffuse-loses-what-the-reflection-takes-593)
+  has the tables and what was tried.
+- **Image baselines.** The only committed images are the pass matrix's 24 for `osx-arm64` (Dawn on Metal), under
+  `Paradise.Rendering.Pbr.Test/Baseline/Golden/pixels`. Other runtime identifiers have none: there the test holds the
+  signatures alone, which are command streams and do not change with a shading term. A change that is meant to move
+  the images redraws them on an Apple-silicon Mac with `PARADISE_UPDATE_GOLDEN=1` and
+  `--treenode-filter "/*/*/PassMatrixBaselineTests/pass_matrix_matches_the_committed_baseline"`. Without a Mac, CI's
+  Metal lane does the same when its tests fail and uploads the images as the artifact
+  `pass-matrix-baselines-osx-arm64`, to look at and commit.
+
 ### Layered materials
 
 The shading of the glTF material extensions (#579) is compiled only under
@@ -360,7 +412,8 @@ The terms:
 
 - **Specular and IOR.** F0 is `min(((ior - 1) / (ior + 1))² · specularColor, 1) · specular` and f90 is `specular`,
   both mixed toward the metal's by `metallic`. A surface with neither keeps the stock f90, which falls off with F0.
-  The diffuse stays whole, as the stock path has it; the extension's own BRDF takes the reflected share from it.
+  The diffuse loses this reflection's albedo, as the stock path's loses its own
+  ([diffuse and reflection](#diffuse-and-reflection)).
 - **Clear coat.** A second GGX lobe of IOR 1.5 with its own roughness and normal. Its weight,
   `clearcoat · (0.04 + 0.96 · (1 - |N·V|)⁵)`, is what it reflects and what everything under it loses, emission
   included. The lobe's peak is cut at 4096, which a roughness of 0.125 reaches, since the fp16 scene target holds

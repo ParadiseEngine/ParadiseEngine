@@ -116,6 +116,15 @@ float3 energyCompensation(float3 F0, float env)
     return 1.0 + F0 * (1.0 / max(env, 1e-3) - 1.0);
 }
 
+/// What the reflection of a surface of reflectance `F0` and `f90` returns of uniform light at this view and roughness, at
+/// most 1: the environment's split sum (`ab`, envBrdfAb) with the energy compensation. It is what a dielectric's diffuse
+/// loses to its reflection (#593), which depends on the view and the roughness and on no light: one read of the table a
+/// fragment, the one the reflection already makes.
+float reflectionAlbedo(float F0, float f90, float2 ab)
+{
+    return saturate((1.0 + F0 * (1.0 / max(ab.x + ab.y, 1e-3) - 1.0)) * (F0 * ab.x + f90 * ab.y));
+}
+
 float3 applyGlassResponse(float3 litColor, float3 baseColor, float fresnel)
 {
     float3 surfaceTint = baseColor * (0.025 + fresnel * 0.08);
@@ -135,6 +144,7 @@ float3 evaluateDirectLight(
     float metallic,
     float roughness,
     float3 energyComp,
+    float reflected, // reflectionAlbedo of the dielectric share
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
     float f90,
     PbrLayers layers,
@@ -224,10 +234,9 @@ float3 evaluateDirectLight(
         specular = lerp(specular, lobe * F * specularAmount * energyComp, saturate(layers.anisotropy * 20.0));
     }
 #endif
-    // Godot's default Lambert has NO (1-F) energy split against the specular lobe — only the
-    // metallic suppression. Matching that (dropping the (1-F)) restores grazing-angle diffuse.
-    float3 kD = float3(1.0 - metallic, 1.0 - metallic, 1.0 - metallic);
-    float3 diffuse = kD * baseColor;
+    // The diffuse keeps what the dielectric's reflection does not return (#593): of this light, the share its
+    // specular amount draws. Godot's Lambert has no such split, so a white dielectric returned more than it received.
+    float3 diffuse = baseColor * ((1.0 - metallic) * (1.0 - reflected * saturate(specularAmount)));
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
     float3 sheen = float3(0.0, 0.0, 0.0);
     if (layers.hasSheen())
@@ -468,18 +477,34 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // surface with a specular strength or an IOR of its own has the extensions' instead: the strength.
     float f90 = clamp(dot(F0, float3(16.67, 16.67, 16.67)), metallic, 1.0);
     float f90i = clamp(50.0 * F0.g, metallic, 1.0);
+    // The reflectance of the surface's dielectric share, whose reflection its diffuse pays for (#593).
+    float3 dielectricReflectance = float3(0.04, 0.04, 0.04);
+    float dielectricF90 = 1.0;
     if (layers.hasDielectric())
     {
-        F0 = lerp(dielectricF0(layers.ior, layers.specular, layers.specularColor), baseColor.rgb, metallic);
+        dielectricReflectance = dielectricF0(layers.ior, layers.specular, layers.specularColor);
+        dielectricF90 = layers.specular;
+        F0 = lerp(dielectricReflectance, baseColor.rgb, metallic);
         f90 = lerp(layers.specular, 1.0, metallic);
         f90i = f90;
     }
+    // The largest of its channels, as KHR_materials_specular has it.
+    float dielectric = max3(dielectricReflectance);
     float3 coatLight = float3(0.0, 0.0, 0.0);
     PbrLayerTerms terms = pbrLayerTerms(input, N, V, F0, layers);
     // The lights take the film's reflectance itself, the environment the F0 that stands for it.
     float3 lightF0 = F0;
     if (layers.isIridescent())
-        F0 = lerp(F0, schlickF0(terms.iridescentFresnel, saturate(dot(N, V))), layers.iridescence);
+    {
+        float3 filmed = lerp(F0, schlickF0(terms.iridescentFresnel, saturate(dot(N, V))), layers.iridescence);
+        // The film is worked out over the whole surface's F0, not over each share's. What it adds to that F0 it is
+        // taken to add to the dielectric share's, channel by channel, which is exact where `metallic` is 0; and that
+        // share reflects at least what a metal share reflecting everything would leave of the filmed F0, so that the
+        // two shares together never return more than the surface receives.
+        dielectric = saturate(max(max3(dielectricReflectance + (filmed - F0)),
+            (max3(filmed) - metallic) / max(1.0 - metallic, 1e-3)));
+        F0 = filmed;
+    }
 #endif
 
     // Filament/Godot multiscatter energy compensation, computed once per fragment from the
@@ -487,6 +512,13 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // multiplies every specular lobe — each direct light and the sky reflection.
     float2 envAb = envBrdfAb(roughness, clamp(dot(N, V), 0.0001, 1.0));
     float3 energyComp = energyCompensation(F0, envAb.x + envAb.y);
+    // What the diffuse loses to the reflection (#593). A metal has no diffuse, so it is the dielectric share's: the
+    // sum never exceeds what the surface receives.
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    float reflected = reflectionAlbedo(dielectric, dielectricF90, envAb);
+#else
+    float reflected = reflectionAlbedo(0.04, 1.0, envAb);
+#endif
 
     // Direct lighting. Forward+: the lights of this fragment's froxel, the directional ones among
     // them. Without clustering (clusterParams.x < 1) every live slot shades. Lowest slot first
@@ -534,6 +566,7 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
                 metallic,
                 roughness,
                 energyComp,
+                reflected,
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
                 f90,
                 layers,
@@ -612,7 +645,6 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // their bounce term must not have it. Scaling here again would make the sky share of the
     // indirect light exposure² while the bounce share stays exposure¹.
     float exposure = probeLit ? 1.0 : max(frame.ambient.a, 0.0);
-    float3 ambient = hemisphereColor * exposure * baseColor.rgb * (1.0 - metallic) * occlusion;
 
     // Probe irradiance approximates reflected radiance: accurate for rough surfaces, blurred for
     // polished ones. This prevents unlit metals inside rooms; use sky LUTs outside the volume.
@@ -639,6 +671,12 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         ssrConfidence = ssrSample.a * onSurface;
 #endif
     }
+    // The ambient's diffuse loses what the environment's reflection below returns in its place (#593): all of
+    // `reflected` where the probes or the sky are reflected, the screen-space reflection's weight of it where that
+    // stands alone, and nothing where the environment has no reflection to pay for.
+    float environmentReflected = reflected * (probeLit || frame.aaSettings.x > 0.5 ? 1.0 : ssrWeight);
+    float3 ambient = hemisphereColor * baseColor.rgb
+        * (exposure * (1.0 - metallic) * (1.0 - environmentReflected) * occlusion);
     if (probeLit)
     {
         ambient += probeReflected * energyComp * (F0 * envAb.x + f90i * envAb.y) * occlusion * (1.0 - ssrWeight);

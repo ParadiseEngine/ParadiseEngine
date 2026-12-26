@@ -400,3 +400,20 @@ jobs:
           GPU_SKIP_PROJECTS: Paradise.Rendering.Vulkan.Test
           NOESIS_LICENSE_NAME: ${{ secrets.NOESIS_LICENSE_NAME }}
           NOESIS_LICENSE_KEY: ${{ secrets.NOESIS_LICENSE_KEY }}
+      # The pass-matrix images are kept for osx-arm64 alone (Baseline/Golden/pixels), so a change that is meant to
+      # move them is redrawn here: when this lane's tests fail it writes them again as PARADISE_UPDATE_GOLDEN=1 does
+      # and uploads them, to look at and, where the change is the intended one, to commit (#593).
+      - name: Redraw the pass-matrix baselines
+        if: failure() && matrix.phase == 'gpu'
+        run: |
+          project=src/Rendering/Paradise.Rendering.Pbr.Test
+          if [ ! -d "$project/bin" ]; then echo "Paradise.Rendering.Pbr.Test was not built"; exit 0; fi
+          PARADISE_UPDATE_GOLDEN=1 dotnet test --project "$project/Paradise.Rendering.Pbr.Test.csproj" --no-build --framework net11.0 \
+            --treenode-filter "/*/*/PassMatrixBaselineTests/pass_matrix_matches_the_committed_baseline"
+      - name: Upload the redrawn baselines
+        if: failure() && matrix.phase == 'gpu'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pass-matrix-baselines-osx-arm64
+          path: src/Rendering/Paradise.Rendering.Pbr.Test/Baseline/Golden/pixels
+          if-no-files-found: ignore
