@@ -103,6 +103,8 @@ public static class TextureEncodePolicy
             Bind(iridescence?["iridescenceTexture"], TextureEncodingPreset.UastcDataLinear);
             Bind(iridescence?["iridescenceThicknessTexture"], TextureEncodingPreset.UastcDataLinear);
             Bind(extensions?["KHR_materials_transmission"]?["transmissionTexture"], TextureEncodingPreset.UastcDataLinear);
+            var diffuseTransmission = extensions?["KHR_materials_diffuse_transmission"];
+            BindColorAndAlpha(diffuseTransmission?["diffuseTransmissionColorTexture"], diffuseTransmission?["diffuseTransmissionTexture"]);
         }
 
         return presets;

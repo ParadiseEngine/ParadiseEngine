@@ -135,7 +135,8 @@ public sealed class PbrMeshAssetType(PbrRenderer renderer, Func<UPath, int, int>
 
 /// <summary>Cooked KTX2 payloads for a material's texture slots, as a loader read them: the slots of <see cref="PbrMaterialTextures"/>,
 /// each named in a built document by the same name with <c>Texture</c> appended (<c>SheenColorTexture</c> and
-/// <c>SpecularColorTexture</c> for <see cref="Sheen"/> and <see cref="Specular"/>).</summary>
+/// <c>SpecularColorTexture</c> for <see cref="Sheen"/> and <see cref="Specular"/>, <c>DiffuseTransmissionColorTexture</c> for
+/// <see cref="DiffuseTransmission"/>).</summary>
 /// <remarks>Empty memory leaves its slot on the default texture. The renderer reads no KTX2:
 /// <see cref="Transcode"/> turns these into the upload-ready <see cref="PbrMaterialTextures"/> it takes.</remarks>
 public readonly record struct PbrKtx2Textures
@@ -155,10 +156,12 @@ public readonly record struct PbrKtx2Textures
     public ReadOnlyMemory<byte> DetailColor { get; init; }
     public ReadOnlyMemory<byte> DetailNormal { get; init; }
     public ReadOnlyMemory<byte> Height { get; init; }
+    public ReadOnlyMemory<byte> DiffuseTransmission { get; init; }
 
     /// <summary>Transcodes every slot for a device granting <paramref name="supported"/>
     /// (<see cref="IRenderer.SupportedTextureCompression"/>), each in its slot's colour space: sRGB for
-    /// the base, emissive, sheen, specular and detail colors, a normal-map layout for the normals, linear data otherwise.</summary>
+    /// the base, emissive, sheen, specular, diffuse transmission and detail colors, a normal-map layout for the normals, linear
+    /// data otherwise.</summary>
     /// <remarks>Pure CPU work with no renderer access, so any thread may call it; the payloads are read
     /// before it returns and not retained. A payload that transcodes to nothing is dropped, so its slot
     /// takes the default texture.</remarks>
@@ -179,6 +182,7 @@ public readonly record struct PbrKtx2Textures
         DetailColor = Decode(DetailColor, CompressedTextureUsage.ColorSrgb, supported),
         DetailNormal = Decode(DetailNormal, CompressedTextureUsage.NormalMap, supported),
         Height = Decode(Height, CompressedTextureUsage.LinearData, supported),
+        DiffuseTransmission = Decode(DiffuseTransmission, CompressedTextureUsage.ColorSrgb, supported),
     };
 
     private static CompressedTextureData? Decode(ReadOnlyMemory<byte> ktx2, CompressedTextureUsage usage, TextureCompressionFormats supported)

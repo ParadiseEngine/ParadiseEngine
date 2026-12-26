@@ -174,6 +174,15 @@ public sealed record GltfIridescence(float Factor, float Ior, float ThicknessMin
     public GltfTextureUse? ThicknessTexture { get; init; }
 }
 
+/// <summary>KHR_materials_diffuse_transmission's factors, glTF's defaults filled in, and its textures.</summary>
+public sealed record GltfDiffuseTransmission(float Factor, Vector3 ColorFactor)
+{
+    /// <summary>Alpha scales the factor.</summary>
+    public GltfTextureUse? Texture { get; init; }
+    /// <summary>RGB, sRGB-encoded.</summary>
+    public GltfTextureUse? ColorTexture { get; init; }
+}
+
 /// <summary>glTF metallic-roughness material mapped onto the export contract's shape. Image
 /// fields index into <see cref="GltfAsset.Images"/>; −1 = not present. KHR_texture_basisu
 /// indirection is already resolved.</summary>
@@ -212,6 +221,7 @@ public sealed record GltfMaterialData(
     /// <summary>KHR_materials_ior's index of refraction.</summary>
     public float? Ior { get; init; }
     public GltfIridescence? Iridescence { get; init; }
+    public GltfDiffuseTransmission? DiffuseTransmission { get; init; }
 
     // Optional procedural-material metadata; the GLB reader leaves these values at their defaults.
     public int ProcKind { get; init; }

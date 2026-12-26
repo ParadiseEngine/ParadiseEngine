@@ -57,15 +57,27 @@ public class PbrMaterialDocumentTests
             SpecularColorFactor = [0.5f, 0.25f, 1f],
             IridescenceThicknessMaximum = 500f,
             SheenRoughnessFactor = 0.3f,
+            DiffuseTransmissionFactor = 0.6f,
         });
 
         await Assert.That(material.Clearcoat).IsEqualTo(new PbrClearcoat { Factor = 0.5f });
         await Assert.That(material.Specular).IsEqualTo(new PbrSpecular { ColorFactor = new Vector3(0.5f, 0.25f, 1f) });
         await Assert.That(material.Iridescence).IsEqualTo(new PbrIridescence { ThicknessMaximum = 500f });
         await Assert.That(material.Sheen).IsEqualTo(new PbrSheen { RoughnessFactor = 0.3f });
+        await Assert.That(material.DiffuseTransmission).IsEqualTo(new PbrDiffuseTransmission { Factor = 0.6f });
         await Assert.That(material.Anisotropy).IsNull();
         await Assert.That(material.Extensions).IsEqualTo(PbrMaterialExtensions.Clearcoat | PbrMaterialExtensions.Specular
-            | PbrMaterialExtensions.Iridescence | PbrMaterialExtensions.Sheen);
+            | PbrMaterialExtensions.Iridescence | PbrMaterialExtensions.Sheen | PbrMaterialExtensions.DiffuseTransmission);
+
+        // Its texture alone is enough too, with glTF's factor of 0 until the document sets one.
+        var textured = PbrMaterialDocument.Describe(new LevelMaterialData
+        {
+            DiffuseTransmissionColorTexture = "leaf.diffusetransmission.packed.ktx2", DiffuseTransmissionUvOffset = [0.5f, 0.25f],
+        });
+        await Assert.That(textured.DiffuseTransmission).IsEqualTo(new PbrDiffuseTransmission
+        {
+            UvTransform = new PbrUvTransform(new Vector2(0.5f, 0.25f), Vector2.One, 0f),
+        });
     }
 
     [Test]

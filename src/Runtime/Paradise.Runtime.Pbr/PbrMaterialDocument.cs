@@ -85,6 +85,16 @@ public static class PbrMaterialDocument
                     ThicknessMaximum = document.IridescenceThicknessMaximum ?? 400f,
                     UvTransform = UvTransform(document.IridescenceUvOffset, document.IridescenceUvScale, document.IridescenceUvRotation),
                 },
+            DiffuseTransmission = document.DiffuseTransmissionFactor is null && document.DiffuseTransmissionColorFactor is null
+                && document.DiffuseTransmissionColorTexture is null
+                ? null
+                : new PbrDiffuseTransmission
+                {
+                    Factor = document.DiffuseTransmissionFactor ?? 0f,
+                    ColorFactor = Vector3Or(document.DiffuseTransmissionColorFactor, Vector3.One),
+                    UvTransform = UvTransform(document.DiffuseTransmissionUvOffset, document.DiffuseTransmissionUvScale,
+                        document.DiffuseTransmissionUvRotation),
+                },
             TransmissionUvTransform = UvTransform(document.TransmissionUvOffset, document.TransmissionUvScale, document.TransmissionUvRotation),
             Detail = Detail(document),
             Height = Height(document),
