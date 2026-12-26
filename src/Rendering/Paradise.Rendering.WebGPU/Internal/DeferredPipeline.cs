@@ -119,23 +119,26 @@ internal abstract class DeferredPipeline<T> : DeferredPipeline where T : class
 }
 
 /// <summary>A render or depth-only pipeline, with the descriptor it is built from.</summary>
-internal sealed class DeferredRenderPipeline : DeferredPipeline<WgRenderPipeline>
+internal sealed class DeferredRenderPipeline(RenderPipelineRecipe recipe, NativeReferences references) : DeferredPipeline<WgRenderPipeline>
 {
-    private RenderPipelineRecipe? _recipe;
-
-    public DeferredRenderPipeline(RenderPipelineRecipe recipe) => _recipe = recipe;
+    private RenderPipelineRecipe? _recipe = recipe;
 
     public override void Build()
     {
         var recipe = _recipe ?? throw new InvalidOperationException("The pipeline was destroyed before it was built.");
         Native = recipe.CreateNow();
+        references.Hold(Native);
         MarkBuilt();
     }
 
     protected override Future RequestNative() =>
         (_recipe ?? throw new InvalidOperationException("The pipeline was destroyed before it was built.")).Request(this);
 
-    protected override void Adopt(nuint native) => Native = new RenderPipelineHandle(native).ToSafeHandle();
+    protected override void Adopt(nuint native)
+    {
+        Native = new RenderPipelineHandle(native).ToSafeHandle();
+        references.Hold(Native);
+    }
 
     protected override void ReleaseNative(nuint native)
     {
@@ -146,23 +149,26 @@ internal sealed class DeferredRenderPipeline : DeferredPipeline<WgRenderPipeline
 }
 
 /// <summary>A compute pipeline, with what it is built from.</summary>
-internal sealed class DeferredComputePipeline : DeferredPipeline<WgComputePipeline>
+internal sealed class DeferredComputePipeline(ComputePipelineRecipe recipe, NativeReferences references) : DeferredPipeline<WgComputePipeline>
 {
-    private ComputePipelineRecipe? _recipe;
-
-    public DeferredComputePipeline(ComputePipelineRecipe recipe) => _recipe = recipe;
+    private ComputePipelineRecipe? _recipe = recipe;
 
     public override void Build()
     {
         var recipe = _recipe ?? throw new InvalidOperationException("The pipeline was destroyed before it was built.");
         Native = recipe.CreateNow();
+        references.Hold(Native);
         MarkBuilt();
     }
 
     protected override Future RequestNative() =>
         (_recipe ?? throw new InvalidOperationException("The pipeline was destroyed before it was built.")).Request(this);
 
-    protected override void Adopt(nuint native) => Native = new WgComputePipelineHandle(native).ToSafeHandle();
+    protected override void Adopt(nuint native)
+    {
+        Native = new WgComputePipelineHandle(native).ToSafeHandle();
+        references.Hold(Native);
+    }
 
     protected override void ReleaseNative(nuint native)
     {

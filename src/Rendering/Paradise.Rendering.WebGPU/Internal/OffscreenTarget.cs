@@ -113,6 +113,8 @@ internal sealed class OffscreenTarget : IPresentationTarget
             // CopySrc is the whole point: without it the finished frame cannot be copied out.
             Usage = WgTextureUsage.RenderAttachment | WgTextureUsage.CopySrc,
         };
-        return device.Device.CreateTexture(in desc);
+        var texture = device.Device.CreateTexture(in desc);
+        device.References.Hold(texture);
+        return texture;
     }
 }
