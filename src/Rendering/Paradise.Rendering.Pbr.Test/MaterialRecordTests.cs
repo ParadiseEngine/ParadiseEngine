@@ -21,7 +21,9 @@ public class MaterialRecordTests
         }
         catch (Exception error) when (error is VulkanUnavailableException or DllNotFoundException)
         {
-            GpuRequirement.Skip($"No Vulkan device: {error.Message}");
+            // A run on the Vulkan backend needs its device; a run on Dawn may be on a machine that has none.
+            if (TestBackend.IsVulkan) GpuRequirement.Skip($"No Vulkan device: {error.Message}");
+            else Skip.Test($"No Vulkan 1.3 device: {error.Message}");
             return null;
         }
         if (backend.SupportsBindless && backend.SupportsMultiDrawIndirect) return backend;

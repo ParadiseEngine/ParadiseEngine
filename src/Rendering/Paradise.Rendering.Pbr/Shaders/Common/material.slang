@@ -236,7 +236,8 @@ StructuredBuffer<MaterialRecord> materialRecords;
 [[vk::binding(63, 2)]]
 Texture2D<float4> materialTextures[];
 
-// The record the accessors read, which a fragment entry point selects before anything reads the material.
+// The record the accessors read, which a fragment entry point selects before anything reads the material. An index,
+// not a copy of the record: copying it at the selection measured the same (#604).
 static uint selectedMaterialRecord;
 
 /// Makes <c>record</c>, which the draw's vertices carried, the material of this fragment.

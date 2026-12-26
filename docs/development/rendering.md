@@ -805,6 +805,15 @@ Preserve these contracts:
 - **Not there yet** (step 4 of #604): a game's own parameters in the record, so that a program with bindings of its own
   can draw from one; record programs from `SlangCompiler.GenerateSurface`; whole programs.
 
+What it saves is per call, and what it costs is per fragment. In the benchmark's scene of 400 materials on 400 meshes
+(`--materials 400`, 2,000 instances, RX 6900 XT through Mesa's Dozen, whose indirect calls cost about 0.6 ms each) the
+main pass goes from 418 calls to 7, depth priming's count draws likewise, the shadow atlas from 132 to 28, and the frame
+from 838 ms to 42 ms, the frame of the same scene with one material. With one material, where there is nothing to save,
+`Main` is 12% slower read from records (0.274 to 0.308 ms at 1280x720), since every texture is reached through the table.
+On a driver whose calls are cheap the balance is other, and is not measured yet: the
+[benchmark README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#many-materials-on-the-gpu-driven-path-604)
+has the runs and the commands.
+
 ### Compute ray tracing and probe GI
 
 `PbrScene.Gi.Enabled` enables runtime probe lighting; `PbrGi.Volume` can override the static-scene
