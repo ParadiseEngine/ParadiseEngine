@@ -144,8 +144,13 @@ internal static class MaterialModels
         return Vector3.Clamp((f - new Vector3(x5)) / (1f - x5), Vector3.Zero, Vector3.One);
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(float Roughness, float NdotV), Vector2> s_environmentBrdf = new();
+
     /// <summary>The environment BRDF's scale and bias, by the integral <c>SceneFeature.BakeDfgLut</c> tabulates.</summary>
-    public static Vector2 EnvironmentBrdf(float roughness, float ndv)
+    public static Vector2 EnvironmentBrdf(float roughness, float ndv) =>
+        s_environmentBrdf.GetOrAdd((roughness, ndv), static key => IntegrateEnvironmentBrdf(key.Roughness, key.NdotV));
+
+    private static Vector2 IntegrateEnvironmentBrdf(float roughness, float ndv)
     {
         const int samples = 1024;
         var alpha2 = roughness * roughness * roughness * roughness;
@@ -170,6 +175,11 @@ internal static class MaterialModels
         return Vector2.Clamp(new Vector2(b - a, a) / samples, Vector2.Zero, Vector2.One);
     }
 
+    /// <summary><c>shading.slang</c>'s <c>reflectionAlbedo</c>: what a reflection returns of uniform light, which the
+    /// diffuse of a dielectric loses (#593).</summary>
+    public static float ReflectionAlbedo(float f0, float f90, Vector2 ab) =>
+        Math.Clamp((1f + f0 * (1f / MathF.Max(ab.X + ab.Y, 1e-3f) - 1f)) * (f0 * ab.X + f90 * ab.Y), 0f, 1f);
+
     private static uint ReverseBits(uint bits)
     {
         bits = (bits << 16) | (bits >> 16);
@@ -193,10 +203,14 @@ internal static class MaterialModels
         var f0 = Vector3.Lerp(new Vector3(0.04f), baseColor, metallic);
         var f90 = Math.Clamp(Vector3.Dot(f0, new Vector3(16.67f)), metallic, 1f);
         var f90Environment = Math.Clamp(50f * f0.Y, metallic, 1f);
+        var dielectric = new Vector3(0.04f);
+        var dielectricF90 = 1f;
         if (desc.Specular is not null || desc.Ior is not null)
         {
             var specular = desc.Specular ?? new PbrSpecular();
-            f0 = Vector3.Lerp(DielectricF0(desc.Ior ?? 1.5f, specular.Factor, specular.ColorFactor), baseColor, metallic);
+            dielectric = DielectricF0(desc.Ior ?? 1.5f, specular.Factor, specular.ColorFactor);
+            dielectricF90 = specular.Factor;
+            f0 = Vector3.Lerp(dielectric, baseColor, metallic);
             f90 = f90Environment = float.Lerp(specular.Factor, 1f, metallic);
         }
         var ab = EnvironmentBrdf(roughness, ndv);
@@ -204,9 +218,12 @@ internal static class MaterialModels
             : IridescentFresnel(ndv, desc.Iridescence.Ior, desc.Iridescence.ThicknessMaximum, f0);
         var filmStrength = desc.Iridescence?.Factor ?? 0f;
         var environmentF0 = Vector3.Lerp(f0, SchlickF0(film, ndv), filmStrength);
+        dielectric = Vector3.Lerp(dielectric, SchlickF0(film, ndv), filmStrength);
         var energy = Vector3.One + environmentF0 * (1f / MathF.Max(ab.X + ab.Y, 1e-3f) - 1f);
+        // What the diffuse loses to the reflection of the surface's dielectric share (#593).
+        var reflected = ReflectionAlbedo(MathF.Max(dielectric.X, MathF.Max(dielectric.Y, dielectric.Z)), dielectricF90, ab);
         var diffuse = baseColor * (1f - metallic);
-        var color = environment * (diffuse + energy * (environmentF0 * ab.X + new Vector3(f90Environment * ab.Y)));
+        var color = environment * (diffuse * (1f - reflected) + energy * (environmentF0 * ab.X + new Vector3(f90Environment * ab.Y)));
 
         var sheenColor = desc.Sheen?.ColorFactor ?? Vector3.Zero;
         var sheenRoughness = Math.Clamp(desc.Sheen?.RoughnessFactor ?? 0f, 0.07f, 1f);
@@ -250,7 +267,8 @@ internal static class MaterialModels
             var sheen = sheenMost == 0f || ndl == 0f ? Vector3.Zero
                 : sheenColor * SheenLobe(ndl, ndv, ndh, sheenRoughness) * light.Specular;
             var scale = MathF.Min(sheenView, 1f - sheenMost * SheenAlbedo(ndl, sheenRoughness));
-            color += ((diffuse + lobe * fresnel * energy) * scale + sheen) * radiance;
+            var lit = diffuse * (1f - reflected * Math.Clamp(light.Specular, 0f, 1f));
+            color += ((lit + lobe * fresnel * energy) * scale + sheen) * radiance;
             var coatNdl = Math.Clamp(size + Vector3.Dot(cn, l), 0f, 1f);
             var coatNdh = Math.Clamp(size + Vector3.Dot(cn, h), 0f, 1f);
             coat += GgxLobe(coatNdl, coatNdv, coatNdh, coatRoughness) * light.Specular * light.Color * light.Intensity * coatNdl;
