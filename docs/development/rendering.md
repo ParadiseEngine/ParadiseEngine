@@ -766,7 +766,10 @@ Preserve these contracts:
   programs, with no binding of a program's own and no vertex hook. It keeps its bind group as well, which every other
   pass and path binds. The design size is 4,096 records (`MaterialTable.MaxRecords`, `PbrRenderer.MaxMaterialRecords`),
   and the textures are as many as `IRenderer.BindlessCapacity` (16,384 at most): a material past either keeps its group
-  alone and draws beside the records in the same frame (`a_material_past_the_table_keeps_its_bind_group_and_draws_beside_the_records`).
+  alone, for its life, and draws beside the records in the same frame
+  (`a_material_past_the_table_keeps_its_bind_group_and_draws_beside_the_records`). A record is given when the material is
+  made and never later, so the table has twice as many record slots as it lets live (`MaterialTable.RecordSlots`): a whole
+  set released and replaced between two frames, a level's, finds records while the old slots wait.
 - **Slots.** A record's index is its material's for the material's life. A released record, and a texture slot whose
   last material left, is taken again only after four more frames were submitted (`RetiringSlots.ReuseDelayFrames`): a
   backend keeps at most four frames unfinished, so every frame that could read the old content has passed. A freed
@@ -798,8 +801,10 @@ Preserve these contracts:
   still split draws: the group's program says which variant shades it, not its record.
 - **Surface shaders.** `Bindless="true"` on a `SlangSurfaceShader` item builds `<name>.bindless` and
   `<name>.<variant>.bindless` from `Surface/surfaceBindless.slang` where the build emits SPIR-V; the file must read the
-  material through the accessors. Registration takes them only for a surface without bindings of its own and without a
-  vertex hook. `MaterialResourceCache.DrawRecordOf` asks the programs each time the groups form, and
+  material through the accessors. A surface's `<name>.options` under `obj/…/surface` holds what of its item and of the
+  build decides its wrappers and is an input of their generation, so turning `Bindless` on for a surface already built
+  writes them (`tools/slang/test_incremental_shaders.py`). Registration takes them only for a surface without bindings of
+  its own and without a vertex hook. `MaterialResourceCache.DrawRecordOf` asks the programs each time the groups form, and
   `ReloadSurfaceShader` has them form again: a surface replaced without its record programs, as the hot-reload compiler
   builds it today, returns its materials to bind groups.
 - **Not there yet** (step 4 of #604): a game's own parameters in the record, so that a program with bindings of its own

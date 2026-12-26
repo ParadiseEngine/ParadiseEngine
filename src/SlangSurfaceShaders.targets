@@ -82,12 +82,21 @@
     </ItemGroup>
   </Target>
 
+  <!-- What of a surface's item and of the build decides which wrappers it has, in a file that changes only when that does:
+       an input of the generation below, so that a surface already built gets its record programs' wrappers when a project
+       turns Bindless on, or SPIR-V, without touching the shader. -->
+  <Target Name="_WriteSlangSurfaceOptions" Condition="@(SlangSurfaceShader-&gt;Count()) &gt; 0">
+    <MakeDir Directories="$(_SlangSurfaceDir)" />
+    <WriteLinesToFile File="$(_SlangSurfaceDir)/%(SlangSurfaceShader.Filename).options" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="Bindless=%(SlangSurfaceShader.Bindless);SlangEmitSpirv=$(SlangEmitSpirv)" />
+  </Target>
+
   <!-- One run per surface, after slangc is restored and before the programs' inputs are collected. -->
   <Target Name="_GenerateSlangSurfaceShaders"
-          DependsOnTargets="RestoreSlang"
+          DependsOnTargets="RestoreSlang;_WriteSlangSurfaceOptions"
           BeforeTargets="_CollectSlangShaderInputs"
           Condition="@(SlangSurfaceShader-&gt;Count()) &gt; 0"
-          Inputs="%(SlangSurfaceShader.FullPath);@(SlangShaderInclude);$(SlangManifestPath);$(MSBuildThisFileFullPath)"
+          Inputs="%(SlangSurfaceShader.FullPath);@(SlangShaderInclude);$(SlangManifestPath);$(MSBuildThisFileFullPath);$(_SlangSurfaceDir)/%(SlangSurfaceShader.Filename).options"
           Outputs="$(_SlangSurfaceDir)/%(SlangSurfaceShader.Filename).surface.json">
     <PropertyGroup>
       <_SlangSurfaceName>%(SlangSurfaceShader.Filename)</_SlangSurfaceName>

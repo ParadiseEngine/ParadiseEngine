@@ -380,6 +380,53 @@ public class MaterialRecordTests
         await Assert.That(slots.HighWater).IsEqualTo(3);
     }
 
+    [Test]
+    public async Task slots_that_wait_leave_room_for_what_replaces_them_up_to_the_most_that_may_live()
+    {
+        var slots = new RetiringSlots(capacity: 4, mostLive: 2);
+        await Assert.That(slots.TryTake(0, out _) && slots.TryTake(0, out _)).IsTrue();
+        await Assert.That(slots.TryTake(0, out _)).IsFalse();
+
+        // The whole set replaced before another frame: the two spare slots, while the first two wait.
+        slots.Release(0, frame: 0);
+        slots.Release(1, frame: 0);
+        var tookFirst = slots.TryTake(0, out var first);
+        var tookSecond = slots.TryTake(0, out var second);
+        await Assert.That(tookFirst && tookSecond).IsTrue();
+        await Assert.That(new[] { first, second }).IsEquivalentTo(new[] { 2, 3 });
+        await Assert.That(slots.TryTake(0, out _)).IsFalse();
+
+        // Replaced once more at once, nothing is left until the first two have waited.
+        slots.Release(2, frame: 0);
+        await Assert.That(slots.TryTake(RetiringSlots.ReuseDelayFrames - 1, out _)).IsFalse();
+        await Assert.That(slots.TryTake(RetiringSlots.ReuseDelayFrames, out var reused)).IsTrue();
+        await Assert.That(reused).IsLessThan(3);
+        await Assert.That(slots.Live).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task a_whole_set_of_materials_replaced_between_two_frames_finds_records()
+    {
+        using var backend = CreateOrSkip();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        int[] AddAll() => [.. Enumerable.Range(0, PbrRenderer.MaxMaterialRecords)
+            .Select(seed => pbr.Materials.AddMaterial(new PbrMaterialDesc { BaseColorFactor = Color(seed), RoughnessFactor = 0.5f }))];
+
+        var level = AddAll();
+        await Assert.That(level.All(id => pbr.Materials.RecordOf(id) >= 0)).IsTrue();
+        foreach (var id in level) pbr.Materials.ReleaseMaterial(id);
+        var next = AddAll();
+        await Assert.That(next.All(id => pbr.Materials.RecordOf(id) >= 0)).IsTrue();
+        var table = pbr.Materials.Records!;
+        await Assert.That(table.RecordCount).IsEqualTo(PbrRenderer.MaxMaterialRecords);
+        await Assert.That(table.RetiringRecords).IsEqualTo(PbrRenderer.MaxMaterialRecords);
+        await Assert.That(table.RecordHighWater).IsEqualTo(MaterialTable.RecordSlots);
+        // As many live as may be: one more keeps its bind group.
+        var past = pbr.Materials.AddMaterial(new PbrMaterialDesc { RoughnessFactor = 0.5f });
+        await Assert.That(pbr.Materials.RecordOf(past)).IsEqualTo(-1);
+    }
+
     /// <summary>The stock record programs are built for every variant, read one record layout and bind one group 2.</summary>
     [Test]
     public async Task every_variant_has_a_record_program_that_binds_the_one_table()

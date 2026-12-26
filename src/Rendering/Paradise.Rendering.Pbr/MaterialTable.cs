@@ -6,8 +6,9 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>Slots of a table that frames in flight read by index: one freed is taken again only after
 /// <see cref="ReuseDelayFrames"/> more frames were submitted.</summary>
 /// <remarks>A backend keeps at most four frames unfinished, so by then every frame that could read the slot's old content
-/// has passed.</remarks>
-internal sealed class RetiringSlots(int capacity)
+/// has passed. Slots that wait count against <paramref name="capacity"/> and not against <paramref name="mostLive"/>, so a
+/// table with more slots than it lets live has room for what replaces a set released a moment before.</remarks>
+internal sealed class RetiringSlots(int capacity, int mostLive = int.MaxValue)
 {
     public const int ReuseDelayFrames = 4;
 
@@ -26,10 +27,12 @@ internal sealed class RetiringSlots(int capacity)
 
     public int Capacity => capacity;
 
-    /// <summary>A slot no frame still reads, or false when every slot is live or waiting.</summary>
+    /// <summary>A slot no frame still reads, or false when as many are live as may be, or every slot is live or waiting.</summary>
     /// <param name="frame">Frames submitted so far.</param>
     public bool TryTake(ulong frame, out int slot)
     {
+        slot = -1;
+        if (Live >= mostLive) return false;
         while (_retiring.TryPeek(out var retired) && frame >= retired.Frame + ReuseDelayFrames) _free.Push(_retiring.Dequeue().Slot);
         if (!_free.TryPop(out slot))
         {
@@ -53,11 +56,15 @@ internal sealed class RetiringSlots(int capacity)
 /// <remarks>Exists only where <see cref="IRenderer.SupportsBindless"/>. A material keeps its record's index for its life; a
 /// released record or texture slot is reused only after the frames that could read it have passed
 /// (<see cref="RetiringSlots"/>). <see cref="MaxRecords"/> is the design size: a material past it, or whose textures the
-/// table has no slot for, keeps its bind group alone.</remarks>
+/// table has no slot for, keeps its bind group alone. The table has twice as many record slots as it lets live, so that a
+/// whole set of materials released and replaced between two frames, a level's say, finds records while the old slots wait.</remarks>
 internal sealed class MaterialTable : IDisposable
 {
     /// <summary>The most materials the table holds at once.</summary>
     public const int MaxRecords = 4096;
+
+    /// <summary>Record slots: the live ones and as many again for those that wait to be reused.</summary>
+    public const int RecordSlots = MaxRecords * 2;
 
     /// <summary>Textures a record names: the stock five, then <see cref="PbrMaterialTextures.Extended"/>'s in their order.</summary>
     public const int TexturesPerRecord = 5 + PbrMaterialTextures.ExtendedSlotCount;
@@ -69,7 +76,7 @@ internal sealed class MaterialTable : IDisposable
 
     private readonly IRenderer _renderer;
     private readonly SamplerHandle _sampler;
-    private readonly RetiringSlots _recordSlots = new(MaxRecords);
+    private readonly RetiringSlots _recordSlots = new(RecordSlots, MaxRecords);
     private readonly RetiringSlots _textureSlots;
     private readonly Dictionary<TextureHandle, (int Slot, int References)> _slotOf = [];
     private readonly TextureHandle _white;
@@ -220,7 +227,7 @@ internal sealed class MaterialTable : IDisposable
     private void EnsureRecords(int required)
     {
         if (required <= _records.Length) return;
-        var capacity = Math.Min(MaxRecords, Math.Max(InitialRecords, DrawBufferCapacity.Grow(_records.Length, required)));
+        var capacity = Math.Min(RecordSlots, Math.Max(InitialRecords, DrawBufferCapacity.Grow(_records.Length, required)));
         Array.Resize(ref _records, capacity);
         // A grown table is another buffer, which the next group binds whole.
         if (_buffer.IsValid) _renderer.DestroyBuffer(_buffer);

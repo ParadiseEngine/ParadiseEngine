@@ -1,4 +1,5 @@
-"""Verify real shader recompilation when external includes change or switch roots."""
+"""Verify real shader recompilation when external includes change or switch roots, and that a surface shader's
+programs follow its item's options without a change to the shader."""
 
 import json
 import os
@@ -68,3 +69,58 @@ with tempfile.TemporaryDirectory(prefix="slang-incremental-") as directory:
     assert size == 128 and switched > changed, "Switching include roots reused a stale shader"
     assert build(second) == (128, switched), "Switched shader did not become incremental"
     print("PASS: include edits and older-root switches rebuild; unchanged builds stay incremental")
+
+# A surface shader's record programs (Bindless="true", where the build emits SPIR-V) are wrappers the build generates:
+# turning them on for a surface that is already built must write them, though the shader did not change.
+with tempfile.TemporaryDirectory(prefix="slang-incremental-surface-") as directory:
+    temporary = pathlib.Path(directory)
+    surface = temporary / "glow.slang"
+    surface.write_text(
+        '#include "Common/surfaceShader.slang"\n'
+        "void surface(SurfaceInput input, inout PbrSurface s)\n"
+        "{\n"
+        "    s.emissive += materialUniforms().procColorA.rgb;\n"
+        "}\n"
+    )
+
+    def consumer(name):
+        project = ET.Element("Project")
+        properties = ET.SubElement(project, "PropertyGroup")
+        ET.SubElement(properties, "IntermediateOutputPath").text = str(temporary / f"obj-{name}") + "/"
+        ET.SubElement(project, "Import", Project=str(root / "src" / "Slang.targets"))
+        items = ET.SubElement(project, "ItemGroup")
+        ET.SubElement(items, "SlangSurfaceShader", Include=str(surface), Bindless="$(FixtureBindless)")
+        ET.SubElement(items, "SlangIncludeDir", Include=str(root / "src" / "Rendering" / "Paradise.Rendering.Pbr" / "Shaders"))
+        path = temporary / f"{name}.proj"
+        ET.ElementTree(project).write(path, encoding="unicode")
+        return path, temporary / f"obj-{name}" / "shaders"
+
+    def build_surface(project, bindless, spirv="true"):
+        run = subprocess.run([
+            "dotnet", "msbuild", str(project), "-t:CompileSlangShaders", f"-p:FixtureBindless={bindless}",
+            f"-p:SlangEmitSpirv={spirv}", "-nologo", "-m:1", "-nr:false", "-v:m",
+        ], capture_output=True, text=True)
+        if run.returncode:
+            raise AssertionError(run.stdout + run.stderr)
+
+    records = ["glow.bindless.spv", "glow.extended.bindless.spv", "glow.layered.bindless.spv"]
+
+    project, shaders = consumer("flag")
+    build_surface(project, "false")
+    assert (shaders / "glow.spv").stat().st_size > 0
+    assert not any((shaders / name).exists() for name in records), "A surface without Bindless got record programs"
+    build_surface(project, "true")
+    assert all((shaders / name).stat().st_size > 0 for name in records), "Bindless=true built no record programs"
+    wrappers = temporary / "obj-flag" / "surface"
+    written = [(wrappers / name.replace(".spv", ".slang")).stat().st_mtime_ns for name in records]
+    build_surface(project, "true")
+    assert written == [(wrappers / name.replace(".spv", ".slang")).stat().st_mtime_ns for name in records], \
+        "Unchanged options wrote the wrappers again"
+
+    project, shaders = consumer("spirv")
+    build_surface(project, "true", spirv="false")
+    assert not any((shaders / name).exists() for name in records), "A build without SPIR-V made record programs"
+    build_surface(project, "true")
+    assert all((shaders / name).stat().st_size > 0 for name in records), "Turning SPIR-V on built no record programs"
+    print("PASS: a built surface gets its record programs when Bindless or SPIR-V is turned on, and its wrappers are "
+          "written once")
