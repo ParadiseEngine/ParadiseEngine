@@ -100,7 +100,7 @@ public class VolumeBudgetTests
             scene.Decals.Volumes[i].Opacity = (i + 1) / 8f;
         }
         pbr.RenderFrame(scene);
-        var packed = MemoryMarshal.Cast<byte, DecalDataGpu>(backend.BufferData[backend.Buffers.Single(entry => entry.Value.Name == "PbrDecals").Key]);
+        var packed = MemoryMarshal.Cast<byte, DecalDataGpu>(backend.BufferData[backend.Buffers.Single(entry => entry.Value.Name == "PbrDecals").Key]).ToArray();
         await Assert.That(pbr.LastDroppedDecals).IsEqualTo(2);
         await Assert.That((packed[0].Factors.W, packed[1].Factors.W, packed[2].Factors.W)).IsEqualTo((3 / 8f, 2 / 8f, 1 / 8f));
     }
