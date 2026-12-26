@@ -226,7 +226,8 @@ internal static class MaterialModels
         if (light is not null)
         {
             var l = Vector3.Normalize(light.Direction);
-            var h = Vector3.Normalize(l + v);
+            // A light straight behind the view has no half vector; none of the lobes that take one is lit by it.
+            var h = (l + v).LengthSquared() > 1e-12f ? Vector3.Normalize(l + v) : n;
             // The light's size widens its cosines (shading.slang's sizeA).
             var size = 1f - MathF.Cos(light.Size * (MathF.PI / 180f));
             var ndl = Math.Clamp(size + Vector3.Dot(n, l), 0f, 1f);

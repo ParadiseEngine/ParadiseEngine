@@ -203,7 +203,13 @@ float3 evaluateDirectLight(
 #endif
         return float3(0.0, 0.0, 0.0);
     float NdotV = max(dot(N, V), 0.0);
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    // A light straight behind the view, which only a surface that lets light through is lit by, has no half vector.
+    float3 halfSum = V + L;
+    float3 H = dot(halfSum, halfSum) > 1e-8 ? normalize(halfSum) : N;
+#else
     float3 H = normalize(V + L);
+#endif
     // Match Godot's non-physical light units: Lambert omits 1/pi; specular retains pi scaled by
     // shadowAtlas.z. Recheck pixel parity before changing either scale.
     // GGX uses alpha=roughness^2, Hammon visibility 0.5/mix(2*NL*NV,NL+NV,alpha) (already includes
@@ -269,9 +275,14 @@ float3 evaluateDirectLight(
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
     // Summed before the shadow lookups, the hungriest part of the loop for registers, so that one color
     // stays live over them and not every lobe.
-    float3 lit = (diffuse + specular + sheen) * radiance * NdotL;
 #ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
-    lit += transmitted * radiance * backNdotL;
+    // A light behind the surface adds what crosses and nothing of the lobes above: straight behind the view their half
+    // vector has no direction, and what it makes of them must not reach the sum.
+    float3 lit = transmitted * radiance * backNdotL;
+    if (NdotL > 0.0)
+        lit += (diffuse + specular + sheen) * radiance * NdotL;
+#else
+    float3 lit = (diffuse + specular + sheen) * radiance * NdotL;
 #endif
     float3 coat = float3(0.0, 0.0, 0.0);
     if (coatNdotL > 0.0)
