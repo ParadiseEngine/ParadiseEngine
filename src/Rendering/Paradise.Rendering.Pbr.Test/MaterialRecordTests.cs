@@ -46,6 +46,8 @@ public class MaterialRecordTests
         return new CompressedTextureData(data, 4, 4, format, 1, 1, 4, [new CompressedTextureMipLevel(4, 4, 0, data.Length, 16, 4, 4, 4)]);
     }
 
+    private static PbrMaterialRecords Switch(bool records) => records ? PbrMaterialRecords.On : PbrMaterialRecords.Off;
+
     private static Vector4 Color(int seed) => new(0.25f + seed * 37 % 60 / 100f, 0.25f + seed * 59 % 60 / 100f, 0.25f + seed * 83 % 60 / 100f, 1f);
 
     /// <summary>The kinds of material the stock programs and a surface shader draw through a variant of their own.</summary>
@@ -148,7 +150,7 @@ public class MaterialRecordTests
         var (vertices, indices) = Procedural.UnitCube();
         var columns = s_kinds.Length;
         var scene = EmptyScene(occlusion, columns, perKind);
-        scene.Visibility.MaterialRecords = records;
+        scene.Visibility.MaterialRecords = Switch(records);
         var variants = new PbrMaterialVariant[s_kinds.Length];
         for (var row = 0; row < perKind; row++)
         {
@@ -199,7 +201,7 @@ public class MaterialRecordTests
         var (vertices, indices) = Procedural.UnitCube();
         var ids = Enumerable.Range(0, materials).Select(seed => AddMaterial(pbr, 0, seed, 0)).ToArray();
         var scene = EmptyScene(occlusion: false, 8, 6);
-        scene.Visibility.MaterialRecords = records;
+        scene.Visibility.MaterialRecords = Switch(records);
         for (var i = 0; i < 48; i++)
             scene.Instances.Add(new PbrInstance
             {
@@ -250,7 +252,8 @@ public class MaterialRecordTests
         var (vertices, indices) = Procedural.UnitCube();
         var sceneRead = EmptyScene(occlusion: false, 6, 4);
         var sceneBound = EmptyScene(occlusion: false, 6, 4);
-        sceneBound.Visibility.MaterialRecords = false;
+        sceneRead.Visibility.MaterialRecords = PbrMaterialRecords.On;
+        sceneBound.Visibility.MaterialRecords = PbrMaterialRecords.Off;
         var places = new Queue<(int Place, int Read, PbrInstance ReadInstance, int Bound, PbrInstance BoundInstance)>();
         var seed = 0;
         var table = default(MaterialTable);
@@ -325,7 +328,7 @@ public class MaterialRecordTests
     {
         using var backend = CreateOrSkip();
         if (backend is null) return;
-        byte[] Draw(bool records, out int withRecord, out PbrRunCounts runs)
+        byte[] Draw(bool records, out int withRecord, out PbrRunCounts runs, out PbrPathReport report)
         {
             using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
             var ids = Enumerable.Range(0, PbrRenderer.MaxMaterialRecords + 4)
@@ -334,7 +337,7 @@ public class MaterialRecordTests
             withRecord = ids.Count(id => pbr.Materials.RecordOf(id) >= 0);
             var (vertices, indices) = Procedural.UnitCube();
             var scene = EmptyScene(occlusion: false, 4, 2);
-            scene.Visibility.MaterialRecords = records;
+            scene.Visibility.MaterialRecords = Switch(records);
             // The last four of the table, and the four past it.
             for (var i = 0; i < 8; i++)
                 scene.Instances.Add(new PbrInstance
@@ -343,13 +346,17 @@ public class MaterialRecordTests
                     Model = Matrix4x4.CreateScale(0.45f) * Matrix4x4.CreateTranslation((i % 4 - 1.5f) * 1.15f, 0f, -(i / 4) * 1.15f),
                 });
             for (var frame = 0; frame < 2; frame++) GpuDrivenTests.Render(backend, pbr, scene);
-            runs = pbr.LastPathReport.Runs(PbrGeometryPass.Main);
+            report = pbr.LastPathReport;
+            runs = report.Runs(PbrGeometryPass.Main);
             return backend.ReadbackColor(out _, out _).ToArray();
         }
 
-        var bound = Draw(records: false, out _, out var boundRuns);
-        var read = Draw(records: true, out var withRecord, out var readRuns);
+        var bound = Draw(records: false, out _, out var boundRuns, out var boundReport);
+        var read = Draw(records: true, out var withRecord, out var readRuns, out var readReport);
         await Assert.That(withRecord).IsEqualTo(PbrRenderer.MaxMaterialRecords);
+        await Assert.That(readReport.Records(PbrRecordReason.None)).IsEqualTo(new PbrRecordCounts(4, 4));
+        await Assert.That(readReport.Records(PbrRecordReason.TableFull)).IsEqualTo(new PbrRecordCounts(4, 4));
+        await Assert.That(boundReport.Records(PbrRecordReason.RecordsOff)).IsEqualTo(new PbrRecordCounts(8, 8));
         // Four materials in one run from their records, then, through another pipeline, a run for each of the four that
         // bind a group.
         await Assert.That(readRuns.Runs).IsEqualTo(5);
@@ -357,6 +364,76 @@ public class MaterialRecordTests
         await Assert.That(readRuns.MaterialBreaks).IsEqualTo(3);
         await Assert.That(boundRuns.MaterialBreaks).IsEqualTo(7);
         GpuDrivenTests.AssertNearlySame(bound, read, tolerance: 0, allowed: 0);
+    }
+
+    private static byte[] RenderAndRead(IReadbackRenderer backend, PbrRenderer pbr, PbrScene scene, int frames = 1)
+    {
+        for (var frame = 0; frame < frames; frame++) GpuDrivenTests.Render(backend, pbr, scene);
+        return backend.ReadbackColor(out _, out _).ToArray();
+    }
+
+    [Test]
+    public async Task automatic_reads_records_from_the_threshold_up_and_decides_when_the_groups_form()
+    {
+        using var backend = CreateOrSkip();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var (vertices, indices) = Procedural.UnitCube();
+        var scene = EmptyScene(occlusion: false, 4, 2);
+        await Assert.That(scene.Visibility.MaterialRecords).IsEqualTo(PbrMaterialRecords.Automatic);
+        await Assert.That(scene.Visibility.MaterialRecordThreshold).IsEqualTo(PbrVisibility.DefaultMaterialRecordThreshold);
+        scene.Visibility.MaterialRecordThreshold = 4;
+        void Add(int index) => scene.Instances.Add(new PbrInstance
+        {
+            Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, AddMaterial(pbr, 0, index, 0))]),
+            Model = Matrix4x4.CreateScale(0.45f) * Matrix4x4.CreateTranslation((index % 4 - 1.5f) * 1.15f, 0f, -(index / 4) * 1.15f),
+        });
+        var groups = pbr.Pipeline.Find<GpuDrivenFeature>()!.Scene;
+
+        for (var i = 0; i < 3; i++) Add(i);
+        RenderAndRead(backend, pbr, scene, frames: 2);
+        var report = pbr.LastPathReport;
+        await Assert.That(report.MaterialRecords).IsFalse();
+        await Assert.That(report.Records(PbrRecordReason.BelowThreshold)).IsEqualTo(new PbrRecordCounts(3, 3));
+        await Assert.That(report.Records(PbrRecordReason.None)).IsEqualTo(default(PbrRecordCounts));
+        await Assert.That(report.Runs(PbrGeometryPass.Main).MaterialBreaks).IsEqualTo(2);
+
+        // A frame that changes no group decides nothing.
+        var rebuilds = groups.GroupRebuilds;
+        RenderAndRead(backend, pbr, scene);
+        await Assert.That(groups.GroupRebuilds).IsEqualTo(rebuilds);
+
+        // The fourth material reaches the threshold when the groups form with it.
+        Add(3);
+        var fromRecords = RenderAndRead(backend, pbr, scene, frames: 2);
+        report = pbr.LastPathReport;
+        await Assert.That(report.MaterialRecords).IsTrue();
+        await Assert.That(report.Records(PbrRecordReason.None)).IsEqualTo(new PbrRecordCounts(4, 4));
+        await Assert.That(report.Records(PbrRecordReason.BelowThreshold)).IsEqualTo(default(PbrRecordCounts));
+        await Assert.That(report.Runs(PbrGeometryPass.Main).MaterialBreaks).IsEqualTo(0);
+        await Assert.That(fromRecords.Count(value => value > 40)).IsGreaterThan(fromRecords.Length / 16);
+
+        // A change of the decision has the groups form again, once.
+        scene.Visibility.MaterialRecordThreshold = 5;
+        rebuilds = groups.GroupRebuilds;
+        var below = RenderAndRead(backend, pbr, scene, frames: 2);
+        await Assert.That(groups.GroupRebuilds).IsEqualTo(rebuilds + 1);
+        report = pbr.LastPathReport;
+        await Assert.That(report.Records(PbrRecordReason.BelowThreshold)).IsEqualTo(new PbrRecordCounts(4, 4));
+        await Assert.That(report.Runs(PbrGeometryPass.Main).MaterialBreaks).IsEqualTo(3);
+        GpuDrivenTests.AssertNearlySame(fromRecords, below, tolerance: 0, allowed: 0);
+
+        scene.Visibility.MaterialRecords = PbrMaterialRecords.On;
+        var on = RenderAndRead(backend, pbr, scene);
+        await Assert.That(pbr.LastPathReport.Records(PbrRecordReason.None)).IsEqualTo(new PbrRecordCounts(4, 4));
+        GpuDrivenTests.AssertNearlySame(fromRecords, on, tolerance: 0, allowed: 0);
+
+        scene.Visibility.MaterialRecords = PbrMaterialRecords.Off;
+        var off = RenderAndRead(backend, pbr, scene);
+        report = pbr.LastPathReport;
+        await Assert.That(report.MaterialRecords).IsFalse();
+        await Assert.That(report.Records(PbrRecordReason.RecordsOff)).IsEqualTo(new PbrRecordCounts(4, 4));
+        GpuDrivenTests.AssertNearlySame(fromRecords, off, tolerance: 0, allowed: 0);
     }
 
     [Test]

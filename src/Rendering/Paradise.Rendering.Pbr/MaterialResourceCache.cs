@@ -74,7 +74,7 @@ public sealed class MaterialResourceCache : IDisposable
         TraceSurface Surface, bool Occluder, bool Reorderable, CullMode Cull, bool Cutout,
         BindGroupHandle DepthGroup = default, int DepthProgram = 0, bool Featured = false, bool CoverageFollowsCamera = false, bool Displaces = false,
         MaterialParameters? Parameters = null, BufferHandle[]? ParameterBuffers = null, BufferHandle ExtendedUbo = default,
-        PbrMaterialVariant Variant = PbrMaterialVariant.Base, int Record = -1)
+        PbrMaterialVariant Variant = PbrMaterialVariant.Base, int Record = -1, PbrRecordReason NoRecord = PbrRecordReason.None)
     {
         /// <summary>Whether <see cref="Group"/> holds the reserved bindings, so that the passes without a variant bind another.</summary>
         public bool Extended => ExtendedUbo.IsValid;
@@ -424,9 +424,12 @@ public sealed class MaterialResourceCache : IDisposable
             {
                 depthGroup = CreateBaseGroup(materialId, _materialGroupLayout, entries);
             }
-            var record = extraCount == 0 && opaque && !cutout && !displaces && ReadsRecords?.Invoke(programId, variant) == true
-                ? AddRecord(uniforms, material, textures, entries, bindsExtended ? baseEntryCount : -1)
-                : -1;
+            // The record programs draw what the GPU-driven path takes: opaque, not cut out, the stock vertices.
+            var noRecord = extraCount != 0 ? PbrRecordReason.OwnBindings
+                : opaque && !cutout && !displaces && ReadsRecords?.Invoke(programId, variant) == true ? PbrRecordReason.None
+                : PbrRecordReason.NoRecordProgram;
+            var record = noRecord == PbrRecordReason.None ? AddRecord(uniforms, material, textures, entries, bindsExtended ? baseEntryCount : -1) : -1;
+            if (noRecord == PbrRecordReason.None && record < 0) noRecord = PbrRecordReason.TableFull;
             var entry = new MaterialEntry(ubo, group, blend, programId, entries, variantLayout, references.ToArray(),
                 new TraceSurface(material.BaseColorFactor, material.EmissiveFactor, material.MetallicFactor),
                 opaque && (programId == 0 || _programOptions[programId].OpaqueCoverage),
@@ -435,7 +438,7 @@ public sealed class MaterialResourceCache : IDisposable
                 cutout, depthGroup,
                 // The extended variants share one depth program.
                 movesCoverage ? MaterialPrograms.VariantId(programId, PbrMaterialVariant.Extended) : surface && (cutout || displaces) ? programId : 0,
-                featured, movesCoverage && parallax, displaces, parameters, parameterBuffers, extendedUbo, variant, record);
+                featured, movesCoverage && parallax, displaces, parameters, parameterBuffers, extendedUbo, variant, record, noRecord);
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
             _materialCount++;
@@ -827,12 +830,16 @@ public sealed class MaterialResourceCache : IDisposable
     /// <summary>The material's record in <see cref="Records"/>; -1 for a material that has none.</summary>
     internal int RecordOf(int materialId) => GetMaterial(materialId).Record;
 
-    /// <summary>The record the GPU-driven path draws the material from, or -1 where it binds the material's group: it has no
-    /// record, or its program has no record program any more, as after a reload that came without one.</summary>
-    internal int DrawRecordOf(int materialId)
+    /// <summary>The record the GPU-driven path draws the material from, or -1 where it binds the material's group and
+    /// <paramref name="reason"/> says why: what kept it from a record when it was made, or that its program has no record
+    /// program any more, as after a reload that came without one.</summary>
+    internal int DrawRecordOf(int materialId, out PbrRecordReason reason)
     {
         var material = GetMaterial(materialId);
-        return material.Record >= 0 && ReadsRecords?.Invoke(material.ProgramId, material.Variant) == true ? material.Record : -1;
+        reason = material.Record < 0 ? material.NoRecord
+            : ReadsRecords?.Invoke(material.ProgramId, material.Variant) == true ? PbrRecordReason.None
+            : PbrRecordReason.NoRecordProgram;
+        return reason == PbrRecordReason.None ? material.Record : -1;
     }
 
     /// <param name="uniformBlocks">The program's reflected uniform blocks, which material parameters are checked against.</param>

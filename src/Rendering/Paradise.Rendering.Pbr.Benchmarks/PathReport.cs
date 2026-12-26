@@ -47,6 +47,16 @@ internal static class PathReport
             })
             .ToArray();
         if (reasons.Length > 0) yield return $"Off the path, by reason: {string.Join("; ", reasons)}.";
+        var materials = Enum.GetValues<PbrRecordReason>()
+            .Where(reason => report.Records(reason).Groups > 0)
+            .Select(reason =>
+            {
+                var counts = report.Records(reason);
+                var how = reason == PbrRecordReason.None ? "read from records" : $"bind groups ({reason})";
+                return Invariant($"{counts.Materials} in {counts.Groups} groups {how}");
+            })
+            .ToArray();
+        if (materials.Length > 0) yield return $"Materials of the GPU-driven groups: {string.Join("; ", materials)}.";
         foreach (var pass in Enum.GetValues<PbrGeometryPass>())
         {
             if (report.Draws(pass).Calls == 0) continue;
