@@ -43,16 +43,21 @@ internal static class StressScene
             Intensity = 3f, CastsShadows = true, SoftShadows = (options.With & SceneFeatures.SoftShadows) != 0,
         });
         scene.Instances.Add(new PbrInstance { Mesh = ground, Model = Matrix4x4.CreateScale(420f, 0.5f, 420f) * Matrix4x4.CreateTranslation(0, -1f, 0) });
+        var field = new (int Mesh, PbrInstance Instance)[instanceCount];
         for (var i = 0; i < instanceCount; i++)
         {
             var scale = 0.5f + (float)random.NextDouble() * 1.5f;
-            scene.Instances.Add(new PbrInstance
+            var mesh = random.Next(meshes.Length);
+            field[i] = (mesh, new PbrInstance
             {
-                Mesh = meshes[random.Next(meshes.Length)],
+                Mesh = meshes[mesh],
                 Model = Matrix4x4.CreateRotationY((float)random.NextDouble() * MathF.Tau) * Matrix4x4.CreateScale(scale)
                     * Matrix4x4.CreateTranslation((float)random.NextDouble() * 400f - 200f, scale * 0.8f, (float)random.NextDouble() * 400f - 200f),
             });
         }
+        // The same instances, the ground's kind first: OfMaterial gives mesh m the kind m % MaterialKinds.
+        var ordered = (options.With & SceneFeatures.SortedInstances) != 0 ? field.OrderBy(entry => entry.Mesh % MaterialKinds) : field.AsEnumerable();
+        scene.Instances.AddRange(ordered.Select(entry => entry.Instance));
         AddLights(scene, options);
         pbr.LightBudget = Math.Max(pbr.LightBudget, scene.Lights.Count);
         AddDebris(pbr, scene, options, materials[3]);
@@ -134,10 +139,13 @@ internal static class StressScene
         }
     }
 
+    /// <summary>The kinds of material <c>--with mixed-materials</c> takes in turn, each drawn by a program of its own.</summary>
+    private const int MaterialKinds = 4;
+
     /// <summary>The options material <paramref name="i"/> is made by: with <c>--with mixed-materials</c>, one kind in turn.</summary>
     private static Options OfMaterial(Options options, int i) => (options.With & SceneFeatures.MixedMaterials) == 0 ? options : options with
     {
-        With = (i % 4) switch
+        With = (i % MaterialKinds) switch
         {
             0 => SceneFeatures.None,
             1 => SceneFeatures.DetailMaterials,
@@ -374,6 +382,7 @@ internal static class StressScene
         if ((with & SceneFeatures.Ssr) != 0) scene.Ssr.Enabled = true;
         if ((with & SceneFeatures.RayTracedAo) != 0) scene.RayTracedAo.Enabled = true;
         if ((with & SceneFeatures.Regroup) != 0) scene.Instancing.PackAndRegroup = true;
+        if ((with & SceneFeatures.OrderByProgram) != 0) scene.Instancing.OrderByProgram = true;
         if ((with & SceneFeatures.MotionVectors) != 0) scene.MotionVectors.Enabled = true;
         if ((with & SceneFeatures.Fog) != 0)
         {

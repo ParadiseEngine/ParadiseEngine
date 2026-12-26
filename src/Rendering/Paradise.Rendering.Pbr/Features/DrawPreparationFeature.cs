@@ -3,7 +3,7 @@ using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
 
-/// <summary>Prepares captured draws before culling and raster passes consume their final slots.</summary>
+/// <summary>Orders and prepares captured draws before culling and raster passes consume their final slots.</summary>
 public sealed class DrawPreparationFeature : IRenderFeature
 {
     private readonly PbrContext _ctx;
@@ -16,9 +16,12 @@ public sealed class DrawPreparationFeature : IRenderFeature
     {
         var instancing = _ctx.Frame.Instancing;
         if (_ctx.Frame.InstancingEnabled && instancing.PackAndRegroup)
+        {
             _ctx.Frame.PreparePackedAndRegrouped(_ctx.Materials, _ctx.DrawCapacity, _ctx.DrawStaging, (int)_ctx.DrawStride);
-        else
-            _ctx.Frame.PrepareDirect(_ctx.DrawStaging, (int)_ctx.DrawStride);
+            return;
+        }
+        _ctx.Frame.ReorderOpaque(_ctx.Materials, regroup: false);
+        _ctx.Frame.PrepareDirect(_ctx.DrawStaging, (int)_ctx.DrawStride);
     }
 
     public void Resize(uint width, uint height) { }

@@ -28,7 +28,7 @@ Options:
 | `--size` | Resolution, `WxH` | `1280x720` |
 | `--only` | Run only configurations whose name contains this text | all |
 | `--backend` | Comma-separated backends: `dawn` (Dawn's default API), `dawn-vulkan`, `dawn-d3d12`, `dawn-metal`, `vulkan` (the native backend) | `dawn` |
-| `--with` | Comma-separated scene features to turn on: `ssao`, `soft-shadows`, `contact-shadows`, `taa`, `bloom`, `gi`, `ssr`, `rtao`, `fog`, `motion-vectors`, `regroup` (`PbrInstancing.PackAndRegroup`), `extended-materials` (a texture in every extension and feature slot, drawn through the extended programs, #578), `layered-materials` (a specular strength and an IOR on every material) `coated-materials` (a clear coat), `sheen-materials`, `anisotropic-materials` and `iridescent-materials`, each drawn through the layered programs (#579), `detail-materials` (a detail color and a detail normal map on every material), `triplanar-materials` and `parallax-materials` (a height map searched in 16 steps), each drawn through the extended programs (#590), `coat-texture-materials` (a clear coat whose strength and roughness a texture scales, #609), `mixed-materials` (by turns none of these, detail maps, a textured clear coat, and a sheen with every extended texture), or `all`, which is every one but `regroup` and the options that end in `-materials`. May be given more than once | none |
+| `--with` | Comma-separated scene features to turn on: `ssao`, `soft-shadows`, `contact-shadows`, `taa`, `bloom`, `gi`, `ssr`, `rtao`, `fog`, `motion-vectors`, `regroup` (`PbrInstancing.PackAndRegroup`), `extended-materials` (a texture in every extension and feature slot, drawn through the extended programs, #578), `layered-materials` (a specular strength and an IOR on every material) `coated-materials` (a clear coat), `sheen-materials`, `anisotropic-materials` and `iridescent-materials`, each drawn through the layered programs (#579), `detail-materials` (a detail color and a detail normal map on every material), `triplanar-materials` and `parallax-materials` (a height map searched in 16 steps), each drawn through the extended programs (#590), `coat-texture-materials` (a clear coat whose strength and roughness a texture scales, #609), `mixed-materials` (by turns none of these, detail maps, a textured clear coat, and a sheen with every extended texture), `order-by-program` (`PbrInstancing.OrderByProgram`, #613), `sorted-instances` (the field's instances come kind by kind, as a scene that is already in order), or `all`, which is every one but `regroup`, `order-by-program`, `sorted-instances` and the options that end in `-materials`. May be given more than once | none |
 | `--depth-priming` | `PbrVisibility.DepthPrimingEnabled` | `true` |
 | `--point-lights` | Point lights reaching the visible field, on a grid 20–100 m ahead of the camera | `0` |
 | `--shadowed-lights` | How many of `--point-lights` cast shadows | `0` |
@@ -44,7 +44,7 @@ Options:
 | `--gi-probes-per-frame` | `PbrGi.ProbesPerFrame` with `--with gi`; `0` traces the whole volume every frame | `0` |
 | `--features` | Engine switches for the run, as `FeatureOverrides.Parse` reads them, such as `-rendering.depthNormalPrepass` | none |
 | `--passes` | `true` prints, under the table, each pass's median GPU ms and each CPU phase's median ms for every row | `false` |
-| `--report` | `true` prints, under each row, `PbrRenderer.LastPathReport` of its last frame: what stays off the GPU-driven path and why, each pass's calls by path, and the runs and their breaks ([below](#what-stays-off-the-gpu-driven-path-in-mixed-524)) | `false` |
+| `--report` | `true` prints, under each row, `PbrRenderer.LastPathReport` of its last frame: what stays off the GPU-driven path and why, each pass's calls by path and the pipelines it binds, and the runs and their breaks ([below](#what-stays-off-the-gpu-driven-path-in-mixed-524)) | `false` |
 | `--series` | A pass name (`Main`), or a CPU phase as `cpu.Compile`, whose time is printed for every measured frame under its row | none |
 | `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
 | `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
@@ -977,7 +977,8 @@ over the filled directory of the table above).
 instances by the reason extraction leaves them off the GPU-driven path, with the primitives and triangles of
 the level the camera draws (level 0 for GPU-driven instances, whose level the GPU selects); then, for each
 geometry pass, the calls on each path, GPU-driven, CPU instanced (more than one instance a call) and CPU per
-draw, with the instances and triangles of the direct calls; and, where the path runs, the runs its groups
+draw, with the instances and triangles of the direct calls; the times the pass binds a pipeline (#613), which
+a pass does only where the pipeline changes, and how many of those no draw follows; and, where the path runs, the runs its groups
 formed and the material, pipeline and buffer changes that broke them. The counts depend on the scene and on
 whether the backend multi-draws, which pools geometry, not on the GPU. The `mixed` scenario's rows, then the
 same scene's CPU rows with and without `--with regroup`:
@@ -1558,6 +1559,78 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 - **Images**, `--out` then `--diff` against b92c12a on both backends: no pixel differs in `--scenario lights`, `--scenario
   shadows`, the fog and `--with all` rows of step 2, the GI row above, and 50,000 GPU-driven multi-draw instances with
   lights. The probes sum a hit's lights in another order now, which could move last bits; it moved none here.
+
+### Opaque draws ordered by program (#613)
+
+The CPU path draws opaque instances in the order the scene lists them, and binds a pipeline wherever two
+neighbours differ in program. `--with order-by-program` turns on `PbrInstancing.OrderByProgram`, which sorts the
+opaque draws by pipeline and changes nothing else; `--with sorted-instances` builds the same scene with its
+instances already in that order; `--report true` counts the pipelines each pass binds.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --backend vulkan,dawn --size 1920x1080 --frames 60 --warmup 20 --passes true --report true --with mixed-materials
+# the orders: add --with order-by-program, --with regroup, or both
+# one kind of material: leave out mixed-materials. Already in order: --with mixed-materials --with sorted-instances
+```
+
+**Measured through Mesa's Dozen only**, on 26 December 2026, 03:06 to 04:16 UTC: WSL2 on an i5-12400, the Vulkan backend
+on `Microsoft Direct3D12 (AMD Radeon RX 6900 XT), driver Dozen, Mesa 27.0.0-devel` and Dawn on Vulkan over the same.
+Nothing here is native. 12,500 instances, one sun, the "CPU path" row, one process a run, the configurations in
+alternating order; medians of five runs with their ranges, three for the `PackAndRegroup` rows. `main` is 9bf49c9.
+Two other sessions were building on the machine (1-minute load 2 to 16 at the start of the runs, once far higher): the
+GPU pass times did not move with it, the CPU columns did. Dawn's timer steps by 0.066 ms.
+
+`mixed-materials`, four programs shuffled:
+
+| Order | Draws in `Main` | Pipelines bound in `Main` | Vulkan `Main`, ms | Dawn `Main`, ms |
+|---|---:|---:|---:|---:|
+| Submission order, `main` | 8,248 | 9,382 (2,550 for no draw) | 7.833 (7.810–7.846) | 5.702 (5.702–5.767) |
+| Submission order | 8,248 | 6,294 | 7.846 (7.828–7.870) | 5.767 (5.702–5.767) |
+| Ordered by program | 8,179 | 186 | 1.411 (1.409–1.416) | 2.032 (2.032–2.097) |
+| `PackAndRegroup`, `main` | 540 | 819 (317 for no draw) | 1.555 (1.550–1.560) | 2.294 (2.294–2.294) |
+| `PackAndRegroup` | 540 | 449 | 1.547 (1.539–1.559) | 2.294 (2.294–2.294) |
+| `PackAndRegroup`, groups ordered by program | 540 | 128 | 1.359 (1.359–1.364) | 2.032 (2.032–2.032) |
+
+| | Vulkan Submit, ms | Vulkan Frame, ms | Dawn Submit, ms | Dawn Frame, ms |
+|---|---:|---:|---:|---:|
+| Submission order, `main` | 16.91 (16.41–17.46) | 35.70 (34.55–36.54) | 38.37 (36.10–39.79) | 56.63 (54.54–57.58) |
+| Ordered by program | 12.66 (11.65–14.15) | 26.53 (23.89–28.51) | 32.49 (29.30–35.97) | 48.21 (43.51–52.23) |
+
+One kind of material, and the mixed scene with its instances already in order, where ordering can only cost:
+
+| Scene | Order | Pipelines bound in `Main` | Vulkan `Main`, ms | Dawn `Main`, ms |
+|---|---|---:|---:|---:|
+| One kind | submission, `main` | | 1.170 (1.164–1.178) | 1.704 (1.704–1.704) |
+| | submission | 53 | 1.170 (1.166–1.179) | 1.704 (1.704–1.704) |
+| | ordered by program | 53 | 1.171 (1.167–1.176) | 1.704 (1.704–1.704) |
+| | `PackAndRegroup` | 122 | 1.178 (1.173–1.178) | 1.704 (1.704–1.704) |
+| | `PackAndRegroup`, groups ordered | 122 | 1.175 (1.172–1.182) | 1.704 (1.704–1.704) |
+| Mixed, in order | submission | 186 | 1.419 (1.412–1.425) | 2.097 (2.032–2.097) |
+| | ordered by program | 186 | 1.420 (1.413–1.427) | 2.032 (2.032–2.097) |
+| | `PackAndRegroup` | 128 | 1.367 (1.365–1.367) | 2.032 (2.032–2.032) |
+| | `PackAndRegroup`, groups ordered | 128 | 1.370 (1.370–1.373) | 2.032 (2.032–2.032) |
+
+- **The pipeline changes are the cost, not the draw count**: 8,179 draws in order are faster than 540 regrouped, and
+  the mixed scene submitted in order draws as fast with the option off as the shuffled one with it on.
+- **`Main.DepthPrime` does not move** (Vulkan 0.822 and 0.818 ms, Dawn 0.655), though it binds 183 pipelines for 53:
+  its binds alternate between the single and the instanced depth pipeline. Ordering brings more equal neighbours
+  together (92 instanced calls for 26), which is also why the draws fall from 8,248 to 8,179.
+- **What it costs on the CPU.** `Setup`, which holds draw preparation: shuffled, 1.92 to 2.64 ms on Vulkan and 1.64 to
+  2.23 on Dawn; one kind, 1.79 to 1.81 and 1.57 to 1.58; in order, 2.08 to 2.25 and 1.82 to 2.01. With a stopwatch around
+  the call (Vulkan, medians over 60 frames of two processes each): the sort takes 0.32 to 0.41 ms for the 12,500
+  shuffled draws and 0.08 to 0.17 ms where nothing moves; after it, staging the uniforms reads the objects out of
+  order, and preparation as a whole goes from 0.30–0.36 to 0.81–0.92 ms.
+- **A culled draw no longer binds its pipeline** (`main` bound 2,550 for no draw). On the plain CPU path that changes
+  no time; with CPU-path occlusion Vulkan's `Main` went from 8.381 (8.367–8.391) to 7.827 (7.824–7.876) ms, and Dawn's
+  stayed at 5.767.
+- **Images.** `--out` with and without `order-by-program`, compared byte for byte: no pixel differs, on either
+  backend, with or without occlusion, in `--with mixed-materials` alone, with `regroup`, and with `--with all
+  --point-lights 48 --trace-geometry load`. An order can only decide a pixel where two opaque surfaces meet at equal
+  depth, and this scene has none.
+- **Under Dozen, `Submit` on the "CPU path, occlusion" row grows by about 1 ms for every instanced batch that
+  occlusion culls**, on both backends and on `main`: 58 ms in submission order (26 batches), 124 ms ordered by program
+  (92), 529 ms with `regroup` on `main` (469). The mixed scene submitted in order pays the same 137 ms with the
+  option off, so it follows the batches and not the option. The native tables in this file show nothing like it.
 
 ## Results
 

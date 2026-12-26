@@ -141,8 +141,34 @@ reorder permission and alpha-masked materials form boundaries that grouping neve
 transparent draws retain back-to-front order.
 Compatibility includes the complete primitive descriptor and effective skinning mode.
 
+`scene.Instancing.OrderByProgram = true` orders the opaque draws by what binds a pipeline in the main
+pass (#613): the program a material draws with (each variant is one), the faces it culls, the draw's
+winding and its vertex stream. It is a stable sort (`PbrFrameData.OrderSegment`) inside the boundaries
+regrouping keeps: pipelines come in the order they first appear, and a pipeline's draws in the order
+they were submitted. It packs nothing and needs no instancing, only `rendering.drawPreparation`; with
+`PackAndRegroup` the draws are ordered first and grouped after, which keeps each program's groups
+together in the order they first appear. It defaults to false: like regrouping it can change the
+winner at equal depth, and it costs CPU time for each draw. On the benchmark's `--with mixed-materials`
+(four programs shuffled over 8,248 draws, 1920x1080, RX 6900 XT through Mesa's Dozen, medians of five
+alternating runs) it takes `Main` from 7.85 to 1.41 ms on the Vulkan backend and from 5.77 to 2.03 on
+Dawn, by binding 186 pipelines instead of 6,294, for 0.5 to 0.7 ms more of `Setup`; a scene of one
+program, or one that already comes in order, is scanned (about 0.1 ms for 12,500 draws) and left as
+it is. The ranges and the other orders are in the [benchmark's README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#opaque-draws-ordered-by-program-613).
+Nothing here has been measured natively yet.
+
+Preserve these contracts:
+
+- What selects a main-pass pipeline for an opaque draw that may be reordered belongs in
+  `MaterialResourceCache.OpaquePipelineKey`, or ordered draws alternate over it. Whether a draw is
+  instanced selects one too, and follows from the order, so it is not in the key.
+- The camera's opaque passes (the prepass, depth priming, the main pass and the motion vectors) draw the
+  list in the one order `DrawPreparationFeature` leaves (`PbrFrameData.ReorderOpaque`), so equal-depth
+  winners agree across them. None of them orders it again.
+- The main pass binds a pipeline only for a draw it makes. A draw the camera culled still asks for its
+  pipeline, so that one is built before the draw comes into view.
+
 Custom program registration accepts `MaterialProgramOptions`. `PreservesMeshBounds` enables
-camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits regrouping when
+camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits regrouping and ordering when
 the scene opts in. `OpaqueCoverage` separately guarantees stock geometry without displacement
 or fragment discard for occlusion; a roof dissolve can preserve bounds without solid coverage.
 `StockAlphaCutout` promises that an alpha-masked material's fragments are discarded exactly where
@@ -535,8 +561,9 @@ through Dozen, medians of five alternating runs; the ranges are on #609):
 More programs are more pipeline switches where draws of different kinds alternate, and the CPU path keeps the order the instances
 come in. `--with mixed-materials` is the worst case, four kinds shuffled over 8,248 draws: there the split cost 10% on Vulkan (7.09 to
 7.79 ms) and 13% on Dawn (5.11 to 5.77), on top of what the switches cost before it. With `PackAndRegroup`, which
-draws each mesh and material together, or GPU-driven, which orders by program too, the split saves 3–8%: 1.67 to 1.54 on Vulkan regrouped, 2.36 to 2.29 on Dawn. So a game that mixes kinds
-of material turns one of the two on.
+draws each mesh and material together, or GPU-driven, which orders by program too, the split saves 3–8%: 1.67 to 1.54 on Vulkan regrouped, 2.36 to 2.29 on Dawn. `OrderByProgram`
+(#613) removes the switches alone, without packing: 1.41 ms on Vulkan and 2.03 on Dawn for the same draws. So a game that mixes kinds
+of material turns one of the three on.
 
 Every backend reports `IRenderer.MaxSampledTexturesPerShaderStage`. Dawn and the browser backend request all their
 adapter offers of that one limit and no other, never more, so no device that started before fails to start.
