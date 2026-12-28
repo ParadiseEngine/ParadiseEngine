@@ -31,6 +31,13 @@ struct PbrLayers
     float  iridescence;
     float  iridescenceIor;
     float  iridescenceThickness;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    // KHR_materials_diffuse_transmission, in the translucent variants alone (Common/material.slang).
+    float  diffuseTransmission;
+    float3 diffuseTransmissionColor;
+
+    bool isTranslucent() { return diffuseTransmission > 0.0; }
+#endif
 
     // The coated variant leaves these three lobes out: what they keep live across the light loop costs a
     // material without them too (docs/development/rendering.md, layered materials).
@@ -66,6 +73,12 @@ PbrLayers materialLayers(FragmentInput input)
     layers.iridescenceIor = materialUniforms().iridescenceIor;
     // Without a thickness texture, the maximum: KHR_materials_iridescence.
     layers.iridescenceThickness = materialUniforms().iridescenceThicknessMaximum;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    // The translucent variants' own block has no accessor, since no record holds it: they compile bound only
+    // (Common/material.slang).
+    layers.diffuseTransmission = materialDiffuseTransmission.factor;
+    layers.diffuseTransmissionColor = materialDiffuseTransmission.colorFactor;
+#endif
     return layers;
 }
 
@@ -116,12 +129,27 @@ float3 energyCompensation(float3 F0, float env)
     return 1.0 + F0 * (1.0 / max(env, 1e-3) - 1.0);
 }
 
+/// What the reflection of a surface of reflectance `F0` and `f90` returns of uniform light at this view and roughness, at
+/// most 1: the environment's split sum (`ab`, envBrdfAb) with the energy compensation. It is what a dielectric's diffuse
+/// loses to its reflection (#593), which depends on the view and the roughness and on no light: one read of the table a
+/// fragment, the one the reflection already makes.
+float reflectionAlbedo(float F0, float f90, float2 ab)
+{
+    return saturate((1.0 + F0 * (1.0 / max(ab.x + ab.y, 1e-3) - 1.0)) * (F0 * ab.x + f90 * ab.y));
+}
+
 float3 applyGlassResponse(float3 litColor, float3 baseColor, float fresnel)
 {
     float3 surfaceTint = baseColor * (0.025 + fresnel * 0.08);
     float3 reflectedEdge = float3(0.72, 0.88, 0.82) * fresnel * 0.09;
     return litColor * (0.20 + fresnel * 0.30) + surfaceTint + reflectedEdge;
 }
+
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+/// How fast a translucent surface's light fades once the light has left that side of the surface itself: gone 1/16 of a
+/// cosine, 3.6 degrees, past the light's edge. A step there would show as a line across a normal-mapped surface.
+static const float TranslucentSideFade = 16.0;
+#endif
 
 float3 evaluateDirectLight(
     SceneLight light,
@@ -135,6 +163,7 @@ float3 evaluateDirectLight(
     float metallic,
     float roughness,
     float3 energyComp,
+    float reflected, // reflectionAlbedo of the dielectric share
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
     float f90,
     PbrLayers layers,
@@ -180,13 +209,32 @@ float3 evaluateDirectLight(
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
     // A coat's normal is its own, so a light may reach it alone.
     float coatNdotL = layers.clearcoat > 0.0 ? saturate(min(sizeA + dot(layers.clearcoatNormal, L), 1.0)) : 0.0;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    // So may one behind a surface that lets light through: the diffuse lobe's cosine about the flipped normal.
+    // Which side of such a surface a light is on is the surface's own to say and not a normal map's: the shadow below is
+    // read on that side, so the surface's own shadow no longer hides a light that the map alone turns to the other side.
+    // Each side's light fades out past the light's edge, where a normal without a map has none left.
+    float lightSide = dot(geoN, L);
+    bool translucent = layers.isTranslucent();
+    float frontSide = translucent ? saturate(1.0 + (sizeA + lightSide) * TranslucentSideFade) : 1.0;
+    float backNdotL = translucent
+        ? saturate(min(sizeA - dot(N, L), 1.0)) * saturate(1.0 + (sizeA - lightSide) * TranslucentSideFade) : 0.0;
+    if (attenuation <= 0.0 || max(max(NdotL, coatNdotL) * frontSide, backNdotL) <= 0.0)
+#else
     if (attenuation <= 0.0 || max(NdotL, coatNdotL) <= 0.0)
+#endif
 #else
     if (attenuation <= 0.0 || NdotL <= 0.0)
 #endif
         return float3(0.0, 0.0, 0.0);
     float NdotV = max(dot(N, V), 0.0);
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    // A light straight behind the view, which only a surface that lets light through is lit by, has no half vector.
+    float3 halfSum = V + L;
+    float3 H = dot(halfSum, halfSum) > 1e-8 ? normalize(halfSum) : N;
+#else
     float3 H = normalize(V + L);
+#endif
     // Match Godot's non-physical light units: Lambert omits 1/pi; specular retains pi scaled by
     // shadowAtlas.z. Recheck pixel parity before changing either scale.
     // GGX uses alpha=roughness^2, Hammon visibility 0.5/mix(2*NL*NV,NL+NV,alpha) (already includes
@@ -224,10 +272,16 @@ float3 evaluateDirectLight(
         specular = lerp(specular, lobe * F * specularAmount * energyComp, saturate(layers.anisotropy * 20.0));
     }
 #endif
-    // Godot's default Lambert has NO (1-F) energy split against the specular lobe — only the
-    // metallic suppression. Matching that (dropping the (1-F)) restores grazing-angle diffuse.
-    float3 kD = float3(1.0 - metallic, 1.0 - metallic, 1.0 - metallic);
-    float3 diffuse = kD * baseColor;
+    // The diffuse keeps what the dielectric's reflection does not return (#593): of this light, the share its
+    // specular amount draws. Godot's Lambert has no such split, so a white dielectric returned more than it received.
+    float3 diffuse = baseColor * ((1.0 - metallic) * (1.0 - reflected * saturate(specularAmount)));
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    // KHR_materials_diffuse_transmission: the factor's share of the diffuse light crosses the surface, tinted, and the
+    // rest is reflected. Both are shares of what the reflection leaves (#593): what crosses leaves by the view's side too.
+    float3 transmitted = layers.diffuseTransmissionColor
+        * ((1.0 - metallic) * (1.0 - reflected * saturate(specularAmount)) * layers.diffuseTransmission);
+    diffuse *= 1.0 - layers.diffuseTransmission;
+#endif
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
     float3 sheen = float3(0.0, 0.0, 0.0);
     if (layers.hasSheen())
@@ -235,6 +289,10 @@ float3 evaluateDirectLight(
         float scale = min(terms.sheenScale, 1.0 - max3(layers.sheenColor) * sheenAlbedo(NdotL, layers.sheenRoughness));
         diffuse *= scale;
         specular *= scale;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+        // What crosses leaves through the sheen on the view's side.
+        transmitted *= terms.sheenScale;
+#endif
         sheen = layers.sheenColor * (sheenLobe(NdotL, NdotV, cNdotH, layers.sheenRoughness) * specularAmount);
     }
 #endif
@@ -242,16 +300,35 @@ float3 evaluateDirectLight(
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
     // Summed before the shadow lookups, the hungriest part of the loop for registers, so that one color
     // stays live over them and not every lobe.
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    // A light behind the surface adds what crosses and nothing of the lobes above: straight behind the view their half
+    // vector has no direction, and what it makes of them must not reach the sum.
+    float3 lit = transmitted * radiance * backNdotL;
+    if (NdotL > 0.0)
+        lit += (diffuse + specular + sheen) * radiance * (NdotL * frontSide);
+#else
     float3 lit = (diffuse + specular + sheen) * radiance * NdotL;
+#endif
     float3 coat = float3(0.0, 0.0, 0.0);
     if (coatNdotL > 0.0)
     {
         float lobe = ggxLobe(coatNdotL, max(dot(layers.clearcoatNormal, V), 0.0),
             saturate(sizeA + dot(layers.clearcoatNormal, H)), layers.clearcoatRoughness);
         coat = lobe * specularAmount * radiance * coatNdotL;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+        coat *= frontSide;
+#endif
     }
 #endif
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    // A translucent surface reads the shadow on the light's side of it, as a front that faced the light does: lifted
+    // along its own normal there, the lookup would land behind the surface, in the shadow it casts itself. The contact
+    // shadow below marches the depth buffer from the visible side, and leaves a light behind the surface alone.
+    float3 shadowN = translucent && lightSide < 0.0 ? -geoN : geoN;
+    float shadow = sampleSceneLightShadow(light, lightIndex, worldPos, shadowN, L, fragCoord);
+#else
     float shadow = sampleSceneLightShadow(light, lightIndex, worldPos, geoN, L, fragCoord);
+#endif
     // Contact shadows cannot further darken a fully shadowed light.
     if (shadow > 0.0)
         shadow = min(shadow, sampleContactShadow(light, worldPos, geoN, L, fragCoord));
@@ -341,6 +418,11 @@ void preparePbrLayers(inout PbrLayers layers)
     layers.sheenRoughness = clamp(layers.sheenRoughness, 0.07, 1.0);
     layers.sheenColor = saturate(layers.sheenColor);
     layers.anisotropy = saturate(layers.anisotropy);
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    // Within 0 to 1 a surface returns no more than it receives: the two shares of the diffuse light sum to one.
+    layers.diffuseTransmission = saturate(layers.diffuseTransmission);
+    layers.diffuseTransmissionColor = saturate(layers.diffuseTransmissionColor);
+#endif
     // By the material's bit, not the surface's value: WGSL takes derivatives only in uniform control
     // flow. A surface that coats a material without the extension keeps the roughness it set.
     if ((materialUniforms().extensions & MaterialClearcoat) != 0u)
@@ -393,12 +475,21 @@ float3 skyReflection(float3 R, float roughness)
 /// sampleProbeIrradiancePair with the clear coat's reflected direction in the same pass over the
 /// probes: the weights are the base normal's, which the coat's differs from only by a normal map. A
 /// pass of its own cost a coat another 1.0-1.6 ms at 1080p (RX 6900 XT, Dozen, every feature on).
+/// In a translucent variant, the irradiance about the flipped normal too, for what the surface lets through: from the
+/// same probes, those on the front's side, since the weights are the front's.
 bool sampleProbeIrradianceLayered(float3 worldPos, float3 N, float3 R, float3 V, PbrLayers layers,
-                                  out float3 irradianceN, out float3 irradianceR, out float3 irradianceCoat)
+                                  out float3 irradianceN, out float3 irradianceR, out float3 irradianceCoat
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+                                  , out float3 irradianceBack
+#endif
+                                  )
 {
     irradianceN = float3(0.0, 0.0, 0.0);
     irradianceR = float3(0.0, 0.0, 0.0);
     irradianceCoat = float3(0.0, 0.0, 0.0);
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    irradianceBack = float3(0.0, 0.0, 0.0);
+#endif
     ProbeCell cell;
     if (!probeCell(worldPos, N, V, cell)) return false;
     bool coated = layers.clearcoat > 0.0;
@@ -408,6 +499,11 @@ bool sampleProbeIrradianceLayered(float3 worldPos, float3 N, float3 R, float3 V,
     float3 sumN = float3(0.0, 0.0, 0.0);
     float3 sumR = float3(0.0, 0.0, 0.0);
     float3 sumCoat = float3(0.0, 0.0, 0.0);
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    bool translucent = layers.isTranslucent();
+    float2 octBack = octEncode(-N);
+    float3 sumBack = float3(0.0, 0.0, 0.0);
+#endif
     float weightSum = 0.0;
     for (int corner = 0; corner < 8; corner++)
     {
@@ -417,6 +513,9 @@ bool sampleProbeIrradianceLayered(float3 worldPos, float3 N, float3 R, float3 V,
         sumN += probeIrradianceAt(coords, octN) * weight;
         sumR += probeIrradianceAt(coords, octR) * weight;
         if (coated) sumCoat += probeIrradianceAt(coords, octCoat) * weight;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+        if (translucent) sumBack += probeIrradianceAt(coords, octBack) * weight;
+#endif
         weightSum += weight;
     }
     if (weightSum <= 0.0) return false;
@@ -424,6 +523,9 @@ bool sampleProbeIrradianceLayered(float3 worldPos, float3 N, float3 R, float3 V,
     irradianceN = sumN * scale;
     irradianceR = sumR * scale;
     irradianceCoat = sumCoat * scale;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    irradianceBack = sumBack * scale;
+#endif
     return true;
 }
 
@@ -468,18 +570,34 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // surface with a specular strength or an IOR of its own has the extensions' instead: the strength.
     float f90 = clamp(dot(F0, float3(16.67, 16.67, 16.67)), metallic, 1.0);
     float f90i = clamp(50.0 * F0.g, metallic, 1.0);
+    // The reflectance of the surface's dielectric share, whose reflection its diffuse pays for (#593).
+    float3 dielectricReflectance = float3(0.04, 0.04, 0.04);
+    float dielectricF90 = 1.0;
     if (layers.hasDielectric())
     {
-        F0 = lerp(dielectricF0(layers.ior, layers.specular, layers.specularColor), baseColor.rgb, metallic);
+        dielectricReflectance = dielectricF0(layers.ior, layers.specular, layers.specularColor);
+        dielectricF90 = layers.specular;
+        F0 = lerp(dielectricReflectance, baseColor.rgb, metallic);
         f90 = lerp(layers.specular, 1.0, metallic);
         f90i = f90;
     }
+    // The largest of its channels, as KHR_materials_specular has it.
+    float dielectric = max3(dielectricReflectance);
     float3 coatLight = float3(0.0, 0.0, 0.0);
     PbrLayerTerms terms = pbrLayerTerms(input, N, V, F0, layers);
     // The lights take the film's reflectance itself, the environment the F0 that stands for it.
     float3 lightF0 = F0;
     if (layers.isIridescent())
-        F0 = lerp(F0, schlickF0(terms.iridescentFresnel, saturate(dot(N, V))), layers.iridescence);
+    {
+        float3 filmed = lerp(F0, schlickF0(terms.iridescentFresnel, saturate(dot(N, V))), layers.iridescence);
+        // The film is worked out over the whole surface's F0, not over each share's. What it adds to that F0 it is
+        // taken to add to the dielectric share's, channel by channel, which is exact where `metallic` is 0; and that
+        // share reflects at least what a metal share reflecting everything would leave of the filmed F0, so that the
+        // two shares together never return more than the surface receives.
+        dielectric = saturate(max(max3(dielectricReflectance + (filmed - F0)),
+            (max3(filmed) - metallic) / max(1.0 - metallic, 1e-3)));
+        F0 = filmed;
+    }
 #endif
 
     // Filament/Godot multiscatter energy compensation, computed once per fragment from the
@@ -487,6 +605,13 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // multiplies every specular lobe — each direct light and the sky reflection.
     float2 envAb = envBrdfAb(roughness, clamp(dot(N, V), 0.0001, 1.0));
     float3 energyComp = energyCompensation(F0, envAb.x + envAb.y);
+    // What the diffuse loses to the reflection (#593). A metal has no diffuse, so it is the dielectric share's: the
+    // sum never exceeds what the surface receives.
+#ifdef PARADISE_PBR_LAYERED_MATERIAL
+    float reflected = reflectionAlbedo(dielectric, dielectricF90, envAb);
+#else
+    float reflected = reflectionAlbedo(0.04, 1.0, envAb);
+#endif
 
     // Direct lighting. Forward+: the lights of this fragment's froxel, the directional ones among
     // them. Without clustering (clusterParams.x < 1) every live slot shades. Lowest slot first
@@ -534,6 +659,7 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
                 metallic,
                 roughness,
                 energyComp,
+                reflected,
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
                 f90,
                 layers,
@@ -562,8 +688,16 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     bool probeLit = false;
 #ifdef PARADISE_PBR_LAYERED_MATERIAL
     float3 probeCoat = float3(0.0, 0.0, 0.0);
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    // The ambient that lights the back of the surface, for what it lets through: each branch below finds it about the
+    // flipped normal as it finds the front's.
+    float3 hemisphereBack = float3(0.0, 0.0, 0.0);
+    if (probeVolume.origin.w > 0.5 && input.instanceHighlight.z < 0.5
+        && sampleProbeIrradianceLayered(input.worldPos, N, R, V, layers, probeIrradiance, probeReflected, probeCoat, hemisphereBack))
+#else
     if (probeVolume.origin.w > 0.5 && input.instanceHighlight.z < 0.5
         && sampleProbeIrradianceLayered(input.worldPos, N, R, V, layers, probeIrradiance, probeReflected, probeCoat))
+#endif
 #else
     if (probeVolume.origin.w > 0.5 && input.instanceHighlight.z < 0.5
         && sampleProbeIrradiancePair(input.worldPos, N, R, V, probeIrradiance, probeReflected))
@@ -575,6 +709,9 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     else if (frame.ambientGround.w > 0.5)
     {
         hemisphereColor = frame.ambient.rgb; // flat ambient
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+        hemisphereBack = hemisphereColor;
+#endif
     }
     else if (frame.ambientSh[0].w > 0.5)
     {
@@ -591,6 +728,11 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         sh += frame.ambientSh[7].rgb * (1.092548 * n.x * n.z);
         sh += frame.ambientSh[8].rgb * (0.546274 * (n.x * n.x - n.y * n.y));
         hemisphereColor = max(sh, 0.0);
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+        // The linear band alone changes sign with the normal.
+        float3 linearBand = (frame.ambientSh[1].rgb * n.y + frame.ambientSh[2].rgb * n.z + frame.ambientSh[3].rgb * n.x) * 0.488603;
+        hemisphereBack = max(sh - 2.0 * linearBand, 0.0);
+#endif
     }
     else
     {
@@ -601,6 +743,12 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         hemisphereColor = hemisphere < 0.5
             ? lerp(groundColor, equatorColor, hemisphere * 2.0)
             : lerp(equatorColor, skyColor, (hemisphere - 0.5) * 2.0);
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+        float below = 1.0 - hemisphere;
+        hemisphereBack = below < 0.5
+            ? lerp(groundColor, equatorColor, below * 2.0)
+            : lerp(equatorColor, skyColor, (below - 0.5) * 2.0);
+#endif
     }
     // Screen-space and ray-traced AO also darken only the ambient, like Godot.
     occlusion *= computeSsao(input.position.xy, input.worldPos, N);
@@ -612,7 +760,6 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
     // their bounce term must not have it. Scaling here again would make the sky share of the
     // indirect light exposure² while the bounce share stays exposure¹.
     float exposure = probeLit ? 1.0 : max(frame.ambient.a, 0.0);
-    float3 ambient = hemisphereColor * exposure * baseColor.rgb * (1.0 - metallic) * occlusion;
 
     // Probe irradiance approximates reflected radiance: accurate for rough surfaces, blurred for
     // polished ones. This prevents unlit metals inside rooms; use sky LUTs outside the volume.
@@ -639,6 +786,19 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         ssrConfidence = ssrSample.a * onSurface;
 #endif
     }
+    // The ambient's diffuse loses what the environment's reflection below returns in its place (#593): all of
+    // `reflected` where the probes or the sky are reflected, the screen-space reflection's weight of it where that
+    // stands alone, and nothing where the environment has no reflection to pay for.
+    float environmentReflected = reflected * (probeLit || frame.aaSettings.x > 0.5 ? 1.0 : ssrWeight);
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    // The two shares of the diffuse light, as evaluateDirectLight has them: the front's reflected, the back's let through.
+    float3 ambient = (hemisphereColor * baseColor.rgb * (1.0 - layers.diffuseTransmission)
+        + hemisphereBack * layers.diffuseTransmissionColor * layers.diffuseTransmission)
+        * (exposure * (1.0 - metallic) * (1.0 - environmentReflected) * occlusion);
+#else
+    float3 ambient = hemisphereColor * baseColor.rgb
+        * (exposure * (1.0 - metallic) * (1.0 - environmentReflected) * occlusion);
+#endif
     if (probeLit)
     {
         ambient += probeReflected * energyComp * (F0 * envAb.x + f90i * envAb.y) * occlusion * (1.0 - ssrWeight);

@@ -235,6 +235,64 @@ public class MaterialRecordTests
         GpuDrivenTests.AssertNearlySame(bound.Image, many.Image, tolerance: 0, allowed: 0);
     }
 
+    /// <summary>Twenty-four cubes of base and coated materials under <paramref name="decals"/> hard-edged decals projected
+    /// down onto them, drawn GPU-driven; the materials' records in use, and the frame.</summary>
+    private static (int Records, int MaterialBreaks, byte[] Image) DrawDecals(
+        IReadbackRenderer backend, int decals, bool records, bool lightCulling)
+    {
+        var switches = new FeatureSwitches();
+        switches.Set(PbrFeatures.LightCulling.Id, lightCulling);
+        using var pbr = new PbrRenderer(backend, switches, Size, Size) { DecalBudget = PbrDecals.MaxDecals };
+        var (vertices, indices) = Procedural.UnitCube();
+        var scene = EmptyScene(occlusion: false, 6, 4);
+        scene.Visibility.MaterialRecords = records;
+        for (var i = 0; i < 24; i++)
+            scene.Instances.Add(new PbrInstance
+            {
+                Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, AddMaterial(pbr, i % 2, i, 0))]),
+                Model = Matrix4x4.CreateScale(0.45f) * Matrix4x4.CreateTranslation((i % 6 - 2.5f) * 1.15f, 0f, -(i / 6) * 1.15f),
+            });
+        var tints = Enumerable.Range(0, 4).Select(m => new PbrDecalMaterial { Color = new Vector4(m % 2, m / 2, 1f - m / 3f, 0.8f) }).ToArray();
+        var side = Math.Max((int)MathF.Ceiling(MathF.Sqrt(decals)), 1);
+        for (var i = 0; i < decals; i++)
+            scene.Decals.Volumes.Add(new PbrDecal
+            {
+                Material = tints[i % tints.Length],
+                Model = Matrix4x4.CreateScale(7.5f / side * 1.6f, 5f / side * 1.6f, 1f) * Matrix4x4.CreateRotationX(-MathF.PI / 2f)
+                    * Matrix4x4.CreateRotationY(i * 0.7f)
+                    * Matrix4x4.CreateTranslation(((i % side + 0.5f) / side - 0.5f) * 7.5f, 0.2f, ((i / side + 0.5f) / side - 0.5f) * 5f - 1.7f),
+                Order = i * 7 % 5,
+                EdgeFade = 0f,
+                DepthFade = 0f,
+            });
+        for (var frame = 0; frame < 2; frame++) GpuDrivenTests.Render(backend, pbr, scene);
+        return (pbr.Materials.Records?.RecordCount ?? 0, pbr.LastPathReport.Runs(PbrGeometryPass.Main).MaterialBreaks,
+            backend.ReadbackColor(out _, out _).ToArray());
+    }
+
+    /// <summary>The record programs are scene programs too, compiled from the headers the bound ones are: they walk the
+    /// decals of the fragment's froxel (#621), from the masks and, past 64 decals, the lists, and draw what the bind
+    /// groups' programs draw and what a frame without the light grid, walking every decal, draws.</summary>
+    [Test]
+    [Arguments(40)]
+    [Arguments(200)]
+    public async Task records_draw_the_decals_of_a_froxel_as_bind_groups_do(int decals)
+    {
+        using var backend = CreateOrSkip();
+        if (backend is null) return;
+        var bare = DrawDecals(backend, 0, records: true, lightCulling: true);
+        var read = DrawDecals(backend, decals, records: true, lightCulling: true);
+        var bound = DrawDecals(backend, decals, records: false, lightCulling: true);
+        var walked = DrawDecals(backend, decals, records: true, lightCulling: false);
+
+        await Assert.That(read.Records).IsEqualTo(24);
+        await Assert.That(read.MaterialBreaks).IsEqualTo(0);
+        await Assert.That(bound.MaterialBreaks).IsGreaterThanOrEqualTo(20);
+        await Assert.That(read.Image.Zip(bare.Image).Count(pair => pair.First != pair.Second)).IsGreaterThan(1000);
+        GpuDrivenTests.AssertNearlySame(bound.Image, read.Image, tolerance: 0, allowed: 0);
+        GpuDrivenTests.AssertNearlySame(walked.Image, read.Image, tolerance: 0, allowed: 0);
+    }
+
     /// <summary>Two renderers draw the same scene frame by frame, one from records and one from bind groups, while three
     /// materials with textures of their own leave it and three join it every frame.</summary>
     [Test]
@@ -359,6 +417,110 @@ public class MaterialRecordTests
         GpuDrivenTests.AssertNearlySame(bound, read, tolerance: 0, allowed: 0);
     }
 
+    /// <summary>A translucent material (#605) is one the GPU-driven path draws and no record holds: it keeps its bind group
+    /// and draws beside the records through its own program, as a material past the table does, and the image is that of
+    /// bind groups alone.</summary>
+    [Test]
+    public async Task a_translucent_material_keeps_its_bind_group_and_draws_beside_the_records()
+    {
+        using var backend = CreateOrSkip();
+        if (backend is null) return;
+        byte[] Draw(bool records, out int[] recordOf, out PbrMaterialVariant[] variants, out PbrRunCounts runs)
+        {
+            using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+            // Four plain materials, then four leaves: a light behind the cubes shows what the leaves let through.
+            var ids = Enumerable.Range(0, 8)
+                .Select(seed => pbr.Materials.AddMaterial(new PbrMaterialDesc
+                {
+                    BaseColorFactor = Color(seed), RoughnessFactor = 0.5f,
+                    DiffuseTransmission = seed < 4 ? null : new PbrDiffuseTransmission { Factor = 0.6f, ColorFactor = new Vector3(0.3f, 0.9f, 0.4f) },
+                }))
+                .ToArray();
+            recordOf = [.. ids.Select(pbr.Materials.RecordOf)];
+            variants = [.. ids.Select(pbr.Materials.VariantOf)];
+            var (vertices, indices) = Procedural.UnitCube();
+            var scene = EmptyScene(occlusion: false, 4, 2);
+            scene.Visibility.MaterialRecords = records;
+            scene.Lights.Add(new PbrLight { Type = PbrLightType.Directional, Direction = Vector3.Normalize(new Vector3(-0.2f, -0.6f, -1f)), Intensity = 2f });
+            for (var i = 0; i < 8; i++)
+                scene.Instances.Add(new PbrInstance
+                {
+                    Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, ids[i])]),
+                    Model = Matrix4x4.CreateScale(0.45f) * Matrix4x4.CreateTranslation((i % 4 - 1.5f) * 1.15f, 0f, -(i / 4) * 1.15f),
+                });
+            for (var frame = 0; frame < 2; frame++) GpuDrivenTests.Render(backend, pbr, scene);
+            runs = pbr.LastPathReport.Runs(PbrGeometryPass.Main);
+            return backend.ReadbackColor(out _, out _).ToArray();
+        }
+
+        var bound = Draw(records: false, out _, out _, out var boundRuns);
+        var read = Draw(records: true, out var recordOf, out var variants, out var readRuns);
+        await Assert.That(variants.Take(4).All(static variant => variant == PbrMaterialVariant.Base)).IsTrue();
+        await Assert.That(variants.Skip(4).All(static variant => variant == PbrMaterialVariant.CoatedTranslucent)).IsTrue();
+        await Assert.That(recordOf.Take(4).All(static record => record >= 0)).IsTrue();
+        await Assert.That(recordOf.Skip(4).All(static record => record == -1)).IsTrue();
+        // The four plain materials in one run from their records, then, through the translucent program, a run for each
+        // leaf, which binds its group.
+        await Assert.That(readRuns.Runs).IsEqualTo(5);
+        await Assert.That(readRuns.PipelineBreaks).IsEqualTo(1);
+        await Assert.That(readRuns.MaterialBreaks).IsEqualTo(3);
+        await Assert.That(boundRuns.MaterialBreaks).IsEqualTo(6);
+        GpuDrivenTests.AssertNearlySame(bound, read, tolerance: 0, allowed: 0);
+    }
+
+    /// <summary>The same choice as far as it shows without a device: on a backend that says it has bindless tables, a
+    /// translucent material gets no record, a plain one does, and a GPU-driven frame builds the record program's pipeline
+    /// for the one and the translucent program's own for the other, with no record program of a translucent variant asked
+    /// for.</summary>
+    [Test]
+    public async Task without_a_device_a_translucent_material_gets_no_record_and_its_own_programs_pipeline()
+    {
+        var backend = new ResourceTrackingRenderer { SupportsBindless = true, SupportsIndirectFirstInstance = true };
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
+        await Assert.That(pbr.SupportsMaterialRecords).IsTrue();
+        var plain = pbr.Materials.AddMaterial(new PbrMaterialDesc { RoughnessFactor = 0.5f });
+        var leaf = pbr.Materials.AddMaterial(new PbrMaterialDesc
+        {
+            RoughnessFactor = 0.5f, DiffuseTransmission = new PbrDiffuseTransmission { Factor = 0.6f },
+        });
+        var sheenLeaf = pbr.Materials.AddMaterial(new PbrMaterialDesc
+        {
+            RoughnessFactor = 0.5f, DiffuseTransmission = new PbrDiffuseTransmission { Factor = 0.6f },
+            Sheen = new PbrSheen { ColorFactor = new Vector3(0.5f), RoughnessFactor = 0.5f },
+        });
+        await Assert.That(pbr.Materials.VariantOf(leaf)).IsEqualTo(PbrMaterialVariant.CoatedTranslucent);
+        await Assert.That(pbr.Materials.VariantOf(sheenLeaf)).IsEqualTo(PbrMaterialVariant.LayeredTranslucent);
+        await Assert.That(pbr.Materials.RecordOf(plain)).IsGreaterThanOrEqualTo(0);
+        await Assert.That(pbr.Materials.RecordOf(leaf)).IsEqualTo(-1);
+        await Assert.That(pbr.Materials.RecordOf(sheenLeaf)).IsEqualTo(-1);
+        await Assert.That(pbr.Materials.DrawRecordOf(leaf)).IsEqualTo(-1);
+        await Assert.That(pbr.Materials.Records!.RecordCount).IsEqualTo(1);
+
+        var (vertices, indices) = Procedural.UnitCube();
+        var scene = EmptyScene(occlusion: false, 3, 1);
+        foreach (var (material, i) in new[] { plain, leaf, sheenLeaf }.Select(static (material, i) => (material, i)))
+            scene.Instances.Add(new PbrInstance
+            {
+                Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, material)]),
+                Model = Matrix4x4.CreateScale(0.45f) * Matrix4x4.CreateTranslation((i - 1) * 1.15f, 0f, 0f),
+            });
+        pbr.RenderFrame(scene);
+        pbr.RenderFrame(scene);
+
+        var report = pbr.LastPathReport;
+        await Assert.That(report.GpuDriven).IsTrue();
+        await Assert.That(report.Content(PbrPathReason.None).Instances).IsEqualTo(3);
+        // One run from the record, then one for each leaf's program and bind group.
+        var runs = report.Runs(PbrGeometryPass.Main);
+        await Assert.That(runs.Runs).IsEqualTo(3);
+        await Assert.That(runs.PipelineBreaks).IsEqualTo(2);
+        var programs = backend.Pipelines.Values.Select(static program => program.Name ?? "").ToHashSet(StringComparer.Ordinal);
+        await Assert.That(programs).Contains(MaterialPrograms.RecordProgram);
+        await Assert.That(programs).Contains("Shaders.pbrInstancedCoatedTranslucent");
+        await Assert.That(programs).Contains("Shaders.pbrInstancedLayeredTranslucent");
+        await Assert.That(programs.Where(static name => name.Contains("pbrBindless", StringComparison.Ordinal))).IsEquivalentTo(new[] { MaterialPrograms.RecordProgram });
+    }
+
     [Test]
     public async Task a_freed_slot_waits_for_the_frames_that_could_read_it()
     {
@@ -427,9 +589,10 @@ public class MaterialRecordTests
         await Assert.That(pbr.Materials.RecordOf(past)).IsEqualTo(-1);
     }
 
-    /// <summary>The stock record programs are built for every variant, read one record layout and bind one group 2.</summary>
+    /// <summary>The stock record programs are built for every variant but the translucent ones (#605), read one record layout
+    /// and bind one group 2.</summary>
     [Test]
-    public async Task every_variant_has_a_record_program_that_binds_the_one_table()
+    public async Task every_variant_but_the_translucent_ones_has_a_record_program_that_binds_the_one_table()
     {
         var shared = ShaderPrograms.FindGroup(ShaderPrograms.Load(MaterialPrograms.RecordProgram), 2);
         await Assert.That(shared.Entries.Select(entry => (entry.Binding, entry.Type, entry.Count))).IsEquivalentTo(new[]
@@ -438,8 +601,15 @@ public class MaterialRecordTests
             (2u, BindingResourceType.Sampler, 1u),
             (63u, BindingResourceType.SampledTexture, 0u),
         });
+        // A translucent variant's block is in no record: it has no record program, and its materials keep their bind groups.
+        await Assert.That(PbrMaterialVariants.All.Where(static info => info.RecordProgram is null).Select(static info => info.Variant))
+            .IsEquivalentTo(PbrMaterialVariants.All.Where(static info => info.Translucent).Select(static info => info.Variant));
+        var embedded = typeof(PbrRenderer).Assembly.GetManifestResourceNames();
+        await Assert.That(embedded.Where(static name => name.Contains("pbrBindless", StringComparison.Ordinal)
+            && name.Contains("Translucent", StringComparison.Ordinal))).IsEmpty();
         foreach (var info in PbrMaterialVariants.All)
         {
+            if (info.RecordProgram is null) continue;
             var program = ShaderPrograms.Load(info.RecordProgram);
             ShaderStruct.VerifyStorage<MaterialRecordGpu>(program, "materialRecords");
             await Assert.That(ShaderPrograms.FindGroup(program, 2).Entries.SequenceEqual(shared.Entries)).IsTrue().Because(info.RecordProgram);

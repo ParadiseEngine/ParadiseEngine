@@ -43,7 +43,8 @@ public sealed record PbrLight
     public float ShadowSourceRadius { get; set; } = 0.1f;
     /// <summary>PCSS directional emitter angular diameter in degrees (the sun is about 0.53°).</summary>
     public float ShadowAngularDiameter { get; set; } = 0.53f;
-    // Godot LIGHT_PARAM_SPECULAR: scales the specular lobe only (default 0.5 — Godot's own).
+    // Godot LIGHT_PARAM_SPECULAR: scales the specular lobe (default 0.5 — Godot's own), and with it what a
+    // dielectric's diffuse loses to that lobe under this light, up to all of it at 1 (#593).
     public float Specular { get; set; } = 0.5f;
     // Godot LIGHT_PARAM_SIZE: directional = angular diameter in DEGREES; point/spot = world
     // radius in meters. 0 = punctual (no highlight softening).
@@ -358,6 +359,16 @@ public sealed record PbrInstancing
     /// without reorder permission and alpha-masked draws form boundaries; blended draws retain depth order.
     /// Requires instancing and the draw preparation feature to be enabled.</remarks>
     public bool PackAndRegroup { get; set; }
+
+    /// <summary>Orders opaque draws by what binds a pipeline in the main pass: program and variant, culling and winding,
+    /// and the vertex stream.</summary>
+    /// <remarks>Disabled by default. A stable sort that packs nothing: draws of one pipeline keep the order they came
+    /// in, and pipelines the order they first appear in. With <see cref="PackAndRegroup"/> it orders the groups instead,
+    /// each program's in the order they first appear. Like regrouping it can change the winner at equal depth, and it
+    /// stays inside the same boundaries: custom programs without reorder permission and alpha-masked draws; blended
+    /// draws retain depth order. It applies whether or not <see cref="Enabled"/> is set, and requires the draw
+    /// preparation feature.</remarks>
+    public bool OrderByProgram { get; set; }
 }
 
 /// <summary>The geometry participating in probe GI, independently of the rendered instance set.</summary>

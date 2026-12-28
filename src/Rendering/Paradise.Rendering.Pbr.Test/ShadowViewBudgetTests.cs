@@ -71,10 +71,14 @@ public class ShadowViewBudgetTests
     public async Task views_past_the_budget_go_by_priority_each_light_whole_and_are_counted_and_logged_once()
     {
         var log = new Capture();
-        using var pbr = new PbrRenderer(new ResourceTrackingRenderer(), new FeatureSwitches(), 16, 16, logger: log);
+        var backend = new ResourceTrackingRenderer();
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16, logger: log);
         var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
         shadows.AtlasSize = 8192;
         shadows.ShareAtlas = true;
+        // What lighting.slang's shadowViewCount() returns to a shader: the views the frame planned.
+        var uniforms = backend.Buffers.Single(static buffer => buffer.Value.Name == "PbrFrameUniforms").Key;
+        int Counted() => (int)MemoryMarshal.Read<FrameUniformsGpu>(backend.BufferData[uniforms]).ShadowFilter.W;
         // A sun's four cascades and a hundred point lights: 604 views. The last light matters most.
         var scene = Grid(pbr, 10, 10, sun: true);
         scene.Lights[100].ShadowPriority = 5;
@@ -85,6 +89,7 @@ public class ShadowViewBudgetTests
         await Assert.That(shadows.ViewLimit).IsEqualTo(384);
         // The last light's six, the sun's four and 62 lights' 372: the next light's six would pass 384.
         await Assert.That(shadows.Views.Count).IsEqualTo(382);
+        await Assert.That(Counted()).IsEqualTo(382);
         await Assert.That(shadows.LightsWithoutShadow).IsEqualTo(37);
         await Assert.That(shadows.LightsPastViewLimit).IsEqualTo(37);
         var lit = shadows.Views.Select(view => view.LightIndex).Distinct().Order().ToArray();
@@ -98,6 +103,7 @@ public class ShadowViewBudgetTests
         shadows.ViewBudget = FrameUniformsGpu.MaxShadowViews;
         pbr.RenderFrame(scene);
         await Assert.That(shadows.Views.Count).IsEqualTo(604);
+        await Assert.That(Counted()).IsEqualTo(604);
         await Assert.That(shadows.LightsWithoutShadow).IsEqualTo(0);
         await Assert.That(Shadowed(shadows)).IsEqualTo(101);
         await Assert.That(log.Warnings.Count).IsEqualTo(1);

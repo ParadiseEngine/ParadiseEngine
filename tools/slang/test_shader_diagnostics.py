@@ -2,9 +2,9 @@
 
 A game shader that names a deprecated name builds with a warning at each use that names the replacement, on
 every build, and MSBuild's warning settings apply to it; a shader that does not compile fails the build with
-an error at its file and line (#554). That is how a PBR shader API version's shims warn; not every
-version has one, so the shader here deprecates two names of its own, a function and a property of the frame
-uniforms, as a shim would.
+an error at its file and line (#554). That is how a PBR shader API version's shims warn; shader API 5 has
+none, so the shader here deprecates two names of its own, a function and a property of the frame uniforms,
+as a shim would.
 """
 
 import pathlib

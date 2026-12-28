@@ -1043,10 +1043,12 @@ public static partial class AssetExtractor
             "IridescenceFactor", "IridescenceIor", "IridescenceThicknessMinimum", "IridescenceThicknessMaximum",
             "IridescenceUvOffset", "IridescenceUvScale", "IridescenceUvRotation",
             "TransmissionUvOffset", "TransmissionUvScale", "TransmissionUvRotation",
+            "DiffuseTransmissionFactor", "DiffuseTransmissionColorFactor",
+            "DiffuseTransmissionUvOffset", "DiffuseTransmissionUvScale", "DiffuseTransmissionUvRotation",
             "BaseColorTexture", "MetallicRoughnessTexture", "NormalTexture", "OcclusionTexture", "EmissiveTexture",
             "ClearcoatTexture", "ClearcoatRoughnessTexture", "ClearcoatNormalTexture", "SheenColorTexture", "SheenRoughnessTexture",
             "AnisotropyTexture", "SpecularColorTexture", "SpecularTexture", "IridescenceTexture", "IridescenceThicknessTexture",
-            "TransmissionTexture",
+            "TransmissionTexture", "DiffuseTransmissionColorTexture", "DiffuseTransmissionTexture",
             "BaseColorFactor", "EmissiveFactor",
         ];
 
@@ -1133,6 +1135,14 @@ public static partial class AssetExtractor
             AddPackedUvTransform(table, "Iridescence", ("IridescenceTexture", material.Iridescence?.Texture),
                 ("IridescenceThicknessTexture", material.Iridescence?.ThicknessTexture), foldedTransforms);
             AddUvTransform(table, "Transmission", material.TransmissionTexture?.UvTransform ?? GltfUvTransform.Identity);
+            if (material.DiffuseTransmission is { } diffuseTransmission)
+            {
+                table.Add("DiffuseTransmissionFactor", Widen(diffuseTransmission.Factor));
+                table.Add("DiffuseTransmissionColorFactor", Triple(diffuseTransmission.ColorFactor));
+            }
+
+            AddPackedUvTransform(table, "DiffuseTransmission", ("DiffuseTransmissionColorTexture", material.DiffuseTransmission?.ColorTexture),
+                ("DiffuseTransmissionTexture", material.DiffuseTransmission?.Texture), foldedTransforms);
 
             foreach (var (key, image) in new[]
             {
@@ -1162,6 +1172,8 @@ public static partial class AssetExtractor
                 ("IridescenceTexture", material.Iridescence?.Texture),
                 ("IridescenceThicknessTexture", material.Iridescence?.ThicknessTexture),
                 ("TransmissionTexture", material.TransmissionTexture),
+                ("DiffuseTransmissionColorTexture", material.DiffuseTransmission?.ColorTexture),
+                ("DiffuseTransmissionTexture", material.DiffuseTransmission?.Texture),
             })
             {
                 if (use is not { } texture) continue;

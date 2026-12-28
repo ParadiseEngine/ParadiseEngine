@@ -312,6 +312,5 @@ custom shader that calls `shadePbrCore` is unaffected; one that read `clusterMas
 itself built with shader API 4's deprecation warnings and no longer compiles against shader API 5, which
 removed those shims: it reads through those accessors (`Shaders/SHADER_API.md`).
 
-A frame's shadow views are counted in `frame.shadowFilter.w`, read through `shadowViewCount()`. The constant
-`MaxShadowViews` that bounded them at 384 is a deprecated shim of shader API 6, worth 4,096, the most a
-[budget](#view-budget-583) can be.
+A frame's shadow views are counted in `frame.shadowFilter.w`, read through `shadowViewCount()`. The shader constant
+`MaxShadowViews` is 4,096, the most a [budget](#view-budget-583) can be, where it was the 384 a frame was held to.

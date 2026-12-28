@@ -65,7 +65,8 @@ The two buckets batch differently because of what the depth test keeps:
   later draw earlier could change which motion a texel gets. Opaque draws therefore batch as
   well as the scene's order lets them. `PbrInstancing.PackAndRegroup` reorders the frame's
   opaque draws by primitive, where their materials allow it, before any pass draws them, so
-  with it on the motion pass batches what the main pass does.
+  with it on the motion pass batches what the main pass does. `PbrInstancing.OrderByProgram`
+  orders them by main-pass pipeline at the same point, and the motion pass draws that order.
 - Blended draws regroup by geometry across the whole bucket. Each of them writes zero motion
   wherever it passes the depth test, so a texel ends up zero if any blended fragment there is
   nearer than the opaque depth, and keeps the opaque motion otherwise; the depth left is the

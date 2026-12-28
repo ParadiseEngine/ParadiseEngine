@@ -256,6 +256,24 @@ coordinates, it leaves them out (zero) for an anisotropic material without a nor
 isotropic; any other mesh without tangents gets +X, along which its highlights would stretch. The contract is in
 [layered materials](../../../docs/development/rendering.md#layered-materials).
 
+`PbrMaterialDesc.DiffuseTransmission` (`KHR_materials_diffuse_transmission`) is for thin surfaces that let diffuse light
+through, such as leaves and paper: `Factor` of the diffuse light that falls on one side leaves the other, tinted by
+`ColorFactor`, and the rest is reflected.
+
+```csharp
+var leaf = renderer.Materials.AddMaterial(new PbrMaterialDesc
+{
+    BaseColorFactor = new Vector4(0.2f, 0.5f, 0.1f, 1), AlphaMode = PbrAlphaMode.Mask,
+    DiffuseTransmission = new PbrDiffuseTransmission { Factor = 0.6f, ColorFactor = new Vector3(0.6f, 0.9f, 0.2f) },
+}, new PbrMaterialTextures { BaseColor = leafColor });
+```
+
+A light behind the leaf lights its front, and the light's shadow is read on the light's side, so the leaf is shadowed by
+what stands between it and the light and not by itself. Only the stock programs shade it, through *translucent* variants
+that no other material draws through; a surface shader's or a whole program's material draws without it, and the renderer
+logs so. On the GPU-driven path it is not read from a material record: it keeps its bind group there and ends a
+multi-draw. See [translucent materials](../../../docs/development/rendering.md#translucent-materials).
+
 ## Extended materials
 
 A material with a texture of one of glTF's material extensions (`PbrMaterialTextures.Clearcoat` and on), or with
@@ -462,6 +480,24 @@ the benchmark's field took the main pass from 1.11 to 2.10 ms, and 1,024 crowded
 7.54 ms (Dawn, D3D12); assigning them to froxels took 0.33 ms or less. Shadows have a budget of their own,
 `ShadowFeature.ViewBudget`: 384 shadow views a frame by default, up to 4,096
 ([SHADOWS.md](SHADOWS.md#view-budget-583)).
+
+## How many decals and fog volumes a frame holds
+
+`PbrRenderer.DecalBudget` and `PbrRenderer.FogVolumeBudget` are the same kind of limit for decals and local fog
+volumes (#621): 256 by default, up to 1,024 (`PbrDecals.MaxDecals`, `PbrFogVolume.MaxPerScene`), and no
+reservation.
+
+```csharp
+renderer.DecalBudget = 1024;
+renderer.FogVolumeBudget = 512;
+```
+
+A frame draws the first valid, enabled decals of `scene.Decals.Volumes` and holds the first volumes of
+`scene.FogVolumes`; `LastDroppedDecals` and `LastDroppedFogVolumes` count the rest, and the first frame that leaves
+any out logs a warning. Both are assigned to the light grid's froxels with the lights, so a fragment pays for the
+decals near it and a fog sample for the volumes near it, not for every one in the scene. Decals also share one
+texture array of 85 materials; a decal whose material does not fit is counted and reported the same way
+([decals](../../../docs/rendering/decals.md), [fog](FOG.md)).
 
 ## GI hit-light culling
 

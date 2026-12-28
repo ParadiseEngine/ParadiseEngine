@@ -7,8 +7,6 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <Nullable>enable</Nullable>
-    <!-- deprecatedNameFixture.slang names the shader API 6 shim on purpose. -->
-    <NoWarn>$(NoWarn);SLANG31200</NoWarn>
   </PropertyGroup>
 
   <Import Project="$(MSBuildThisFileDirectory)../../Slang.targets" />

@@ -92,7 +92,7 @@ public class LightCullingTests
         return Vector3.Lerp(near, far, (-depth - near.Z) / (far.Z - near.Z));
     }
 
-    private static Matrix4x4 Projection(ProjectionCase kind, float aspect, float near, float far) => kind switch
+    internal static Matrix4x4 Projection(ProjectionCase kind, float aspect, float near, float far) => kind switch
     {
         ProjectionCase.Perspective => PbrMath.Perspective(MathF.PI / 3f, aspect, near, far),
         ProjectionCase.Orthographic => PbrMath.Orthographic(12f, aspect, near, far),

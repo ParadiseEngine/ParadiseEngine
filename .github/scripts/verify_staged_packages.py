@@ -17,7 +17,7 @@ second, net10.0 consumer: one of them depending on a package without a net10.0 b
 The consumer also compiles a game shader that includes the PBR and SDF packages' shader headers,
 so both packages must bring their include paths and the Slang toolchain whichever imports first,
 and a PBR material shader that tests the packaged headers' shader API version and names a deprecated
-name, as a version's shim is (not every version has one, so the shader deprecates one of its own, written with
+name, as a version's shim is (shader API 5 has none, so the shader deprecates one of its own, written with
 the material accessors): its build must warn at that name with the replacement, and its reflection record
 the version.
 It also builds a PBR surface shader, which the PBR package's build targets generate every pass's
@@ -121,11 +121,11 @@ void computeMain(uint3 id : SV_DispatchThreadID)
 }
 """, encoding="utf-8")
     (work / "consumerPbr.slang").write_text("""#include "Common/pbrCore.slang"
-#if !defined(PARADISE_PBR_SHADER_API) || PARADISE_PBR_SHADER_API < 6
+#if !defined(PARADISE_PBR_SHADER_API) || PARADISE_PBR_SHADER_API < 5
 #error "The packaged PBR headers define no shader API version"
 #endif
 
-// Not every shader API version has a shim: the packaged targets must report this name as they would one.
+// Shader API 5 deprecates no name: the packaged targets must report this one as they would a shim.
 [deprecated("consumer: oldGlow is materialUniforms().emissiveFactor")]
 float3 oldGlow() { return materialUniforms().emissiveFactor; }
 

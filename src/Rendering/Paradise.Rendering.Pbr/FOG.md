@@ -40,9 +40,16 @@ scene.FogVolumes.Add(new PbrFogVolume
 
 The box occupies [-0.5,+0.5] on each local axis before transformation. Overlapping boxes add
 extinction and combine their scattering albedos by density. Global density can be zero to draw
-local media alone. Up to 16 volumes are supported; non-finite, singular or projective transforms
-and excess volumes are rejected. Non-finite color and albedo components become zero; albedo is
-clamped to [0,1].
+local media alone. Non-finite, singular or projective transforms are rejected. Non-finite color and
+albedo components become zero; albedo is clamped to [0,1].
+
+A frame's fog holds up to `PbrRenderer.FogVolumeBudget` volumes: 256 by default, 1,024
+(`PbrFogVolume.MaxPerScene`) at most, the first of `scene.FogVolumes`. The rest hold no fog;
+`PbrRenderer.LastDroppedFogVolumes` counts them and the first frame that leaves any out logs a
+warning (before #621 a 17th volume threw). Light culling assigns the volumes to its light grid, so
+a sample tests the volumes near it rather than every one: a froxel's volumes for a cell of the
+froxel grid, and a screen tile's for a marched pixel, whose ray the grid's depths do not bound.
+With `rendering.lightCulling` off every sample tests every volume, and the fog is the same.
 
 Fog integrates front to back into HDR before temporal AA, bloom, and tone mapping. The
 near-plane ray origin is used for orthographic cameras; perspective rays originate at the
@@ -85,7 +92,9 @@ Three passes:
 1. `Fog.Froxels.Scatter` (compute) gives every cell its extinction and the light it scatters toward
    the eye: height fog, local volumes, the floor, and with `LightScattering` the shadowed
    directional light plus the point and spot lights the Forward+ light grid lists for the cell's
-   tile and depth. The grid reuses the light grid; it does not bin lights of its own.
+   tile and depth. The grid reuses the light grid; it does not bin lights of its own. The local
+   volumes come from the same froxel: the ones whose boxes reach it, or every volume where the
+   cell lies outside the light grid's depths.
 2. `Fog.Froxels.Accumulate` (compute) walks each column of cells front to back, storing the light
    gathered and the transmittance left at every slice.
 3. `Fog.Froxels.Apply` reads that volume once per pixel, trilinearly, at the distance of the
@@ -126,7 +135,12 @@ Ray–box intersections preserve thin-volume extinction even between samples, an
 resolved per pixel. Height density and lighting use midpoint samples; more steps improve rapidly
 varying density and shadow detail. Local lighting is approximated at the segment midpoint.
 
-Cost scales with pixels, steps, lights and local volumes: a Retina window pays four times what the
+A pixel clips the volumes binned to its 32-pixel screen tile: those whose boxes a ray through the
+tile can cross at any depth, before the camera's near plane and past its far plane too. It keeps
+the clipped intervals of the first 16 of them and clips the ones past 16 again at every step, so
+a tile that sees many volumes pays for them at each step.
+
+Cost scales with pixels, steps, lights and the local volumes a tile sees: a Retina window pays four times what the
 same window pays at 1×. Use it for fog that covers a small part of a modest target, or that needs
 exact thin-box extinction or per-pixel shadow edges.
 
@@ -157,7 +171,9 @@ reprojects for a moving one and restarts when it should, resizing, clamped setti
 steady-state allocation. The fifteen `FogTests` cover the march: phase normalization,
 Beer–Lambert attenuation, height falloff, opaque depth and infinite-far projection,
 thin/rotated/overlapping volumes, input validation, all three light types' shadow maps, coarse
-shadow-map bias, AA/bloom ordering, resizing and feature switches. Run them with:
+shadow-map bias, AA/bloom ordering, resizing and feature switches. `FroxelVolumeTests` compares the
+volumes' froxel and tile sets with their CPU twin and fogs of up to 300 volumes, on both
+integrations, from the sets and without them. Run them with:
 
 ```sh
 dotnet run --project src/Rendering/Paradise.Rendering.Pbr.Test -f net11.0 -- --treenode-filter '/*/*/FroxelFogTests/*' --maximum-parallel-tests 1

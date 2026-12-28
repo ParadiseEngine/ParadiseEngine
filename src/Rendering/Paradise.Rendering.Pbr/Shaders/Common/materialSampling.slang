@@ -339,13 +339,20 @@ struct ExtensionTexels
     float4 specular;
     float2 iridescence;
     float transmission;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    float4 diffuseTransmission; // rgb the color, a the factor
+#endif
 };
 
 /// Whether the material has any of them. A triplanar material's anisotropy runs along the projections without a texture too.
 bool readsExtensions<let Featured : bool>()
 {
     const uint any = MaterialClearcoatTexture | MaterialClearcoatNormalTexture | MaterialSheenTexture | MaterialAnisotropyTexture
-        | MaterialSpecularTexture | MaterialIridescenceTexture | MaterialTransmissionTexture;
+        | MaterialSpecularTexture | MaterialIridescenceTexture | MaterialTransmissionTexture
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+        | MaterialDiffuseTransmissionTexture
+#endif
+        ;
     return (materialExtendedUniforms().textures & any) != 0u
         || (Featured && materialIsTriplanar() && (materialUniforms().extensions & MaterialAnisotropy) != 0u);
 }
@@ -392,6 +399,13 @@ ExtensionTexels readExtensionTexels<let Mapping : int>(MaterialSampling sampling
     texels.transmission = 1.0;
     if ((textures & MaterialTransmissionTexture) != 0u)
         texels.transmission = readMapped<Mapping>(materialTexture(materialTransmissionTexture), materialExtendedUniforms().transmissionUv, sampling, axis).r;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+    // The translucent variants' own block has no accessor, since no record holds it: they compile bound only
+    // (Common/material.slang).
+    texels.diffuseTransmission = float4(1.0, 1.0, 1.0, 1.0);
+    if ((textures & MaterialDiffuseTransmissionTexture) != 0u)
+        texels.diffuseTransmission = readMapped<Mapping>(materialTexture(materialDiffuseTransmissionTexture), materialDiffuseTransmission.uv, sampling, axis);
+#endif
     return texels;
 }
 
@@ -411,6 +425,9 @@ ExtensionTexels readExtensions<let Featured : bool>(MaterialSampling sampling)
         texels.specular = float4(0.0, 0.0, 0.0, 0.0);
         texels.iridescence = float2(0.0, 0.0);
         texels.transmission = 0.0;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+        texels.diffuseTransmission = float4(0.0, 0.0, 0.0, 0.0);
+#endif
         [ForceUnroll]
         for (int axis = 0; axis < 3; axis++)
             if (sampling.weights[axis] > 0.0)
@@ -427,6 +444,9 @@ ExtensionTexels readExtensions<let Featured : bool>(MaterialSampling sampling)
                 texels.specular += weight * plane.specular;
                 texels.iridescence += weight * plane.iridescence;
                 texels.transmission += weight * plane.transmission;
+#ifdef PARADISE_PBR_DIFFUSE_TRANSMISSION
+                texels.diffuseTransmission += weight * plane.diffuseTransmission;
+#endif
             }
         texels.clearcoatNormal = normalize(texels.clearcoatNormal);
         texels.anisotropyDirection = float3(worldToTangent(texels.anisotropyDirection, sampling), 0.0);

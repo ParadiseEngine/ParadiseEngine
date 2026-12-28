@@ -145,7 +145,11 @@ internal sealed partial class WebGpuDevice : IDisposable
     internal int ShaderCacheCount => _shaderModuleCache.Count;
     internal int BindGroupLayoutCacheCount => _bindGroupLayoutCache.Count;
 
+    /// <summary>The references this device's objects were created with, released when it is disposed.</summary>
+    public NativeReferences References { get; }
+
     private bool _disposed;
+    private long _memoryPressure;
 
     // Where Dawn's callbacks for this device find its logger and pipeline cache (DawnDevice).
     private readonly nint _callbackSink;
@@ -155,13 +159,15 @@ internal sealed partial class WebGpuDevice : IDisposable
     public (long Hits, long Misses) CacheLookups =>
         _sink is { } sink ? (Interlocked.Read(ref sink.CacheHits), Interlocked.Read(ref sink.CacheMisses)) : (0, 0);
 
-    private WebGpuDevice(WgInstance instance, WgAdapter adapter, WgDevice device, WgQueue queue, nint callbackSink)
+    private WebGpuDevice(WgInstance instance, WgAdapter adapter, WgDevice device, WgQueue queue, nint callbackSink,
+        NativeReferences references)
     {
         Instance = instance;
         Adapter = adapter;
         Device = device;
         Queue = queue;
         _callbackSink = callbackSink;
+        References = references;
     }
 
     internal static WebGpuSharp.BackendType NativeBackend(WebGpuBackend backend) => backend switch
@@ -173,13 +179,36 @@ internal sealed partial class WebGpuDevice : IDisposable
         _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, "Unknown WebGPU backend."),
     };
 
+    private const ulong AdapterTimeoutNs = 10_000_000_000UL; // 10s — generous for cold first-run on CI
+
+    /// <param name="references">Where the device records what it creates, with what its caller already made on the
+    /// instance (a window's surface); released here when no device could be created.</param>
     public static WebGpuDevice Create(WgInstance instance, WgSurface? compatibleSurface, ILogger? logger = null,
         WebGpuSharp.BackendType backendType = WebGpuSharp.BackendType.Undefined, bool allowUnsafeApis = false,
         IWebGpuPipelineCache? pipelineCache = null, bool skipShaderOptimizations = false, uint? maxSampledTextures = null,
-        bool? useDxc = null)
+        bool? useDxc = null, NativeReferences? references = null)
     {
-        const ulong AdapterTimeoutNs = 10_000_000_000UL; // 10s — generous for cold first-run on CI
+        references ??= new NativeReferences();
+        Direct3D12DeviceKeeper.Keep();
+        try
+        {
+            var before = Environment.WorkingSet;
+            var adapter = RequestAdapter(instance, compatibleSurface, backendType);
+            references.Hold(adapter);
+            var device = Create(instance, adapter, references, logger, allowUnsafeApis, pipelineCache, skipShaderOptimizations,
+                maxSampledTextures, useDxc);
+            device.AddMemoryPressure(Environment.WorkingSet - before);
+            return device;
+        }
+        catch
+        {
+            references.Release();
+            throw;
+        }
+    }
 
+    private static WgAdapter RequestAdapter(WgInstance instance, WgSurface? compatibleSurface, WebGpuSharp.BackendType backendType)
+    {
         var options = new WgRequestAdapterOptions
         {
             CompatibleSurface = compatibleSurface!,
@@ -200,9 +229,13 @@ internal sealed partial class WebGpuDevice : IDisposable
             throw new AdapterUnavailableException(unavailableMessage, exception);
         }
 
-        if (adapter is null)
-            throw new AdapterUnavailableException(unavailableMessage);
+        return adapter ?? throw new AdapterUnavailableException(unavailableMessage);
+    }
 
+    private static WebGpuDevice Create(WgInstance instance, WgAdapter adapter, NativeReferences references, ILogger? logger,
+        bool allowUnsafeApis, IWebGpuPipelineCache? pipelineCache, bool skipShaderOptimizations, uint? maxSampledTextures,
+        bool? useDxc)
+    {
         // Negotiate optional features up-front: each granted compression family is a KTX2
         // transcode target; with none the asset layer falls back to RGBA32 uploads.
         var compression = TextureCompressionFormats.None;
@@ -240,7 +273,8 @@ internal sealed partial class WebGpuDevice : IDisposable
             useDxc);
 
         var queue = device.GetQueue();
-        var result = new WebGpuDevice(instance, adapter, device, queue, sinkId)
+        references.Hold(queue);
+        var result = new WebGpuDevice(instance, adapter, device, queue, sinkId, references)
         {
             TextureCompression = compression,
             SupportsTimestampQuery = supportsTimestamps,
@@ -255,6 +289,17 @@ internal sealed partial class WebGpuDevice : IDisposable
         return result;
     }
 
+    /// <summary>Tells the collector what the adapter request and the device added to the process.</summary>
+    /// <remarks>Dawn frees it only once WebGPUSharp's finalizers have released the instance, the adapter, the device and
+    /// everything made on it, and the collector sees none of it: a host that allocates little between one renderer and
+    /// the next would run no collection and keep every disposed renderer's backends (#612).</remarks>
+    private void AddMemoryPressure(long bytes)
+    {
+        if (bytes <= 0) return;
+        _memoryPressure = bytes;
+        GC.AddMemoryPressure(bytes);
+    }
+
     /// <summary>The limit to request: all the adapter offers, or <paramref name="requested"/> where that is less, and
     /// never below the default every device grants.</summary>
     internal static uint SampledTextureLimit(uint offered, uint? requested) =>
@@ -267,6 +312,7 @@ internal sealed partial class WebGpuDevice : IDisposable
         var wgslDesc = new WgShaderModuleWGSLDescriptor { Code = wgsl };
         var module = Device.CreateShaderModuleWGSL(label, in wgslDesc)
             ?? throw new InvalidOperationException("ShaderModule creation returned null.");
+        References.Hold(module);
         var (index, generation) = Shaders.Add(module);
         return new ShaderHandle(index, generation);
     }
@@ -301,6 +347,7 @@ internal sealed partial class WebGpuDevice : IDisposable
         };
         var buffer = Device.CreateBuffer(ref bd)
             ?? throw new InvalidOperationException("Buffer creation returned null.");
+        References.Hold(buffer);
         var (index, generation) = Buffers.Add(buffer);
         return new BufferHandle(index, generation);
     }
@@ -334,8 +381,10 @@ internal sealed partial class WebGpuDevice : IDisposable
         };
         var texture = Device.CreateTexture(in td)
             ?? throw new InvalidOperationException("Texture creation returned null.");
+        References.Hold(texture);
         var view = texture.CreateView()
             ?? throw new InvalidOperationException("Texture view creation returned null.");
+        References.Hold(view);
         var (index, generation) = Textures.Add(new TextureEntry(texture, view));
         return new TextureHandle(index, generation);
     }
@@ -361,6 +410,7 @@ internal sealed partial class WebGpuDevice : IDisposable
         };
         var view = texture.CreateView(in vd)
             ?? throw new InvalidOperationException("Explicit texture view creation returned null.");
+        References.Hold(view);
         var (index, generation) = TextureViews.Add(view);
         return new TextureViewHandle(index, generation);
     }
@@ -396,6 +446,7 @@ internal sealed partial class WebGpuDevice : IDisposable
         };
         var sampler = Device.CreateSampler(ref sd)
             ?? throw new InvalidOperationException("Sampler creation returned null.");
+        References.Hold(sampler);
         var (index, generation) = Samplers.Add(sampler);
         return new SamplerHandle(index, generation);
     }
@@ -456,6 +507,7 @@ internal sealed partial class WebGpuDevice : IDisposable
             };
             var bindGroup = Device.CreateBindGroup(bd)
                 ?? throw new InvalidOperationException("BindGroup creation returned null.");
+            References.Hold(bindGroup);
             var (index, generation) = BindGroups.Add(bindGroup);
             var handle = new BindGroupHandle(index, generation);
             _bindGroupLayouts.Add(handle, layout);
@@ -601,6 +653,7 @@ internal sealed partial class WebGpuDevice : IDisposable
 
         var native = Device.CreateBindGroupLayout(new WgBindGroupLayoutDescriptor { Entries = entries })
             ?? throw new InvalidOperationException("BindGroupLayout creation returned null.");
+        References.Hold(native);
         return native;
     }
 
@@ -658,6 +711,7 @@ internal sealed partial class WebGpuDevice : IDisposable
             }
             var native = Device.CreatePipelineLayout(new WgPipelineLayoutDescriptor { BindGroupLayouts = layouts })
                 ?? throw new InvalidOperationException("PipelineLayout creation returned null.");
+            References.Hold(native);
             return new NativeResource<WgPipelineLayout>(native, dependencies);
         }
         catch
@@ -821,7 +875,7 @@ internal sealed partial class WebGpuDevice : IDisposable
                     Targets = new WebGpuSharp.WebGpuManagedSpan<WgColorTargetState>(desc.WritesColor ? colorTargets : []),
                 }
                 : null);
-        return Defer(new DeferredRenderPipeline(recipe));
+        return Defer(new DeferredRenderPipeline(recipe, References));
     }
 
     /// <summary>Maps a storage-texture access mode to the backend enum.</summary>
@@ -848,7 +902,7 @@ internal sealed partial class WebGpuDevice : IDisposable
                 dependencies.Add(pipelineLayout);
             }
             var recipe = new ComputePipelineRecipe(Device, string.Empty, pipelineLayout?.Native, ResolveShader(shader), entryPoint);
-            return new NativeResource<DeferredComputePipeline>(Defer(new DeferredComputePipeline(recipe)), dependencies);
+            return new NativeResource<DeferredComputePipeline>(Defer(new DeferredComputePipeline(recipe, References)), dependencies);
         }
         catch
         {
@@ -942,8 +996,10 @@ internal sealed partial class WebGpuDevice : IDisposable
         var lease = _shaderModuleCache.Acquire(key, () =>
         {
             var wgslDesc = new WgShaderModuleWGSLDescriptor { Code = key.Wgsl };
-            return Device.CreateShaderModuleWGSL(key.EntryPoint, in wgslDesc)
+            var module = Device.CreateShaderModuleWGSL(key.EntryPoint, in wgslDesc)
                 ?? throw new InvalidOperationException("ShaderModule creation returned null.");
+            References.Hold(module);
+            return module;
         });
         try
         {
@@ -984,6 +1040,8 @@ internal sealed partial class WebGpuDevice : IDisposable
         // wrapper still owns the native handle; releasing that borrowed handle would double-free it.
         WebGpuSharp.Marshalling.WebGPUMarshal.GetHandle(Device).Destroy();
         GC.KeepAlive(Device);
+        References.Release();
+        if (_memoryPressure > 0) GC.RemoveMemoryPressure(_memoryPressure);
         DawnDevice.Release(_callbackSink);
     }
 

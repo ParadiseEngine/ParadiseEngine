@@ -221,7 +221,7 @@ public class DecalTests
     }
 
     [Test]
-    public async Task capacity_counts_valid_volumes_and_rejects_invalid_atlas_settings()
+    public async Task the_count_is_of_valid_volumes_past_32_too_and_invalid_atlas_settings_are_rejected()
     {
         using var backend = Backend();
         if (backend is null) return;
@@ -229,12 +229,15 @@ public class DecalTests
         var scene = Scene(pbr);
         var material = new PbrDecalMaterial();
         scene.Decals.Volumes.Add(new PbrDecal { Material = material, Model = Matrix4x4.CreateScale(0) });
-        for (var i = 0; i < PbrDecals.MaxDecals; i++)
+        for (var i = 0; i < DecalFeature.InitialDecals; i++)
             scene.Decals.Volumes.Add(new PbrDecal { Material = material });
         Render(pbr, backend, scene);
         await Assert.That(pbr.Pipeline.Find<DecalFeature>()!.ActiveDecalCount).IsEqualTo(32);
+        // One more than a frame drew before #621, which threw here.
         scene.Decals.Volumes.Add(new PbrDecal { Material = material });
-        await Assert.That(() => pbr.RenderFrame(scene)).Throws<InvalidOperationException>();
+        Render(pbr, backend, scene);
+        await Assert.That(pbr.Pipeline.Find<DecalFeature>()!.ActiveDecalCount).IsEqualTo(33);
+        await Assert.That(pbr.LastDroppedDecals).IsEqualTo(0);
         scene.Decals.Volumes.Clear();
         scene.Decals.TextureSize = 3;
         await Assert.That(() => pbr.RenderFrame(scene)).Throws<ArgumentException>();
