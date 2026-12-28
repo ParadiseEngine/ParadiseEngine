@@ -104,13 +104,14 @@ the source's material changes. A material document holds glTF's metallic-roughne
 `alphaCutoff`, `KHR_materials_transmission` and the base color's `KHR_texture_transform` always,
 and, only where the source has them (#571), the other four textures' transforms
 (`<Texture>UvOffset`, `UvScale`, `UvRotation`) and the factors of `KHR_materials_clearcoat`,
-`_sheen`, `_anisotropy`, `_specular`, `_ior` and `_iridescence` (`ClearcoatFactor`,
+`_sheen`, `_anisotropy`, `_specular`, `_ior`, `_iridescence` and `_diffuse_transmission` (`ClearcoatFactor`,
 `SheenColorFactor` and so on, colours as three linear numbers): a material without them extracts to
 the document and the fingerprint it did before. The extensions' textures follow the same rule (#578):
 `ClearcoatTexture`, `ClearcoatRoughnessTexture`, `ClearcoatNormalTexture`, `SheenColorTexture`,
 `SheenRoughnessTexture`, `AnisotropyTexture`, `SpecularColorTexture`, `SpecularTexture`, `IridescenceTexture`,
-`IridescenceThicknessTexture` and `TransmissionTexture`, with a transform for each slot the renderer binds
-(`ClearcoatUvOffset`, `SheenUvOffset` and so on). The renderer binds four of glTF's pairs as one texture, so the
+`IridescenceThicknessTexture`, `TransmissionTexture`, `DiffuseTransmissionColorTexture` and `DiffuseTransmissionTexture`,
+with a transform for each slot the renderer binds (`ClearcoatUvOffset`, `SheenUvOffset` and so on). The renderer binds five
+of glTF's pairs as one texture, so the
 `.material` build packs them (`TexturePacking`) into a companion of the built material, such as
 `crate.lacquer.clearcoat.packed.ktx2`, and names only that. A pair that is one image already is used as it is. A lone
 texture of a pair is packed too, with white in the other's channels, since glTF gives those no meaning. The smaller

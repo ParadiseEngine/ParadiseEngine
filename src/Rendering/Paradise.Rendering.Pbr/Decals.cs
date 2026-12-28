@@ -84,10 +84,14 @@ public sealed class PbrDecal
     }
 }
 
-/// <summary>Scene decal settings and ordered volumes packed during feature setup.</summary>
+/// <summary>Scene decal settings and ordered volumes, packed before each frame's features set up.</summary>
+/// <remarks>A frame draws the first valid, enabled volumes up to <see cref="PbrRenderer.DecalBudget"/>; the rest are
+/// counted in <see cref="PbrRenderer.LastDroppedDecals"/>.</remarks>
 public sealed class PbrDecals
 {
-    public const int MaxDecals = 32;
+    /// <summary>The most decals any frame draws, whatever its <see cref="PbrRenderer.DecalBudget"/>. No table or
+    /// buffer is sized by it.</summary>
+    public const int MaxDecals = 1024;
     public bool Enabled = true;
     /// <summary>Maximum array dimension, a power of two from 1 to 512; larger source maps are downsampled in linear space.</summary>
     public int TextureSize = 256;

@@ -169,10 +169,19 @@ public readonly record struct PbrRunCounts(int Views, int Runs, int MaterialBrea
             a.BufferBreaks + b.BufferBreaks);
 }
 
+/// <summary>The pipelines a geometry pass binds, on every path.</summary>
+/// <param name="Binds">The times the pass binds a pipeline. A pass binds one only where it differs from the last, so on
+/// the CPU path this is how often consecutive draws change pipeline.</param>
+/// <param name="Unused">Those among <paramref name="Binds"/> that no draw follows before the next bind or the pass's end.</param>
+public readonly record struct PbrPipelineCounts(long Binds, long Unused)
+{
+    public static PbrPipelineCounts operator +(PbrPipelineCounts a, PbrPipelineCounts b) => new(a.Binds + b.Binds, a.Unused + b.Unused);
+}
+
 /// <summary>What one frame left off the GPU-driven path and why, and what each geometry pass drew on each path.</summary>
 /// <remarks>Read it from <see cref="PbrRenderer.LastPathReport"/> between frames. Content by reason comes from frame
-/// extraction; draws by pass and path from the frame's recorded commands, so they count what was submitted, before any
-/// GPU culling; runs from the GPU-driven path's draw loop.</remarks>
+/// extraction; draws and pipeline binds by pass from the frame's recorded commands, so they count what was submitted,
+/// before any GPU culling; runs from the GPU-driven path's draw loop.</remarks>
 public struct PbrPathReport
 {
     public const int PassCount = (int)PbrGeometryPass.OccluderDepth + 1;
@@ -184,6 +193,7 @@ public struct PbrPathReport
     private ReasonTable _content;
     private RunTable _runs;
     private RecordTable _records;
+    private PipelineTable _pipelines;
 
     /// <summary>Whether the frame ran the GPU-driven path: the scene asked for it and the backend and instancing allow it.</summary>
     public bool GpuDriven { get; internal set; }
@@ -245,6 +255,11 @@ public struct PbrPathReport
 
     internal void SetRecords(PbrRecordReason reason, PbrRecordCounts counts) => _records[(int)reason] = counts;
 
+    /// <summary>The pipelines <paramref name="pass"/> bound.</summary>
+    public readonly PbrPipelineCounts Pipelines(PbrGeometryPass pass) => _pipelines[(int)pass];
+
+    internal void AddPipelines(PbrGeometryPass pass, PbrPipelineCounts counts) => _pipelines[(int)pass] += counts;
+
     internal void SetContent(PbrPathReason reason, PbrContentCounts counts) => _content[(int)reason] = counts;
 
     internal void SetRuns(PbrGeometryPass pass, PbrRunCounts counts) => _runs[(int)pass] = counts;
@@ -275,5 +290,11 @@ public struct PbrPathReport
     private struct RecordTable
     {
         private PbrRecordCounts _element;
+    }
+
+    [InlineArray(PassCount)]
+    private struct PipelineTable
+    {
+        private PbrPipelineCounts _element;
     }
 }

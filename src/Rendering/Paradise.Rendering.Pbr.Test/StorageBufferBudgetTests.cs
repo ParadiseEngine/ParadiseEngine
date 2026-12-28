@@ -99,7 +99,8 @@ public class StorageBufferBudgetTests
     public async Task a_record_program_binds_the_material_records_as_its_one_storage_buffer_more()
     {
         var instanced = ShaderPrograms.Load("Shaders.pbrInstanced");
-        var names = PbrMaterialVariants.All.Select(static info => info.RecordProgram).Prepend(MaterialPrograms.RecordProgram).ToArray();
+        // The translucent variants have none (#605).
+        var names = PbrMaterialVariants.All.Select(static info => info.RecordProgram).OfType<string>().Prepend(MaterialPrograms.RecordProgram).ToArray();
         foreach (var name in names)
         {
             var program = ShaderPrograms.Load(name);

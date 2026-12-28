@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
 using Paradise.Features;
 using Paradise.Rendering.Graph;
 
@@ -9,16 +10,18 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>Stabilized directional cascades and a dynamic atlas shared with local lights.
 /// Each tile is rendered through its own viewport in one depth pass. A whole light's faces are
 /// admitted together; atlas pressure lowers their resolution before dropping the light.</summary>
-public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
+public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
 {
+    /// <summary>The shadow views a frame plans until a host sets <see cref="ViewBudget"/>: 64 point lights' faces.</summary>
+    public const int DefaultViewBudget = 384;
+
     private const uint DefaultMapSize = 1024;
     private const string Program = "Shaders.shadow";
     private const string InstancedProgram = "Shaders.shadowInstanced";
     private const string CutoutProgram = "Shaders.shadowCutout";
     private const string CutoutInstancedProgram = "Shaders.shadowCutoutInstanced";
     private const string ClearProgram = "Shaders.shadowClear";
-    // Metadata and texture budgets are independent of the number of unshadowed lights.
-    private const int MaxViews = FrameUniformsGpu.MaxShadowViews;
+    private const int InitialViews = 64;
 
     private readonly PbrContext _ctx;
     private readonly DepthBatching _batches = new();
@@ -71,7 +74,9 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     // Local views keep their tiles between frames (#523): which views this frame draws, whether its pass
     // loads the atlas (and so clears each redrawn tile itself), and whether the pass was recorded at all.
     private readonly ShadowViewCache _cache = new();
-    private readonly bool[] _redraw = new bool[MaxViews];
+    // By view, as long as the most views a frame has planned (PlanRedraws).
+    private bool[] _redraw = new bool[InitialViews];
+    private int _viewBudget = DefaultViewBudget;
     private bool _loadAtlas;
     private bool _atlasRecorded;
     private ShadowCacheStatistics _cacheStatistics;
@@ -158,9 +163,36 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     /// changes are redrawn.</remarks>
     public bool ShareAtlas { get; set; }
 
+    /// <summary>The most shadow views a frame plans, 1 to <see cref="FrameUniformsGpu.MaxShadowViews"/>;
+    /// <see cref="DefaultViewBudget"/> until set.</summary>
+    /// <remarks>Views are given out in admission order (<see cref="PbrLight.ShadowPriority"/>, then resolution, then scene
+    /// order), each light whole: one whose views would pass the budget casts no shadow, and a later one that needs fewer
+    /// may still fit. <see cref="LightsPastViewLimit"/> counts them and a warning reports them. It is a limit, not a
+    /// reservation: buffers and tables follow the views frames plan. What a view costs is its drawing, in a frame that
+    /// cannot keep its tile (see SHADOWS.md).</remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is below 1 or above the maximum.</exception>
+    public int ViewBudget
+    {
+        get => _viewBudget;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, FrameUniformsGpu.MaxShadowViews);
+            _viewBudget = value;
+        }
+    }
+
+    /// <summary>The views the last frame planned could have at most: <see cref="ViewBudget"/>, or fewer where the
+    /// GPU-driven casters' lists and records hold fewer.</summary>
+    public int ViewLimit { get; private set; } = DefaultViewBudget;
+
     /// <summary>Lights that cast shadows (<see cref="PbrLight.CastsShadows"/>) and had no view in the last frame planned:
     /// the atlas or the view limit had no room for them.</summary>
     public int LightsWithoutShadow { get; private set; }
+
+    /// <summary>Those of <see cref="LightsWithoutShadow"/> whose views would have passed <see cref="ViewLimit"/>; the
+    /// others found no room in the atlas.</summary>
+    public int LightsPastViewLimit { get; private set; }
 
     /// <summary>The most recent frame's admitted views, for diagnostics and atlas inspection.</summary>
     public IReadOnlyList<ShadowView> Views => _views;
@@ -211,7 +243,7 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     {
         DrawCalls = SavedDrawCalls = CulledDrawCount = 0;
         _cacheStatistics = default;
-        LightsWithoutShadow = 0;
+        LightsWithoutShadow = LightsPastViewLimit = 0;
         _views.Clear();
         Array.Fill(_firstView, -1);
         Array.Clear(_viewCount);
@@ -275,6 +307,7 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
     private void Plan(PbrScene scene, in Matrix4x4 view)
     {
         EnsureLights(_ctx.LightCount);
+        var withoutShadowBefore = LightsWithoutShadow;
         ClearPlan();
         if (CasterCount == 0 && !_gpu.Active) return;
 
@@ -302,7 +335,10 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
             requests.Add(new ShadowAtlasRequest(i, count, resolution, light.ShadowPriority,
                 Shares: ShareAtlas && light.Type != PbrLightType.Directional));
         }
-        _atlas.Allocate(_atlasSize, CollectionsMarshal.AsSpan(requests), Math.Min(MaxViews, GpuShadowCasters.MaxViews(_gpu)));
+        var gpuViews = GpuShadowCasters.MaxViews(_gpu);
+        ViewLimit = Math.Min(_viewBudget, gpuViews);
+        _atlas.Allocate(_atlasSize, CollectionsMarshal.AsSpan(requests), ViewLimit);
+        LightsPastViewLimit = _atlas.PastViewLimit;
         var (cameraNear, cameraFar) = CascadedShadowMath.CameraRange(scene.Camera.Projection);
         var shadowFar = MathF.Max(cameraNear + 0.01f, MathF.Min(cameraFar, MathF.Max(MaxDistance, cameraNear + 0.01f)));
         foreach (var request in requests)
@@ -342,7 +378,17 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
                 if (f == 0) _texelWorld[request.Light] = texelWorld;
             }
         }
+        // Logged when a frame first leaves any out, as the lights past PbrRenderer.LightBudget are.
+        if (LightsWithoutShadow > 0 && withoutShadowBefore == 0)
+            LogLightsWithoutShadow(_ctx.Log, requests.Count, LightsWithoutShadow, LightsPastViewLimit, ViewLimit,
+                gpuViews < _viewBudget ? "what the GPU-driven casters' lists and records hold" : "ShadowFeature.ViewBudget",
+                LightsWithoutShadow - LightsPastViewLimit, _atlasSize, FrameUniformsGpu.MaxShadowViews);
     }
+
+    [LoggerMessage(EventId = 98, Level = LogLevel.Warning,
+        Message = "{Casting} lights cast shadows and {Without} have none: the views of {PastLimit} would pass the frame's limit of {Limit} ({LimitSource}), and the {AtlasSize}-texel atlas had no room for {NoRoom}. Raise ShadowFeature.ViewBudget (at most {Max}) or AtlasSize, set ShareAtlas, or give the lights that matter a higher ShadowPriority.")]
+    private static partial void LogLightsWithoutShadow(ILogger logger, int casting, int without, int pastLimit, int limit,
+        string limitSource, int noRoom, uint atlasSize, int max);
 
     /// <returns>Whether the atlas was created anew, which loses every tile kept in the old one.</returns>
     private bool EnsureAtlas()
@@ -363,6 +409,12 @@ public sealed class ShadowFeature : IRenderFeature, IEngineProgramUser
         _cacheStatistics = default;
         _loadAtlas = false;
         var views = CollectionsMarshal.AsSpan(_views);
+        if (_redraw.Length < views.Length)
+        {
+            var capacity = _redraw.Length;
+            while (capacity < views.Length) capacity *= 2;
+            _redraw = new bool[capacity];
+        }
         var local = false;
         foreach (ref readonly var view in views) local |= view.Perspective;
         if (ForceRedraw || !local)

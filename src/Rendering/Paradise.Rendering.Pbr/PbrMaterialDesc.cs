@@ -47,6 +47,7 @@ public enum PbrMaterialExtensions : uint
     Specular = 8,
     Ior = 16,
     Iridescence = 32,
+    DiffuseTransmission = 64,
 }
 
 /// <summary><c>KHR_materials_clearcoat</c>'s factors; the defaults are glTF's.</summary>
@@ -102,6 +103,20 @@ public sealed record PbrIridescence
     /// <summary>Nanometres.</summary>
     public float ThicknessMaximum { get; init; } = 400f;
     /// <summary>The transform of <see cref="PbrMaterialTextures.Iridescence"/>.</summary>
+    public PbrUvTransform UvTransform { get; init; } = PbrUvTransform.Identity;
+}
+
+/// <summary><c>KHR_materials_diffuse_transmission</c>'s factors, for a thin surface that lets diffuse light through, such as a
+/// leaf or a sheet of paper; the defaults are glTF's.</summary>
+/// <remarks><see cref="Factor"/> of the diffuse light that falls on either side leaves the other side, tinted by
+/// <see cref="ColorFactor"/>, and the rest is reflected as before. The stock programs shade it through their translucent
+/// variants; a surface shader's or a whole program's material draws without it, and the renderer logs so.</remarks>
+public sealed record PbrDiffuseTransmission
+{
+    public float Factor { get; init; }
+    /// <summary>Linear RGB.</summary>
+    public Vector3 ColorFactor { get; init; } = Vector3.One;
+    /// <summary>The transform of <see cref="PbrMaterialTextures.DiffuseTransmission"/>.</summary>
     public PbrUvTransform UvTransform { get; init; } = PbrUvTransform.Identity;
 }
 
@@ -197,6 +212,7 @@ public sealed record PbrMaterialDesc
     public float? Ior { get; init; }
 
     public PbrIridescence? Iridescence { get; init; }
+    public PbrDiffuseTransmission? DiffuseTransmission { get; init; }
 
     // The material features, null where the material does not use one. One that does draws through its program's extended
     // variant (PbrRenderer.SupportsExtendedMaterials), as one with an extension texture does.
@@ -211,7 +227,8 @@ public sealed record PbrMaterialDesc
         | (Anisotropy is null ? 0 : PbrMaterialExtensions.Anisotropy)
         | (Specular is null ? 0 : PbrMaterialExtensions.Specular)
         | (Ior is null ? 0 : PbrMaterialExtensions.Ior)
-        | (Iridescence is null ? 0 : PbrMaterialExtensions.Iridescence);
+        | (Iridescence is null ? 0 : PbrMaterialExtensions.Iridescence)
+        | (DiffuseTransmission is null ? 0 : PbrMaterialExtensions.DiffuseTransmission);
 
     public int ProcKind { get; init; }
     public float ProcNoiseScale { get; init; } = 1f;
@@ -261,8 +278,16 @@ public readonly record struct PbrMaterialTextures
     public CompressedTextureData? DetailNormal { get; init; }
     /// <summary>Height (red), white the highest; linear.</summary>
     public CompressedTextureData? Height { get; init; }
+    /// <summary>Diffuse transmission color (RGB, sRGB) and factor (alpha, linear), of a material with
+    /// <see cref="PbrMaterialDesc.DiffuseTransmission"/>.</summary>
+    public CompressedTextureData? DiffuseTransmission { get; init; }
 
+    /// <summary>The slots every extended variant binds, <see cref="Clearcoat"/> to <see cref="Height"/>.</summary>
     internal const int ExtendedSlotCount = 10;
+
+    /// <summary>The slot after them, <see cref="DiffuseTransmission"/>'s, which the translucent extended variants alone bind:
+    /// its binding and its bit follow from its number as the others' do.</summary>
+    internal const int DiffuseTransmissionSlot = ExtendedSlotCount;
 
     /// <summary>Those of <see cref="ExtendedSlots"/> that are the glTF extensions', <see cref="Clearcoat"/> to
     /// <see cref="Transmission"/>; the others are the material features'.</summary>
@@ -282,10 +307,13 @@ public readonly record struct PbrMaterialTextures
         7 => DetailColor,
         8 => DetailNormal,
         9 => Height,
+        DiffuseTransmissionSlot => DiffuseTransmission,
         _ => throw new ArgumentOutOfRangeException(nameof(slot)),
     };
 
     internal static bool IsExtendedNormal(int slot) => slot is 1 or 8;
+
+    internal bool HasDiffuseTransmission => DiffuseTransmission is { IsEmpty: false };
 
     /// <summary>A bit for each extended slot that has a payload.</summary>
     internal uint ExtendedSlots

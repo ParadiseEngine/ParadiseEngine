@@ -28,7 +28,7 @@ Options:
 | `--size` | Resolution, `WxH` | `1280x720` |
 | `--only` | Run only configurations whose name contains this text | all |
 | `--backend` | Comma-separated backends: `dawn` (Dawn's default API), `dawn-vulkan`, `dawn-d3d12`, `dawn-metal`, `vulkan` (the native backend) | `dawn` |
-| `--with` | Comma-separated scene features to turn on: `ssao`, `soft-shadows`, `contact-shadows`, `taa`, `bloom`, `gi`, `ssr`, `rtao`, `fog`, `motion-vectors`, `regroup` (`PbrInstancing.PackAndRegroup`), `extended-materials` (a texture in every extension and feature slot, drawn through the extended programs, #578), `layered-materials` (a specular strength and an IOR on every material) `coated-materials` (a clear coat), `sheen-materials`, `anisotropic-materials` and `iridescent-materials`, each drawn through the layered programs (#579), `detail-materials` (a detail color and a detail normal map on every material), `triplanar-materials` and `parallax-materials` (a height map searched in 16 steps), each drawn through the extended programs (#590), `coat-texture-materials` (a clear coat whose strength and roughness a texture scales, #609), `mixed-materials` (by turns none of these, detail maps, a textured clear coat, and a sheen with every extended texture), or `all`, which is every one but `regroup` and the options that end in `-materials`. May be given more than once | none |
+| `--with` | Comma-separated scene features to turn on: `ssao`, `soft-shadows`, `contact-shadows`, `taa`, `bloom`, `gi`, `ssr`, `rtao`, `fog`, `motion-vectors`, `regroup` (`PbrInstancing.PackAndRegroup`), `extended-materials` (a texture in every extension and feature slot, drawn through the extended programs, #578), `layered-materials` (a specular strength and an IOR on every material) `coated-materials` (a clear coat), `sheen-materials`, `anisotropic-materials` and `iridescent-materials`, each drawn through the layered programs (#579), `detail-materials` (a detail color and a detail normal map on every material), `triplanar-materials` and `parallax-materials` (a height map searched in 16 steps), each drawn through the extended programs (#590), `coat-texture-materials` (a clear coat whose strength and roughness a texture scales, #609), `mixed-materials` (by turns none of these, detail maps, a textured clear coat, and a sheen with every extended texture), `translucent-materials` (half of every material's diffuse light let through, drawn through a translucent program: the narrow one alone, the one with every lobe beside `sheen-materials`, the extended ones beside `extended-materials` or a feature, #605), `order-by-program` (`PbrInstancing.OrderByProgram`, #613), `sorted-instances` (the field's instances come kind by kind, as a scene that is already in order), or `all`, which is every one but `regroup`, `order-by-program`, `sorted-instances` and the options that end in `-materials`. May be given more than once | none |
 | `--depth-priming` | `PbrVisibility.DepthPrimingEnabled` | `true` |
 | `--point-lights` | Point lights reaching the visible field, on a grid 20–100 m ahead of the camera | `0` |
 | `--shadowed-lights` | How many of `--point-lights` cast shadows | `0` |
@@ -36,18 +36,23 @@ Options:
 | `--spot-lights` | Spot lights 6 m above the field, 25–95 m ahead of the camera, pointing down | `0` |
 | `--shadowed-spot-lights` | How many of `--spot-lights` cast shadows | `0` |
 | `--share-shadow-atlas` | `ShadowFeature.ShareAtlas`: lights the atlas has no room for at full resolution are lowered together rather than dropped | `false` |
+| `--shadow-views` | `ShadowFeature.ViewBudget`: the most shadow views a frame plans, up to 4,096 ([below](#shadow-views-beyond-384-583)) | `384` |
+| `--shadow-atlas` | `ShadowFeature.AtlasSize`: 4096 holds 1,024 of the smallest tiles and 8192 holds 4,096 | `4096` |
 | `--light-field` | How many times larger each side of the point and spot lights' grids is, at least 1 | `1` |
+| `--decals` | Decals 2.5 m across projected down onto the field, on a grid 20–100 m ahead of the camera, four tints by turns (#621) | `0` |
+| `--fog-volumes` | Local fog volumes 5 m across standing on the field, on the same grid; they turn the fog on, as `--with fog` does (#621) | `0` |
+| `--fog-integration` | `froxels`, the fog's grid, or `march`, a march a pixel (`PbrFog.Integration`) | `froxels` |
 | `--skinned` | Skinned characters 30–130 m ahead of the camera: 4,753 vertices and 16 joints each, every one posed each frame through a palette of its own | `0` |
 | `--skinned-off-view` | The percentage of `--skinned` that stands out of the camera's view, spread evenly through the grid: in turn 15–55 m behind the camera and 150–190 m beside the field (#541) | `0` |
 | `--transparent` | Alpha-blended spheres 30–130 m ahead of the camera | `0` |
 | `--debris` | Objects 5–20 cm across over the whole field, most of them a few pixels or less on screen | `0` |
 | `--materials` | Materials the field's meshes take in turn; with as many as `--meshes`, every mesh has its own ([below](#many-materials-on-the-gpu-driven-path-604)) | `8` |
 | `--material-records` | `PbrVisibility.MaterialRecords`: `auto` reads the GPU-driven path's materials from records where the groups hold at least `--material-record-threshold` of them, `on` always, `off` binds a group for each (`true` and `false` are `on` and `off`) | `auto` |
-| `--material-record-threshold` | `PbrVisibility.MaterialRecordThreshold`: the distinct materials from which `auto` reads records | `2` |
+| `--material-record-threshold` | `PbrVisibility.MaterialRecordThreshold`: the distinct materials from which `auto` reads records | `64` |
 | `--gi-probes-per-frame` | `PbrGi.ProbesPerFrame` with `--with gi`; `0` traces the whole volume every frame | `0` |
 | `--features` | Engine switches for the run, as `FeatureOverrides.Parse` reads them, such as `-rendering.depthNormalPrepass` | none |
 | `--passes` | `true` prints, under the table, each pass's median GPU ms and each CPU phase's median ms for every row | `false` |
-| `--report` | `true` prints, under each row, `PbrRenderer.LastPathReport` of its last frame: what stays off the GPU-driven path and why, each pass's calls by path, and the runs and their breaks ([below](#what-stays-off-the-gpu-driven-path-in-mixed-524)) | `false` |
+| `--report` | `true` prints, under each row, `PbrRenderer.LastPathReport` of its last frame: what stays off the GPU-driven path and why, each pass's calls by path and the pipelines it binds, and the runs and their breaks ([below](#what-stays-off-the-gpu-driven-path-in-mixed-524)) | `false` |
 | `--series` | A pass name (`Main`), or a CPU phase as `cpu.Compile`, whose time is printed for every measured frame under its row | none |
 | `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
 | `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
@@ -59,6 +64,7 @@ Options:
 | `--software-adapter` | `true` measures a backend that runs on a software adapter (WARP, lavapipe, SwiftShader). Without it the tool stops with the adapter's name and exit code 2, so a table is never measured on one unnoticed (#595) | `false` |
 | `--diff A B` | Compares the frames two `--out` runs saved, pixel by pixel, and writes the difference beside B. Given alone | |
 | `--light-grid [counts]` | Prints what the light grid's froxels would hold with that many point and spot lights (`63,256,1024,4096` when left out), without drawing anything ([below](#lights-beyond-64-what-the-froxels-would-hold-553)). Given alone | |
+| `--volume-grid` | Prints what the light grid's sets hold of `--decals`' and `--fog-volumes`' boxes, without drawing anything ([below](#decals-and-fog-volumes-in-the-froxels-what-the-sets-hold-621)). Given alone | |
 | `--scenario` | Comma-separated [scenarios](#scenarios-the-optimization-items-of-517), or `all`. Options given with it override the scenario's own; `--with` adds to them | none |
 
 The first renderer of each backend prints the adapter it runs on, as
@@ -183,19 +189,24 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 
 - Read through Dozen, records pay from the second material: it costs 42 more calls a frame (7 in the main pass, 7 count
   draws in depth priming, 28 in the four shadow views), about 0.5 ms each, against 0.039 ms of `Main` that records cost
-  every frame. With one material they lose, `Main` 14% and nothing saved. So `DefaultMaterialRecordThreshold` is 2.
-- **That threshold is Dozen's and provisional.** A native driver's call costs far less, and what it saves is CPU time while
-  what records cost is GPU time, so the count from which records pay there may be higher. A native run gives it with the
-  command above for `--materials 1`, `2`, `3`, `4`, `8` and `400`, each with `--material-records on` and `off`, in
-  alternating runs: the threshold is the smallest count from which the frame with records is not slower than the frame
-  with groups, and `--material-records auto --material-record-threshold N` then checks it.
+  every frame. With one material they lose, `Main` 14% and nothing saved.
+- **On a native driver they pay from far more.** The RX 6900 XT's own Vulkan driver (26.11.2, native Windows, the run on
+  [#619](https://github.com/ParadiseEngine/ParadiseEngine/pull/619#issuecomment-8096467356), nine alternating rounds of the
+  scene above): 400 materials save 515 calls and 0.23 ms of `Submit` (0.41 to 0.18), about 0.45 µs a call, with `Frame` at
+  1.13 ms both ways; `Main` costs 0.009 ms more from records at 400, 8 and 1 materials alike (0.174 to 0.183).
+- **`DefaultMaterialRecordThreshold` is 64, an estimate from those figures and not a measured crossing**: some 80 calls and
+  0.04 ms of CPU time saved, against a GPU cost of 0.009 ms at 1280x720 that grows with the pixels shaded. A native run gives
+  the crossing with the command above for `--materials 1`, `8`, `32`, `64`, `128` and `400`, each with `--material-records on`
+  and `off`, in alternating runs and at 3840x2160 too: the smallest count from which the frame with records is not slower
+  than the frame with groups. `--material-records auto --material-record-threshold N` then checks it.
 - `--report true` prints the decision under each row: `Materials of the GPU-driven groups: 8 in 1198 groups read from
   records`, or `bind groups (BelowThreshold)`, with the other reasons a material keeps its group.
 
 ### A game's parameters in the record: before and after
 
 Step 4 of #604 made a record 1,024 bytes where it was 736 (a program's own block and texture slots), and the switch
-automatic. `main` is a68ca34, where records were on by default; the branch is the pull request's, with its defaults.
+automatic. `main` is a68ca34, where records were on by default; the branch is the pull request's, with its defaults of that
+day, a threshold of 2 (so with 8 and 400 materials it read records).
 The same command for both, `--materials 400`, `8` and `1`, 120 frames after 30 warm-up, 5 alternating runs each, medians
 with ranges (26 December 2026, 15:42 to 15:47 UTC, 1-minute load 0.8 to 1.1 on 12 threads; no run failed), on the
 adapter above:
@@ -625,6 +636,10 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 |---|---|---|---|
 | `lights` | Lights (#369) | 12,500 instances, 40 point and 8 spot lights in view, 15 off screen: 64 with the sun, what the froxel masks hold | `Main`, `LightCull.Bin`, `cpu.Setup` |
 | `lights-256`, `lights-1024` | Lights beyond 64 (#553) | as `lights`, with 256 and 1,024 lights in the same proportions on the same field; `--light-field 2` and `4` keep the scenario's spacing instead | as `lights` |
+| `decals` | Decals beyond 32 (#621) | 12,500 instances and 32 decals in view, the most a frame drew before their froxel sets | `Main`, `LightCull.Bin`, `cpu.Setup` |
+| `decals-256`, `decals-1024` | Decals beyond 32 (#621) | as `decals`, with 256 and 1,024 decals on the same field, where they overlap their neighbours | as `decals` |
+| `fog-volumes` | Fog volumes beyond 16 (#621) | 12,500 instances and 16 fog volumes in view, the most a scene held before their froxel sets; `--fog-integration march` marches them | `Fog.Froxels.Scatter` or `Fog.Integrate`, `LightCull.Bin`, `cpu.Setup` |
+| `fog-volumes-256` | Fog volumes beyond 16 (#621) | as `fog-volumes`, with 256 volumes on the same field | as `fog-volumes` |
 | `shadows` | Shadow caching, shadow update budget, caster culling by receivers | 12,500 static instances, the sun, 8 shadowed point and 8 shadowed spot lights | `Shadow.Atlas`, Shadow calls, `cpu.Compile` |
 | `shadows-moving` | Shadow caching, shadow update budget | `shadows` with 500 instances moving every frame | as `shadows` |
 | `culling` | Spatial index for CPU culling, screen-size culling | 50,000 instances, 1,000 of them moving, and 50,000 pieces of debris | `cpu.Partition`, `cpu.Compile`, `Main`, Scene calls |
@@ -1109,7 +1124,8 @@ over the filled directory of the table above).
 instances by the reason extraction leaves them off the GPU-driven path, with the primitives and triangles of
 the level the camera draws (level 0 for GPU-driven instances, whose level the GPU selects); then, for each
 geometry pass, the calls on each path, GPU-driven, CPU instanced (more than one instance a call) and CPU per
-draw, with the instances and triangles of the direct calls; and, where the path runs, the runs its groups
+draw, with the instances and triangles of the direct calls; the times the pass binds a pipeline (#613), which
+a pass does only where the pipeline changes, and how many of those no draw follows; and, where the path runs, the runs its groups
 formed and the material, pipeline and buffer changes that broke them. The counts depend on the scene and on
 whether the backend multi-draws, which pools geometry, not on the GPU. The `mixed` scenario's rows, then the
 same scene's CPU rows with and without `--with regroup`:
@@ -1333,7 +1349,8 @@ scene: the GI frame differed from run to run. On the RX 6900 XT machine above, a
 ### Lights and shadow views in a storage buffer (#545)
 
 The scene lights and shadow views moved out of the 49,616-byte frame uniform block into one storage buffer,
-`frameLights`: the lights first, then the shadow views. The limits stay at 64 lights and 384 views.
+`frameLights`: the lights first, then the shadow views. The limits stay at 64 lights and 384 views (both became
+budgets since: [lights](#step-3-up-to-1024-lights), [shadow views](#shadow-views-beyond-384-583)).
 
 Measured on the RX 6900 XT machine above (Windows 11), 1280x720, at cbc3377 (with #550 and `main` at 9b0d2ea merged
 in). Before is `main` at 9b0d2ea unless the table says otherwise. Each side ran twice, in the order before, after,
@@ -1690,6 +1707,290 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 - **Images**, `--out` then `--diff` against b92c12a on both backends: no pixel differs in `--scenario lights`, `--scenario
   shadows`, the fog and `--with all` rows of step 2, the GI row above, and 50,000 GPU-driven multi-draw instances with
   lights. The probes sum a hit's lights in another order now, which could move last bits; it moved none here.
+
+### Shadow views beyond 384 (#583)
+
+`ShadowFeature.ViewBudget` replaces the limit of 384 views: 384 by default, 4,096 at most, which is what an 8192 atlas
+holds in 128-texel tiles. `--shadow-views` sets it and `--shadow-atlas` the atlas; with `--share-shadow-atlas true` the
+scene's shadowed point lights are lowered together until they fit, so their count decides the views. Under the table,
+`--passes true` prints each row's views, the frame's limit and the lights left without a shadow.
+
+```sh
+# 63, 127, 340 and 640 shadowed point lights beside the sun: 382, 766, 2,044 and 3,844 views
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --point-lights 127 --shadowed-lights 127 --share-shadow-atlas true --shadow-views 4096 --passes true --backend dawn-d3d12,vulkan
+# the same with 340 and 640 lights and --shadow-atlas 8192; with --moving 500; with --shadow-redraw true; and --only "GPU-driven"
+```
+
+**The CPU's side alone, on an Apple M3 Max**: the scene above through `PbrRenderer.RenderFrame` on a backend that
+records and draws nothing, so without a backend's encoding and without any GPU time (the session that made the
+change had no GPU; its harness is in #620). Whole frame, ms, medians of three runs of 150 frames:
+
+| Shadowed point lights | Views | Every local view kept | 500 instances moving | Every view drawn (`--shadow-redraw true`) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 4 | 4.52 (4.52-4.63) | 4.93 (4.82-4.96) | |
+| 63 | 382 | 4.66 (4.63-4.74) | 10.66 (10.50-10.80) | 11.93 (11.91-12.55) |
+| 127 | 766 | 4.78 (4.75-4.80) | 15.97 (14.76-16.16) | 19.05 (17.50-19.14) |
+| 340 | 2,044 | 4.94 (4.94-5.02) | 30.09 (28.14-30.78) | 38.78 (35.22-38.90) |
+| 640 | 3,844 | 5.18 (5.18-5.21) | 48.86 (48.52-49.83) | 64.30 (64.20-65.55) |
+
+The machine was shared with other builds while these ran (2026-12-26, 04:13-04:17 UTC, load average 5.6-6.5 on 14
+cores).
+
+- **Kept views are nearly free**, 3,462 more of them 0.5 ms: the budget bounds the frames that draw their views.
+- **A drawn view costs the CPU 15 to 19 microseconds here**, its casters' culling and recording. That is why
+  the default stays at 384.
+- **500 moving instances cost nearly what drawing every view does**, though a third of the views are drawn (118 of 382,
+  1,127 of 3,844), on `main` as here. The figures fit what the code does, and it was not profiled: the first face a point
+  light draws lists the casters near the light by testing every caster of the frame (#506 item 4), about 0.1 ms a light
+  at 12,500 casters, and the moving instances reach a face of most lights. So the CPU's cost follows the lights that
+  draw any face, times the casters.
+- **At 382 views nothing moves**, against `main` at 9bf49c9, five alternating runs a side of 300 frames (03:47-03:50
+  UTC, load 3.8-6.0), `main` / this change: 4.28 (4.20-4.55) / 4.27 (4.23-4.61) kept, 10.59 (10.03-11.46) / 10.20
+  (10.07-10.64) with 500 instances moving, 12.19 (11.63-12.58) / 11.63 (11.50-12.20) with every view drawn, and 4.09
+  (4.03-4.35) / 4.09 (4.02-4.33) without local lights. What a backend is handed is the same too: this scene's frame is
+  79,309 commands with its 382 views kept, 98,257 with every view drawn and 693,926 GPU-driven, and each stream is
+  bit for bit `main`'s, as is every buffer the frame uploads but the 464-byte frame block, which now carries the view
+  count. Every program the engine compiles is byte for byte `main`'s.
+- **GPU-driven**, the frame's views stop at 894 with 12,500 instances at three levels, where their visible lists fill
+  one storage binding (340 lights asked for 2,044 views and 148 got their shadows), and each view records one
+  indirect call a group: 229,582 for 382 views of 600 groups, 3.98 ms a frame against 0.60 with the sun alone, 7.47
+  for 766 views and 8.92 for 892 (three runs each; 3.91 on `main` against 3.88 at 382 views, four alternating runs).
+
+**On the RX 6900 XT**, native Windows, Dawn on D3D12 (the vendored library) / the Vulkan backend, at a92c683, the
+commands above, one run each of 60 frames after 10 with the CPU 5-17% busy before it (the whole run is in
+[#620](https://github.com/ParadiseEngine/ParadiseEngine/pull/620#issuecomment-8090108358)). No device error in any
+row. CPU path, ms:
+
+| Lights | Views | Drawn a frame | `Shadow.Atlas` | `Main` | `cpu.Compile` | Frame |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 127 | 766 | 4, the rest kept | 0.786 / 0.762 | 1.704 / 1.420 | 3.83 / 3.57 | 26.22 / 14.63 |
+| 127 | 766 | 294 (`--moving 500`) | 1.573 / 1.486 | 1.704 / 1.442 | 21.66 / 21.14 | 48.34 / 33.12 |
+| 127 | 766 | all (`--shadow-redraw true`) | 2.359 / 2.179 | 1.704 / 1.418 | 27.83 / 26.37 | 56.53 / 38.73 |
+| 340 | 2,044 | 4, the rest kept | 0.786 / 0.762 | 3.867 / 3.240 | 4.21 / 5.05 | 30.09 / 20.95 |
+| 340 | 2,044 | 771 (`--moving 500`) | 2.949 / 2.713 | 3.932 / 3.305 | 52.37 / 50.95 | 88.85 / 67.28 |
+| 340 | 2,044 | all (`--shadow-redraw true`) | 5.046 / 4.539 | 3.867 / 3.268 | 66.29 / 67.47 | 110.53 / 86.09 |
+| 640 | 3,844 | 4, the rest kept | 0.786 / 0.762 | 7.274 / 6.108 | 4.19 / 3.48 | 34.05 / 19.50 |
+| 640 | 3,844 | 1,461 (`--moving 500`) | 5.046 / 4.567 | 7.406 / 6.255 | 96.69 / 98.46 | 146.26 / 122.50 |
+| 640 | 3,844 | all (`--shadow-redraw true`) | 8.913 / 8.060 | 7.340 / 6.178 | 118.73 / 120.14 | 183.01 / 149.49 |
+
+- **Kept views cost the GPU nothing**: `Shadow.Atlas` is the sun's 0.79 / 0.76 ms at every count. Drawing all 3,844
+  takes it 8.9 / 8.1 ms. `Main` grows with the lights that shade, which grow with the views here.
+- **At 382 views nothing moves on a GPU either**, `main` at fa3bb01 against a92c683, four alternating runs a side:
+  `Shadow.Atlas` 0.786 / 0.760 and `Main` 1.049 / 0.89 on both sides, within a timer step on D3D12 and 0.01 ms on
+  Vulkan, kept, moving and redrawn, and the images are `main`'s bit for bit.
+- **GPU-driven wants multi-draw.** 766 views are 460,366 indirect calls a frame: the Vulkan backend submits them in
+  48 ms (`Shadow.Atlas` 16.6 ms), and with multi-draw 20,682 calls in 2.7 ms (11.6 ms). Dawn on D3D12 takes 17 s a
+  frame for 382 views without multi-draw, on `main` as here, and 0.1 to 0.4 s with it.
+- **Dawn loses the device where one pass holds too many multi-draw calls** (`Too many multiDrawIndexedIndirect calls to
+  validate`): between 174,704 and 177,632 of them, on `main` as here. The stock scene's 27 runs a view stay under it
+  at 4,096 views; `--meshes 4000` with 60 shadowed lights passes it. Nothing limits the views for it.
+- **The records' dispatch** (above 4,194,240 records): `main` at 382 views and `--meshes 4000` (some 11,450 groups) is
+  refused every frame on D3D12 (`Dispatch workgroup count X (68337) exceeds max compute workgroups per dimension`);
+  a92c683 draws `364 views of at most 366`.
+
+### The diffuse loses what the reflection takes (#593)
+
+What the term costs the `Main` pass: the base program and the layered ones, with one sun and with 48 point lights.
+Before is 9bf49c9 and after is #593 as merged, in alternating runs that swap who goes first, on the RX 6900 XT under
+WSL2 on 2026-12-26 while two other sessions built on the machine (the load is its one-minute average):
+
+```
+Vulkan adapter: Vulkan, Microsoft Direct3D12 (AMD Radeon RX 6900 XT), driver Dozen, Mesa 27.0.0-devel (git-ccce802877), Discrete, hardware
+Dawn (Vulkan) adapter: Dawn on Vulkan, Microsoft Direct3D12 (AMD Radeon RX 6900 XT), driver Dozen: Mesa 27.0.0-devel (git-ccce802877) 26.99.99, Discrete, hardware
+```
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --frames 60 --warmup 20 --passes true --backend vulkan,dawn-vulkan --size 1920x1080
+# the same with --point-lights 48, and each with --with layered-materials, coated-materials and sheen-materials
+# at 4K: --size 3840x2160 --frames 120 --series Main
+```
+
+At 1080p, `Main` in ms, the median of five runs a side with their range. Dawn's timer steps by 0.066 ms, so its
+medians move a step at a time. The stock rows were taken from 03:53 to 04:03 UTC (load 2.6 to 16.2) and the others
+from 10:51 to 11:30 (load 0.8 to 4.9), when something else was using the GPU: their ranges are wider on both sides.
+
+| Every material | Lights | Vulkan, before | Vulkan, after | Dawn, before | Dawn, after |
+|---|---|---:|---:|---:|---:|
+| stock | one sun | 1.170 [1.168–1.173] | 1.170 [1.170–1.181] | 1.704 [1.704–1.704] | 1.704 [1.704–1.769] |
+| stock | 48 point lights | 1.365 [1.362–1.369] | 1.358 [1.357–1.363] | 2.163 [2.163–2.163] | 2.228 [2.228–2.228] |
+| specular and IOR | one sun | 1.209 [1.207–1.230] | 1.230 [1.206–1.234] | 1.769 [1.769–2.032] | 1.835 [1.769–2.097] |
+| specular and IOR | 48 point lights | 1.405 [1.401–1.408] | 1.408 [1.407–1.433] | 2.294 [2.294–2.294] | 2.294 [2.294–2.490] |
+| clear coat | one sun | 1.242 [1.241–1.242] | 1.245 [1.244–1.263] | 1.835 [1.835–2.097] | 1.901 [1.835–2.097] |
+| clear coat | 48 point lights | 1.451 [1.450–1.453] | 1.454 [1.452–1.456] | 2.425 [2.359–2.621] | 2.359 [2.359–2.687] |
+| sheen | one sun | 1.324 [1.323–1.325] | 1.322 [1.321–1.324] | 2.163 [1.901–2.228] | 2.163 [1.966–2.228] |
+| sheen | 48 point lights | 1.582 [1.573–1.600] | 1.578 [1.573–1.591] | 2.556 [2.490–2.687] | 2.556 [2.490–2.556] |
+
+At 4K, each figure is the mean of a run's 120 frames from `--series Main` with the twelve highest and the twelve lowest
+left out, which resolves what a median of stepped values cannot: a frame on Dawn reads one of two neighbouring steps.
+The stock rows are two runs a side (07:36 to 07:45 UTC, load 6.6 to 9.2) and the others five (10:31 to 10:51, load 0.9
+to 4.1), each with the runs' median and range:
+
+| Every material | Lights | Vulkan, before | Vulkan, after | | Dawn, before | Dawn, after | |
+|---|---|---:|---:|---:|---:|---:|---:|
+| stock | one sun | 1.875 [1.873–1.877] | 1.879 [1.877–1.881] | +0.2% | 3.052 [3.043–3.062] | 3.167 [3.159–3.174] | +3.8% |
+| stock | 48 point lights | 2.342 [2.341–2.342] | 2.338 [2.337–2.339] | −0.1% | 4.036 [4.012–4.060] | 4.165 [4.153–4.178] | +3.2% |
+| specular and IOR | 48 point lights | 2.461 [2.458–2.476] | 2.473 [2.470–2.511] | +0.5% | 4.304 [4.286–4.309] | 4.298 [4.286–4.318] | −0.1% |
+| sheen | 48 point lights | 2.912 [2.903–2.932] | 2.917 [2.913–2.952] | +0.2% | 4.803 [4.796–5.047] | 4.831 [4.805–5.095] | +0.6% |
+
+- **The Vulkan backend pays nothing**: no row moved by more than 0.5% at 4K. At 1080p the rows moved by −0.5% to
+  +0.2%, but for specular and IOR with one sun (+1.7%), whose runs were disturbed: the two sides' ranges are the same.
+- **Dawn's base program pays 3–4%**, with one sun as with 48 lights, so it is a cost a fragment and not a cost a
+  light. The layered programs, which do the same arithmetic and more, stay within 0.6%.
+- **It is a step, not a slope.** The stock row at 4K with 48 lights, on Dawn, with the term written otherwise (one or
+  two pairs of runs each; the Vulkan backend's change beside it):
+
+  | The term | Dawn | Vulkan |
+  |---|---:|---:|
+  | as merged, in an earlier pair of runs | +4.0% | −0.1% |
+  | the ambient's loss written into the branches that add the reflection | +4.4% | −0.2% |
+  | one reciprocal shared with the energy compensation | +4.7% | −0.2% |
+  | the albedo baked into the DFG table's unused blue channel | +2.7% | +0.4% |
+  | without the energy compensation, which is no longer exact | +2.8% | +0.5% |
+  | with the compensation's green channel, exact only at `metallic` 0 | +3.5% | +1.1% |
+  | the lights take the whole albedo, whatever their specular amount | +4.2% | +0.6% |
+  | the lights subtract a loss worked out before the loop | +5.5% | +0.5% |
+  | the ambient's term alone, the lights as they were | +5.3% | −0.4% |
+  | the lights' term alone, the ambient as it was | +4.7% | +0.5% |
+  | the ambient worked out ahead of the light loop | +9.9% | +1.7% |
+
+  Half the term costs as much as all of it, and a table read costs as much as the arithmetic. What cost nothing on
+  Dawn was a constant in the albedo's place, or an expression of values the code after the loop already had
+  (`0.04 · scale + bias`) in the ambient alone. Summing a light's lobes before its shadow lookups in the base program,
+  as the layered ones do, gained nothing on Dawn and cost the Vulkan backend 0.8%. So the base program on Dawn sits
+  at an edge that any new value in it crosses, as the layered materials' work found when refactoring alone cost it up
+  to 5% ([layered materials](../../../docs/development/rendering.md#layered-materials)). Native D3D12 compiles other code
+  and has to be measured by itself.
+- **The images** change little in this tool's scenes, which are overexposed: frames saved with `--out` before and after
+  and compared with `--diff` (Vulkan backend, 1280x720):
+
+  | Scene | Pixels > 2/255 | > 8/255 | > 32/255 | Max |
+  |---|---:|---:|---:|---:|
+  | `--instances 12500 --only "CPU path"` | 21,804 (2.37%) | 0 | 0 | 7 |
+  | the same `--with all --point-lights 48` | 56,148 (6.09%) | 489 (0.05%) | 0 | 16 |
+  | `--scenario lights` | 27,757 (3.01%) | 0 | 0 | 7 |
+  | `--scenario transparency` | 42,510 (4.61%) | 1,647 (0.18%) | 0 | 16 |
+  | `--scenario skinning` | 189,746 (20.59%) | 0 | 0 | 5 |
+
+### Decals and fog volumes in the froxels: what the sets hold (#621)
+
+Before #621 a fragment walked every decal of the frame, 32 at most, and every fog sample every volume, 16 at most.
+Now light culling bins both in its grid, and a reader walks its set. `--volume-grid` counts what the sets hold of
+`--decals`' and `--fog-volumes`' boxes, binned on the CPU by the reference the shader is tested against
+(`LightGridOccupancy.MeasureDecals` and `MeasureFogVolumes`). It draws nothing and needs no GPU, and its figures
+follow the scene and the frame size alone, so every machine prints these.
+
+```sh
+dotnet run -c Release -f net11.0 --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --volume-grid
+```
+
+At 1920x1080 (65,280 froxels, 2,040 tiles; at 1280x720 and 3840x2160 the tests and the records follow the sets, and
+the rest differs little):
+
+| Sets | Count | Tests, M | Occupied | Mean | p95 | Largest | Records, MB | Lists at most, MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| decals, a froxel | 32 | 2.1 | 1.5% | 1.1 | 2 | 2 | 1.00 | 0.00 |
+| decals, a froxel | 256 | 16.7 | 2.5% | 3.9 | 9 | 15 | 1.00 | 0.01 |
+| decals, a froxel | 1,024 | 66.8 | 2.5% | 17.0 | 36 | 60 | 1.00 | 0.05 |
+| fog volumes, a froxel (the froxel integration) | 16 | 1.0 | 1.2% | 1.0 | 1 | 1 | 1.00 | 0.00 |
+| fog volumes, a froxel | 256 | 16.7 | 3.6% | 6.6 | 12 | 20 | 1.00 | 0.03 |
+| fog volumes, a froxel | 1,024 | 66.8 | 3.7% | 24.7 | 54 | 87 | 1.00 | 0.11 |
+| fog volumes, a screen tile (the march) | 16 | 0.0 | 21.0% | 1.0 | 1 | 2 | 0.03 | 0.00 |
+| fog volumes, a screen tile | 256 | 0.5 | 47.3% | 8.1 | 17 | 23 | 0.03 | 0.01 |
+| fog volumes, a screen tile | 1,024 | 2.1 | 47.8% | 31.7 | 71 | 100 | 0.03 | 0.06 |
+
+- **Tests**: box tests a frame when every set tests every box, as `lightCull.slang` does.
+- **Occupied**: sets that name any box. **Mean**, **p95** and **Largest**: how many an occupied set names, which is what
+  a fragment, a fog cell or a marched pixel there walks.
+- **Records**: four words a set, held only in a frame that has the kind. **Lists at most**: 16 bits a set and member,
+  were every slot past the masks; a frame of up to 64 of a kind lists nothing.
+
+What they say:
+
+- **At the old limits a reader walks one or two where it walked all**: a fragment in the `decals` scenario lies in a
+  froxel no decal reaches (98.5% of them) or one that names 1.1 on average, where it walked 32; a fog cell tests 1
+  volume or none where it tested 16.
+- **More fill a set in proportion, on the same field**: 1,024 decals put 17 in the mean occupied froxel and 60 in the
+  largest. That is the scenario's layout, where they overlap their neighbours; decals spread further would not.
+- **A marched tile sees more than a froxel holds**, since it sees every depth: 32 volumes in the mean occupied tile at
+  1,024, 71 at the 95th percentile. The march keeps the clipped intervals of a tile's first 16 volumes and clips the
+  rest again at every step, so that is where many volumes cost a marched frame.
+
+Not measured here: any GPU time. This was written in a session without a GPU. What the native run has to measure is
+listed with its commands in #622: `Main`, `LightCull.Bin` and the fog passes of the `decals` and `fog-volumes`
+scenarios before and after, the larger scenarios after, and the `lights` scenario, whose scene program holds
+`applyDecals` too.
+
+### Opaque draws ordered by program (#613)
+
+The CPU path draws opaque instances in the order the scene lists them, and binds a pipeline wherever two
+neighbours differ in program. `--with order-by-program` turns on `PbrInstancing.OrderByProgram`, which sorts the
+opaque draws by pipeline and changes nothing else; `--with sorted-instances` builds the same scene with its
+instances already in that order; `--report true` counts the pipelines each pass binds.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --backend vulkan,dawn --size 1920x1080 --frames 60 --warmup 20 --passes true --report true --with mixed-materials
+# the orders: add --with order-by-program, --with regroup, or both
+# one kind of material: leave out mixed-materials. Already in order: --with mixed-materials --with sorted-instances
+```
+
+**Measured through Mesa's Dozen only**, on 26 December 2026, 03:06 to 04:16 UTC: WSL2 on an i5-12400, the Vulkan backend
+on `Microsoft Direct3D12 (AMD Radeon RX 6900 XT), driver Dozen, Mesa 27.0.0-devel` and Dawn on Vulkan over the same.
+Nothing here is native. 12,500 instances, one sun, the "CPU path" row, one process a run, the configurations in
+alternating order; medians of five runs with their ranges, three for the `PackAndRegroup` rows. `main` is 9bf49c9.
+Two other sessions were building on the machine (1-minute load 2 to 16 at the start of the runs, once far higher): the
+GPU pass times did not move with it, the CPU columns did. Dawn's timer steps by 0.066 ms.
+
+`mixed-materials`, four programs shuffled:
+
+| Order | Draws in `Main` | Pipelines bound in `Main` | Vulkan `Main`, ms | Dawn `Main`, ms |
+|---|---:|---:|---:|---:|
+| Submission order, `main` | 8,248 | 9,382 (2,550 for no draw) | 7.833 (7.810–7.846) | 5.702 (5.702–5.767) |
+| Submission order | 8,248 | 6,294 | 7.846 (7.828–7.870) | 5.767 (5.702–5.767) |
+| Ordered by program | 8,179 | 186 | 1.411 (1.409–1.416) | 2.032 (2.032–2.097) |
+| `PackAndRegroup`, `main` | 540 | 819 (317 for no draw) | 1.555 (1.550–1.560) | 2.294 (2.294–2.294) |
+| `PackAndRegroup` | 540 | 449 | 1.547 (1.539–1.559) | 2.294 (2.294–2.294) |
+| `PackAndRegroup`, groups ordered by program | 540 | 128 | 1.359 (1.359–1.364) | 2.032 (2.032–2.032) |
+
+| | Vulkan Submit, ms | Vulkan Frame, ms | Dawn Submit, ms | Dawn Frame, ms |
+|---|---:|---:|---:|---:|
+| Submission order, `main` | 16.91 (16.41–17.46) | 35.70 (34.55–36.54) | 38.37 (36.10–39.79) | 56.63 (54.54–57.58) |
+| Ordered by program | 12.66 (11.65–14.15) | 26.53 (23.89–28.51) | 32.49 (29.30–35.97) | 48.21 (43.51–52.23) |
+
+One kind of material, and the mixed scene with its instances already in order, where ordering can only cost:
+
+| Scene | Order | Pipelines bound in `Main` | Vulkan `Main`, ms | Dawn `Main`, ms |
+|---|---|---:|---:|---:|
+| One kind | submission, `main` | | 1.170 (1.164–1.178) | 1.704 (1.704–1.704) |
+| | submission | 53 | 1.170 (1.166–1.179) | 1.704 (1.704–1.704) |
+| | ordered by program | 53 | 1.171 (1.167–1.176) | 1.704 (1.704–1.704) |
+| | `PackAndRegroup` | 122 | 1.178 (1.173–1.178) | 1.704 (1.704–1.704) |
+| | `PackAndRegroup`, groups ordered | 122 | 1.175 (1.172–1.182) | 1.704 (1.704–1.704) |
+| Mixed, in order | submission | 186 | 1.419 (1.412–1.425) | 2.097 (2.032–2.097) |
+| | ordered by program | 186 | 1.420 (1.413–1.427) | 2.032 (2.032–2.097) |
+| | `PackAndRegroup` | 128 | 1.367 (1.365–1.367) | 2.032 (2.032–2.032) |
+| | `PackAndRegroup`, groups ordered | 128 | 1.370 (1.370–1.373) | 2.032 (2.032–2.032) |
+
+- **The pipeline changes are the cost, not the draw count**: 8,179 draws in order are faster than 540 regrouped, and
+  the mixed scene submitted in order draws as fast with the option off as the shuffled one with it on.
+- **`Main.DepthPrime` does not move** (Vulkan 0.822 and 0.818 ms, Dawn 0.655), though it binds 183 pipelines for 53:
+  its binds alternate between the single and the instanced depth pipeline. Ordering brings more equal neighbours
+  together (92 instanced calls for 26), which is also why the draws fall from 8,248 to 8,179.
+- **What it costs on the CPU.** `Setup`, which holds draw preparation: shuffled, 1.92 to 2.64 ms on Vulkan and 1.64 to
+  2.23 on Dawn; one kind, 1.79 to 1.81 and 1.57 to 1.58; in order, 2.08 to 2.25 and 1.82 to 2.01. With a stopwatch around
+  the call (Vulkan, medians over 60 frames of two processes each): the sort takes 0.32 to 0.41 ms for the 12,500
+  shuffled draws and 0.08 to 0.17 ms where nothing moves; after it, staging the uniforms reads the objects out of
+  order, and preparation as a whole goes from 0.30–0.36 to 0.81–0.92 ms.
+- **A culled draw no longer binds its pipeline** (`main` bound 2,550 for no draw). On the plain CPU path that changes
+  no time; with CPU-path occlusion Vulkan's `Main` went from 8.381 (8.367–8.391) to 7.827 (7.824–7.876) ms, and Dawn's
+  stayed at 5.767.
+- **Images.** `--out` with and without `order-by-program`, compared byte for byte: no pixel differs, on either
+  backend, with or without occlusion, in `--with mixed-materials` alone, with `regroup`, and with `--with all
+  --point-lights 48 --trace-geometry load`. An order can only decide a pixel where two opaque surfaces meet at equal
+  depth, and this scene has none.
+- **Under Dozen, `Submit` on the "CPU path, occlusion" row grows by about 1 ms for every instanced batch that
+  occlusion culls**, on both backends and on `main`: 58 ms in submission order (26 batches), 124 ms ordered by program
+  (92), 529 ms with `regroup` on `main` (469). The mixed scene submitted in order pays the same 137 ms with the
+  option off, so it follows the batches and not the option. The native tables in this file show nothing like it.
 
 ## Results
 

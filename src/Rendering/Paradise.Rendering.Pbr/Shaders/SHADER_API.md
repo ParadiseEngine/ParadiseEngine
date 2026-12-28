@@ -40,8 +40,8 @@ without notice.
 | `shading.slang` | `shadePbrCore`, `shadePbrCoreMasked` |
 | `uniforms.slang` | `VertexInput`, `VertexOutput`, `FragmentInput`, `DrawUniforms` and its binding `draw` |
 | `froxelLights.slang` | The Forward+ light sets (included by `uniforms.slang`) and their binding `froxelLights`: `froxelAt(pixel, viewDepth)`, the froxel a fragment's pixel and view depth fall in; `froxelLightCount(froxel)` and `froxelLight(froxel, n)`, the lights that reach it, directional ones included, in ascending slot order: the lights a fragment there shades. Only while clustering is on (`frame.clusterParams.x >= 1`): without it every slot below `sceneLightCount()` shades |
-| `material.slang` | [The accessors](#reading-a-material-bound-or-from-its-record) `materialUniforms()`, `materialExtendedUniforms()` and `materialTexture(name)`, which read the fragment's material however the program was compiled, and for [a program's own parameters](#a-programs-own-parameters-in-a-record) `materialParameterBlock(binding, Type, name)`, `materialParameterTexture(binding, name)` and `materialParameters(name)`. `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`), `materialCovers`, `materialCoverageAlpha`. Under `PARADISE_PBR_EXTENDED_MATERIAL` only, [the extended material](#the-extended-material): `ExtendedMaterialUniforms` and its binding `materialExtended`, the ten `material…Texture` bindings, and the bits of `materialExtended.textures` (`MaterialClearcoatTexture` to `MaterialHeightTexture`) |
-| `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `MaxShadowViews`, `sceneLightCount` |
+| `material.slang` | [The accessors](#reading-a-material-bound-or-from-its-record) `materialUniforms()`, `materialExtendedUniforms()` and `materialTexture(name)`, which read the fragment's material however the program was compiled, and for [a program's own parameters](#a-programs-own-parameters-in-a-record) `materialParameterBlock(binding, Type, name)`, `materialParameterTexture(binding, name)` and `materialParameters(name)`. `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`, `MaterialDiffuseTransmission`), `materialCovers`, `materialCoverageAlpha`. Under `PARADISE_PBR_EXTENDED_MATERIAL` only, [the extended material](#the-extended-material): `ExtendedMaterialUniforms` and its binding `materialExtended`, the ten `material…Texture` bindings, and the bits of `materialExtended.textures` (`MaterialClearcoatTexture` to `MaterialHeightTexture`) |
+| `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `MaxShadowViews`, `sceneLightCount`, `shadowViewCount` |
 | `pbrInstancing.slang` | `instanceDraws`, `visibleInstances`, `InstancedFragmentInput`, `pbrInstanceSlot`, `pbrTransformVertexInstanced`, `pbrInstanceDraw`. Under `PARADISE_PBR_BINDLESS_MATERIAL` only, what a record program's entry points are written with: `MaterialRecordLocation`, `RecordVertexOutput`, `RecordFragmentInput`, `pbrTransformVertexRecord` |
 | `surfaceShader.slang` | The entry point of a surface shader (a `SlangSurfaceShader` item), which includes `pbrCore.slang`: `SurfaceInput`, `SurfaceVertex`. The shader itself defines `void surface(SurfaceInput, inout PbrSurface)` and, optionally, `void displace(inout SurfaceVertex)`, which the generated programs call |
 | `materialParameters.slang` | The annotations a generated parameters type reads from a game's own uniform fields: `[Range(min, max)]`, `[Default(x)]` to `[Default4(x, y, z, w)]` (`RangeAttribute`, `DefaultAttribute` to `Default4Attribute`) |
@@ -325,6 +325,31 @@ programs compiled against version 4 are still refused at registration, as any ot
 - The version 4 shims (`clusterMasks` and `frame.lightMasks`) are removed: read a froxel's lights through
   `froxelAt`, `froxelLightCount` and `froxelLight`, and the frame's through `sceneLightCount()` and `sceneLight(i)`.
 - No name is deprecated in this version.
+- Since #621, with no new version: a frame draws more than 32 decals, and `shadePbrCore` and `shadeSurface` walk the
+  decals of the fragment's froxel, in bound programs and record programs alike. No declaration of the record changed:
+  `decals` holds as many elements as the frame has decals, `froxelLights` holds the decals' sets after the lights'
+  records, which stay where they were, and `decalFrame.settings.y` and `.z`, unused until now, say where those sets
+  are and whether they hold lists. A shader should not read any of it. A program compiled against version 4 is
+  refused as before; one compiled against version 5's headers before #621, which no release carried, draws the
+  first 32 decals of a frame that has more, and rebuilt it draws them all.
+- Since #593 `shadePbrCore` and `shadePbrCoreMasked` take from a dielectric's diffuse what its reflection returns, so no
+  surface returns more than it receives. Every program that calls them draws bright dielectrics darker toward their
+  rims. No declaration changed, so this is not a new version.
+- Added since, with no new version (#605): `MaterialDiffuseTransmission`, the bit of `material.extensions` for
+  `KHR_materials_diffuse_transmission`, which any program may test. The stock programs have translucent variants that
+  shade the extension, compiled with `PARADISE_PBR_DIFFUSE_TRANSMISSION`. What the define adds
+  (`PbrSurface.diffuseTransmission` and `diffuseTransmissionColor`, the `materialDiffuseTransmission` block at group 2
+  binding 44 and `materialDiffuseTransmissionTexture` at 43) is not part of the API yet: no game program is compiled
+  with the define, and a program without it is compiled from the declarations it had. The block and the texture are in
+  no record and behind no accessor, so the define does not go with `PARADISE_PBR_BINDLESS_MATERIAL`: a translucent
+  material keeps its bind group on the GPU-driven path.
+- Since #583, with no new version: how many shadow views a frame plans is the host's to say, `ShadowFeature.ViewBudget` (384 by
+  default), and `MaxShadowViews`, the most any budget can be, is 4,096 where it was 384. Its declaration is the one it
+  was, and no table or buffer of the engine is sized by it: a shader that bounds a view index by it stays right, and one
+  that sizes a table by it gets a longer one. New: `shadowViewCount()`, the views this frame planned, from
+  `frame.shadowFilter.w`, unused until now. A light's views are still `light.shadowAtlas.y` of them from
+  `light.spotAngles.z`. A program compiled against version 4, as every one a release carried is, is refused as before; one
+  compiled against version 5's headers before #583 that bounds by the constant stops at 384 views until it is rebuilt.
 
 ### Version 4
 

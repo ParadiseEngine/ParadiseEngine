@@ -231,6 +231,14 @@ public static class GltfSceneReader
                         ThicknessTexture = Use(iridescence.IridescenceThicknessTexture),
                     }
                     : null,
+                DiffuseTransmission = extensions?.DiffuseTransmission is { } diffuseTransmission
+                    ? new GltfDiffuseTransmission(diffuseTransmission.DiffuseTransmissionFactor ?? 0f,
+                        Vector3Or(diffuseTransmission.DiffuseTransmissionColorFactor, Vector3.One))
+                    {
+                        Texture = Use(diffuseTransmission.DiffuseTransmissionTexture),
+                        ColorTexture = Use(diffuseTransmission.DiffuseTransmissionColorTexture),
+                    }
+                    : null,
                 TransmissionTexture = Use(extensions?.Transmission?.TransmissionTexture),
             };
         }

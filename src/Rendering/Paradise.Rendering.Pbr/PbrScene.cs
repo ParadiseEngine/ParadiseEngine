@@ -43,7 +43,8 @@ public sealed record PbrLight
     public float ShadowSourceRadius { get; set; } = 0.1f;
     /// <summary>PCSS directional emitter angular diameter in degrees (the sun is about 0.53°).</summary>
     public float ShadowAngularDiameter { get; set; } = 0.53f;
-    // Godot LIGHT_PARAM_SPECULAR: scales the specular lobe only (default 0.5 — Godot's own).
+    // Godot LIGHT_PARAM_SPECULAR: scales the specular lobe (default 0.5 — Godot's own), and with it what a
+    // dielectric's diffuse loses to that lobe under this light, up to all of it at 1 (#593).
     public float Specular { get; set; } = 0.5f;
     // Godot LIGHT_PARAM_SIZE: directional = angular diameter in DEGREES; point/spot = world
     // radius in meters. 0 = punctual (no highlight softening).
@@ -358,6 +359,16 @@ public sealed record PbrInstancing
     /// without reorder permission and alpha-masked draws form boundaries; blended draws retain depth order.
     /// Requires instancing and the draw preparation feature to be enabled.</remarks>
     public bool PackAndRegroup { get; set; }
+
+    /// <summary>Orders opaque draws by what binds a pipeline in the main pass: program and variant, culling and winding,
+    /// and the vertex stream.</summary>
+    /// <remarks>Disabled by default. A stable sort that packs nothing: draws of one pipeline keep the order they came
+    /// in, and pipelines the order they first appear in. With <see cref="PackAndRegroup"/> it orders the groups instead,
+    /// each program's in the order they first appear. Like regrouping it can change the winner at equal depth, and it
+    /// stays inside the same boundaries: custom programs without reorder permission and alpha-masked draws; blended
+    /// draws retain depth order. It applies whether or not <see cref="Enabled"/> is set, and requires the draw
+    /// preparation feature.</remarks>
+    public bool OrderByProgram { get; set; }
 }
 
 /// <summary>The geometry participating in probe GI, independently of the rendered instance set.</summary>
@@ -477,13 +488,13 @@ public sealed class PbrVisibility
     /// GPU-driven groups for which the main pass reads records.</summary>
     /// <remarks>Records save a draw call for each material after the first and cost every fragment a read through the
     /// texture table, so below some count of materials binding their groups is cheaper. Where that count lies depends on
-    /// what a draw call costs the driver. <see cref="DefaultMaterialRecordThreshold"/> is provisional: it was measured
-    /// through Mesa's Dozen, whose indirect calls are dear, and a native driver's figures are to confirm or replace it
-    /// (#604). The count is taken when the groups form, not every frame.</remarks>
+    /// what a draw call costs the driver and on how many pixels are shaded. <see cref="DefaultMaterialRecordThreshold"/> is
+    /// an estimate for a native driver, not a measured crossing (#604): through Mesa's Dozen, whose calls are a thousand
+    /// times dearer, records pay from the second material. The count is taken when the groups form, not every frame.</remarks>
     public int MaterialRecordThreshold = DefaultMaterialRecordThreshold;
 
     /// <summary>What <see cref="MaterialRecordThreshold"/> starts at.</summary>
-    public const int DefaultMaterialRecordThreshold = 2;
+    public const int DefaultMaterialRecordThreshold = 64;
 }
 
 /// <summary>When the GPU-driven path's main pass reads materials from their records (<see cref="PbrVisibility.MaterialRecords"/>).</summary>

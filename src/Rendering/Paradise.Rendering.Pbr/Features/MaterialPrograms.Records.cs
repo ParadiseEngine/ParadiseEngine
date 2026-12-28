@@ -19,9 +19,9 @@ internal sealed record RecordParameterLayout(uint? BlockBinding, int BlockBytes,
 /// <summary>The record programs (#604): the instanced main-pass programs compiled with
 /// <c>PARADISE_PBR_BINDLESS_MATERIAL</c>, which read each instance's material from its record in
 /// <see cref="MaterialTable"/> instead of a bind group, so that the GPU-driven path draws many materials in one call.</summary>
-/// <remarks>One for each variant of the stock program (<c>pbrBindless</c>, <c>pbrBindless&lt;Name&gt;</c>), for each a
-/// surface shader was built with, and the one a whole program was registered with
-/// (<see cref="MaterialProgramOptions.RecordProgram"/>). They exist as SPIR-V alone and are loaded only where
+/// <remarks>One for each variant of the stock program but the translucent ones (<c>pbrBindless</c>,
+/// <c>pbrBindless&lt;Name&gt;</c>), for each a surface shader was built with, and the one a whole program was registered
+/// with (<see cref="MaterialProgramOptions.RecordProgram"/>). They exist as SPIR-V alone and are loaded only where
 /// <see cref="SupportsRecords"/>, when a material first draws through one. All bind one group 2, the table's, and the
 /// instanced program's other groups; their vertices take the record's index from a second buffer stepped per instance
 /// (<c>MaterialRecordLocation</c>). A program's own bindings ride in the record where <see cref="OwnParametersOf"/> finds
@@ -51,11 +51,12 @@ internal sealed partial class MaterialPrograms
     public bool SupportsRecords => _renderer.SupportsBindless && _renderer.BindlessCapacity > MaterialTable.SlotsPerRecord;
 
     /// <summary>Whether <paramref name="programId"/>'s <paramref name="variant"/> has a record program: every variant of
-    /// the built-in program, those a surface shader was built with, and a whole program's own.</summary>
+    /// the built-in program but the translucent ones, whose block no record holds, those a surface shader was built with,
+    /// and a whole program's own. A material of any other keeps its bind group on the GPU-driven path.</summary>
     public bool ReadsRecords(int programId, PbrMaterialVariant variant)
     {
         if (_disposed || !SupportsRecords) return false;
-        if (programId == 0) return true;
+        if (programId == 0) return variant == PbrMaterialVariant.Base || PbrMaterialVariants.Of(variant).RecordProgram is not null;
         return programId <= _customPrograms.Count && _customPrograms[programId - 1] is { } custom && custom.Records.ContainsKey(variant);
     }
 
@@ -95,7 +96,8 @@ internal sealed partial class MaterialPrograms
     }
 
     private static string RecordProgramName(PbrMaterialVariant variant) =>
-        variant == PbrMaterialVariant.Base ? RecordProgram : PbrMaterialVariants.Of(variant).RecordProgram;
+        variant == PbrMaterialVariant.Base ? RecordProgram : PbrMaterialVariants.Of(variant).RecordProgram
+            ?? throw new ArgumentException($"The stock program has no record program of its {variant} variant.", nameof(variant));
 
     /// <summary>What a record could hold of a bound program's own group-2 bindings, or null where it declares one a record
     /// has no place for: a second block or one too large, a sampler, a storage buffer, a texture that is not a plain 2D

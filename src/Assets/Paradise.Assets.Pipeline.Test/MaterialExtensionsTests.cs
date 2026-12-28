@@ -98,6 +98,10 @@ public class MaterialExtensionsTests
                 ["iridescenceThicknessMinimum"] = 150.0,
                 ["iridescenceThicknessMaximum"] = 450.0,
             },
+            ["KHR_materials_diffuse_transmission"] = new JsonObject
+            {
+                ["diffuseTransmissionFactor"] = 0.6, ["diffuseTransmissionColorFactor"] = new JsonArray { 0.2, 0.9, 0.4 },
+            },
         },
     };
 
@@ -138,8 +142,10 @@ public class MaterialExtensionsTests
         await Assert.That(lacquer.Specular).IsEqualTo(new PbrSpecular { Factor = 0.35f, ColorFactor = new Vector3(0.9f, 0.85f, 0.8f) });
         await Assert.That(lacquer.Ior).IsEqualTo(1.45f);
         await Assert.That(lacquer.Iridescence).IsEqualTo(new PbrIridescence { Factor = 0.25f, Ior = 1.6f, ThicknessMinimum = 150f, ThicknessMaximum = 450f });
+        await Assert.That(lacquer.DiffuseTransmission).IsEqualTo(new PbrDiffuseTransmission { Factor = 0.6f, ColorFactor = new Vector3(0.2f, 0.9f, 0.4f) });
         await Assert.That(lacquer.Extensions).IsEqualTo(PbrMaterialExtensions.Clearcoat | PbrMaterialExtensions.Sheen
-            | PbrMaterialExtensions.Anisotropy | PbrMaterialExtensions.Specular | PbrMaterialExtensions.Ior | PbrMaterialExtensions.Iridescence);
+            | PbrMaterialExtensions.Anisotropy | PbrMaterialExtensions.Specular | PbrMaterialExtensions.Ior | PbrMaterialExtensions.Iridescence
+            | PbrMaterialExtensions.DiffuseTransmission);
 
         var plain = Built(fileSystem, "plain");
         await Assert.That(plain.Extensions).IsEqualTo(PbrMaterialExtensions.None);
@@ -166,7 +172,11 @@ public class MaterialExtensionsTests
         await Assert.That(reExtracted.Errors).IsEmpty();
         await Assert.That(reExtracted.Written.Select(w => w.Path)).Contains("models/crate.lacquer.material");
         var keys = MaterialDocument.Load(fileSystem, lacquer).Select(entry => entry.Key).ToArray();
-        foreach (var removed in new[] { "ClearcoatFactor", "SheenColorFactor", "Ior", "IridescenceFactor", "NormalUvOffset", "EmissiveUvRotation" })
+        foreach (var removed in new[]
+        {
+            "ClearcoatFactor", "SheenColorFactor", "Ior", "IridescenceFactor", "DiffuseTransmissionFactor", "DiffuseTransmissionColorFactor",
+            "NormalUvOffset", "EmissiveUvRotation",
+        })
             await Assert.That(keys).DoesNotContain(removed);
         await Assert.That(MaterialDocument.Load(fileSystem, lacquer).Value("BaseColorUvRotation")).IsEqualTo(0.0);
 
@@ -182,11 +192,12 @@ public class MaterialExtensionsTests
         [.. Enumerable.Range(0, size * size).SelectMany(_ => new[] { (byte)(seed * 10), (byte)(seed * 10 + 1), (byte)(seed * 10 + 2), (byte)(seed * 10 + 3) })]));
 
     /// <summary>"glazed": every extension texture, each an image of its own but the sheen's two, which are one, each with a
-    /// transform; the specular colour is absent, and the iridescence thickness's transform is not its partner's.</summary>
+    /// transform; the specular colour is absent, and the iridescence thickness's transform is not its partner's. The diffuse
+    /// transmission's colour and factor are two images under one transform.</summary>
     private static byte[] GlazedGlb()
     {
         var b = new GlbTestBuilder();
-        var textures = Enumerable.Range(0, 9).Select(i => b.AddTexture(source: b.AddImage(Png(i + 1, i == 1 ? 1 : 2), "image/png"))).ToArray();
+        var textures = Enumerable.Range(0, 11).Select(i => b.AddTexture(source: b.AddImage(Png(i + 1, i == 1 ? 1 : 2), "image/png"))).ToArray();
         b.AddMaterial(new JsonObject
         {
             ["name"] = "glazed",
@@ -204,6 +215,12 @@ public class MaterialExtensionsTests
                 ["KHR_materials_specular"] = new JsonObject { ["specularTexture"] = Transformed(textures[5], 0.3125) },
                 ["KHR_materials_iridescence"] = new JsonObject { ["iridescenceTexture"] = Transformed(textures[6], 0.375), ["iridescenceThicknessTexture"] = Transformed(textures[7], 0.5) },
                 ["KHR_materials_transmission"] = new JsonObject { ["transmissionFactor"] = 0.5, ["transmissionTexture"] = Transformed(textures[8], 0.4375) },
+                ["KHR_materials_diffuse_transmission"] = new JsonObject
+                {
+                    ["diffuseTransmissionFactor"] = 0.8,
+                    ["diffuseTransmissionColorTexture"] = Transformed(textures[9], 0.5625),
+                    ["diffuseTransmissionTexture"] = Transformed(textures[10], 0.5625),
+                },
             },
         });
         var position = b.AddFloatAccessor([0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f], "VEC3");
@@ -238,6 +255,7 @@ public class MaterialExtensionsTests
         await Assert.That(glazed.Specular!.UvTransform).IsEqualTo(Expected(0.3125f));
         await Assert.That(glazed.Iridescence!.UvTransform).IsEqualTo(Expected(0.375f));
         await Assert.That(glazed.TransmissionUvTransform).IsEqualTo(Expected(0.4375f));
+        await Assert.That(glazed.DiffuseTransmission).IsEqualTo(new PbrDiffuseTransmission { Factor = 0.8f, UvTransform = Expected(0.5625f) });
         await Assert.That(glazed.Detail).IsNull();
         await Assert.That(glazed.Height).IsNull();
         await Assert.That(glazed.Triplanar).IsNull();
@@ -250,8 +268,12 @@ public class MaterialExtensionsTests
         await Assert.That(document.SpecularColorTexture).IsEqualTo("models/crate.glazed.specular.packed.ktx2");
         await Assert.That(document.IridescenceTexture).IsEqualTo("models/crate.glazed.iridescence.packed.ktx2");
         await Assert.That(document.TransmissionTexture).IsEqualTo("models/crate_8.ktx2");
+        await Assert.That(document.DiffuseTransmissionColorTexture).IsEqualTo("models/crate.glazed.diffusetransmission.packed.ktx2");
         var text = fileSystem.ReadAllText("/game/build/models/crate.glazed.material");
-        foreach (var folded in new[] { "ClearcoatRoughnessTexture", "SheenRoughnessTexture", "SpecularTexture", "IridescenceThicknessTexture" })
+        foreach (var folded in new[]
+        {
+            "ClearcoatRoughnessTexture", "SheenRoughnessTexture", "SpecularTexture", "IridescenceThicknessTexture", "DiffuseTransmissionTexture",
+        })
             await Assert.That(text).DoesNotContain(folded);
 
         // Red of image 1 and green of image 2, a smaller one, in a 2x2; white where glTF reads nothing.
@@ -264,6 +286,10 @@ public class MaterialExtensionsTests
         var (specularPreset, specular) = BuildRunnerTests.ReadFake(fileSystem.ReadAllBytes("/game/build/" + document.SpecularColorTexture));
         await Assert.That(specularPreset).IsEqualTo("Color");
         await Assert.That(specular.Rgba[..4]).IsEquivalentTo(new byte[] { 255, 255, 255, 63 });
+        // The diffuse transmission's colour from image 10 and its factor from the alpha of image 11.
+        var (throughPreset, through) = BuildRunnerTests.ReadFake(fileSystem.ReadAllBytes("/game/build/" + document.DiffuseTransmissionColorTexture));
+        await Assert.That(throughPreset).IsEqualTo("Color");
+        await Assert.That(through.Rgba[..4]).IsEquivalentTo(new byte[] { 100, 101, 102, 113 });
     }
 
     [Test]

@@ -15,6 +15,28 @@ for `ReleasePrimitive`, `ReleaseMaterial` and `ReleaseMaterialProgram` ownership
 Storing an `IDisposable` object as an ECS managed component does not make ECS removal dispose it;
 the owning subsystem must release native resources explicitly before removing their references.
 
+On the WebGPU backend `Destroy*` and `Dispose` free GPU storage; the native objects themselves, and with the last
+of them the Dawn device, adapter and instance, are freed by WebGPUSharp's finalizers. Two things make that work
+(#612), and a third follows from it:
+
+- WebGPUSharp 0.5.8 wraps a new object with a second reference and its finalizer releases one, so an object made
+  through `Device.Create*`, `Texture.CreateView`, `Device.GetQueue` or the adapter request was never freed, and one
+  such object keeps its instance, whose backends hold a Direct3D 11 and a Vulkan device beside the one in use:
+  about 140 MB, 48 threads and 2,300 handles for every renderer created and disposed on an RX 6900 XT.
+  `WebGpuDevice` records each object it makes that way (`Internal/NativeReferences.cs`, `References.Hold`) and
+  releases the first reference when it is disposed. **A new call in the WebGPU backend that gets a wrapper from
+  WebGPUSharp holds it there**, or the renderer's instance outlives the process's use of it;
+  `RendererReleaseTests` and `DeviceReleaseTests` fail on Dawn's D3D12 backend where one is missed. The record
+  applies to the WebGPUSharp version it was verified on and to no other (`NativeReferences.VerifiedWebGpuSharp`,
+  which a test compares with the loaded assembly): read the new version's `FromHandle` methods before raising it.
+- The collector sees none of that memory, so `WebGpuDevice` reports what its adapter request and device added to
+  the process (`GC.AddMemoryPressure`, removed at disposal). Without it a host that allocates little between
+  renderers ran no collection: 24 bare renderers left 3,634 MB and 1,183 threads; with it, 40 stay between 542
+  and 591 MB.
+- A host that keeps a disposed renderer referenced keeps its instance, and so does one that makes objects on
+  `NativeDevice` through WebGPUSharp itself, which leaves the same reference behind (`Paradise.Ui.ImGui` and
+  `Paradise.Ui.Noesis` do; not addressed).
+
 Native and browser backends share the internal `RefCountedCache<TKey, TValue>` in
 `Paradise.Rendering`. Leases keep entries alive until the final release; `Clear` invalidates all
 current leases but permits new acquisitions, while `Dispose` permanently closes the cache.
@@ -141,8 +163,34 @@ reorder permission and alpha-masked materials form boundaries that grouping neve
 transparent draws retain back-to-front order.
 Compatibility includes the complete primitive descriptor and effective skinning mode.
 
+`scene.Instancing.OrderByProgram = true` orders the opaque draws by what binds a pipeline in the main
+pass (#613): the program a material draws with (each variant is one), the faces it culls, the draw's
+winding and its vertex stream. It is a stable sort (`PbrFrameData.OrderSegment`) inside the boundaries
+regrouping keeps: pipelines come in the order they first appear, and a pipeline's draws in the order
+they were submitted. It packs nothing and needs no instancing, only `rendering.drawPreparation`; with
+`PackAndRegroup` the draws are ordered first and grouped after, which keeps each program's groups
+together in the order they first appear. It defaults to false: like regrouping it can change the
+winner at equal depth, and it costs CPU time for each draw. On the benchmark's `--with mixed-materials`
+(four programs shuffled over 8,248 draws, 1920x1080, RX 6900 XT through Mesa's Dozen, medians of five
+alternating runs) it takes `Main` from 7.85 to 1.41 ms on the Vulkan backend and from 5.77 to 2.03 on
+Dawn, by binding 186 pipelines instead of 6,294, for 0.5 to 0.7 ms more of `Setup`; a scene of one
+program, or one that already comes in order, is scanned (about 0.1 ms for 12,500 draws) and left as
+it is. The ranges and the other orders are in the [benchmark's README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#opaque-draws-ordered-by-program-613).
+Nothing here has been measured natively yet.
+
+Preserve these contracts:
+
+- What selects a main-pass pipeline for an opaque draw that may be reordered belongs in
+  `MaterialResourceCache.OpaquePipelineKey`, or ordered draws alternate over it. Whether a draw is
+  instanced selects one too, and follows from the order, so it is not in the key.
+- The camera's opaque passes (the prepass, depth priming, the main pass and the motion vectors) draw the
+  list in the one order `DrawPreparationFeature` leaves (`PbrFrameData.ReorderOpaque`), so equal-depth
+  winners agree across them. None of them orders it again.
+- The main pass binds a pipeline only for a draw it makes. A draw the camera culled still asks for its
+  pipeline, so that one is built before the draw comes into view.
+
 Custom program registration accepts `MaterialProgramOptions`. `PreservesMeshBounds` enables
-camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits regrouping when
+camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits regrouping and ordering when
 the scene opts in. `OpaqueCoverage` separately guarantees stock geometry without displacement
 or fragment discard for occlusion; a roof dissolve can preserve bounds without solid coverage.
 `StockAlphaCutout` promises that an alpha-masked material's fragments are discarded exactly where
@@ -289,6 +337,59 @@ Preserve these contracts:
   placed at the seconds of the frame that became the previous one (`params.w` of its draw record), so
   a time-animated hook has motion vectors.
 
+### Diffuse and reflection
+
+A dielectric's diffuse is what its reflection leaves (#593). `lightPbrSurface` in `Common/shading.slang` scales it by 1
+minus the reflection's directional albedo, `reflectionAlbedo`: the environment's split sum with the energy compensation,
+at the fragment's view angle and roughness. It comes from the one read of the DFG table the reflection already makes,
+once a fragment, and depends on no light. In a white furnace a white dielectric and white metal return 1.000 at every
+texel; before, a dielectric of roughness 0.04 returned 1.04 facing the viewer and 1.46 at its brightest texel.
+
+- **Whose reflection.** That of the surface's dielectric share: F0 0.04 and f90 1 in the base programs, and in a
+  layered program the extensions' F0 and strength. The largest channel counts, as `KHR_materials_specular` has it. A
+  metal has no diffuse, and `metallic` mixes the two as before, so a white surface returns at most 1 at any `metallic`.
+- **Under a film** the share's F0 is bounded, not known: iridescence is worked out over the whole surface's F0, not
+  over each share's. What the film adds to that F0 it is taken to add to the dielectric share's, and that share
+  reflects at least what a metal share reflecting everything would leave of the filmed F0. This is exact at `metallic`
+  0, where there is one share, and keeps a partly metallic surface from returning more than it receives
+  (`the_formula_returns_no_more_than_it_receives_for_any_material`); such a surface may still return less than its two
+  shares shaded apart would, which is the film's reflection over a mixed F0 and not the diffuse.
+- **Lights.** A light draws its highlight by `PbrLight.Specular` (0.5 by default, Godot's), so the diffuse it lights
+  loses that share: `1 - albedo · saturate(Specular)`. A light with no highlight leaves the diffuse whole. The albedo is
+  the environment table's, not the integral of the lights' own lobe, which has another visibility term: light from
+  every direction returns up to 1.0104 of a white dielectric at roughness 1 near grazing, and less than 1 of a smooth
+  one, whose highlight the floored distribution and the capped visibility cut
+  (`lights_from_every_direction_return_no_more_than_arrived`).
+- **Environment.** The ambient's diffuse loses all of the albedo where the probes or the sky are reflected, the
+  screen-space reflection's weight of it where that pass stands alone, and nothing where the environment has no
+  reflection to pay for: under an ambient light with `SkyReflections` off a surface is shaded as before.
+- **Layered models** attenuate what lies under them as before, and nothing is reduced twice. The coat's weight and the
+  sheen's scale apply to the base's sum, whose diffuse has already lost the base reflection's share. Specular strength,
+  color and IOR change the albedo with the reflection, and a strength of 0 leaves the diffuse whole. What a
+  [translucent](#translucent-materials) surface lets through is a share of the same diffuse and loses the same.
+- **Every path agrees**, since every main-pass program compiles this one function.
+  `a_white_sphere_returns_what_it_receives_on_every_path` draws the furnace through the base, coated, layered and three
+  extended variants and through a plain and a layered surface shader, each as single draws, instanced, GPU-driven,
+  skinned and alpha-masked; `in_a_white_furnace_no_surface_returns_more_than_it_receives` adds each layered model over
+  white metal and a white dielectric. `MaterialModels.Shade` in the tests is the C# twin: change the two together.
+- **What does not share it.** Probe GI shades what its rays hit as a Lambert surface of `baseColor · (1 - metallic)`
+  with no reflection (`probeTrace.slang`) and keeps the whole diffuse: a bounce has no view to take an albedo at, and
+  what the hit would have reflected stays in the bounce. The SDF renderer has a BRDF of its own, without the table,
+  which still adds its reflection to a whole diffuse.
+- **It costs the base programs on Dawn.** On the Vulkan backend no row of the benchmark moved by more than 0.5% at
+  4K. On Dawn (over Vulkan, RX 6900 XT through Dozen) the base program's `Main` pass is 3–4% slower at 4K, and the
+  layered programs' is within 0.6% of what it was. It is a step, not a slope: the ambient's term alone cost 5.3% and the lights' alone 4.7%, and
+  seven other ways of writing the whole term cost 2.7–5.5% each, so rewriting it does not buy the step back. The
+  [benchmark's README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#the-diffuse-loses-what-the-reflection-takes-593)
+  has the tables and what was tried.
+- **Image baselines.** The only committed images are the pass matrix's 24 for `osx-arm64` (Dawn on Metal), under
+  `Paradise.Rendering.Pbr.Test/Baseline/Golden/pixels`. Other runtime identifiers have none: there the test holds the
+  signatures alone, which are command streams and do not change with a shading term. A change that is meant to move
+  the images redraws them on an Apple-silicon Mac with `PARADISE_UPDATE_GOLDEN=1` and
+  `--treenode-filter "/*/*/PassMatrixBaselineTests/pass_matrix_matches_the_committed_baseline"`. Without a Mac, CI's
+  Metal lane does the same when its tests fail and uploads the images as the artifact
+  `pass-matrix-baselines-osx-arm64`, to look at and commit.
+
 ### Layered materials
 
 The shading of the glTF material extensions (#579) is compiled only under
@@ -361,7 +462,8 @@ The terms:
 
 - **Specular and IOR.** F0 is `min(((ior - 1) / (ior + 1))² · specularColor, 1) · specular` and f90 is `specular`,
   both mixed toward the metal's by `metallic`. A surface with neither keeps the stock f90, which falls off with F0.
-  The diffuse stays whole, as the stock path has it; the extension's own BRDF takes the reflected share from it.
+  The diffuse loses this reflection's albedo, as the stock path's loses its own
+  ([diffuse and reflection](#diffuse-and-reflection)).
 - **Clear coat.** A second GGX lobe of IOR 1.5 with its own roughness and normal. Its weight,
   `clearcoat · (0.04 + 0.96 · (1 - |N·V|)⁵)`, is what it reflects and what everything under it loses, emission
   included. The lobe's peak is cut at 4096, which a roughness of 0.125 reaches, since the fp16 scene target holds
@@ -392,6 +494,81 @@ The terms:
   reflection pass is unchanged too. It traces about the geometric normal whatever the roughness, so the lighting
   gives the coat its result by the coat's own roughness: a smooth coat on a rough surface reflects the screen. An
   anisotropic surface takes the pass's reflection unbent, and a sheen takes none, its lobe being too wide.
+
+### Translucent materials
+
+`KHR_materials_diffuse_transmission` (#605) is the diffuse light a thin surface lets through: a leaf lit from behind shows
+the light on its front. Its shading is compiled only under `PARADISE_PBR_DIFFUSE_TRANSMISSION`, beside
+`PARADISE_PBR_LAYERED_MATERIAL`, in four more variants of the stock programs: `CoatedTranslucent` and `LayeredTranslucent`
+over the base bindings, `ExtendedCoatedTranslucent` and `ExtendedTranslucent` with the extension's texture. Each is the
+variant of the same lobes with the term. A material whose `PbrMaterialDesc.DiffuseTransmission` is set asks for the narrowest
+that shades all it uses (`MaterialResourceCache.WantedVariants`), and no other material asks for any.
+
+Preserve these contracts:
+
+- No other program holds the term or its data, and none changed with it: a material without the extension draws through the
+  program it drew through, compiled from the declarations it had. So the factors are not in `MaterialUniforms`, which every
+  program declares: they and the texture's transform are a block of their own, `materialDiffuseTransmission`
+  (`DiffuseTransmissionUniforms`, 48 bytes, group 2 binding 44), which the translucent variants alone declare. The texture
+  (`materialDiffuseTransmissionTexture`, the colour in RGB and the factor in alpha) is binding 43, the eleventh of the
+  extended textures, in the two extended ones alone, which bind 26 a stage. A change to the term goes inside the `#ifdef`
+  and leaves every other compiled file byte for byte as it was: compare them with `main`'s, as for the
+  [layered](#layered-materials) ones (`only_the_translucent_programs_hold_the_term`).
+- A translucent material binds a reserved entry whatever its variant, so where it is cut out it keeps a second bind group
+  for the passes without a variant, as an extended one does. `MaterialResourceCache.ReservedEntry` fills a variant's
+  reserved bindings by their numbers: a new one is a case there and a declaration in `Common/material.slang`.
+- Only the stock programs have the variants. A surface shader's or a whole program's material with the extension draws
+  without the term, and the renderer says so once a program (event 92). A translucent variant declares a reserved block,
+  which a surface's base program may not, so a surface needs variants of its own for it; what those cost every surface
+  shader's build is not decided (#605). Until a game's shader can reach them, `PbrSurface.diffuseTransmission` and
+  `diffuseTransmissionColor`, which exist only under the define, and the block are not in the shader API's record. The
+  extension's bit of `material.extensions`, `MaterialDiffuseTransmission`, is: a name added to version 5's.
+- **No [record](#material-records) holds the block or the texture**, and there is no record program of a translucent
+  variant (`PbrMaterialVariantInfo.RecordProgram` is null, and the define refuses `PARADISE_PBR_BINDLESS_MATERIAL`). On the
+  GPU-driven path of a backend with bindless tables a translucent material therefore keeps its bind group and draws through
+  its own program beside the records, ending a multi-draw as a material past the table does
+  (`a_translucent_material_keeps_its_bind_group_and_draws_beside_the_records`, and without a device
+  `without_a_device_a_translucent_material_gets_no_record_and_its_own_programs_pipeline`). A leaf is mostly cut out, which
+  no record draws either. Record programs for the four variants would be four more SPIR-V programs, about 2.6 MB of the
+  DLL by the size of the four they would stand beside, and a sixteenth texture slot and 48 bytes in every material's
+  record; whether that is worth it waits on how many variants stay (#605).
+- `MaterialModels.Shade` is the term's C# twin, and `LayeredMaterialTests.Translucent.cs` holds a leaf to the extension's
+  formula. The pixels it holds to a number are of a surface without reflection (a specular strength of 0), whose diffuse
+  light is whole whatever the stock model takes from it for the reflection (#593).
+
+The term:
+
+- **The two shares.** The factor's share `t` of the diffuse light crosses the surface and the rest is reflected: a light adds
+  `baseColor · (1 − t) · max(N·L, 0)` from the front and `diffuseTransmissionColor · t · max(−N·L, 0)` from behind, each
+  times `1 − metallic` and the light, whose size widens either cosine. The factor and the colour are cut to 0–1, so the
+  shares sum to no more than the diffuse light: in a white furnace a surface that lets through its own base colour returns
+  what it returned without the extension. Both are shares of what the reflection leaves
+  ([diffuse and reflection](#diffuse-and-reflection)), under a light and under the environment alike.
+- **The shadow** is read on the light's side of the surface, as a front that faced the light reads it: the lookup is lifted
+  along the flipped geometric normal. Lifted along the surface's own it would land behind the surface, in the shadow the
+  surface casts itself. So a leaf is not shadowed by itself and is by what stands between it and the light, which a closed
+  mesh's far wall does: light does not cross two walls. Contact shadows march the depth buffer from the visible side, and
+  leave a light behind the surface alone.
+- **The side** a light is on is the surface's own to say, by its geometric normal, and not a normal map's. With the shadow
+  read on the light's side, the surface's own shadow no longer hides a reflection that a map leaning toward a light behind
+  would add, so the front's lobes and the coat fade out once the light has left the front, and what crosses once it has
+  left the back: gone 1/16 of a cosine (3.6°) past the light's edge (`TranslucentSideFade`), where a normal without a map
+  has no light left. A step would draw a line across a mapped surface. This holds for a light without shadows too, which
+  is where a translucent surface differs from the same surface with a factor of 0.
+- **The ambient** behind the surface is the hemisphere, the harmonics or the probes about the flipped normal. The harmonics'
+  linear band changes sign; the probes are those the front weighs, read along the opposite direction. One occlusion serves
+  both sides.
+- **Under the other layers.** A sheen scales what crosses by what it leaves at the view, and a clear coat lies over it as over
+  all else. `KHR_materials_transmission`'s glass response applies to the sum, as before.
+- **Not shaded:** the light a leaf lets through does not go on to the ground behind it, whose shadow of the leaf stays whole,
+  nor into the probes, which trace the base layer as for every layered material. `KHR_materials_volume`'s attenuation of
+  what crosses a thick medium belongs to #517's Transparency group, and the diffusion across a surface to #605's second
+  model.
+
+What it costs is known only in bytes: the eight programs add 10.8 MB to `Paradise.Rendering.Pbr.dll` (22.8 to 33.6 MB), of
+which 5.5 MB is SPIR-V and 4.0 MB the two copies of the reflection. The session that wrote it had no GPU, so the `Main`
+pass's cost is the native run's to measure, with the benchmark's `--with translucent-materials`, alone and beside
+`sheen-materials`, `extended-materials` and `detail-materials`, against `coated-materials` and no option (#605).
 
 ### Shader hot reload
 
@@ -494,6 +671,8 @@ Preserve these contracts:
   API 6 is the record's layout with a program's own parameters in it: a change to `MaterialRecord` or
   `MaterialTextureSlots` is a new version, though no bound program reads them, because a record program compiled
   against the old one reads the table wrongly.
+  The one block read by its name is `materialDiffuseTransmission`, under `PARADISE_PBR_DIFFUSE_TRANSMISSION`, which no
+  record holds and no record program is compiled with ([translucent materials](#translucent-materials)).
 - Every program a game's shader can include binds at most 15 sampled textures a stage, so that a game's program
   has one of WebGPU's default 16 for itself (`SampledTextureBudgetTests`, beside `StorageBufferBudgetTests`). A
   new stock texture binding takes that slot from every game: it needs the owner's decision, not a test edit. A
@@ -514,6 +693,8 @@ default has 16, so they are bound only by a second variant of the main-pass prog
 the glTF extensions; `ExtendedCoated` has specular, IOR and clear coat; `Extended` has every lobe. A surface shader has
 `Extended` alone, since it may set a sheen on any material. "The extended variant" below means any of the three. It adds group-2 bindings 32 to 42, a second uniform block
 (`ExtendedMaterialUniforms`: the textures' transforms and the features' fields) and ten textures, 25 a stage in all.
+`ExtendedCoated` and `Extended` each have a [translucent](#translucent-materials) twin, which binds an eleventh texture and
+a block besides, and is an extended variant in everything said below.
 
 But for `ExtendedPlain` it shades with the [layered](#layered-materials) terms, and the stock path (`applyExtensionTextures` in
 `Common/surface.slang`) resolves their fields of `PbrSurface` from the factors and the textures the material has (#591);
@@ -549,8 +730,9 @@ through Dozen, medians of five alternating runs; the ranges are on #609):
 More programs are more pipeline switches where draws of different kinds alternate, and the CPU path keeps the order the instances
 come in. `--with mixed-materials` is the worst case, four kinds shuffled over 8,248 draws: there the split cost 10% on Vulkan (7.09 to
 7.79 ms) and 13% on Dawn (5.11 to 5.77), on top of what the switches cost before it. With `PackAndRegroup`, which
-draws each mesh and material together, or GPU-driven, which orders by program too, the split saves 3–8%: 1.67 to 1.54 on Vulkan regrouped, 2.36 to 2.29 on Dawn. So a game that mixes kinds
-of material turns one of the two on.
+draws each mesh and material together, or GPU-driven, which orders by program too, the split saves 3–8%: 1.67 to 1.54 on Vulkan regrouped, 2.36 to 2.29 on Dawn. `OrderByProgram`
+(#613) removes the switches alone, without packing: 1.41 ms on Vulkan and 2.03 on Dawn for the same draws. So a game that mixes kinds
+of material turns one of the three on.
 
 Every backend reports `IRenderer.MaxSampledTexturesPerShaderStage`. Dawn and the browser backend request all their
 adapter offers of that one limit and no other, never more, so no device that started before fails to start.
@@ -773,9 +955,9 @@ Preserve these contracts:
   materials that have a record, since records save a call for each material after the first and cost every fragment a read
   through the table. The count is taken when the groups form (`GpuScene.DecideRecords`, from `RebuildGroups`), never per
   frame, so the path does not flap while nothing changes; a change of the switch or of the threshold has the groups form
-  again, once (`GpuRecordUse`, compared in `GpuScene.Sync`). **`PbrVisibility.DefaultMaterialRecordThreshold` (2) is
-  provisional**: it is what Mesa's Dozen measured, whose calls are dear ([below](#what-records-save-and-cost)), and a
-  native driver's figures are to confirm or replace it.
+  again, once (`GpuRecordUse`, compared in `GpuScene.Sync`). **`PbrVisibility.DefaultMaterialRecordThreshold` (64) is
+  an estimate**, worked out from what a call costs a native driver and not measured as a crossing
+  ([below](#what-records-save-and-cost)): a native run over counts of materials is to confirm or replace it.
 - **The table.** `MaterialTable`, which `MaterialResourceCache` makes when a material first gets a record, is one
   storage buffer of `MaterialRecord`s and one bindless array holding each distinct texture once. A record is 1,024 bytes
   (`MaterialTable.RecordBytes`, `MaterialRecordBytes` in `Common/material.slang`): the material's `MaterialUniforms`, its
@@ -804,7 +986,8 @@ Preserve these contracts:
   `MaterialPrograms.VerifyRecord` holds every record program to the engine's members at their offsets and reads the stride
   from the compiled module (`SpirvStorage.ElementStride`), never from the reflection. A game project that sets
   `SlangShaderStructs` and builds record programs excludes `MaterialRecord` the same way (`SlangShaderStructsExclude`).
-- **The programs.** `pbrBindless` and `pbrBindless<Variant>`, one for each of `PbrMaterialVariants.All`: the instanced
+- **The programs.** `pbrBindless` and `pbrBindless<Variant>`, one for each of `PbrMaterialVariants.All` but the
+  [translucent](#translucent-materials) ones, whose block no record holds and whose materials keep their groups: the instanced
   program compiled with `PARADISE_PBR_BINDLESS_MATERIAL`, with the rigid vertex entry and the fragment entries without the
   cutout, which is all the path draws. Under the define `Common/material.slang` declares the records (group 2, binding 0),
   the sampler (2) and the texture table (63, the group's highest, which a bind group sizes for itself) in place of the
@@ -875,9 +1058,13 @@ scene of 400 materials on 400 meshes (`--materials 400`, 2,000 instances, RX 690
 calls cost about 0.5 to 0.6 ms each) the main pass goes from 418 calls to 7, depth priming's count draws likewise, the
 shadow atlas from 132 to 28, and the frame from 838 ms to 42 ms, the frame of the same scene with one material. With one
 material, where there is nothing to save, `Main` is 12 to 14% slower read from records (0.268 to 0.307 ms at 1280x720),
-since every texture is reached through the table; with two, the frame is already half (59.5 ms to 31.7 ms), which is
-where the provisional threshold comes from. On a driver whose calls are cheap the balance is other, and is not measured
-yet: the
+since every texture is reached through the table; with two, the frame is already half (59.5 ms to 31.7 ms).
+On a native driver the balance is other. The same scene on the RX 6900 XT's own Vulkan driver (#619) saves 0.23 ms of
+`Submit` with 400 materials, about 0.45 µs a call, and no frame time that shows (1.13 ms both ways), while `Main` is 4
+to 5% slower from records at any count (0.174 to 0.183 ms); with occlusion and 400 materials it is 8% faster. So a few
+materials do not pay there, and the default of 64 is where those figures put the crossing for a small frame: the calls 64
+materials save are worth about 0.04 ms of CPU time. The cost grows with the pixels shaded, so a large frame may want
+more. The
 [benchmark README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#many-materials-on-the-gpu-driven-path-604)
 has the runs, the commands and what a native run has to give.
 
@@ -1052,6 +1239,77 @@ Preserve these contracts:
   plan, the atlas allocator, the shadow view cache, the probes' light tree) start at 64 and double when a
   frame holds more. A frame past 64 lights exercises shader paths a smaller one never runs (lists, and
   without clustering the `EverySlotPosition` slots): test a change to them with more than 64 lights.
+- How many shadow views a frame plans is the host's to say as well: `ShadowFeature.ViewBudget`, 384 by default
+  and at most `FrameUniformsGpu.MaxShadowViews` (4,096, what the largest atlas holds in the smallest tiles; no
+  table or buffer is sized by it). `ShadowAtlasAllocator` spends the frame's limit in admission order, each light
+  whole, and counts the lights it leaves out for it (`PastViewLimit`); `ShadowFeature` counts them
+  (`LightsWithoutShadow`, `LightsPastViewLimit`) and logs them when a frame first leaves any out. The limit is
+  `ShadowFeature.ViewLimit`: the budget, or what `GpuShadowCasters.MaxViews` allows where GPU-driven casters'
+  visible lists (one storage binding) or indirect records (one dispatch of `resetArguments`) hold fewer. Per-view
+  tables (`ShadowFeature._redraw`, the view cache's pending, candidate and group tables) start at 64 and double
+  when a frame plans more. A new per-view table or buffer follows the frame's views the same way, never the
+  budget: `ShadowViewBudgetTests` holds that a budget reserves nothing, changes no frame within it, and that
+  warm frames of 1,020 views allocate nothing. The frame's count reaches shaders in `frame.shadowFilter.w`
+  (`shadowViewCount()`); see [SHADOWS.md](../../src/Rendering/Paradise.Rendering.Pbr/SHADOWS.md#view-budget-583).
+- Decals and fog volumes are binned with the lights (#621). Both are unit cubes under a transform, so
+  binning takes each as a view-space box (`CullBox` in `lightCull.slang`, `ClusterBinning.CullBox`: its
+  centre, half its bounding box, the radius of its bounding sphere) and tests box and sphere against the
+  froxel's bounds, in the dispatch that bins the lights. Each kind has a table of records in `froxelLights`
+  after the lights' records, in their format (two mask words below slot 64, a list past it, the lists
+  reserved with the lights' in the group's one reservation): `FroxelTables` says where, and
+  `LightGridFrameData.Decals` and `.FogVolumes` tell the readers. A frame that has none of a kind holds
+  no table of it and runs none of its loops, so a scene without decals or fog volumes bins and reads what
+  it did before. The storage buffer budget is why they are here: `pbrInstanced` leaves a game's
+  material one buffer, which sets in a buffer of their own would take. They share the binding's limit
+  too (`MaxListBytes`), and give way first: a frame whose tables and lists together would pass it bins
+  no decals and no fog volumes, whose readers then test every one, and keeps the lights' grid if that
+  fits alone; the first such frame logs a warning of its own.
+- Those sets only cull. A reader still tests each box it is handed (`applyDecals`, `fogMediumAt`, the
+  march's `volumeInterval`), and walks its set lowest slot first, which is a decal's paint order and the
+  order a fog's densities were summed in: a box a set leaves out added exactly nothing before, so the
+  picture is the one drawn by walking every slot, which is what a reader does without the light grid
+  (`everySlot`). `FroxelVolumeTests` compares the two, and the GPU's sets with `ClusterBinning`'s. A
+  decal's edge can be hard (`EdgeFade` 0) where a light's range fades to zero, so `CullBox` pads each
+  box by the float steps a fragment's froxel (from its pixel) and its test (from its interpolated world
+  position) can disagree by. Keep the pad when changing either.
+- A marched fog bins its volumes by screen tile, not by froxel (`cull.fogColumns`, record t for tile t,
+  `ClusterBinning.BinColumns`): a marched pixel clips its whole ray against each box, before the
+  camera's near plane and past its far plane too, and a step's segment crosses several depth slices, so
+  what it needs is every box a ray through its tile can cross at any depth. The froxel integration
+  samples points and reads the froxel its lights come from; outside the grid's depths it tests every
+  volume, as it shades every light. `fog.slang` keeps the clipped intervals of its tile's first 16
+  volumes (`KeptIntervals`, every volume a scene held before) and clips the rest again at each step.
+- The features pack before any feature sets up: light culling (450) sets up before the decals (560) and
+  the fog (710), and sizes the buffer then. `DecalFeature.PrepareFrame` and the fog features' choose and
+  pack the frame's volumes and leave their transforms on `PbrContext.Decals` and `.FogVolumes`
+  (`FroxelBoxes`), as `ProbeGiFeature.PrepareFrame` leaves `TraceGlobalIllumination`; their `Setup`
+  reads where light culling put the sets. A feature that is switched off leaves nothing, so nothing is
+  binned for it.
+- How many a frame holds is the host's to say, as for lights: `PbrRenderer.DecalBudget` and
+  `FogVolumeBudget`, 256 by default and at most `PbrDecals.MaxDecals` and `PbrFogVolume.MaxPerScene`
+  (1,024; nothing is sized by them). A frame takes the first valid, enabled decals of the list and the
+  first fog volumes; the rest are counted (`LastDroppedDecals`, `LastDroppedFogVolumes`) and logged
+  when a frame first drops any, where a frame threw before. Decals are bounded a second way: one
+  texture array holds `DecalAtlas.MaxMaterials` (85) materials at WebGPU's default 256 layers, and a
+  decal whose material does not fit is counted and reported too. The `decals` and `fogVolumes` buffers
+  start at the 32 and 16 they always held and double. `LightCullingFeature.MaskedSlots` lowers the mask
+  limit of all three kinds, for tests.
+- `decalFrame.settings` carries the count (x), the record of froxel 0's decal set (y, zero where the
+  frame binned none) and whether a set may hold a list (z), in lanes that were unused, so no declaration
+  of the shader API changed and #621 took no version: it is part of version 5, which no release carried
+  before it. A program compiled against version 4 is refused as any other; one compiled against version
+  5's headers before #621 still loops to `min(count, 32)` and draws the first 32 decals of a frame that
+  has more.
+- `applyDecals` is in every scene program, and those are the programs whose live registers decide
+  `Main` on D3D12 (above). A change to how it finds or walks its set is measured there with the
+  benchmark's `--scenario lights --passes true` and `--scenario decals --passes true`, against its
+  parent commit.
+- The [record programs](#material-records) are scene programs too, the same headers compiled with
+  `PARADISE_PBR_BINDLESS_MATERIAL`, and bind the frame group the instanced program binds: they walk the
+  decals of the fragment's froxel with the same code, and the sets cost them no binding, which matters
+  there since a record program already binds eight storage buffers a stage.
+  `records_draw_the_decals_of_a_froxel_as_bind_groups_do` compares the two paths on the Vulkan backend,
+  the only one that has them.
 - The probes' light tree (`GiLightHierarchy`, `giLights.slang`) is a preorder array of nodes, first a
   leaf for each light that reaches everywhere, then a BVH of the rest. `probeTrace` shades at the leaves
   its walk reaches, so it sums in the tree's order, not by slot: a hit several lights reach may differ
@@ -1379,7 +1637,7 @@ Preserve these contracts:
   misspelt requirement is not read as none. **A verification run on a
   GPU sets `PARADISE_REQUIRE_GPU=hardware`** and quotes the `GPU adapter:` line in its report: on 23 December
   2026 the test machine's GPU was down and a `=1` run on Dawn's D3D12 backend passed on Microsoft Basic Render
-  Driver (WARP). CI's Metal lane sets `hardware`; the lavapipe lane sets `1`, lavapipe being what it is meant to
+  Driver (WARP). CI's Metal lane, run before a release, sets `hardware`; the lavapipe lane sets `1`, lavapipe being what it is meant to
   run on. The benchmarks print each backend's adapter and stop on a software one unless given
   `--software-adapter true`.
 - `WebGpuDevice` requests Dawn's device through the C API (`Internal/DawnDevice.cs`), not WebGPUSharp's
@@ -1387,6 +1645,18 @@ Preserve these contracts:
   types they are not, so neither ever reached the logger. Uncaptured errors log as event 61 and a lost device
   as 62, from Dawn's threads. Keep the request there when WebGPUSharp is updated, unless its callbacks are
   fixed and its descriptor takes chained structs.
+- `Internal/Direct3D12DeviceKeeper.cs` makes, before the process's first adapter request on any backend, one Dawn
+  instance with a Direct3D 12 adapter and keeps it for the life of the process (Windows only). Since #612 a disposed
+  renderer's instance is freed, and in a process that makes renderers on two threads that cost the Direct3D 12
+  device: device creation failed with `DXGI_ERROR_DEVICE_REMOVED` in 4 or 5 of every 10 runs of
+  `Paradise.Rendering.WebGPU.Test`, two tests at a time, on an RX 6900 XT, in none of 10 with one test at a time and
+  in none before, when nothing was freed. With the instance, none of 41 runs. Taken later it does not help (after
+  the first renderer's device: 9 of 12 runs lost the device; after a renderer on Dawn's Vulkan backend: 12 of 16),
+  so **nothing may ask Dawn for an adapter before `Direct3D12DeviceKeeper.Keep`**: `WebGpuDevice.Create` calls it
+  first. Why the order matters is not known; the loss was not reproduced through Dawn's C API alone. It costs a
+  renderer on D3D12 nothing, and gives a Windows process that only uses Dawn's Vulkan backend a D3D12 device it does
+  not draw with. After Dawn reports a device removed, the instance is released before the next adapter request and
+  made again (read, not run: no device was removed on purpose).
 - `WebGpuRendererOptions.PipelineCache` (`IWebGpuPipelineCache`, chained as Dawn's
   `DawnCacheDeviceDescriptor`) keeps what Dawn compiled. With FXC, D3D12 takes several seconds for each large
   SDF program, and the SDF renderer builds its programs up front: a cold start takes minutes, and the PBR

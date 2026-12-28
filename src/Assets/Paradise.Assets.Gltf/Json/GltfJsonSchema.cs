@@ -5,7 +5,7 @@ namespace Paradise.Assets.Gltf.Json;
 // Source-generated records mirroring the glTF 2.0 JSON subset the Paradise export contract
 // produces: triangle meshes with optional joint/weight attributes, skins, animation channels,
 // metallic-roughness materials (+ KHR_materials_transmission, _clearcoat, _sheen,
-// _anisotropy, _specular, _ior and _iridescence), images, KHR_texture_basisu, KHR_texture_transform
+// _anisotropy, _specular, _ior, _iridescence and _diffuse_transmission), images, KHR_texture_basisu, KHR_texture_transform
 // (on every material texture). Records stay tolerant of extra keys (default STJ behavior)
 // so richer producers still load; unsupported *structural* features (sparse accessors,
 // non-triangle modes, external buffers) are rejected by GltfSceneReader with clear messages.
@@ -93,7 +93,8 @@ internal sealed record GltfMaterialExtensions(
     [property: JsonPropertyName("KHR_materials_anisotropy")] GltfAnisotropyJson? Anisotropy,
     [property: JsonPropertyName("KHR_materials_specular")] GltfSpecularJson? Specular,
     [property: JsonPropertyName("KHR_materials_ior")] GltfIorJson? Ior,
-    [property: JsonPropertyName("KHR_materials_iridescence")] GltfIridescenceJson? Iridescence);
+    [property: JsonPropertyName("KHR_materials_iridescence")] GltfIridescenceJson? Iridescence,
+    [property: JsonPropertyName("KHR_materials_diffuse_transmission")] GltfDiffuseTransmissionJson? DiffuseTransmission);
 
 internal sealed record GltfTransmission(
     [property: JsonPropertyName("transmissionFactor")] float TransmissionFactor,
@@ -133,6 +134,12 @@ internal sealed record GltfIridescenceJson(
     [property: JsonPropertyName("iridescenceThicknessMaximum")] float? IridescenceThicknessMaximum,
     [property: JsonPropertyName("iridescenceTexture")] GltfTextureRef? IridescenceTexture,
     [property: JsonPropertyName("iridescenceThicknessTexture")] GltfTextureRef? IridescenceThicknessTexture);
+
+internal sealed record GltfDiffuseTransmissionJson(
+    [property: JsonPropertyName("diffuseTransmissionFactor")] float? DiffuseTransmissionFactor,
+    [property: JsonPropertyName("diffuseTransmissionTexture")] GltfTextureRef? DiffuseTransmissionTexture,
+    [property: JsonPropertyName("diffuseTransmissionColorFactor")] float[]? DiffuseTransmissionColorFactor,
+    [property: JsonPropertyName("diffuseTransmissionColorTexture")] GltfTextureRef? DiffuseTransmissionColorTexture);
 
 internal sealed record GltfPbrMetallicRoughness(
     [property: JsonPropertyName("baseColorFactor")] float[]? BaseColorFactor,

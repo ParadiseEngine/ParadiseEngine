@@ -61,10 +61,13 @@ public readonly record struct PbrFroxelGrid(int Width, int Height, int Depth)
 }
 
 /// <summary>An additive local fog density in a transformed unit box, from -0.5 to +0.5 on each axis.</summary>
+/// <remarks>A frame's fog holds the first volumes of <see cref="PbrScene.FogVolumes"/> up to
+/// <see cref="PbrRenderer.FogVolumeBudget"/>; the rest are counted in <see cref="PbrRenderer.LastDroppedFogVolumes"/>.</remarks>
 public sealed record PbrFogVolume
 {
-    /// <summary>How many volumes a scene may hold; more are rejected.</summary>
-    public const int MaxPerScene = 16;
+    /// <summary>The most volumes any frame's fog holds, whatever its <see cref="PbrRenderer.FogVolumeBudget"/>. No
+    /// table or buffer is sized by it.</summary>
+    public const int MaxPerScene = 1024;
 
     public Matrix4x4 Transform { get; set; } = Matrix4x4.Identity;
     public float Density { get; set; } = 0.2f;

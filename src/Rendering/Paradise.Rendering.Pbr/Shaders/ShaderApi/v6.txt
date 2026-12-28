@@ -46,6 +46,7 @@ material.slang: static const uint MaterialAnisotropy
 material.slang: static const uint MaterialSpecular
 material.slang: static const uint MaterialIor
 material.slang: static const uint MaterialIridescence
+material.slang: static const uint MaterialDiffuseTransmission
 material.slang: struct MaterialUniforms { float4 baseColorFactor; float metallicFactor; float roughnessFactor; float normalScale; float occlusionStrength; float3 emissiveFactor; float transmissionFactor; float alphaCutoff; uint alphaMasked; uint extensions; float ior; UvTransform baseColorUv; UvTransform metallicRoughnessUv; UvTransform normalUv; UvTransform occlusionUv; UvTransform emissiveUv; float4 procColorA; float4 procColorB; float4 procParams; float3 sheenColorFactor; float sheenRoughnessFactor; float3 specularColorFactor; float specularFactor; float clearcoatFactor; float clearcoatRoughnessFactor; float clearcoatNormalScale; float anisotropyStrength; float anisotropyRotation; float iridescenceFactor; float iridescenceIor; float iridescenceThicknessMinimum; float iridescenceThicknessMaximum; }
 // How a shader reads its fragment's material, bound or from its record (#604): macros.
 material.slang: #define materialUniforms
@@ -112,6 +113,7 @@ lighting.slang: struct FrameLightSets { uint sun; uint lists; uint everyFirst; u
 lighting.slang: struct FrameUniforms { float4 cameraPos; float4 ambient; float4 ambientEquator; float4 ambientGround; float4 aaSettings; float4 ambientSh[9]; float4 cameraForward; float4 clusterParams; float4 shadowSettings; float4 time; float4 shadowFilter; float4x4 invViewProj; float4x4 viewProj; float4 contactShadowSettings; FrameLightSets lightSets; }
 lighting.slang: binding(0, 1) ConstantBuffer<FrameUniforms> frame
 lighting.slang: int sceneLightCount()
+lighting.slang: int shadowViewCount()
 lighting.slang: SceneLight sceneLight(int)
 lighting.slang: float4 shadowViewClip(int, float3)
 lighting.slang: float4 shadowViewRect(int)
