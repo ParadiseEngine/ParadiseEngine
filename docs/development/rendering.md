@@ -191,8 +191,8 @@ Preserve these contracts:
   pipeline, so that one is built before the draw comes into view.
 
 Custom program registration accepts `MaterialProgramOptions`. `PreservesMeshBounds` enables
-camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits regrouping and ordering when
-the scene opts in. `OpaqueCoverage` separately guarantees stock geometry without displacement
+camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits ordering by
+program, which scenes do by default, and regrouping when the scene opts in. `OpaqueCoverage` separately guarantees stock geometry without displacement
 or fragment discard for occlusion; a roof dissolve can preserve bounds without solid coverage.
 `StockAlphaCutout` promises that an alpha-masked material's fragments are discarded exactly where
 the stock material's are (`resolvePbrSurface`, or `materialCovers(materialCoverageAlpha(texcoord))`
