@@ -304,7 +304,7 @@ public class DrawOrderTests
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
         var kinds = new Kinds(pbr);
         var scene = Rows(kinds.Stock, kinds.Coated, kinds.Stock);
-        scene.Instancing = new PbrInstancing { Enabled = false };
+        scene.Instancing = new PbrInstancing { Enabled = false, OrderByProgram = false };
         pbr.RenderFrame(scene);
         await Assert.That(pbr.LastPathReport.Pipelines(PbrGeometryPass.Main)).IsEqualTo(new PbrPipelineCounts(3, 0));
 
