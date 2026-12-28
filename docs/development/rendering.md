@@ -15,6 +15,28 @@ for `ReleasePrimitive`, `ReleaseMaterial` and `ReleaseMaterialProgram` ownership
 Storing an `IDisposable` object as an ECS managed component does not make ECS removal dispose it;
 the owning subsystem must release native resources explicitly before removing their references.
 
+On the WebGPU backend `Destroy*` and `Dispose` free GPU storage; the native objects themselves, and with the last
+of them the Dawn device, adapter and instance, are freed by WebGPUSharp's finalizers. Two things make that work
+(#612), and a third follows from it:
+
+- WebGPUSharp 0.5.8 wraps a new object with a second reference and its finalizer releases one, so an object made
+  through `Device.Create*`, `Texture.CreateView`, `Device.GetQueue` or the adapter request was never freed, and one
+  such object keeps its instance, whose backends hold a Direct3D 11 and a Vulkan device beside the one in use:
+  about 140 MB, 48 threads and 2,300 handles for every renderer created and disposed on an RX 6900 XT.
+  `WebGpuDevice` records each object it makes that way (`Internal/NativeReferences.cs`, `References.Hold`) and
+  releases the first reference when it is disposed. **A new call in the WebGPU backend that gets a wrapper from
+  WebGPUSharp holds it there**, or the renderer's instance outlives the process's use of it;
+  `RendererReleaseTests` and `DeviceReleaseTests` fail on Dawn's D3D12 backend where one is missed. The record
+  applies to the WebGPUSharp version it was verified on and to no other (`NativeReferences.VerifiedWebGpuSharp`,
+  which a test compares with the loaded assembly): read the new version's `FromHandle` methods before raising it.
+- The collector sees none of that memory, so `WebGpuDevice` reports what its adapter request and device added to
+  the process (`GC.AddMemoryPressure`, removed at disposal). Without it a host that allocates little between
+  renderers ran no collection: 24 bare renderers left 3,634 MB and 1,183 threads; with it, 40 stay between 542
+  and 591 MB.
+- A host that keeps a disposed renderer referenced keeps its instance, and so does one that makes objects on
+  `NativeDevice` through WebGPUSharp itself, which leaves the same reference behind (`Paradise.Ui.ImGui` and
+  `Paradise.Ui.Noesis` do; not addressed).
+
 Native and browser backends share the internal `RefCountedCache<TKey, TValue>` in
 `Paradise.Rendering`. Leases keep entries alive until the final release; `Clear` invalidates all
 current leases but permits new acquisitions, while `Dispose` permanently closes the cache.
@@ -141,8 +163,34 @@ reorder permission and alpha-masked materials form boundaries that grouping neve
 transparent draws retain back-to-front order.
 Compatibility includes the complete primitive descriptor and effective skinning mode.
 
+`scene.Instancing.OrderByProgram = true` orders the opaque draws by what binds a pipeline in the main
+pass (#613): the program a material draws with (each variant is one), the faces it culls, the draw's
+winding and its vertex stream. It is a stable sort (`PbrFrameData.OrderSegment`) inside the boundaries
+regrouping keeps: pipelines come in the order they first appear, and a pipeline's draws in the order
+they were submitted. It packs nothing and needs no instancing, only `rendering.drawPreparation`; with
+`PackAndRegroup` the draws are ordered first and grouped after, which keeps each program's groups
+together in the order they first appear. It defaults to false: like regrouping it can change the
+winner at equal depth, and it costs CPU time for each draw. On the benchmark's `--with mixed-materials`
+(four programs shuffled over 8,248 draws, 1920x1080, RX 6900 XT through Mesa's Dozen, medians of five
+alternating runs) it takes `Main` from 7.85 to 1.41 ms on the Vulkan backend and from 5.77 to 2.03 on
+Dawn, by binding 186 pipelines instead of 6,294, for 0.5 to 0.7 ms more of `Setup`; a scene of one
+program, or one that already comes in order, is scanned (about 0.1 ms for 12,500 draws) and left as
+it is. The ranges and the other orders are in the [benchmark's README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#opaque-draws-ordered-by-program-613).
+Nothing here has been measured natively yet.
+
+Preserve these contracts:
+
+- What selects a main-pass pipeline for an opaque draw that may be reordered belongs in
+  `MaterialResourceCache.OpaquePipelineKey`, or ordered draws alternate over it. Whether a draw is
+  instanced selects one too, and follows from the order, so it is not in the key.
+- The camera's opaque passes (the prepass, depth priming, the main pass and the motion vectors) draw the
+  list in the one order `DrawPreparationFeature` leaves (`PbrFrameData.ReorderOpaque`), so equal-depth
+  winners agree across them. None of them orders it again.
+- The main pass binds a pipeline only for a draw it makes. A draw the camera culled still asks for its
+  pipeline, so that one is built before the draw comes into view.
+
 Custom program registration accepts `MaterialProgramOptions`. `PreservesMeshBounds` enables
-camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits regrouping when
+camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits regrouping and ordering when
 the scene opts in. `OpaqueCoverage` separately guarantees stock geometry without displacement
 or fragment discard for occlusion; a roof dissolve can preserve bounds without solid coverage.
 `StockAlphaCutout` promises that an alpha-masked material's fragments are discarded exactly where
@@ -533,7 +581,12 @@ Preserve these contracts:
   added to the API needs no new version. `ShaderApiTests` fails when the headers no longer declare the
   current record, when a shim names another version, or when the changelog lacks the current version.
 - A shim adds no data and no code that runs unless a shader names it: the stock programs' WGSL and SPIR-V
-  stay byte-identical, and `deprecatedNameFixture.slang` draws what its replacement draws.
+  stay byte-identical, and a fixture that names it draws what its replacement draws. Shader API 5 has no shim
+  (it added names and replaced none), so it has no such fixture; the next version that replaces a name adds one.
+- The stock headers read the material through the accessors of shader API 5 (`materialUniforms()`,
+  `materialExtendedUniforms()`, `materialTexture(name)`), never `material.` or a texture binding by name: the
+  [record programs](#material-records) compile the same headers without those bindings. The accessors are macros
+  for the bindings' own names in every other program, which is why those stay byte for byte what they were.
 - Every program a game's shader can include binds at most 15 sampled textures a stage, so that a game's program
   has one of WebGPU's default 16 for itself (`SampledTextureBudgetTests`, beside `StorageBufferBudgetTests`). A
   new stock texture binding takes that slot from every game: it needs the owner's decision, not a test edit. A
@@ -541,7 +594,8 @@ Preserve these contracts:
 - `Slang.Diagnostics.targets` turns slangc's diagnostics (`-enable-machine-readable-diagnostics`, one
   `obj/…/shaders/<name>.diagnostics` per shader) into MSBuild errors at compile time and warnings on every
   build, coded `SLANG<number>`; `tools/slang/test_shader_diagnostics.py` checks the deprecation warning's
-  file, line and replacement, and `verify_staged_packages.py` the same through the packages.
+  file, line and replacement, and `verify_staged_packages.py` the same through the packages, each with a
+  shader that deprecates a name of its own while the API has no shim.
 
 ### Extended materials
 
@@ -588,8 +642,9 @@ through Dozen, medians of five alternating runs; the ranges are on #609):
 More programs are more pipeline switches where draws of different kinds alternate, and the CPU path keeps the order the instances
 come in. `--with mixed-materials` is the worst case, four kinds shuffled over 8,248 draws: there the split cost 10% on Vulkan (7.09 to
 7.79 ms) and 13% on Dawn (5.11 to 5.77), on top of what the switches cost before it. With `PackAndRegroup`, which
-draws each mesh and material together, or GPU-driven, which orders by program too, the split saves 3–8%: 1.67 to 1.54 on Vulkan regrouped, 2.36 to 2.29 on Dawn. So a game that mixes kinds
-of material turns one of the two on.
+draws each mesh and material together, or GPU-driven, which orders by program too, the split saves 3–8%: 1.67 to 1.54 on Vulkan regrouped, 2.36 to 2.29 on Dawn. `OrderByProgram`
+(#613) removes the switches alone, without packing: 1.41 ms on Vulkan and 2.03 on Dawn for the same draws. So a game that mixes kinds
+of material turns one of the three on.
 
 Every backend reports `IRenderer.MaxSampledTexturesPerShaderStage`. Dawn and the browser backend request all their
 adapter offers of that one limit and no other, never more, so no device that started before fails to start.
@@ -722,7 +777,8 @@ Preserve these contracts:
   but `mvp`, which the cull pass writes per frame from the camera's view projection. Previous model
   matrices for motion follow the same change-only rule.
 - Groups are one per (primitive, winding) of every mesh in use, ordered by program, facing and
-  material, and rebuilt only when meshes or their instance counts change. Each group owns a slice of
+  material (or, for groups whose materials are read from [records](#material-records), one key between them),
+  and rebuilt only when meshes or their instance counts change. Each group owns a slice of
   every view's visible list sized for every instance that could select it, so no prefix sum runs.
 - `GpuDriven.Cull` (`Shaders/gpuCull.slang`) resets the camera's indexed-indirect records from the
   group table, selects every live slot's camera and shadow levels as `LodSelection` does (level 0's
@@ -755,8 +811,8 @@ Preserve these contracts:
   shadow views are not occlusion culled. Draws left to the CPU path are not occlusion culled in such a
   frame. Keep the pyramid test's texel reads loop-free: a loop over the texels made Mesa's Dozen hang
   compiling the pipeline.
-- Groups are numbered in draw order, so a run of groups sharing pipeline, material and buffers has its
-  indirect records end to end. On a backend with `IRenderer.SupportsMultiDrawIndirect` such a run is
+- Groups are numbered in draw order, so a run of groups sharing pipeline, material (`GpuDrawGroup.MaterialKey`)
+  and buffers has its indirect records end to end. On a backend with `IRenderer.SupportsMultiDrawIndirect` such a run is
   one `RenderCommandKind.MultiDrawIndexedIndirect` (`wgpuRenderPassEncoderMultiDrawIndexedIndirect`
   through a P/Invoke, `DawnNative`); elsewhere one indirect draw per group. Every draw of a
   multi-draw reads the same vertex and index buffers, so a renderer on such a backend uploads rigid,
@@ -794,6 +850,76 @@ Preserve these contracts:
   that ends a run in `DrawGroups` belongs in `BreakBetween`, which both forms the runs and names the
   break. Counting the draws on the first read keeps the cost off frames nobody reports on; keep it
   allocation-free (`PathReportTests` checks a read allocates nothing).
+
+### Material records
+
+Where the backend has bindless tables (`IRenderer.SupportsBindless`, the Vulkan backend alone), the GPU-driven path's
+main pass reads each instance's material from a record in one table instead of binding a group for it (#604). A run of
+groups, and a segment, then no longer ends where the material changes, so one multi-draw spans materials, in the main
+pass and in every camera pass that draws a segment a count draw. `scene.Visibility.MaterialRecords` (default true) turns
+it off for a frame, and the image is the same either way. Dawn, the browser backend and the CPU path take no part in it.
+
+Preserve these contracts:
+
+- **The table.** `MaterialTable`, which `MaterialResourceCache` makes when a material first gets a record, is one
+  storage buffer of `MaterialRecord`s (a material's `MaterialUniforms`, its `ExtendedMaterialUniforms` and a slot for each
+  of its 15 textures) and one bindless array holding each distinct texture once. `CreateMaterial` gives a record to a
+  material the path can draw from one: opaque, not cut out, of the built-in program or of a surface shader with record
+  programs, with no binding of a program's own and no vertex hook. It keeps its bind group as well, which every other
+  pass and path binds. The design size is 4,096 records (`MaterialTable.MaxRecords`, `PbrRenderer.MaxMaterialRecords`),
+  and the textures are as many as `IRenderer.BindlessCapacity` (16,384 at most): a material past either keeps its group
+  alone, for its life, and draws beside the records in the same frame
+  (`a_material_past_the_table_keeps_its_bind_group_and_draws_beside_the_records`). A record is given when the material is
+  made and never later, so the table has twice as many record slots as it lets live (`MaterialTable.RecordSlots`): a whole
+  set released and replaced between two frames, a level's, finds records while the old slots wait.
+- **Slots.** A record's index is its material's for the material's life. A released record, and a texture slot whose
+  last material left, is taken again only after four more frames were submitted (`RetiringSlots.ReuseDelayFrames`): a
+  backend keeps at most four frames unfinished, so every frame that could read the old content has passed. A freed
+  texture slot holds the white texture meanwhile, since its owner may destroy the texture at once. The table's bind
+  group is built again, in `GpuDrivenFeature.Setup` and never while recording, when its textures or its buffer changed.
+  `materials_added_and_removed_over_many_frames_leak_no_slot_and_show_no_stale_texture` churns materials for forty
+  frames beside a renderer that binds groups, and counts the slots.
+- **The programs.** `pbrBindless` and `pbrBindless<Variant>`, one for each of `PbrMaterialVariants.All`: the instanced
+  program compiled with `PARADISE_PBR_BINDLESS_MATERIAL`, with the rigid vertex entry and the fragment entries without the
+  cutout, which is all the path draws. Under the define `Common/material.slang` declares the records (group 2, binding 0),
+  the sampler (2) and the texture table (63, the group's highest, which a bind group sizes for itself) in place of the
+  block and the textures, and the accessors read the record the fragment entry selected (`selectMaterialRecord`). They
+  are `SpirvOnly`, loaded when a group first draws through one, and laid out by `MaterialPrograms.LaidOutRecords`, which
+  holds each to the instanced program's other groups and to one group 2 between them all.
+- **Every other program is what it was.** Without the define the accessors are macros for `material`,
+  `materialExtended` and the texture named, so `pbr`, `pbrInstanced`, their variants, the depth programs and every
+  surface compile from the tokens they had. Compare the `.wgsl` and `.spv` files under `obj/…/shaders` with `main`'s
+  after a change to these headers, as for [layered](#layered-materials) ones. A function in an accessor's place copies
+  the whole block into a local in every program (measured: `pbr.wgsl` gained a 40-field constructor).
+- **Which record.** A record's index reaches the shader as a vertex input stepped per instance (location 4,
+  `MaterialRecordLocation`), not through a buffer: `GpuScene.VisibleRecords` holds each group's record over its slice of
+  a view's visible list, `GpuDrivenFeature` uploads it for every view when the groups, the views or the buffer change,
+  and the main pass binds it as vertex buffer 1. An instance reads the element its place in the visible list names,
+  the indirect record's first instance included. So a record program binds `pbrInstanced`'s seven storage buffers and
+  the records, eight a stage, the limit `StorageBufferBudgetTests` holds every embedded program to; a surface shader's
+  record program has no room for a storage buffer of its own.
+- **Order.** `GpuDrawGroup.MaterialKey` is what ends a run (`BreakBetween`) and a segment (`SameSegment`): the
+  material's ID, or one key for every group read from a record. A new condition belongs in both, as before. Variants
+  still split draws: the group's program says which variant shades it, not its record.
+- **Surface shaders.** `Bindless="true"` on a `SlangSurfaceShader` item builds `<name>.bindless` and
+  `<name>.<variant>.bindless` from `Surface/surfaceBindless.slang` where the build emits SPIR-V; the file must read the
+  material through the accessors. A surface's `<name>.options` under `obj/…/surface` holds what of its item and of the
+  build decides its wrappers and is an input of their generation, so turning `Bindless` on for a surface already built
+  writes them (`tools/slang/test_incremental_shaders.py`). Registration takes them only for a surface without bindings of
+  its own and without a vertex hook. `MaterialResourceCache.DrawRecordOf` asks the programs each time the groups form, and
+  `ReloadSurfaceShader` has them form again: a surface replaced without its record programs, as the hot-reload compiler
+  builds it today, returns its materials to bind groups.
+- **Not there yet** (step 4 of #604): a game's own parameters in the record, so that a program with bindings of its own
+  can draw from one; record programs from `SlangCompiler.GenerateSurface`; whole programs.
+
+What it saves is per call, and what it costs is per fragment. In the benchmark's scene of 400 materials on 400 meshes
+(`--materials 400`, 2,000 instances, RX 6900 XT through Mesa's Dozen, whose indirect calls cost about 0.6 ms each) the
+main pass goes from 418 calls to 7, depth priming's count draws likewise, the shadow atlas from 132 to 28, and the frame
+from 838 ms to 42 ms, the frame of the same scene with one material. With one material, where there is nothing to save,
+`Main` is 12% slower read from records (0.274 to 0.308 ms at 1280x720), since every texture is reached through the table.
+On a driver whose calls are cheap the balance is other, and is not measured yet: the
+[benchmark README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#many-materials-on-the-gpu-driven-path-604)
+has the runs and the commands.
 
 ### Compute ray tracing and probe GI
 
@@ -966,6 +1092,65 @@ Preserve these contracts:
   plan, the atlas allocator, the shadow view cache, the probes' light tree) start at 64 and double when a
   frame holds more. A frame past 64 lights exercises shader paths a smaller one never runs (lists, and
   without clustering the `EverySlotPosition` slots): test a change to them with more than 64 lights.
+- Decals and fog volumes are binned with the lights (#621). Both are unit cubes under a transform, so
+  binning takes each as a view-space box (`CullBox` in `lightCull.slang`, `ClusterBinning.CullBox`: its
+  centre, half its bounding box, the radius of its bounding sphere) and tests box and sphere against the
+  froxel's bounds, in the dispatch that bins the lights. Each kind has a table of records in `froxelLights`
+  after the lights' records, in their format (two mask words below slot 64, a list past it, the lists
+  reserved with the lights' in the group's one reservation): `FroxelTables` says where, and
+  `LightGridFrameData.Decals` and `.FogVolumes` tell the readers. A frame that has none of a kind holds
+  no table of it and runs none of its loops, so a scene without decals or fog volumes bins and reads what
+  it did before. The storage buffer budget is why they are here: `pbrInstanced` leaves a game's
+  material one buffer, which sets in a buffer of their own would take. They share the binding's limit
+  too (`MaxListBytes`), and give way first: a frame whose tables and lists together would pass it bins
+  no decals and no fog volumes, whose readers then test every one, and keeps the lights' grid if that
+  fits alone; the first such frame logs a warning of its own.
+- Those sets only cull. A reader still tests each box it is handed (`applyDecals`, `fogMediumAt`, the
+  march's `volumeInterval`), and walks its set lowest slot first, which is a decal's paint order and the
+  order a fog's densities were summed in: a box a set leaves out added exactly nothing before, so the
+  picture is the one drawn by walking every slot, which is what a reader does without the light grid
+  (`everySlot`). `FroxelVolumeTests` compares the two, and the GPU's sets with `ClusterBinning`'s. A
+  decal's edge can be hard (`EdgeFade` 0) where a light's range fades to zero, so `CullBox` pads each
+  box by the float steps a fragment's froxel (from its pixel) and its test (from its interpolated world
+  position) can disagree by. Keep the pad when changing either.
+- A marched fog bins its volumes by screen tile, not by froxel (`cull.fogColumns`, record t for tile t,
+  `ClusterBinning.BinColumns`): a marched pixel clips its whole ray against each box, before the
+  camera's near plane and past its far plane too, and a step's segment crosses several depth slices, so
+  what it needs is every box a ray through its tile can cross at any depth. The froxel integration
+  samples points and reads the froxel its lights come from; outside the grid's depths it tests every
+  volume, as it shades every light. `fog.slang` keeps the clipped intervals of its tile's first 16
+  volumes (`KeptIntervals`, every volume a scene held before) and clips the rest again at each step.
+- The features pack before any feature sets up: light culling (450) sets up before the decals (560) and
+  the fog (710), and sizes the buffer then. `DecalFeature.PrepareFrame` and the fog features' choose and
+  pack the frame's volumes and leave their transforms on `PbrContext.Decals` and `.FogVolumes`
+  (`FroxelBoxes`), as `ProbeGiFeature.PrepareFrame` leaves `TraceGlobalIllumination`; their `Setup`
+  reads where light culling put the sets. A feature that is switched off leaves nothing, so nothing is
+  binned for it.
+- How many a frame holds is the host's to say, as for lights: `PbrRenderer.DecalBudget` and
+  `FogVolumeBudget`, 256 by default and at most `PbrDecals.MaxDecals` and `PbrFogVolume.MaxPerScene`
+  (1,024; nothing is sized by them). A frame takes the first valid, enabled decals of the list and the
+  first fog volumes; the rest are counted (`LastDroppedDecals`, `LastDroppedFogVolumes`) and logged
+  when a frame first drops any, where a frame threw before. Decals are bounded a second way: one
+  texture array holds `DecalAtlas.MaxMaterials` (85) materials at WebGPU's default 256 layers, and a
+  decal whose material does not fit is counted and reported too. The `decals` and `fogVolumes` buffers
+  start at the 32 and 16 they always held and double. `LightCullingFeature.MaskedSlots` lowers the mask
+  limit of all three kinds, for tests.
+- `decalFrame.settings` carries the count (x), the record of froxel 0's decal set (y, zero where the
+  frame binned none) and whether a set may hold a list (z), in lanes that were unused, so no declaration
+  of the shader API changed and #621 took no version: it is part of version 5, which no release carried
+  before it. A program compiled against version 4 is refused as any other; one compiled against version
+  5's headers before #621 still loops to `min(count, 32)` and draws the first 32 decals of a frame that
+  has more.
+- `applyDecals` is in every scene program, and those are the programs whose live registers decide
+  `Main` on D3D12 (above). A change to how it finds or walks its set is measured there with the
+  benchmark's `--scenario lights --passes true` and `--scenario decals --passes true`, against its
+  parent commit.
+- The [record programs](#material-records) are scene programs too, the same headers compiled with
+  `PARADISE_PBR_BINDLESS_MATERIAL`, and bind the frame group the instanced program binds: they walk the
+  decals of the fragment's froxel with the same code, and the sets cost them no binding, which matters
+  there since a record program already binds eight storage buffers a stage.
+  `records_draw_the_decals_of_a_froxel_as_bind_groups_do` compares the two paths on the Vulkan backend,
+  the only one that has them.
 - The probes' light tree (`GiLightHierarchy`, `giLights.slang`) is a preorder array of nodes, first a
   leaf for each light that reaches everywhere, then a BVH of the rest. `probeTrace` shades at the leaves
   its walk reaches, so it sums in the tree's order, not by slot: a hit several lights reach may differ
@@ -1257,7 +1442,7 @@ Preserve these contracts:
   count draws (`SupportsMultiDrawIndirectCount`) are the models. Dawn and the browser backend refuse the
   commands that need one.
 - GPU-driven count draws compact each *segment* of groups (consecutive groups with the same buffers, material,
-  program and winding) in order. Every `IGpuGroupPipelines` must choose its pipeline from those alone, or a
+  program and winding; groups read from [material records](#material-records) count as one material) in order. Every `IGpuGroupPipelines` must choose its pipeline from those alone, or a
   pass's draw run would split a segment; a new per-group pipeline input belongs in `SameSegment` too.
 - The backend needs dynamic rendering, synchronization2 and timeline semaphores: Vulkan 1.3, or 1.2 with the two
   extensions (Dozen under WSL2). Host passes call the `KHR` entry points when
@@ -1301,6 +1486,18 @@ Preserve these contracts:
   types they are not, so neither ever reached the logger. Uncaptured errors log as event 61 and a lost device
   as 62, from Dawn's threads. Keep the request there when WebGPUSharp is updated, unless its callbacks are
   fixed and its descriptor takes chained structs.
+- `Internal/Direct3D12DeviceKeeper.cs` makes, before the process's first adapter request on any backend, one Dawn
+  instance with a Direct3D 12 adapter and keeps it for the life of the process (Windows only). Since #612 a disposed
+  renderer's instance is freed, and in a process that makes renderers on two threads that cost the Direct3D 12
+  device: device creation failed with `DXGI_ERROR_DEVICE_REMOVED` in 4 or 5 of every 10 runs of
+  `Paradise.Rendering.WebGPU.Test`, two tests at a time, on an RX 6900 XT, in none of 10 with one test at a time and
+  in none before, when nothing was freed. With the instance, none of 41 runs. Taken later it does not help (after
+  the first renderer's device: 9 of 12 runs lost the device; after a renderer on Dawn's Vulkan backend: 12 of 16),
+  so **nothing may ask Dawn for an adapter before `Direct3D12DeviceKeeper.Keep`**: `WebGpuDevice.Create` calls it
+  first. Why the order matters is not known; the loss was not reproduced through Dawn's C API alone. It costs a
+  renderer on D3D12 nothing, and gives a Windows process that only uses Dawn's Vulkan backend a D3D12 device it does
+  not draw with. After Dawn reports a device removed, the instance is released before the next adapter request and
+  made again (read, not run: no device was removed on purpose).
 - `WebGpuRendererOptions.PipelineCache` (`IWebGpuPipelineCache`, chained as Dawn's
   `DawnCacheDeviceDescriptor`) keeps what Dawn compiled. With FXC, D3D12 takes several seconds for each large
   SDF program, and the SDF renderer builds its programs up front: a cold start takes minutes, and the PBR

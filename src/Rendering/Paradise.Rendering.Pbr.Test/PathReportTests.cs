@@ -217,8 +217,9 @@ public class PathReportTests
         // Every group draws in the main pass, so each view's runs are its breaks plus one.
         await Assert.That(main.Runs).IsEqualTo(main.Breaks + main.Views);
         await Assert.That(main.Runs).IsLessThanOrEqualTo(groups * main.Views);
-        // Each of the fixture's level primitives has a material of its own; the box draws in both windings.
-        await Assert.That(main.MaterialBreaks).IsGreaterThan(0);
+        // Each of the fixture's level primitives has a material of its own, which ends a run unless they are read from
+        // their records (#604); the box draws in both windings.
+        await Assert.That(main.MaterialBreaks > 0).IsEqualTo(!pbr.SupportsMaterialRecords);
         await Assert.That(main.PipelineBreaks).IsGreaterThan(0);
         var shadows = report.Runs(PbrGeometryPass.Shadows);
         await Assert.That(shadows.Views).IsEqualTo(pbr.Pipeline.Find<ShadowFeature>()!.CascadeCount);
@@ -255,6 +256,38 @@ public class PathReportTests
         await Assert.That(again.Runs(PbrGeometryPass.Main)).IsEqualTo(report.Runs(PbrGeometryPass.Main));
         await Assert.That(pbr.Pipeline.Find<InstancingFeature>()!.DrawCalls).IsEqualTo(calls);
         GpuDrivenTests.AssertNearlySame(unread, backend.ReadbackColor(out _, out _).ToArray(), tolerance: 0, allowed: 0);
+    }
+
+    [Test]
+    public async Task pipeline_binds_are_counted_by_pass_with_those_no_draw_follows()
+    {
+        var pipeline = new PipelineHandle(1, 1);
+        var draw = RenderCommand.FromDrawIndexed(new DrawIndexedCommand(36, 1, 0, 0, 0));
+        RenderCommand[] commands =
+        [
+            RenderCommand.FromBeginPass(0),
+            RenderCommand.FromSetPipeline(pipeline), draw, draw,
+            // Replaced before any draw, as a culled draw's pipeline once was.
+            RenderCommand.FromSetPipeline(pipeline),
+            RenderCommand.FromSetPipeline(pipeline), draw,
+            // Left bound at the pass's end.
+            RenderCommand.FromSetPipeline(pipeline),
+            RenderCommand.FromEndPass(),
+            RenderCommand.FromBeginPass(1),
+            RenderCommand.FromSetPipeline(pipeline), RenderCommand.FromDraw(new DrawCommand(3, 1, 0, 0)),
+            RenderCommand.FromEndPass(),
+            RenderCommand.FromBeginPass(2),
+            RenderCommand.FromSetPipeline(pipeline), draw,
+            RenderCommand.FromEndPass(),
+        ];
+        var stream = new RenderCommandStream(commands, default) { PassNames = ["Main", "Shadow.Atlas", "Composite"] };
+        var report = default(PbrPathReport);
+        PbrRenderer.CountDraws(ref report, stream, gpuDriven: false, occlusionRecords: default);
+
+        await Assert.That(report.Pipelines(PbrGeometryPass.Main)).IsEqualTo(new PbrPipelineCounts(4, 2));
+        await Assert.That(report.Pipelines(PbrGeometryPass.Shadows)).IsEqualTo(new PbrPipelineCounts(1, 0));
+        await Assert.That(report.Pipelines(PbrGeometryPass.Prepass)).IsEqualTo(default(PbrPipelineCounts));
+        await Assert.That(report.Draws(PbrGeometryPass.Main).Calls).IsEqualTo(3);
     }
 
     [Test]

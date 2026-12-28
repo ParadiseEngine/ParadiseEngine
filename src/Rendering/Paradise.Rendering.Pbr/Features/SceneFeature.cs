@@ -146,6 +146,7 @@ public sealed partial class SceneFeature : IRenderFeature, IEngineProgramUser
             return;
         }
         pass.SetBindGroup(3);
+        if (_gpu.RecordIndexBuffer.IsValid) encoder.SetVertexBuffer(1, _gpu.RecordIndexBuffer, 0, _gpu.RecordIndexBytes);
         var calls = _gpu.DrawGroups(ref encoder, view, new ShadedPipelines(_ctx), _ctx.Materials);
         for (var call = 0; call < calls; call++) _ctx.Frame.DrawStatistics.CountIndirectDraw();
     }
@@ -164,9 +165,10 @@ public sealed partial class SceneFeature : IRenderFeature, IEngineProgramUser
     {
         public static PbrGeometryPass Pass => PbrGeometryPass.Main;
 
-        public PipelineHandle Pipeline(in GpuDrawGroup group) =>
+        public PipelineHandle Pipeline(in GpuDrawGroup group) => group.Record >= 0
+            ? ctx.Programs.GetRecordPipeline(group.ProgramId, group.Facing)
             // The GPU-driven path takes no cutout material (PbrFrameData.PrimitivePathOf).
-            ctx.Programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing, masked: false);
+            : ctx.Programs.GetInstancedPipeline(group.ProgramId, skinned: false, BlendMode.Opaque, group.Facing, masked: false);
     }
 
     private void DeclareGpuMaterialReads(FrameGraph graph, FrameGraph.PassBuilder pass)
@@ -289,9 +291,11 @@ public sealed partial class SceneFeature : IRenderFeature, IEngineProgramUser
 
         // Pipeline is chosen per draw (rigid vs skinned need different vertex layouts, and a
         // material may select a custom program) but only re-set on a change, so an all-rigid
-        // stock-material bucket still issues exactly one SetPipeline. Bind groups persist across
-        // SetPipeline within a pass — every pipeline shares the built-in groups 1/3; group 0
-        // is rebound for each draw because the instanced layout also carries instance storage.
+        // stock-material bucket still issues exactly one SetPipeline. A draw the camera culled
+        // still asks for its pipeline, so that it is built before the draw comes into view, and
+        // binds nothing. Bind groups persist across SetPipeline within a pass — every pipeline
+        // shares the built-in groups 1/3; group 0 is rebound for each draw because the instanced
+        // layout also carries instance storage.
         var activePipeline = default(PipelineHandle);
         ref var encoder = ref pass.Encoder;
         pass.SetBindGroup(1);
@@ -316,16 +320,15 @@ public sealed partial class SceneFeature : IRenderFeature, IEngineProgramUser
             var masked = materials.IsCutout(primitive.MaterialId);
             var pipeline = count > 1 ? batch.Pipeline
                 : skinned ? ctx.Programs.GetSkinned(programId, blend, facing, masked) : ctx.Programs.Get(programId, blend, facing, masked);
+            var slot = (blend == BlendMode.Opaque ? 0 : ctx.Opaque.Count) + first;
+            var originalIndex = first;
+            first += count;
+            if (!visible) continue;
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
                 activePipeline = pipeline;
             }
-
-            var slot = (blend == BlendMode.Opaque ? 0 : ctx.Opaque.Count) + first;
-            var originalIndex = first;
-            first += count;
-            if (!visible) continue;
             if (count > 1) encoder.SetBindGroup(0, _instancing.GroupFor(opaque));
             else encoder.SetBindGroup(0, ctx.DrawGroup, dynamicOffset: (uint)(slot * ctx.DrawStride));
             encoder.SetBindGroup(2, materials.GetBindGroup(primitive.MaterialId));

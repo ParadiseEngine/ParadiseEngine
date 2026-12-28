@@ -66,6 +66,12 @@ internal readonly record struct GpuDrivenFrameData(
     /// counts the runs it forms, for <see cref="PbrPathReport"/>.</summary>
     public GpuRunStatistics? Runs { get; init; }
 
+    /// <summary>Where any group's material is read from its record: for every place of every view's visible list, the
+    /// record of the group that owns it, which the main pass binds as its record programs' per-instance vertex buffer.</summary>
+    public BufferHandle RecordIndexBuffer { get; init; }
+
+    public ulong RecordIndexBytes { get; init; }
+
     /// <summary>The indirect draw of group <paramref name="group"/> in <paramref name="view"/>.</summary>
     public DrawIndexedIndirectCommand Command(int view, int group) =>
         new(ArgumentBuffer, ((ulong)view * (ulong)GroupCount + (ulong)group) * OcclusionCullingFeature.IndirectStride);
@@ -79,10 +85,11 @@ internal readonly record struct GpuDrivenFrameData(
 
     /// <summary>Draws every group of <paramref name="view"/> from the indirect records in <paramref name="arguments"/>,
     /// laid out like <see cref="ArgumentBuffer"/>, with the pipeline <paramref name="pipelines"/> chooses for each.</summary>
-    /// <remarks>Consecutive groups that share a pipeline and buffers, and with <paramref name="materials"/> a material,
-    /// draw as one run: one multi-draw call where <see cref="MultiDraw"/>, one indirect call per group otherwise.
-    /// With <paramref name="materials"/> each run binds its material in group 2. A group whose pipeline is
-    /// invalid is skipped. The caller binds every other group the pipelines read.</remarks>
+    /// <remarks>Consecutive groups that share a pipeline and buffers, and with <paramref name="materials"/> what they bind
+    /// as their material (<see cref="GpuDrawGroup.MaterialKey"/>), draw as one run: one multi-draw call where
+    /// <see cref="MultiDraw"/>, one indirect call per group otherwise. With <paramref name="materials"/> each run binds
+    /// group 2: its material's own, or the table's for groups read from their records, whatever their materials. A group
+    /// whose pipeline is invalid is skipped. The caller binds every other group the pipelines read.</remarks>
     /// <returns>The calls issued.</returns>
     public int DrawGroups<TPipelines>(ref RenderCommandEncoder encoder, BufferHandle arguments, int view, TPipelines pipelines,
         MaterialResourceCache? materials = null)
@@ -95,14 +102,14 @@ internal readonly record struct GpuDrivenFrameData(
     {
         var groups = Groups.Span;
         var activePipeline = default(PipelineHandle);
-        var boundMaterial = -1;
+        var boundMaterial = int.MinValue;
         var calls = 0;
         Runs?.CountView(TPipelines.Pass);
         for (var first = 0; first < groups.Length;)
         {
             var group = groups[first];
             var pipeline = pipelines.Pipeline(group);
-            var material = group.Primitive.MaterialId;
+            var material = group.MaterialKey;
             var end = first + 1;
             var boundary = GpuRunBreak.None;
             for (; end < groups.Length; end++)
@@ -122,7 +129,7 @@ internal readonly record struct GpuDrivenFrameData(
             }
             if (materials is not null && boundMaterial != material)
             {
-                encoder.SetBindGroup(2, materials.GetBindGroup(material));
+                encoder.SetBindGroup(2, material == GpuDrawGroup.RecordsKey ? materials.RecordBindGroup : materials.GetBindGroup(material));
                 boundMaterial = material;
             }
             encoder.SetGeometry(group);
@@ -135,7 +142,7 @@ internal readonly record struct GpuDrivenFrameData(
     private static GpuRunBreak BreakBetween(in GpuDrawGroup run, PipelineHandle pipeline, in GpuDrawGroup next, PipelineHandle nextPipeline,
         bool bindsMaterials) =>
         nextPipeline != pipeline ? GpuRunBreak.Pipeline
-        : bindsMaterials && next.Primitive.MaterialId != run.Primitive.MaterialId ? GpuRunBreak.Material
+        : bindsMaterials && next.MaterialKey != run.MaterialKey ? GpuRunBreak.Material
         : next.VertexBuffer != run.VertexBuffer || next.IndexBuffer != run.IndexBuffer ? GpuRunBreak.Buffers
         : GpuRunBreak.None;
 

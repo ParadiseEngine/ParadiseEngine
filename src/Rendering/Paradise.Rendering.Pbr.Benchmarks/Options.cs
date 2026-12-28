@@ -57,9 +57,16 @@ internal enum SceneFeatures
     /// texture: four programs, which the CPU path binds in the order the instances come (#609).</summary>
     MixedMaterials = 1 << 21,
 
-    /// <summary>Everything a game ships with; <see cref="Regroup"/> is a draw-order choice, not a feature, and stays out, as
-    /// do <see cref="ExtendedMaterials"/>, <see cref="LayeredMaterials"/> and the ones after it, which change the scene's
-    /// materials.</summary>
+    /// <summary><c>PbrInstancing.OrderByProgram</c>: the CPU path's opaque draws ordered by pipeline (#613).</summary>
+    OrderByProgram = 1 << 22,
+
+    /// <summary>The field's instances come kind of material by kind, where <see cref="MixedMaterials"/> has four: a scene
+    /// that is already in the order <see cref="OrderByProgram"/> would give it (#613).</summary>
+    SortedInstances = 1 << 23,
+
+    /// <summary>Everything a game ships with; <see cref="Regroup"/> and <see cref="OrderByProgram"/> are draw-order choices,
+    /// not features, and stay out, as do <see cref="ExtendedMaterials"/>, <see cref="LayeredMaterials"/> and the ones after
+    /// it, which change the scene's materials or their order.</summary>
     All = Ssao | SoftShadows | ContactShadows | Taa | Bloom | Gi | Ssr | RayTracedAo | Fog | MotionVectors,
 }
 
@@ -100,6 +107,8 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         ("parallax-materials", SceneFeatures.ParallaxMaterials),
         ("coat-texture-materials", SceneFeatures.CoatTextureMaterials),
         ("mixed-materials", SceneFeatures.MixedMaterials),
+        ("order-by-program", SceneFeatures.OrderByProgram),
+        ("sorted-instances", SceneFeatures.SortedInstances),
         ("all", SceneFeatures.All),
     ];
 
@@ -131,6 +140,15 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <see cref="LightGrid"/> grows them to hold more lights at the same spacing.</summary>
     public float LightField { get; init; } = 1f;
 
+    /// <summary>Decals 2.5 m across projected down onto the visible field, on the point lights' grid.</summary>
+    public int Decals { get; init; }
+
+    /// <summary>Local fog volumes 5 m across standing on the visible field, on the point lights' grid; they turn the fog on.</summary>
+    public int FogVolumes { get; init; }
+
+    /// <summary><c>--fog-integration march</c>: <see cref="PbrFogIntegration.RayMarch"/> instead of the froxel grid.</summary>
+    public bool FogMarch { get; init; }
+
     /// <summary>Skinned characters in the near field, each posed every frame through a palette of its own.</summary>
     public int Skinned { get; init; }
 
@@ -142,6 +160,13 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
 
     /// <summary>Small objects, 5 to 20 cm across, scattered over the whole field.</summary>
     public int Debris { get; init; }
+
+    /// <summary>Materials the field's meshes take in turn: with as many as <c>--meshes</c>, every mesh has its own (#604).</summary>
+    public int Materials { get; init; } = StressScene.DefaultMaterials;
+
+    /// <summary><c>--material-records false</c>: the GPU-driven path binds a group for each material where it would read
+    /// their records (<c>PbrVisibility.MaterialRecords</c>, #604).</summary>
+    public bool MaterialRecords { get; init; } = true;
 
     /// <summary><c>PbrGi.ProbesPerFrame</c> with <c>--with gi</c>; 0, the renderer's default, traces the whole volume each frame.</summary>
     public int GiProbesPerFrame { get; init; }
@@ -217,10 +242,15 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (OffScreenLights > 0) parts.Add($"{OffScreenLights} point lights off screen");
         if (SpotLights > 0) parts.Add($"{SpotLights} spot lights in view{(ShadowedSpotLights > 0 ? $" ({ShadowedSpotLights} shadowed)" : "")}");
         if (LightField != 1f) parts.Add(FormattableString.Invariant($"light grids grown {LightField}x"));
+        if (Decals > 0) parts.Add($"{Decals} decals in view");
+        if (FogVolumes > 0) parts.Add($"{FogVolumes} fog volumes in view");
+        if (FogMarch) parts.Add("fog marched a pixel");
         if (Skinned > 0) parts.Add($"{Skinned} skinned characters of {StressScene.CharacterJoints} joints"
             + (SkinnedOffView > 0 ? $" ({SkinnedOffView}% out of view)" : ""));
         if (Transparent > 0) parts.Add($"{Transparent} transparent instances");
         if (Debris > 0) parts.Add($"{Debris} small objects");
+        if (Materials != StressScene.DefaultMaterials) parts.Add($"{Materials} material{(Materials == 1 ? "" : "s")} over the field's meshes");
+        if (!MaterialRecords) parts.Add("material records off");
         if ((With & SceneFeatures.Gi) != 0) parts.Add(GiProbesPerFrame > 0 ? $"{GiProbesPerFrame} probes a frame" : "whole probe volume each frame");
         if (Features is not null) parts.Add($"switches {Features}");
         if (ShadowRedraw) parts.Add("every shadow view redrawn");
@@ -260,10 +290,23 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--spot-lights" => options with { SpotLights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--shadowed-spot-lights" => options with { ShadowedSpotLights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--light-field" => options with { LightField = float.Parse(value, CultureInfo.InvariantCulture) },
+                "--decals" => options with { Decals = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--fog-volumes" => options with { FogVolumes = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--fog-integration" => options with
+                {
+                    FogMarch = value.ToLowerInvariant() switch
+                    {
+                        "march" => true,
+                        "froxels" => false,
+                        _ => throw new ArgumentException($"--fog-integration is froxels or march, not '{value}'."),
+                    },
+                },
                 "--skinned" => options with { Skinned = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--skinned-off-view" => options with { SkinnedOffView = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--transparent" => options with { Transparent = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--debris" => options with { Debris = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--materials" => options with { Materials = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--material-records" => options with { MaterialRecords = bool.Parse(value) },
                 "--gi-probes-per-frame" => options with { GiProbesPerFrame = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--passes" => options with { Passes = bool.Parse(value) },
                 "--series" => options with { Series = value },
@@ -314,6 +357,8 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
             throw new ArgumentException($"Unknown CPU phase '{series[4..]}' in --series; use cpu. and one of {string.Join(", ", CpuPhases.Names)}.");
         if (options.ShadowedLights > options.PointLights)
             throw new ArgumentException("--shadowed-lights counts among --point-lights, so it cannot exceed them.");
+        if (options.Materials < 1)
+            throw new ArgumentException("--materials is how many materials the field's meshes take in turn, at least 1.");
         if (options.SkinnedOffView is < 0 or > 100)
             throw new ArgumentException("--skinned-off-view is a percentage, 0 to 100.");
         if (options.ShadowedSpotLights > options.SpotLights)
@@ -323,6 +368,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         // The sun takes one of the scene's light slots.
         if (1 + options.PointLights + options.OffScreenLights + options.SpotLights > FrameUniformsGpu.MaxSceneLights)
             throw new ArgumentException($"At most {FrameUniformsGpu.MaxSceneLights - 1} point and spot lights fit beside the sun.");
+        if (options.Decals > PbrDecals.MaxDecals)
+            throw new ArgumentException($"A frame draws at most {PbrDecals.MaxDecals} decals.");
+        if (options.FogVolumes > PbrFogVolume.MaxPerScene)
+            throw new ArgumentException($"A frame's fog holds at most {PbrFogVolume.MaxPerScene} volumes.");
         return options;
     }
 

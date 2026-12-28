@@ -72,6 +72,8 @@ public sealed class FroxelFogFeature : IRenderFeature, IEngineProgramUser
         if (!enabled) ReleaseTargets();
     }
 
+    public void PrepareFrame() => _medium.Prepare(PbrFogIntegration.Froxels);
+
     public void Setup(in FrameContext frame)
     {
         HistoryReady = false;
@@ -82,7 +84,7 @@ public sealed class FroxelFogFeature : IRenderFeature, IEngineProgramUser
             return;
         }
         EnsureResources();
-        var uniforms = _medium.Uniforms(inputs.Settings);
+        var uniforms = _medium.Uniforms(inputs);
         Prepare(inputs.Settings, ref uniforms);
         _medium.Upload(uniforms);
         var output = frame.Graph.Texture(PbrTargets.FogColor);
