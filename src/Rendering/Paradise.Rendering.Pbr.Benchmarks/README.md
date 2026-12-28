@@ -190,15 +190,26 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 - Read through Dozen, records pay from the second material: it costs 42 more calls a frame (7 in the main pass, 7 count
   draws in depth priming, 28 in the four shadow views), about 0.5 ms each, against 0.039 ms of `Main` that records cost
   every frame. With one material they lose, `Main` 14% and nothing saved.
-- **On a native driver they pay from far more.** The RX 6900 XT's own Vulkan driver (26.11.2, native Windows, the run on
-  [#619](https://github.com/ParadiseEngine/ParadiseEngine/pull/619#issuecomment-8096467356), nine alternating rounds of the
-  scene above): 400 materials save 515 calls and 0.23 ms of `Submit` (0.41 to 0.18), about 0.45 µs a call, with `Frame` at
-  1.13 ms both ways; `Main` costs 0.009 ms more from records at 400, 8 and 1 materials alike (0.174 to 0.183).
-- **`DefaultMaterialRecordThreshold` is 64, an estimate from those figures and not a measured crossing**: some 80 calls and
-  0.04 ms of CPU time saved, against a GPU cost of 0.009 ms at 1280x720 that grows with the pixels shaded. A native run gives
-  the crossing with the command above for `--materials 1`, `8`, `32`, `64`, `128` and `400`, each with `--material-records on`
-  and `off`, in alternating runs and at 3840x2160 too: the smallest count from which the frame with records is not slower
-  than the frame with groups. `--material-records auto --material-record-threshold N` then checks it.
+- **On a native driver they pay from far more: `DefaultMaterialRecordThreshold` is 64.** The same scene on the RX 6900 XT's
+  own Vulkan driver (26.12.1, native Windows, 28 December 2026, [the run](https://github.com/ParadiseEngine/ParadiseEngine/pull/626#issuecomment-8155215273)), ten
+  alternating rounds of 120 frames after 1,000 warm-up, the machine quiet, `Frame` in ms:
+
+  | Materials | 1280x720, records | groups | 3840x2160, records | groups | Main / shadow calls, groups |
+  |---:|---:|---:|---:|---:|---:|
+  | 1 | 0.94 (0.92–0.94) | 0.94 (0.93–0.95) | 1.56 (1.56–1.57) | 1.52 (1.51–1.54) | 7 / 28 |
+  | 8 | 0.94 (0.93–0.95) | 0.94 (0.92–0.95) | 1.56 (1.56–1.58) | 1.52 (1.50–1.53) | 54 / 216 |
+  | 16 | 0.94 (0.93–0.94) | 0.93 (0.92–0.96) | 1.57 (1.55–1.57) | 1.53 (1.52–1.54) | 102 / 408 |
+  | 32 | 0.94 (0.93–0.95) | 0.96 (0.95–0.97) | 1.57 (1.56–1.60) | 1.56 (1.55–1.57) | 198 / 792 |
+  | **64** | 0.94 (0.92–0.95) | 1.08 (1.03–1.10) | 1.56 (1.55–1.58) | 1.69 (1.66–1.71) | 389 / 1,556 |
+  | 128 | 0.94 (0.93–0.95) | 1.10 (1.05–1.15) | 1.58 (1.54–1.58) | 1.72 (1.67–1.74) | 418 / 1,672 |
+  | 400 | 0.95 (0.94–0.96) | 0.93 (0.92–0.97) | 1.58 (1.58–1.59) | 1.56 (1.55–1.58) | 418 / 132 |
+
+  Records take 7 and 28 calls at every count. 64 is the lowest count tried where they are clearly faster at both sizes; at
+  3840x2160 the crossing lies above 16, and these runs place it no closer.
+- **What records save follows the calls, not the materials.** With 400, one a mesh, groups need few shadow calls and neither
+  way wins. A rule on the runs the groups would form might fit better than the count; nobody has tried it.
+- **Warm up long.** After 30 frames the renderer's CPU side is some five times slower than after 1,000, each call dearer with
+  it, and records seem to pay from 8 materials at 1280x720. That is a game's first frames and not its steady state.
 - `--report true` prints the decision under each row: `Materials of the GPU-driven groups: 8 in 1198 groups read from
   records`, or `bind groups (BelowThreshold)`, with the other reasons a material keeps its group.
 

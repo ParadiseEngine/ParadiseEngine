@@ -489,8 +489,9 @@ public sealed class PbrVisibility
     /// <remarks>Records save a draw call for each material after the first and cost every fragment a read through the
     /// texture table, so below some count of materials binding their groups is cheaper. Where that count lies depends on
     /// what a draw call costs the driver and on how many pixels are shaded. <see cref="DefaultMaterialRecordThreshold"/> is
-    /// an estimate for a native driver, not a measured crossing (#604): through Mesa's Dozen, whose calls are a thousand
-    /// times dearer, records pay from the second material. The count is taken when the groups form, not every frame.</remarks>
+    /// the lowest count measured on a native driver where they pay at 1280x720 and at 3840x2160 (#604); through Mesa's
+    /// Dozen, whose calls are a thousand times dearer, they pay from the second material. The count is taken when the
+    /// groups form, not every frame.</remarks>
     public int MaterialRecordThreshold = DefaultMaterialRecordThreshold;
 
     /// <summary>What <see cref="MaterialRecordThreshold"/> starts at.</summary>

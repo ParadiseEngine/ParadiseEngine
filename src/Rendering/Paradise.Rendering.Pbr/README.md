@@ -125,10 +125,11 @@ Where the backend has bindless tables (`IRenderer.SupportsBindless`: the Vulkan 
 each of these instances' materials from a record in one table instead of binding a group for it (#604), so a
 multi-draw spans materials: a scene of 400 materials draws in the calls of one. The image is the same either way.
 `scene.Visibility.MaterialRecords` is `PbrMaterialRecords.Automatic` by default, `On` or `Off`: reading a record costs
-every fragment a little (4 to 5% of `Main` in the benchmark's scene on a native driver) and saves a call for each material
-after the first, so automatic reads records only where the GPU-driven groups hold at least
-`scene.Visibility.MaterialRecordThreshold` distinct materials with a record. Its default, 64, is an estimate from what a
-call costs a native driver. Where calls are dear, as through a translation layer such as Mesa's Dozen, set it to 2.
+every fragment a little (2 to 11% of `Main` in the benchmark's scene on a native driver, more the larger the frame) and
+saves calls where materials share meshes, so automatic reads records only where the GPU-driven groups hold at least
+`scene.Visibility.MaterialRecordThreshold` distinct materials with a record. Its default, 64, is the lowest count tried
+where the frame was clearly faster from records on a native driver. Where calls are dear, as through a translation layer
+such as Mesa's Dozen, set it to 2.
 
 A material has a record when its program has a record program (the built-in program; a surface shader built with
 `Bindless="true"`; a whole program registered with `MaterialProgramOptions.RecordProgram`), a record can hold the

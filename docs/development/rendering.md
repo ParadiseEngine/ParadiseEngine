@@ -955,9 +955,10 @@ Preserve these contracts:
   materials that have a record, since records save a call for each material after the first and cost every fragment a read
   through the table. The count is taken when the groups form (`GpuScene.DecideRecords`, from `RebuildGroups`), never per
   frame, so the path does not flap while nothing changes; a change of the switch or of the threshold has the groups form
-  again, once (`GpuRecordUse`, compared in `GpuScene.Sync`). **`PbrVisibility.DefaultMaterialRecordThreshold` (64) is
-  an estimate**, worked out from what a call costs a native driver and not measured as a crossing
-  ([below](#what-records-save-and-cost)): a native run over counts of materials is to confirm or replace it.
+  again, once (`GpuRecordUse`, compared in `GpuScene.Sync`). `PbrVisibility.DefaultMaterialRecordThreshold` is 64,
+  the lowest count tried on a native driver where the frame is clearly faster from records at 1280x720 and at 3840x2160
+  ([below](#what-records-save-and-cost)). The count of materials stands in for the calls the groups would take, which is
+  what records save.
 - **The table.** `MaterialTable`, which `MaterialResourceCache` makes when a material first gets a record, is one
   storage buffer of `MaterialRecord`s and one bindless array holding each distinct texture once. A record is 1,024 bytes
   (`MaterialTable.RecordBytes`, `MaterialRecordBytes` in `Common/material.slang`): the material's `MaterialUniforms`, its
@@ -1059,12 +1060,12 @@ calls cost about 0.5 to 0.6 ms each) the main pass goes from 418 calls to 7, dep
 shadow atlas from 132 to 28, and the frame from 838 ms to 42 ms, the frame of the same scene with one material. With one
 material, where there is nothing to save, `Main` is 12 to 14% slower read from records (0.268 to 0.307 ms at 1280x720),
 since every texture is reached through the table; with two, the frame is already half (59.5 ms to 31.7 ms).
-On a native driver the balance is other. The same scene on the RX 6900 XT's own Vulkan driver (#619) saves 0.23 ms of
-`Submit` with 400 materials, about 0.45 µs a call, and no frame time that shows (1.13 ms both ways), while `Main` is 4
-to 5% slower from records at any count (0.174 to 0.183 ms); with occlusion and 400 materials it is 8% faster. So a few
-materials do not pay there, and the default of 64 is where those figures put the crossing for a small frame: the calls 64
-materials save are worth about 0.04 ms of CPU time. The cost grows with the pixels shaded, so a large frame may want
-more. The
+On a native driver the balance is other. The same scene on the RX 6900 XT's own Vulkan driver (#626, medians of ten
+rounds after 1,000 warm-up frames) takes 0.94 ms a frame from records at every count of materials at 1280x720, and from
+bind groups 0.94 with 8, 1.08 with 64 and 1.10 with 128; at 3840x2160 1.56 to 1.58 from records, and 1.52, 1.69 and 1.72
+from groups. So from 64 materials records win 0.12 to 0.15 ms, and with few they lose 0.04 ms at the larger size, since
+`Main` is 2 to 5% slower from records at the smaller and 7 to 11% at the larger. What they save follows the calls and not
+the materials: with 400, one a mesh, the groups need 132 shadow calls where 64 need 1,556, and neither way wins. The
 [benchmark README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#many-materials-on-the-gpu-driven-path-604)
 has the runs, the commands and what a native run has to give.
 
