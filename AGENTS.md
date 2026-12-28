@@ -119,3 +119,9 @@ per release.
 This is an independent repository; keep commits scoped to it. Use a separate worktree for
 each implementation task and run Git/builds through physical paths. Do not stash a shared
 checkout: another session may be editing it.
+
+Do not modify [Encore](https://github.com/ParadiseEngine/Encore) or
+[Paradise.ImGui](https://github.com/ParadiseEngine/Paradise.ImGui) unless the user explicitly
+asks for it: no edits, commits, branches or pull requests in those repositories or in local
+clones of them. When a task here seems to need a change there, report what is needed and leave
+the decision to the user.
