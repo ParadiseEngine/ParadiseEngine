@@ -1067,7 +1067,7 @@ from groups. So from 64 materials records win 0.12 to 0.15 ms, and with few they
 `Main` is 2 to 5% slower from records at the smaller and 7 to 11% at the larger. What they save follows the calls and not
 the materials: with 400, one a mesh, the groups need 132 shadow calls where 64 need 1,556, and neither way wins. The
 [benchmark README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#many-materials-on-the-gpu-driven-path-604)
-has the runs, the commands and what a native run has to give.
+has the runs, the commands and the native driver's figures.
 
 ### Compute ray tracing and probe GI
 
