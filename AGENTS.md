@@ -120,8 +120,9 @@ This is an independent repository; keep commits scoped to it. Use a separate wor
 each implementation task and run Git/builds through physical paths. Do not stash a shared
 checkout: another session may be editing it.
 
-Do not modify [Encore](https://github.com/ParadiseEngine/Encore) or
-[Paradise.ImGui](https://github.com/ParadiseEngine/Paradise.ImGui) unless the user explicitly
-asks for it: no edits, commits, branches or pull requests in those repositories or in local
-clones of them. When a task here seems to need a change there, report what is needed and leave
-the decision to the user.
+Do not modify any other repository unless the user explicitly asks for it: no edits, commits,
+branches or pull requests there or in a local clone of it. That includes this organization's
+own, such as [Encore](https://github.com/ParadiseEngine/Encore),
+[Paradise.ImGui](https://github.com/ParadiseEngine/Paradise.ImGui) and ParadiseSamples. When a
+task here seems to need a change elsewhere, report what is needed and leave the decision to the
+user.
