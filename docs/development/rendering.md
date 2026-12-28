@@ -1366,7 +1366,7 @@ Preserve these contracts:
   misspelt requirement is not read as none. **A verification run on a
   GPU sets `PARADISE_REQUIRE_GPU=hardware`** and quotes the `GPU adapter:` line in its report: on 23 December
   2026 the test machine's GPU was down and a `=1` run on Dawn's D3D12 backend passed on Microsoft Basic Render
-  Driver (WARP). CI's Metal lane sets `hardware`; the lavapipe lane sets `1`, lavapipe being what it is meant to
+  Driver (WARP). CI's Metal lane, run before a release, sets `hardware`; the lavapipe lane sets `1`, lavapipe being what it is meant to
   run on. The benchmarks print each backend's adapter and stop on a software one unless given
   `--software-adapter true`.
 - `WebGpuDevice` requests Dawn's device through the C API (`Internal/DawnDevice.cs`), not WebGPUSharp's
