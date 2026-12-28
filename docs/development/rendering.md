@@ -158,25 +158,26 @@ uploads, and its CPU cost can outweigh draw savings; measure it on the target sc
 Both paths share one `Frame.Draws` array: eager packing fills it for the opt-in path, while the
 default path fills it only for an actual main batch. Capacity survives later frames, but frames
 without either need do not refresh it.
+Its groups come ordered by program (below) whether or not `OrderByProgram` is set.
 Regrouping can also change which material wins at equal depth. Custom programs without explicit
 reorder permission and alpha-masked materials form boundaries that grouping never crosses;
 transparent draws retain back-to-front order.
 Compatibility includes the complete primitive descriptor and effective skinning mode.
 
-`scene.Instancing.OrderByProgram = true` orders the opaque draws by what binds a pipeline in the main
+`scene.Instancing.OrderByProgram`, on by default, orders the opaque draws by what binds a pipeline in the main
 pass (#613): the program a material draws with (each variant is one), the faces it culls, the draw's
 winding and its vertex stream. It is a stable sort (`PbrFrameData.OrderSegment`) inside the boundaries
 regrouping keeps: pipelines come in the order they first appear, and a pipeline's draws in the order
 they were submitted. It packs nothing and needs no instancing, only `rendering.drawPreparation`; with
-`PackAndRegroup` the draws are ordered first and grouped after, which keeps each program's groups
-together in the order they first appear. It defaults to false: like regrouping it can change the
-winner at equal depth, and it costs CPU time for each draw. On the benchmark's `--with mixed-materials`
-(four programs shuffled over 8,248 draws, 1920x1080, RX 6900 XT through Mesa's Dozen, medians of five
-alternating runs) it takes `Main` from 7.85 to 1.41 ms on the Vulkan backend and from 5.77 to 2.03 on
-Dawn, by binding 186 pipelines instead of 6,294, for 0.5 to 0.7 ms more of `Setup`; a scene of one
-program, or one that already comes in order, is scanned (about 0.1 ms for 12,500 draws) and left as
-it is. The ranges and the other orders are in the [benchmark's README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#opaque-draws-ordered-by-program-613).
-Nothing here has been measured natively yet.
+`PackAndRegroup` the draws are always ordered first and grouped after, which keeps each program's groups
+together in the order they first appear. Like regrouping it can change the winner at equal depth, so content
+that lays coplanar opaque surfaces of different pipelines over each other and relies on their order turns it
+off, and it costs CPU time for each draw. On the benchmark's `--with mixed-materials`
+(four programs shuffled over 8,248 draws, 1920x1080, RX 6900 XT, native Windows, medians of nine
+alternating rounds) it takes `Main` from 6.82 to 1.11 ms on D3D12 and from 6.10 to 0.97 on the Vulkan
+backend, by binding 186 pipelines instead of 6,294, for 0.5 to 0.7 ms more of `Setup`; a scene of one
+program, or one that already comes in order, is scanned (a few tenths of a millisecond at most for 12,500
+draws) and left as it is. The ranges and the other orders are in the [benchmark's README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#opaque-draws-ordered-by-program-613).
 
 Preserve these contracts:
 
@@ -190,8 +191,8 @@ Preserve these contracts:
   pipeline, so that one is built before the draw comes into view.
 
 Custom program registration accepts `MaterialProgramOptions`. `PreservesMeshBounds` enables
-camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits regrouping and ordering when
-the scene opts in. `OpaqueCoverage` separately guarantees stock geometry without displacement
+camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits ordering by
+program, which scenes do by default, and regrouping when the scene opts in. `OpaqueCoverage` separately guarantees stock geometry without displacement
 or fragment discard for occlusion; a roof dissolve can preserve bounds without solid coverage.
 `StockAlphaCutout` promises that an alpha-masked material's fragments are discarded exactly where
 the stock material's are (`resolvePbrSurface`, or `materialCovers(materialCoverageAlpha(texcoord))`
@@ -727,12 +728,12 @@ through Dozen, medians of five alternating runs; the ranges are on #609):
 | parallax, 16 steps | 2.204 | 1.834 | 3.277 | 3.080 |
 | a clear coat with a texture | 1.479 | 1.332 | 2.228 | 2.032 |
 
-More programs are more pipeline switches where draws of different kinds alternate, and the CPU path keeps the order the instances
-come in. `--with mixed-materials` is the worst case, four kinds shuffled over 8,248 draws: there the split cost 10% on Vulkan (7.09 to
+More programs are more pipeline switches where draws of different kinds alternate, which they did on the CPU path before
+`OrderByProgram` (#613) was the default. `--with mixed-materials` is the worst case, four kinds shuffled over 8,248 draws: there the split cost 10% on Vulkan (7.09 to
 7.79 ms) and 13% on Dawn (5.11 to 5.77), on top of what the switches cost before it. With `PackAndRegroup`, which
 draws each mesh and material together, or GPU-driven, which orders by program too, the split saves 3–8%: 1.67 to 1.54 on Vulkan regrouped, 2.36 to 2.29 on Dawn. `OrderByProgram`
-(#613) removes the switches alone, without packing: 1.41 ms on Vulkan and 2.03 on Dawn for the same draws. So a game that mixes kinds
-of material turns one of the three on.
+removes the switches alone, without packing: 1.41 ms on Vulkan and 2.03 on Dawn for the same draws. So a game that mixes kinds
+of material leaves it on.
 
 Every backend reports `IRenderer.MaxSampledTexturesPerShaderStage`. Dawn and the browser backend request all their
 adapter offers of that one limit and no other, never more, so no device that started before fails to start.

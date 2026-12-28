@@ -347,28 +347,28 @@ public sealed class PbrLod
     public int ForcedLevel = -1;
 }
 
-/// <summary>Automatic instancing of compatible draws, preserving submission order by default.</summary>
+/// <summary>Automatic instancing of compatible draws, and the order opaque draws come in.</summary>
 public sealed record PbrInstancing
 {
     public bool Enabled { get; set; } = true;
 
     /// <summary>Packs frame draws eagerly and groups compatible opaque draws to instance nonconsecutive objects.</summary>
-    /// <remarks>Disabled by default: ordinary frames stage the uniform ring directly and preserve
-    /// opaque submission order. Opt-in because regrouping adds preparation work and can change
-    /// the winner at equal depth. Custom programs
+    /// <remarks>Disabled by default: ordinary frames stage the uniform ring directly. Opt-in because regrouping adds
+    /// preparation work. The groups come ordered by pipeline as <see cref="OrderByProgram"/> has it, whether or not that
+    /// is set, each pipeline's in the order they first appear. It can change the winner at equal depth. Custom programs
     /// without reorder permission and alpha-masked draws form boundaries; blended draws retain depth order.
     /// Requires instancing and the draw preparation feature to be enabled.</remarks>
     public bool PackAndRegroup { get; set; }
 
     /// <summary>Orders opaque draws by what binds a pipeline in the main pass: program and variant, culling and winding,
     /// and the vertex stream.</summary>
-    /// <remarks>Disabled by default. A stable sort that packs nothing: draws of one pipeline keep the order they came
-    /// in, and pipelines the order they first appear in. With <see cref="PackAndRegroup"/> it orders the groups instead,
-    /// each program's in the order they first appear. Like regrouping it can change the winner at equal depth, and it
-    /// stays inside the same boundaries: custom programs without reorder permission and alpha-masked draws; blended
-    /// draws retain depth order. It applies whether or not <see cref="Enabled"/> is set, and requires the draw
+    /// <remarks>Enabled by default (#613). A stable sort that packs nothing: draws of one pipeline keep the order they came
+    /// in, and pipelines the order they first appear in. It can change the winner at equal depth, where coplanar opaque
+    /// surfaces drawn by different pipelines overlap: false keeps the order the scene lists its instances in, for content
+    /// that relies on it. It stays inside boundaries: custom programs without reorder permission and alpha-masked draws;
+    /// blended draws retain depth order. It applies whether or not <see cref="Enabled"/> is set, and requires the draw
     /// preparation feature.</remarks>
-    public bool OrderByProgram { get; set; }
+    public bool OrderByProgram { get; set; } = true;
 }
 
 /// <summary>The geometry participating in probe GI, independently of the rendered instance set.</summary>

@@ -251,13 +251,12 @@ internal sealed class PbrFrameData
         }
     }
 
-    /// <summary>Orders the opaque draws by pipeline where <see cref="PbrInstancing.OrderByProgram"/> asks, and groups them
-    /// by primitive where <paramref name="regroup"/>, inside each run of draws whose materials allow reordering.</summary>
+    /// <summary>Orders the opaque draws by pipeline where <see cref="PbrInstancing.OrderByProgram"/> asks or
+    /// <paramref name="regroup"/> groups them by primitive, inside each run of draws whose materials allow reordering.</summary>
     /// <remarks>Grouping after ordering keeps each pipeline's groups together, in the order they first appear.</remarks>
     public void ReorderOpaque(MaterialResourceCache materials, bool regroup)
     {
-        var order = Instancing.OrderByProgram;
-        if (Opaque.Count < 2 || !(order || regroup)) return;
+        if (Opaque.Count < 2 || !(Instancing.OrderByProgram || regroup)) return;
         if (_sortScratch.Length < Opaque.Count)
         {
             var capacity = DrawBufferCapacity.Grow(_sortScratch.Length, Opaque.Count);
@@ -275,7 +274,7 @@ internal sealed class PbrFrameData
             }
             var end = start + 1;
             while (end < Opaque.Count && materials.AllowsOpaqueReordering(Opaque[end].Primitive.MaterialId)) end++;
-            if (order) OrderSegment(materials, start, end);
+            OrderSegment(materials, start, end);
             if (regroup) GroupSegment(start, end);
             start = end;
         }
