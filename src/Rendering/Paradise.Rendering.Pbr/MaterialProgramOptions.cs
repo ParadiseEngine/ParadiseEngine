@@ -6,8 +6,8 @@ public readonly record struct MaterialProgramOptions
     /// <summary>The vertex shader stays inside the primitive's uploaded local bounds.</summary>
     public bool PreservesMeshBounds { get; init; }
 
-    /// <summary>Opaque draws may regroup with other opted-in draws, and be ordered by program among them, when the scene
-    /// asks for either (<see cref="PbrInstancing.PackAndRegroup"/>, <see cref="PbrInstancing.OrderByProgram"/>).</summary>
+    /// <summary>Opaque draws may be ordered by program among other opted-in draws, which scenes do by default, and regroup
+    /// with them when the scene asks (<see cref="PbrInstancing.OrderByProgram"/>, <see cref="PbrInstancing.PackAndRegroup"/>).</summary>
     public bool AllowsOpaqueReordering { get; init; }
 
     /// <summary>The shader covers the stock rigid geometry without displacement or fragment discard.</summary>

@@ -17,7 +17,7 @@ Both controls take effect at the next frame boundary. They do not disable visibi
 
 ## Optional packing and regrouping
 
-`PackAndRegroup` defaults to false. Main-pass batching preserves submission order, writes draw
+`PackAndRegroup` defaults to false. Main-pass batching then keeps the order of the draws, writes draw
 uniforms directly into the aligned uniform ring and stages extra main-pass instance data only
 when an actual batch needs it. A scene can opt into both canonical packed main-draw storage and
 grouping of nonconsecutive eligible opaque draws:
@@ -31,8 +31,8 @@ The combined option requires scene instancing, `rendering.instancing` and
 disabling it forces direct preparation, even when the scene requests packing and regrouping.
 Its extra packing and grouping work can cost more than the saved draw encoding, so measure the
 target scene before enabling it. Regrouping can change which surface wins at equal depth.
-Grouping preserves the order of first appearance of each batch and the instance order within a
-batch. Alpha-masked materials and
+The groups come [ordered by program](#ordering-by-program), each program's in the order they first
+appear, with the instance order kept within a batch. Alpha-masked materials and
 custom programs without explicit reordering permission are boundaries that grouping never crosses.
 Transparent draws retain back-to-front order.
 
@@ -40,30 +40,31 @@ Disabling `PackAndRegroup` or `rendering.drawPreparation` retains camera and sha
 consecutive main-pass batching, custom-material instancing, and depth/normal and shadow batching.
 These controls select main-draw preparation independently of those capabilities.
 
-## Optional ordering by program
+## Ordering by program
 
 The main pass binds a pipeline wherever two consecutive draws differ in program, culling, winding or
 vertex stream. A scene whose instances mix kinds of material (stock, layered, extended, custom) in
-no particular order changes pipeline at almost every draw, which can cost more than the draws
-themselves. A scene can ask for its opaque draws in pipeline order:
+no particular order would change pipeline at almost every draw, which can cost more than the draws
+themselves. So opaque draws come in pipeline order by default. A scene can keep the order it lists its
+instances in:
 
 ```csharp
-scene.Instancing.OrderByProgram = true;
+scene.Instancing.OrderByProgram = false;
 ```
 
-`OrderByProgram` defaults to false. It is a stable sort: pipelines come in the order they first
+`OrderByProgram` is a stable sort: pipelines come in the order they first
 appear, and the draws of one pipeline keep the order they were submitted in. It packs nothing, moves
 no draw across an alpha-masked material or a custom program without `AllowsOpaqueReordering`, and
 leaves transparent draws in back-to-front order. It does not need instancing (`Enabled` and
 `rendering.instancing` may be off), only `rendering.drawPreparation`. Consecutive compatible draws
 still batch, and ordering brings a few more of them together.
 
-With `PackAndRegroup` as well, the groups come program by program, each program's in the order they
-first appear, instead of in the order of first appearance alone.
+`PackAndRegroup` orders its groups this way whether or not `OrderByProgram` is set.
 
 Like regrouping, ordering can change which surface wins at equal depth: where two coplanar opaque
 surfaces drawn by different pipelines overlap (another program, culling, winding or vertex stream),
-the one drawn first keeps the pixel, and ordering can change which one that is. Elsewhere the image
+the one drawn first keeps the pixel, and ordering can change which one that is. Content that relies on
+the order of its instances there turns `OrderByProgram` off, or moves the surfaces apart. Elsewhere the image
 is the same. The sort costs CPU time for each opaque draw, and less where nothing has to move (one
 program, or instances that already come in order); `PbrRenderer.LastPathReport.Pipelines(pass)`
 counts the pipelines a pass binds, to see whether a scene has the problem. See the
@@ -80,7 +81,7 @@ Register a custom rigid program with `MaterialProgramOptions`. Each capability i
 | Option | Contract |
 | --- | --- |
 | `PreservesMeshBounds` | The vertex shader remains inside the uploaded local bounds, permitting camera culling for rigid, static primitives. |
-| `AllowsOpaqueReordering` | Opaque materials using the program may regroup, and be ordered by program, when the scene opts in. |
+| `AllowsOpaqueReordering` | Opaque materials using the program may be ordered by program, which is the default, and regroup when the scene opts in. |
 | `OpaqueCoverage` | The shader covers stock rigid geometry without displacement or fragment discard, permitting use as an occluder. |
 | `StockAlphaCutout` | An alpha-masked material's fragments are discarded exactly where the stock material's are, permitting the depth prepass and the shadow casters to cut it out with the stock shaders. |
 | `InstancedVertexEntryPoint` | The named rigid vertex entry reads the packed per-instance draw data. |
@@ -138,7 +139,7 @@ during `Setup` affect a subsequent frame. The renderer computes object transform
 retains the captured objects for all passes, including motion history.
 
 After extraction and trace geometry construction, `DrawPreparationFeature` orders the opaque draws
-where the scene asks and chooses the direct or packed-and-regrouped path during `Setup`. It runs at `PbrFeatureOrder.DrawPreparation` (-50),
+unless the scene turns that off and chooses the direct or packed-and-regrouped path during `Setup`. It runs at `PbrFeatureOrder.DrawPreparation` (-50),
 before `PbrFeatureOrder.First` (0) and frustum culling, so game features using the normal order
 slots see prepared draws. If `PbrFeatures.DrawPreparation` (`rendering.drawPreparation`) is
 disabled, the renderer prepares direct draws before feature setup instead.

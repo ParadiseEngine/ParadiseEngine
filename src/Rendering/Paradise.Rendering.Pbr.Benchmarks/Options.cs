@@ -57,11 +57,12 @@ internal enum SceneFeatures
     /// texture: four programs, which the CPU path binds in the order the instances come (#609).</summary>
     MixedMaterials = 1 << 21,
 
-    /// <summary><c>PbrInstancing.OrderByProgram</c>: the CPU path's opaque draws ordered by pipeline (#613).</summary>
-    OrderByProgram = 1 << 22,
+    /// <summary>The CPU path's opaque draws in the order the scene lists its instances, not ordered by pipeline as they are by
+    /// default: <c>PbrInstancing.OrderByProgram</c> off (#613).</summary>
+    SubmissionOrder = 1 << 22,
 
     /// <summary>The field's instances come kind of material by kind, where <see cref="MixedMaterials"/> has four: a scene
-    /// that is already in the order <see cref="OrderByProgram"/> would give it (#613).</summary>
+    /// that is already in the order <c>PbrInstancing.OrderByProgram</c> would give it (#613).</summary>
     SortedInstances = 1 << 23,
 
     /// <summary>Every material lets half of its diffuse light through (<c>KHR_materials_diffuse_transmission</c>) and draws
@@ -69,7 +70,7 @@ internal enum SceneFeatures
     /// <see cref="ExtendedMaterials"/> or a feature's option, the extended ones (#605).</summary>
     TranslucentMaterials = 1 << 24,
 
-    /// <summary>Everything a game ships with; <see cref="Regroup"/> and <see cref="OrderByProgram"/> are draw-order choices,
+    /// <summary>Everything a game ships with; <see cref="Regroup"/> and <see cref="SubmissionOrder"/> are draw-order choices,
     /// not features, and stay out, as do <see cref="ExtendedMaterials"/>, <see cref="LayeredMaterials"/> and the ones after
     /// it, which change the scene's materials or their order.</summary>
     All = Ssao | SoftShadows | ContactShadows | Taa | Bloom | Gi | Ssr | RayTracedAo | Fog | MotionVectors,
@@ -112,7 +113,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         ("parallax-materials", SceneFeatures.ParallaxMaterials),
         ("coat-texture-materials", SceneFeatures.CoatTextureMaterials),
         ("mixed-materials", SceneFeatures.MixedMaterials),
-        ("order-by-program", SceneFeatures.OrderByProgram),
+        ("submission-order", SceneFeatures.SubmissionOrder),
         ("sorted-instances", SceneFeatures.SortedInstances),
         ("translucent-materials", SceneFeatures.TranslucentMaterials),
         ("all", SceneFeatures.All),

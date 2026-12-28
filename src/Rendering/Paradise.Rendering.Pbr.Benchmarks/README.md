@@ -28,7 +28,7 @@ Options:
 | `--size` | Resolution, `WxH` | `1280x720` |
 | `--only` | Run only configurations whose name contains this text | all |
 | `--backend` | Comma-separated backends: `dawn` (Dawn's default API), `dawn-vulkan`, `dawn-d3d12`, `dawn-metal`, `vulkan` (the native backend) | `dawn` |
-| `--with` | Comma-separated scene features to turn on: `ssao`, `soft-shadows`, `contact-shadows`, `taa`, `bloom`, `gi`, `ssr`, `rtao`, `fog`, `motion-vectors`, `regroup` (`PbrInstancing.PackAndRegroup`), `extended-materials` (a texture in every extension and feature slot, drawn through the extended programs, #578), `layered-materials` (a specular strength and an IOR on every material) `coated-materials` (a clear coat), `sheen-materials`, `anisotropic-materials` and `iridescent-materials`, each drawn through the layered programs (#579), `detail-materials` (a detail color and a detail normal map on every material), `triplanar-materials` and `parallax-materials` (a height map searched in 16 steps), each drawn through the extended programs (#590), `coat-texture-materials` (a clear coat whose strength and roughness a texture scales, #609), `mixed-materials` (by turns none of these, detail maps, a textured clear coat, and a sheen with every extended texture), `translucent-materials` (half of every material's diffuse light let through, drawn through a translucent program: the narrow one alone, the one with every lobe beside `sheen-materials`, the extended ones beside `extended-materials` or a feature, #605), `order-by-program` (`PbrInstancing.OrderByProgram`, #613), `sorted-instances` (the field's instances come kind by kind, as a scene that is already in order), or `all`, which is every one but `regroup`, `order-by-program`, `sorted-instances` and the options that end in `-materials`. May be given more than once | none |
+| `--with` | Comma-separated scene features to turn on: `ssao`, `soft-shadows`, `contact-shadows`, `taa`, `bloom`, `gi`, `ssr`, `rtao`, `fog`, `motion-vectors`, `regroup` (`PbrInstancing.PackAndRegroup`), `extended-materials` (a texture in every extension and feature slot, drawn through the extended programs, #578), `layered-materials` (a specular strength and an IOR on every material) `coated-materials` (a clear coat), `sheen-materials`, `anisotropic-materials` and `iridescent-materials`, each drawn through the layered programs (#579), `detail-materials` (a detail color and a detail normal map on every material), `triplanar-materials` and `parallax-materials` (a height map searched in 16 steps), each drawn through the extended programs (#590), `coat-texture-materials` (a clear coat whose strength and roughness a texture scales, #609), `mixed-materials` (by turns none of these, detail maps, a textured clear coat, and a sheen with every extended texture), `translucent-materials` (half of every material's diffuse light let through, drawn through a translucent program: the narrow one alone, the one with every lobe beside `sheen-materials`, the extended ones beside `extended-materials` or a feature, #605), `submission-order` (`PbrInstancing.OrderByProgram` off, which is on by default, #613), `sorted-instances` (the field's instances come kind by kind, as a scene that is already in order), or `all`, which is every one but `regroup`, `submission-order`, `sorted-instances` and the options that end in `-materials`. May be given more than once | none |
 | `--depth-priming` | `PbrVisibility.DepthPrimingEnabled` | `true` |
 | `--point-lights` | Point lights reaching the visible field, on a grid 20–100 m ahead of the camera | `0` |
 | `--shadowed-lights` | How many of `--point-lights` cast shadows | `0` |
@@ -1753,19 +1753,40 @@ scenarios before and after, the larger scenarios after, and the `lights` scenari
 ### Opaque draws ordered by program (#613)
 
 The CPU path draws opaque instances in the order the scene lists them, and binds a pipeline wherever two
-neighbours differ in program. `--with order-by-program` turns on `PbrInstancing.OrderByProgram`, which sorts the
+neighbours differ in program, unless `PbrInstancing.OrderByProgram` orders them. It is on by default since these
+measurements, which were made with it off: then `--with order-by-program` turned it on, and now `--with
+submission-order` turns it off. `PackAndRegroup` orders its groups always now, so its rows without ordering are
+history. It sorts the
 opaque draws by pipeline and changes nothing else; `--with sorted-instances` builds the same scene with its
 instances already in that order; `--report true` counts the pipelines each pass binds.
 
 ```sh
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --backend vulkan,dawn --size 1920x1080 --frames 60 --warmup 20 --passes true --report true --with mixed-materials
-# the orders: add --with order-by-program, --with regroup, or both
+# the other orders: add --with submission-order, or --with regroup
 # one kind of material: leave out mixed-materials. Already in order: --with mixed-materials --with sorted-instances
 ```
 
-**Measured through Mesa's Dozen only**, on 26 December 2026, 03:06 to 04:16 UTC: WSL2 on an i5-12400, the Vulkan backend
+**On native drivers** (RX 6900 XT, native Windows, Dawn on D3D12 with driver 32.0.21045.29003 and the Vulkan backend with
+26.11.2, 26 December 2026, nine alternating rounds of the same scene, medians with ranges;
+[the run](https://github.com/ParadiseEngine/ParadiseEngine/pull/617#issuecomment-8093800053)) a pipeline bind costs 0.93 µs
+on D3D12 and 0.84 µs on Vulkan, and ordering is what saves them:
+
+| Scene and order | Pipelines bound in `Main` | D3D12 `Main`, ms | Vulkan `Main`, ms | D3D12 Frame, ms | Vulkan Frame, ms |
+|---|---:|---:|---:|---:|---:|
+| `mixed-materials`, submission order | 6,294 | 6.816 (6.816–7.078) | 6.100 (6.074–6.167) | 38.21 (34.61–110.68) | 26.19 (21.43–73.16) |
+| **ordered by program** | 186 | 1.114 (1.049–1.114) | 0.970 (0.957–0.986) | 29.51 (26.35–47.22) | 16.99 (13.59–49.45) |
+| `PackAndRegroup`, groups as they first appear | 449 | 1.245 (1.245–1.245) | 1.092 (1.087–1.121) | 15.75 (14.72–33.39) | 11.98 (10.34–70.88) |
+| **`PackAndRegroup`, groups ordered** | 128 | 1.114 (1.114–1.114) | 1.028 (1.022–1.054) | 15.66 (14.44–32.78) | 11.34 (10.18–69.34) |
+| one kind of material, submission order | 53 | 0.918 (0.918–0.918) | 0.883 (0.878–0.895) | 27.19 (23.74–38.87) | 12.81 (11.77–69.92) |
+| one kind of material, ordered | 53 | 0.918 (0.918–1.180) | 0.885 (0.878–0.894) | 27.41 (25.10–88.80) | 14.67 (12.00–68.60) |
+
+`Setup` grows by 0.5 to 0.7 ms on the shuffled scene, and by a few tenths of a millisecond at most where nothing moves. The
+machine was busy in some rounds, which the CPU columns' ranges show and the GPU's do not. No pixel differs with ordering on
+or off. That is why it is the default.
+
+**Measured through Mesa's Dozen**, on 26 December 2026, 03:06 to 04:16 UTC: WSL2 on an i5-12400, the Vulkan backend
 on `Microsoft Direct3D12 (AMD Radeon RX 6900 XT), driver Dozen, Mesa 27.0.0-devel` and Dawn on Vulkan over the same.
-Nothing here is native. 12,500 instances, one sun, the "CPU path" row, one process a run, the configurations in
+12,500 instances, one sun, the "CPU path" row, one process a run, the configurations in
 alternating order; medians of five runs with their ranges, three for the `PackAndRegroup` rows. `main` is 9bf49c9.
 Two other sessions were building on the machine (1-minute load 2 to 16 at the start of the runs, once far higher): the
 GPU pass times did not move with it, the CPU columns did. Dawn's timer steps by 0.066 ms.
@@ -1813,7 +1834,7 @@ One kind of material, and the mixed scene with its instances already in order, w
 - **A culled draw no longer binds its pipeline** (`main` bound 2,550 for no draw). On the plain CPU path that changes
   no time; with CPU-path occlusion Vulkan's `Main` went from 8.381 (8.367–8.391) to 7.827 (7.824–7.876) ms, and Dawn's
   stayed at 5.767.
-- **Images.** `--out` with and without `order-by-program`, compared byte for byte: no pixel differs, on either
+- **Images.** `--out` with and without ordering, compared byte for byte: no pixel differs, on either
   backend, with or without occlusion, in `--with mixed-materials` alone, with `regroup`, and with `--with all
   --point-lights 48 --trace-geometry load`. An order can only decide a pixel where two opaque surfaces meet at equal
   depth, and this scene has none.

@@ -124,7 +124,7 @@ public class DrawOrderTests
     }
 
     [Test]
-    public async Task ordering_is_off_by_default_and_needs_draw_preparation()
+    public async Task ordering_is_on_by_default_and_needs_draw_preparation()
     {
         using var backend = Backend();
         if (backend is null) return;
@@ -132,14 +132,15 @@ public class DrawOrderTests
         using var pbr = new PbrRenderer(backend, switches, Size, Size);
         var kinds = new Kinds(pbr);
         var scene = Rows(kinds.Stock, kinds.Coated, kinds.Stock, kinds.Coated);
-        await Assert.That(scene.Instancing.OrderByProgram).IsFalse();
+        await Assert.That(scene.Instancing.OrderByProgram).IsTrue();
+        pbr.RenderFrame(scene);
+        AssertOrder(OpaqueOrder(pbr, scene), 0, 2, 1, 3);
+
+        scene.Instancing.OrderByProgram = false;
         pbr.RenderFrame(scene);
         AssertOrder(OpaqueOrder(pbr, scene), 0, 1, 2, 3);
 
         scene.Instancing.OrderByProgram = true;
-        pbr.RenderFrame(scene);
-        AssertOrder(OpaqueOrder(pbr, scene), 0, 2, 1, 3);
-
         switches.Set(PbrFeatures.DrawPreparation.Id, false);
         pbr.RenderFrame(scene);
         AssertOrder(OpaqueOrder(pbr, scene), 0, 1, 2, 3);
@@ -162,7 +163,7 @@ public class DrawOrderTests
         scene.Instances[5].Model = Matrix4x4.CreateScale(-1f, 1f, 1f) * scene.Instances[5].Model;
         scene.Instances[15].Model = Matrix4x4.CreateScale(-1f, 1f, 1f) * scene.Instances[15].Model;
         foreach (var instance in scene.Instances) instance.JointOffset = -1;
-        scene.Instancing = new PbrInstancing { Enabled = instancing };
+        scene.Instancing = new PbrInstancing { Enabled = instancing, OrderByProgram = false };
         var unordered = Render(pbr, backend, scene);
         var submitted = Enumerable.Range(0, scene.Instances.Count).ToArray();
         AssertOrder(OpaqueOrder(pbr, scene), submitted);
@@ -203,8 +204,9 @@ public class DrawOrderTests
             kinds.Fixed,                                                // 9: a boundary
             kinds.Coated, kinds.Stock, kinds.Masked, kinds.Blended,     // 10 11, 12: a boundary, (13)
             kinds.Stock, kinds.Fixed, kinds.Coated, kinds.Stock);       // 14, 15: a boundary, 16 17
-        scene.Instancing = new PbrInstancing { PackAndRegroup = regroup };
+        scene.Instancing = new PbrInstancing { OrderByProgram = false };
         var unordered = Render(pbr, backend, scene);
+        AssertOrder(OpaqueOrder(pbr, scene), 0, 1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 14, 15, 16, 17);
         var blended = BlendOrder(pbr, scene);
         AssertOrder([.. blended.Order()], 2, 7, 13);
 
@@ -256,6 +258,7 @@ public class DrawOrderTests
         var wide = (kinds.Coated, Matrix4x4.CreateScale(2f, 0.6f, 0.1f));
         var right = (kinds.Stock, Matrix4x4.CreateScale(1f, 1f, 0.1f) * Matrix4x4.CreateTranslation(0.75f, 0, 0));
         var interleaved = Slabs(left, wide, right);
+        interleaved.Instancing.OrderByProgram = false;
         var submitted = Render(pbr, backend, interleaved);
 
         interleaved.Instancing.OrderByProgram = true;
@@ -268,7 +271,7 @@ public class DrawOrderTests
     }
 
     [Test]
-    public async Task regrouping_keeps_each_programs_groups_together_when_ordered()
+    public async Task regrouping_keeps_each_programs_groups_together_whether_or_not_ordering_is_asked_for()
     {
         using var backend = Backend();
         if (backend is null) return;
@@ -277,20 +280,20 @@ public class DrawOrderTests
         var scene = Rows(kinds.Stock, kinds.Coated, kinds.OtherStock, kinds.Stock, kinds.Coated, kinds.OtherStock);
         var instancing = pbr.Pipeline.Find<InstancingFeature>()!;
 
-        scene.Instancing = new PbrInstancing { PackAndRegroup = true };
-        var regrouped = Render(pbr, backend, scene);
-        // Groups in the order they first appear: the coated one between the two stock ones.
-        AssertOrder(OpaqueOrder(pbr, scene), 0, 3, 1, 4, 2, 5);
-        await Assert.That(instancing.DrawCalls).IsEqualTo(3);
-        await Assert.That(pbr.LastPathReport.Pipelines(PbrGeometryPass.Main)).IsEqualTo(new PbrPipelineCounts(3, 0));
+        scene.Instancing = new PbrInstancing { OrderByProgram = false };
+        var submitted = Render(pbr, backend, scene);
+        AssertOrder(OpaqueOrder(pbr, scene), 0, 1, 2, 3, 4, 5);
 
-        scene.Instancing = new PbrInstancing { PackAndRegroup = true, OrderByProgram = true };
-        var ordered = Render(pbr, backend, scene);
-        // Programs in the order they first appear, and each one's groups in theirs.
-        AssertOrder(OpaqueOrder(pbr, scene), 0, 3, 2, 5, 1, 4);
-        await Assert.That(instancing.DrawCalls).IsEqualTo(3);
-        await Assert.That(pbr.LastPathReport.Pipelines(PbrGeometryPass.Main)).IsEqualTo(new PbrPipelineCounts(2, 0));
-        AssertSame(regrouped, ordered);
+        foreach (var order in new[] { false, true })
+        {
+            scene.Instancing = new PbrInstancing { PackAndRegroup = true, OrderByProgram = order };
+            var regrouped = Render(pbr, backend, scene);
+            // Programs in the order they first appear, and each one's groups in theirs: the two stock groups, then the coated one.
+            AssertOrder(OpaqueOrder(pbr, scene), 0, 3, 2, 5, 1, 4);
+            await Assert.That(instancing.DrawCalls).IsEqualTo(3);
+            await Assert.That(pbr.LastPathReport.Pipelines(PbrGeometryPass.Main)).IsEqualTo(new PbrPipelineCounts(2, 0));
+            AssertSame(submitted, regrouped);
+        }
     }
 
     [Test]

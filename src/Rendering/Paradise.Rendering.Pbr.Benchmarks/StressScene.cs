@@ -466,7 +466,7 @@ internal static class StressScene
         if ((with & SceneFeatures.Ssr) != 0) scene.Ssr.Enabled = true;
         if ((with & SceneFeatures.RayTracedAo) != 0) scene.RayTracedAo.Enabled = true;
         if ((with & SceneFeatures.Regroup) != 0) scene.Instancing.PackAndRegroup = true;
-        if ((with & SceneFeatures.OrderByProgram) != 0) scene.Instancing.OrderByProgram = true;
+        if ((with & SceneFeatures.SubmissionOrder) != 0) scene.Instancing.OrderByProgram = false;
         if ((with & SceneFeatures.MotionVectors) != 0) scene.MotionVectors.Enabled = true;
         if ((with & SceneFeatures.Fog) != 0 || options.FogVolumes > 0)
         {
