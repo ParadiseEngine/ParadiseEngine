@@ -103,6 +103,7 @@ lighting.slang: struct FrameLightSets { uint sun; uint lists; uint everyFirst; u
 lighting.slang: struct FrameUniforms { float4 cameraPos; float4 ambient; float4 ambientEquator; float4 ambientGround; float4 aaSettings; float4 ambientSh[9]; float4 cameraForward; float4 clusterParams; float4 shadowSettings; float4 time; float4 shadowFilter; float4x4 invViewProj; float4x4 viewProj; float4 contactShadowSettings; FrameLightSets lightSets; }
 lighting.slang: binding(0, 1) ConstantBuffer<FrameUniforms> frame
 lighting.slang: int sceneLightCount()
+lighting.slang: int shadowViewCount()
 lighting.slang: SceneLight sceneLight(int)
 lighting.slang: float4 shadowViewClip(int, float3)
 lighting.slang: float4 shadowViewRect(int)

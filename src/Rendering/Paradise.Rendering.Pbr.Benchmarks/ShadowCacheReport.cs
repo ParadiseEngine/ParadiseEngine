@@ -32,7 +32,9 @@ internal sealed class ShadowCacheReport
             + $"(cascades {Median(s => s.Cascades)}, forced {Median(s => s.Forced)}, unkept {Median(s => s.Unkept)}, "
             + $"tile {Median(s => s.Tile)}, light {Median(s => s.Light)}, GPU-driven {Median(s => s.GpuDriven)}, "
             + $"churn {Median(s => s.Churn)}, deforming {Median(s => s.Deforming)}, casters {Median(s => s.Casters)}), "
-            + $"{Median(s => s.RedrawnTexels) / 1048576.0:0.00} Mtexels redrawn"));
+            + $"{Median(s => s.RedrawnTexels) / 1048576.0:0.00} Mtexels redrawn; "
+            + $"{_shadows.Views.Count} views of at most {_shadows.ViewLimit}, {_shadows.LightsWithoutShadow} lights without a shadow "
+            + $"({_shadows.LightsPastViewLimit} past the view limit)"));
         s_lines.Add("  kept/redrawn each frame: " + string.Join(' ', _frames.Select(s =>
             string.Create(CultureInfo.InvariantCulture, $"{s.KeptViews}/{s.RedrawnViews}"))));
     }

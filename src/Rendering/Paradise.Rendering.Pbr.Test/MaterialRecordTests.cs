@@ -475,7 +475,7 @@ public class MaterialRecordTests
     [Test]
     public async Task without_a_device_a_translucent_material_gets_no_record_and_its_own_programs_pipeline()
     {
-        var backend = new ResourceTrackingRenderer { Bindless = true };
+        var backend = new ResourceTrackingRenderer { SupportsBindless = true, SupportsIndirectFirstInstance = true };
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16);
         await Assert.That(pbr.SupportsMaterialRecords).IsTrue();
         var plain = pbr.Materials.AddMaterial(new PbrMaterialDesc { RoughnessFactor = 0.5f });

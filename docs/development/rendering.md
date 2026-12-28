@@ -1173,6 +1173,18 @@ Preserve these contracts:
   plan, the atlas allocator, the shadow view cache, the probes' light tree) start at 64 and double when a
   frame holds more. A frame past 64 lights exercises shader paths a smaller one never runs (lists, and
   without clustering the `EverySlotPosition` slots): test a change to them with more than 64 lights.
+- How many shadow views a frame plans is the host's to say as well: `ShadowFeature.ViewBudget`, 384 by default
+  and at most `FrameUniformsGpu.MaxShadowViews` (4,096, what the largest atlas holds in the smallest tiles; no
+  table or buffer is sized by it). `ShadowAtlasAllocator` spends the frame's limit in admission order, each light
+  whole, and counts the lights it leaves out for it (`PastViewLimit`); `ShadowFeature` counts them
+  (`LightsWithoutShadow`, `LightsPastViewLimit`) and logs them when a frame first leaves any out. The limit is
+  `ShadowFeature.ViewLimit`: the budget, or what `GpuShadowCasters.MaxViews` allows where GPU-driven casters'
+  visible lists (one storage binding) or indirect records (one dispatch of `resetArguments`) hold fewer. Per-view
+  tables (`ShadowFeature._redraw`, the view cache's pending, candidate and group tables) start at 64 and double
+  when a frame plans more. A new per-view table or buffer follows the frame's views the same way, never the
+  budget: `ShadowViewBudgetTests` holds that a budget reserves nothing, changes no frame within it, and that
+  warm frames of 1,020 views allocate nothing. The frame's count reaches shaders in `frame.shadowFilter.w`
+  (`shadowViewCount()`); see [SHADOWS.md](../../src/Rendering/Paradise.Rendering.Pbr/SHADOWS.md#view-budget-583).
 - Decals and fog volumes are binned with the lights (#621). Both are unit cubes under a transform, so
   binning takes each as a view-space box (`CullBox` in `lightCull.slang`, `ClusterBinning.CullBox`: its
   centre, half its bounding box, the radius of its bounding sphere) and tests box and sphere against the

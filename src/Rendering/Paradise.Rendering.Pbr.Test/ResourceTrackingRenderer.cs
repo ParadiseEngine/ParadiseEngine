@@ -32,12 +32,14 @@ internal sealed class ResourceTrackingRenderer : IRenderer
     public uint UniformBufferOffsetAlignment => 256;
     public uint MaxSampledTexturesPerShaderStage { get; init; } = IRenderer.DefaultMaxSampledTexturesPerShaderStage;
 
-    /// <summary>Whether it says it has what the GPU-driven path draws material records with (#604): bindless tables and an
-    /// indirect draw's first instance.</summary>
-    public bool Bindless { get; init; }
-    public bool SupportsBindless => Bindless;
-    public uint BindlessCapacity => Bindless ? 1024u : 0u;
-    public bool SupportsIndirectFirstInstance => Bindless;
+    /// <summary>True where a test plans GPU-driven frames, whose commands this renderer records and never runs.</summary>
+    public bool SupportsIndirectFirstInstance { get; init; }
+
+    /// <summary>True where a test plans frames whose main pass reads materials from their records, as a backend with
+    /// bindless tables draws them.</summary>
+    public bool SupportsBindless { get; init; }
+
+    public uint BindlessCapacity => SupportsBindless ? 16384u : 0u;
     public int ResourceCount => Buffers.Count + Textures.Count + Views.Count + Samplers.Count
         + BindGroups.Count + Pipelines.Count + ComputePipelines.Count;
 
@@ -200,7 +202,13 @@ internal sealed class ResourceTrackingRenderer : IRenderer
     /// <summary>How many coming submissions to drop, as a lost or outdated surface does.</summary>
     public int SubmissionsToDrop { get; set; }
 
-    public void Submit(in RenderCommandStream stream) => LastCommands = stream.Commands.ToArray();
+    /// <summary>False where a test measures what a frame allocates: the copy of its commands is this renderer's own.</summary>
+    public bool KeepCommands { get; init; } = true;
+
+    public void Submit(in RenderCommandStream stream)
+    {
+        if (KeepCommands) LastCommands = stream.Commands.ToArray();
+    }
 
     public bool TrySubmit(in RenderCommandStream stream)
     {
@@ -212,7 +220,7 @@ internal sealed class ResourceTrackingRenderer : IRenderer
         Submit(in stream);
         return true;
     }
-    public void SubmitOffscreen(in RenderCommandStream stream) => LastCommands = stream.Commands.ToArray();
+    public void SubmitOffscreen(in RenderCommandStream stream) => Submit(in stream);
 
     private static void Remove<THandle, TDesc>(Dictionary<THandle, TDesc> resources, THandle handle)
         where THandle : notnull
