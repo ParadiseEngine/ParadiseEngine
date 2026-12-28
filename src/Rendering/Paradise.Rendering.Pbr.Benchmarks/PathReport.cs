@@ -62,6 +62,10 @@ internal static class PathReport
                     line.Append(Invariant($" ({draws.IndirectCalls} indirect)"));
                 line.Append(';');
             }
+            var pipelines = report.Pipelines(pass);
+            line.Append(Invariant($" pipelines bound {pipelines.Binds} times"));
+            if (pipelines.Unused > 0) line.Append(Invariant($" ({pipelines.Unused} for no draw)"));
+            line.Append(';');
             var runs = report.Runs(pass);
             if (runs.Views > 0)
                 line.Append(Invariant($" runs {runs.Runs} in {runs.Views} views, breaks {runs.MaterialBreaks} material, {runs.PipelineBreaks} pipeline, {runs.BufferBreaks} buffer;"));

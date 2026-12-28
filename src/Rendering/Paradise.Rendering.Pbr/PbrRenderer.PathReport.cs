@@ -35,7 +35,7 @@ public sealed partial class PbrRenderer
         _pathReportStream = default;
     }
 
-    /// <summary>Adds every draw of the geometry passes in <paramref name="stream"/> to <paramref name="report"/>.</summary>
+    /// <summary>Adds every draw and pipeline bind of the geometry passes in <paramref name="stream"/> to <paramref name="report"/>.</summary>
     /// <param name="gpuDriven">Whether the frame ran the GPU-driven path, whose frames have no CPU-path indirect draws:
     /// CPU-path occlusion culling stands down in them.</param>
     /// <param name="occlusionRecords">The buffer of CPU-path occlusion's per-draw records; its batches draw from another.</param>
@@ -45,11 +45,14 @@ public sealed partial class PbrRenderer
         if (names is null) return;
         var passIndex = -1;
         PbrGeometryPass? pass = null;
+        var boundUnused = false;
         foreach (ref readonly var command in stream.Commands.Span)
         {
             var kind = command.Kind;
             if (kind is RenderCommandKind.BeginPass or RenderCommandKind.BeginComputePass or RenderCommandKind.HostPass)
             {
+                if (boundUnused && pass is { } ended) report.AddPipelines(ended, new PbrPipelineCounts(0, 1));
+                boundUnused = false;
                 passIndex++;
                 pass = passIndex < names.Count ? GeometryPassOf(names[passIndex]) : null;
                 continue;
@@ -57,22 +60,34 @@ public sealed partial class PbrRenderer
             if (pass is not { } geometry) continue;
             switch (kind)
             {
+                case RenderCommandKind.SetPipeline:
+                    report.AddPipelines(geometry, new PbrPipelineCounts(1, boundUnused ? 1 : 0));
+                    boundUnused = true;
+                    break;
+                case RenderCommandKind.Draw:
+                case RenderCommandKind.DrawMeshTasks:
+                    boundUnused = false;
+                    break;
                 case RenderCommandKind.DrawIndexed:
+                    boundUnused = false;
                     var draw = command.DrawIndexed;
                     report.AddDraw(geometry, draw.InstanceCount > 1 ? PbrDrawPath.CpuInstanced : PbrDrawPath.CpuPerDraw,
                         new PbrDrawCounts(1, 0, draw.InstanceCount, (long)(draw.IndexCount / 3) * draw.InstanceCount));
                     break;
                 case RenderCommandKind.DrawIndexedIndirect:
+                    boundUnused = false;
                     var path = gpuDriven ? PbrDrawPath.GpuDriven
                         : command.DrawIndexedIndirect.Buffer == occlusionRecords ? PbrDrawPath.CpuPerDraw : PbrDrawPath.CpuInstanced;
                     report.AddDraw(geometry, path, new PbrDrawCounts(1, 1, 0, 0));
                     break;
                 case RenderCommandKind.MultiDrawIndexedIndirect:
                 case RenderCommandKind.MultiDrawIndexedIndirectCount:
+                    boundUnused = false;
                     report.AddDraw(geometry, PbrDrawPath.GpuDriven, new PbrDrawCounts(1, 1, 0, 0));
                     break;
             }
         }
+        if (boundUnused && pass is { } last) report.AddPipelines(last, new PbrPipelineCounts(0, 1));
     }
 
     /// <summary>The geometry pass a frame graph pass belongs to, by the name its feature gives it; null for any other.</summary>
