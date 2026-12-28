@@ -252,9 +252,12 @@ public class FogTests
             scene.FogVolumes.Add(new PbrFogVolume { Transform = transform });
             await Assert.That(() => pbr.RenderFrame(scene)).Throws<ArgumentException>();
         }
+        // One more than a scene held before #621, which threw here.
         scene.FogVolumes.Clear();
-        for (var i = 0; i <= PbrFogVolume.MaxPerScene; i++) scene.FogVolumes.Add(new PbrFogVolume());
-        await Assert.That(() => pbr.RenderFrame(scene)).Throws<ArgumentException>();
+        for (var i = 0; i <= FogMedium.InitialVolumes; i++) scene.FogVolumes.Add(new PbrFogVolume());
+        pbr.RenderFrame(scene);
+        await Assert.That(pbr.Pipeline.Find<RayMarchFogFeature>()!.VolumeCount).IsEqualTo(FogMedium.InitialVolumes + 1);
+        await Assert.That(pbr.LastDroppedFogVolumes).IsEqualTo(0);
         scene.FogVolumes.Clear();
         pbr.RenderFrame(scene);
         await Assert.That(pbr.Pipeline.Find<RayMarchFogFeature>()!.VolumeCount).IsEqualTo(0);

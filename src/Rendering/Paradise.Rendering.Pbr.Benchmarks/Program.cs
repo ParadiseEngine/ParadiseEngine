@@ -30,6 +30,12 @@ if (args.Length is 1 or 2 && args[0] == "--light-grid")
     return LightGrid.Run(args[1..]);
 }
 
+// --volume-grid prints what the light grid's sets hold of the scenarios' decals and fog volumes (#621).
+if (args.Length == 1 && args[0] == "--volume-grid")
+{
+    return VolumeGrid.Run();
+}
+
 var (scenarios, others) = Scenarios.Extract(args);
 try
 {
