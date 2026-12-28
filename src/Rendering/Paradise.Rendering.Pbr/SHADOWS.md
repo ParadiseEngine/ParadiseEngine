@@ -121,7 +121,7 @@ shadows.ViewBudget = 1024;
   lights that go without, not the last in the scene. The frame draws either way.
 - **What is left out is counted and logged.** `LightsWithoutShadow` counts every light that casts shadows and got no
   view, `LightsPastViewLimit` those of them the view limit left out (the others found no room in the atlas), and
-  `ViewLimit` is the limit the frame had. The first frame that leaves any out logs a warning (event 98) with all
+  `ViewLimit` is the limit the frame had. The first frame that leaves any out logs a warning (event 102) with all
   three and what to raise; it logs again only after a frame that left none out.
 - **The maximum** is what the largest atlas holds in the smallest tiles, 64 x 64 tiles of 128 in 8192, so no frame
   could place more. Nothing is sized by it.
