@@ -230,6 +230,16 @@ programs compiled against version 4 are still refused at registration, as any ot
 - The version 4 shims (`clusterMasks` and `frame.lightMasks`) are removed: read a froxel's lights through
   `froxelAt`, `froxelLightCount` and `froxelLight`, and the frame's through `sceneLightCount()` and `sceneLight(i)`.
 - No name is deprecated in this version.
+- Since #621, with no new version: a frame draws more than 32 decals, and `shadePbrCore` and `shadeSurface` walk the
+  decals of the fragment's froxel, in bound programs and record programs alike. No declaration of the record changed:
+  `decals` holds as many elements as the frame has decals, `froxelLights` holds the decals' sets after the lights'
+  records, which stay where they were, and `decalFrame.settings.y` and `.z`, unused until now, say where those sets
+  are and whether they hold lists. A shader should not read any of it. A program compiled against version 4 is
+  refused as before; one compiled against version 5's headers before #621, which no release carried, draws the
+  first 32 decals of a frame that has more, and rebuilt it draws them all.
+- Since #593 `shadePbrCore` and `shadePbrCoreMasked` take from a dielectric's diffuse what its reflection returns, so no
+  surface returns more than it receives. Every program that calls them draws bright dielectrics darker toward their
+  rims. No declaration changed, so this is not a new version.
 - Added since, with no new version (#605): `MaterialDiffuseTransmission`, the bit of `material.extensions` for
   `KHR_materials_diffuse_transmission`, which any program may test. The stock programs have translucent variants that
   shade the extension, compiled with `PARADISE_PBR_DIFFUSE_TRANSMISSION`. What the define adds

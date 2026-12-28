@@ -235,6 +235,64 @@ public class MaterialRecordTests
         GpuDrivenTests.AssertNearlySame(bound.Image, many.Image, tolerance: 0, allowed: 0);
     }
 
+    /// <summary>Twenty-four cubes of base and coated materials under <paramref name="decals"/> hard-edged decals projected
+    /// down onto them, drawn GPU-driven; the materials' records in use, and the frame.</summary>
+    private static (int Records, int MaterialBreaks, byte[] Image) DrawDecals(
+        IReadbackRenderer backend, int decals, bool records, bool lightCulling)
+    {
+        var switches = new FeatureSwitches();
+        switches.Set(PbrFeatures.LightCulling.Id, lightCulling);
+        using var pbr = new PbrRenderer(backend, switches, Size, Size) { DecalBudget = PbrDecals.MaxDecals };
+        var (vertices, indices) = Procedural.UnitCube();
+        var scene = EmptyScene(occlusion: false, 6, 4);
+        scene.Visibility.MaterialRecords = records;
+        for (var i = 0; i < 24; i++)
+            scene.Instances.Add(new PbrInstance
+            {
+                Mesh = new PbrMesh([pbr.UploadPrimitive(vertices, indices, AddMaterial(pbr, i % 2, i, 0))]),
+                Model = Matrix4x4.CreateScale(0.45f) * Matrix4x4.CreateTranslation((i % 6 - 2.5f) * 1.15f, 0f, -(i / 6) * 1.15f),
+            });
+        var tints = Enumerable.Range(0, 4).Select(m => new PbrDecalMaterial { Color = new Vector4(m % 2, m / 2, 1f - m / 3f, 0.8f) }).ToArray();
+        var side = Math.Max((int)MathF.Ceiling(MathF.Sqrt(decals)), 1);
+        for (var i = 0; i < decals; i++)
+            scene.Decals.Volumes.Add(new PbrDecal
+            {
+                Material = tints[i % tints.Length],
+                Model = Matrix4x4.CreateScale(7.5f / side * 1.6f, 5f / side * 1.6f, 1f) * Matrix4x4.CreateRotationX(-MathF.PI / 2f)
+                    * Matrix4x4.CreateRotationY(i * 0.7f)
+                    * Matrix4x4.CreateTranslation(((i % side + 0.5f) / side - 0.5f) * 7.5f, 0.2f, ((i / side + 0.5f) / side - 0.5f) * 5f - 1.7f),
+                Order = i * 7 % 5,
+                EdgeFade = 0f,
+                DepthFade = 0f,
+            });
+        for (var frame = 0; frame < 2; frame++) GpuDrivenTests.Render(backend, pbr, scene);
+        return (pbr.Materials.Records?.RecordCount ?? 0, pbr.LastPathReport.Runs(PbrGeometryPass.Main).MaterialBreaks,
+            backend.ReadbackColor(out _, out _).ToArray());
+    }
+
+    /// <summary>The record programs are scene programs too, compiled from the headers the bound ones are: they walk the
+    /// decals of the fragment's froxel (#621), from the masks and, past 64 decals, the lists, and draw what the bind
+    /// groups' programs draw and what a frame without the light grid, walking every decal, draws.</summary>
+    [Test]
+    [Arguments(40)]
+    [Arguments(200)]
+    public async Task records_draw_the_decals_of_a_froxel_as_bind_groups_do(int decals)
+    {
+        using var backend = CreateOrSkip();
+        if (backend is null) return;
+        var bare = DrawDecals(backend, 0, records: true, lightCulling: true);
+        var read = DrawDecals(backend, decals, records: true, lightCulling: true);
+        var bound = DrawDecals(backend, decals, records: false, lightCulling: true);
+        var walked = DrawDecals(backend, decals, records: true, lightCulling: false);
+
+        await Assert.That(read.Records).IsEqualTo(24);
+        await Assert.That(read.MaterialBreaks).IsEqualTo(0);
+        await Assert.That(bound.MaterialBreaks).IsGreaterThanOrEqualTo(20);
+        await Assert.That(read.Image.Zip(bare.Image).Count(pair => pair.First != pair.Second)).IsGreaterThan(1000);
+        GpuDrivenTests.AssertNearlySame(bound.Image, read.Image, tolerance: 0, allowed: 0);
+        GpuDrivenTests.AssertNearlySame(walked.Image, read.Image, tolerance: 0, allowed: 0);
+    }
+
     /// <summary>Two renderers draw the same scene frame by frame, one from records and one from bind groups, while three
     /// materials with textures of their own leave it and three join it every frame.</summary>
     [Test]

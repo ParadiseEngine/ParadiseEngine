@@ -136,6 +136,20 @@ internal sealed class PbrContext : IDisposable
     /// same ones, so a light's slot means the same to all of them.</summary>
     public int LightCount => Math.Min(Scene.Lights.Count, LightBudget);
 
+    /// <summary><see cref="PbrRenderer.DecalBudget"/>.</summary>
+    public int DecalBudget { get; set; } = PbrRenderer.DefaultDecalBudget;
+
+    /// <summary><see cref="PbrRenderer.FogVolumeBudget"/>.</summary>
+    public int FogVolumeBudget { get; set; } = PbrRenderer.DefaultFogVolumeBudget;
+
+    /// <summary>The frame's decals, in slot order: packed by <see cref="DecalFeature"/> in <c>PrepareFrame</c>, before
+    /// any feature sets up, because light culling, which bins them, sets up before the decals do.</summary>
+    public FroxelBoxes Decals { get; } = new();
+
+    /// <summary>The frame's fog volumes, in slot order, left by the fog feature that integrates the frame as
+    /// <see cref="Decals"/> are.</summary>
+    public FroxelBoxes FogVolumes { get; } = new();
+
     // Frame-local: set by RenderFrame before any feature runs, read by every recorder.
     public PbrScene Scene { get; private set; } = null!;
     public Matrix4x4 View { get; private set; }
@@ -160,6 +174,8 @@ internal sealed class PbrContext : IDisposable
         Scene = scene;
         TemporalSample = 0;
         TraceGlobalIllumination = false;
+        Decals.Clear();
+        FogVolumes.Clear();
         Frame.DrawStatistics.Reset();
         View = scene.Camera.View;
         _previousProjectionJitterUv = _submittedProjectionJitterUv;
@@ -207,6 +223,40 @@ internal sealed class PbrContext : IDisposable
         BindGroups.Dispose();
         Fallbacks.Dispose();
         Targets.Dispose();
+    }
+}
+
+/// <summary>The unit cubes of one kind that a frame bins in the light grid's froxels (#621), decals or fog volumes, by
+/// their transforms and in slot order, and how many of the scene's the frame's budget left out.</summary>
+internal sealed class FroxelBoxes
+{
+    private Matrix4x4[] _transforms = new Matrix4x4[16];
+
+    public int Count { get; private set; }
+
+    /// <summary>What the frame left out of the scene's: past the budget, or for another limit.</summary>
+    public int Dropped { get; set; }
+
+    /// <summary>How many of <see cref="Dropped"/> the budget left out.</summary>
+    public int PastBudget { get; set; }
+
+    /// <summary>Whether the sets are wanted a screen tile's column, for a fog that is marched, rather than a froxel.</summary>
+    public bool Columns { get; set; }
+
+    public ReadOnlySpan<Matrix4x4> Transforms => _transforms.AsSpan(0, Count);
+
+    public void Clear()
+    {
+        Count = 0;
+        Dropped = 0;
+        PastBudget = 0;
+        Columns = false;
+    }
+
+    public void Add(in Matrix4x4 transform)
+    {
+        if (Count == _transforms.Length) Array.Resize(ref _transforms, Count * 2);
+        _transforms[Count++] = transform;
     }
 }
 

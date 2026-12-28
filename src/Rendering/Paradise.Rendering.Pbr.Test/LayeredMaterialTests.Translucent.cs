@@ -371,6 +371,8 @@ public partial class LayeredMaterialTests
                     var whole = Render(under with { DiffuseTransmission = new PbrDiffuseTransmission { Factor = 1f } });
                     var over = Render(under with { DiffuseTransmission = new PbrDiffuseTransmission { Factor = 3f, ColorFactor = new Vector3(4f) } });
                     await Assert.That(Differing(whole, over, slack)).IsEqualTo(0);
+                    // All of the diffuse light let through, in white, beside the reflection: no more than arrives (#593).
+                    await Assert.That(whole.Max(Most)).IsLessThanOrEqualTo(1f + slack).Because($"roughness {roughness}, {under}");
                 }
                 var matte = new PbrMaterialDesc { BaseColorFactor = Vector4.One, RoughnessFactor = roughness, Specular = new PbrSpecular { Factor = 0f } };
                 foreach (var factor in new[] { 0f, 0.3f, 1f })
