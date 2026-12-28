@@ -16,14 +16,34 @@
 //
 // One that names `material`, `materialExtended` or a bound texture directly compiles bound only, and its materials keep
 // their bind groups. Macros, so that a bound program is compiled from the tokens it was before them.
+//
+// A program's own parameters (shader API 6) compile both ways when it declares them with the two macros below instead of
+// their bindings, and reads the block through materialParameters and a texture through materialTexture:
+//
+//     struct Glow { float3 tint; float gain; };
+//     materialParameterBlock(8, Glow, glow);     // bound: [[vk::binding(8, 2)]] ConstantBuffer<Glow> glow;
+//     materialParameterTexture(7, glowMap);      // bound: [[vk::binding(7, 2)]] Texture2D<float4> glowMap;
+//     ...
+//     float3 tint = materialParameters(glow).tint * materialTexture(glowMap).Sample(baseColorSampler, uv).rgb;
+//
+// In a record the block is the record's `parameters` and the texture one of its `parameterTextures`, by its binding. A
+// record holds one block, of at most MaterialRecordParameterBytes, and textures at bindings MaterialParameterBindingStart
+// to MaterialParameterBindingStart + MaterialParameterTextureCount - 1; a program with other bindings of its own keeps
+// bind groups.
 #ifdef PARADISE_PBR_BINDLESS_MATERIAL
 #define materialUniforms() materialRecords[selectedMaterialRecord].uniforms
 #define materialExtendedUniforms() materialRecords[selectedMaterialRecord].extended
 #define materialTexture(texture) materialTextures[NonUniformResourceIndex(materialRecords[selectedMaterialRecord].textures.texture)]
+#define materialParameters(block) materialRecords[selectedMaterialRecord].parameters
+#define materialParameterBlock(slot, Type, name) namespace materialRecordScope { typealias MaterialRecordParameters = Type; }
+#define materialParameterTexture(slot, name) extension MaterialTextureSlots { property uint name { get { return parameterTextures[slot - MaterialParameterBindingStart]; } } }
 #else
 #define materialUniforms() material
 #define materialExtendedUniforms() materialExtended
 #define materialTexture(texture) texture
+#define materialParameters(block) block
+#define materialParameterBlock(slot, Type, name) [[vk::binding(slot, 2)]] ConstantBuffer<Type> name
+#define materialParameterTexture(slot, name) [[vk::binding(slot, 2)]] Texture2D<float4> name
 #endif
 
 /// A texture's KHR_texture_transform as the 2x3 matrix its offset, rotation and scale compose to, built on the
@@ -198,8 +218,18 @@ struct ExtendedMaterialUniforms
 
 #ifdef PARADISE_PBR_BINDLESS_MATERIAL
 
+// The first group-2 binding of a program's own, and how many of them from there a record holds a texture for.
+static const uint MaterialParameterBindingStart = 7u;
+static const uint MaterialParameterTextureCount = 16u;
+
+// A record's size, and the most of it a program's own block may take.
+static const uint MaterialRecordBytes = 1024u;
+static const uint MaterialRecordParameterBytes = 208u;
+
 // Where each texture of a material is in materialTextures, under the name its binding has in a bound program, which is
 // what materialTexture takes. One the material lacks names the table's white texture, or its flat normal map.
+// parameterTextures holds the program's own, the one at binding b in element b - MaterialParameterBindingStart, which
+// materialParameterTexture gives the texture's name.
 struct MaterialTextureSlots
 {
     uint baseColorTexture;
@@ -218,15 +248,33 @@ struct MaterialTextureSlots
     uint materialDetailNormalTexture;
     uint materialHeightTexture;
     uint padding;
+    uint parameterTextures[MaterialParameterTextureCount];
 };
 
-// A material as the table holds it: what its two blocks hold in a bound program, whichever variant draws it, and where
-// its textures are.
+// What a record holds for a program that declares no block of its own.
+struct NoMaterialParameters
+{
+    uint none;
+};
+typealias MaterialRecordParameters = NoMaterialParameters;
+
+// The block a record holds for this program: the one its materialParameterBlock names, which declares it in this scope
+// later in the file and so ahead of the alias above, or none.
+namespace materialRecordScope
+{
+    typealias Parameters = MaterialRecordParameters;
+}
+
+// A material as the table holds it: what its two blocks hold in a bound program, whichever variant draws it, where its
+// textures are, and its program's own block. Every program's record is MaterialRecordBytes, which `reserved` holds it to
+// whatever the block's size: a table's records are read by programs with different blocks.
 struct MaterialRecord
 {
     MaterialUniforms uniforms;
     ExtendedMaterialUniforms extended;
     MaterialTextureSlots textures;
+    materialRecordScope::Parameters parameters;
+    [[vk::offset(MaterialRecordBytes - 4)]] uint reserved;
 };
 
 // Every material's record, at the index its draws carry (MaterialTable.cs). Carries the shader API version into the

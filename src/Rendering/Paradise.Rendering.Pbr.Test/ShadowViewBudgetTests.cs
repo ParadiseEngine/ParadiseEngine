@@ -177,7 +177,7 @@ public class ShadowViewBudgetTests
             shadows.ShareAtlas = true;
             var scene = Grid(pbr, 17, 10);
             scene.Visibility.GpuDriven = true;
-            scene.Visibility.MaterialRecords = records;
+            scene.Visibility.MaterialRecords = records ? PbrMaterialRecords.On : PbrMaterialRecords.Off;
             pbr.RenderFrame(scene);
             pbr.RenderFrame(scene);
             var gpu = pbr.Pipeline.Find<GpuDrivenFeature>()!;

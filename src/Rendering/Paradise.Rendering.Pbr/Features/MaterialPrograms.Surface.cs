@@ -86,7 +86,7 @@ internal sealed partial class MaterialPrograms
             var material = ShaderPrograms.FindGroup(custom.Program, 2);
             custom = custom with { Surface = SurfaceProgramsOf(surface, material) };
             custom = custom with { Variants = PrepareVariants(programId, surface, custom, materials.ProgramOptions(programId)) };
-            _customPrograms[programId - 1] = custom with { Records = PrepareRecords(surface, custom) };
+            _customPrograms[programId - 1] = WithRecords(surface, custom);
             materials.RegisterSurfaceProgram(programId, surface.Displaces, [surface.Depth, surface.Motion]);
         }
         catch
@@ -123,7 +123,7 @@ internal sealed partial class MaterialPrograms
         main = main with { Surface = SurfaceProgramsOf(surface, ShaderPrograms.FindGroup(main.Program, 2)) };
         main = main with { Variants = PrepareVariants(programId, surface, main, options) };
         // A surface replaced without its record programs draws through bind groups from here on (MaterialResourceCache.DrawRecordOf).
-        var replacement = main with { Records = PrepareRecords(surface, main) };
+        var replacement = WithRecords(surface, main);
         // Material parameters are checked against the depth and motion programs registered (MaterialResourceCache), which
         // a replacement stands in for only while their fields are the same, as Replace requires of the main program's.
         // Its depth variants declare those fields as its own depth program does (PrepareVariants).

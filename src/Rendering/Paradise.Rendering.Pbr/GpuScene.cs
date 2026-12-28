@@ -56,6 +56,23 @@ internal readonly record struct GpuDrawGroup(int Index, PbrPrimitive Primitive, 
     public int MaterialKey => Record >= 0 ? RecordsKey : Primitive.MaterialId;
 }
 
+/// <summary>Whether a frame's GPU-driven groups may read their materials from records, as the scene's switch and the
+/// backend have it (<see cref="PbrVisibility.MaterialRecords"/>).</summary>
+/// <param name="Off">Why no group reads a record, <see cref="PbrRecordReason.NoBindlessTables"/> or
+/// <see cref="PbrRecordReason.RecordsOff"/>; <see cref="PbrRecordReason.None"/> where they may.</param>
+/// <param name="Threshold">The fewest distinct materials with a record among the groups for which they are read.</param>
+internal readonly record struct GpuRecordUse(PbrRecordReason Off, int Threshold)
+{
+    public static GpuRecordUse Of(PbrVisibility visibility, bool supported) =>
+        !supported ? new(PbrRecordReason.NoBindlessTables, 0)
+        : visibility.MaterialRecords switch
+        {
+            PbrMaterialRecords.Off => new(PbrRecordReason.RecordsOff, 0),
+            PbrMaterialRecords.On => new(PbrRecordReason.None, 0),
+            _ => new(PbrRecordReason.None, visibility.MaterialRecordThreshold),
+        };
+}
+
 /// <summary>The persistent GPU instance store of the GPU-driven path and the group table its passes draw.</summary>
 /// <remarks>Each instance keeps one slot, keyed by its identity, for as long as it stays in the scene;
 /// only the slots whose transform, flags, mesh or levels changed are uploaded. Groups are one per
@@ -126,7 +143,11 @@ internal sealed class GpuScene : IDisposable
     private int[] _remap = [];
     private GpuTableOffsetsGpu _tableOffsets;
     private uint[] _visibleRecords = [];
-    private bool _materialRecords;
+    private GpuRecordUse _recordUse = new(PbrRecordReason.NoBindlessTables, 0);
+    private int _recordsLost;
+    // Each material of the groups with why it binds its own group, or None where it has a record to read.
+    private readonly Dictionary<int, PbrRecordReason> _materialReasons = [];
+    private readonly PbrRecordCounts[] _recordCounts = new PbrRecordCounts[PbrPathReport.RecordReasonCount];
 
     private BufferHandle _drawBuffer;
     private BufferHandle _instanceBuffer;
@@ -163,6 +184,10 @@ internal sealed class GpuScene : IDisposable
     /// <summary>For each place of a view's visible list, the record of the group that owns it: what a record program's
     /// vertices take per instance. Empty without <see cref="UsesRecords"/>.</summary>
     public ReadOnlySpan<uint> VisibleRecords => UsesRecords ? _visibleRecords.AsSpan(0, VisibleCapacity) : default;
+
+    /// <summary>The materials and groups the main pass draws for <paramref name="reason"/>, as the groups last formed:
+    /// from their records for <see cref="PbrRecordReason.None"/>, binding each material's group for any other.</summary>
+    public PbrRecordCounts RecordCounts(PbrRecordReason reason) => _recordCounts[(int)reason];
 
     /// <summary>Has the groups formed again before the next frame draws them: what decides a group's program or record changed.</summary>
     public void InvalidateGroups()
@@ -226,19 +251,21 @@ internal sealed class GpuScene : IDisposable
         _groupOf.Clear();
         VisibleCapacity = 0;
         UsesRecords = false;
+        Array.Clear(_recordCounts);
         _structureDirty = false;
         _boundsDirty = true;
     }
 
     /// <summary>Brings the store up to the frame's instances and uploads what changed.</summary>
-    /// <param name="records">Whether groups whose materials have a record are drawn from it.</param>
-    public void Sync(List<PbrInstance> instances, MaterialResourceCache materials, bool records = false)
+    /// <param name="records">Whether groups whose materials have a record are drawn from it; a change has the groups form again.</param>
+    public void Sync(List<PbrInstance> instances, MaterialResourceCache materials, GpuRecordUse records)
     {
         _frame++;
         UploadedSlots = 0;
-        if (records != _materialRecords)
+        if (records != _recordUse || materials.RecordsLost != _recordsLost)
         {
-            _materialRecords = records;
+            _recordUse = records;
+            _recordsLost = materials.RecordsLost;
             InvalidateGroups();
         }
         var seen = 0;
@@ -434,6 +461,7 @@ internal sealed class GpuScene : IDisposable
         GroupRebuilds++;
         _groups.Clear();
         _groupOf.Clear();
+        _materialReasons.Clear();
         _capacities.Clear();
         _levels.Clear();
         _levelGroups.Clear();
@@ -452,6 +480,7 @@ internal sealed class GpuScene : IDisposable
             }
             AddMesh(m, entry, materials);
         }
+        DecideRecords();
         if (_groupRecords.Length < _groups.Count)
         {
             _groupRecords = new GpuGroupGpu[DrawBufferCapacity.Grow(_groupRecords.Length, _groups.Count)];
@@ -492,6 +521,49 @@ internal sealed class GpuScene : IDisposable
         VisibleCapacity = offset;
         if (UsesRecords) FillVisibleRecords();
         PackTables();
+    }
+
+    /// <summary>Decides, now that the groups are known, whether those whose materials have a record read it, and counts
+    /// the materials by why they do not (<see cref="PbrPathReport.Records"/>).</summary>
+    /// <remarks>Here and not every frame: the groups are what the count of materials is taken from, and a frame draws
+    /// them as they formed. Below the threshold every group binds its material's own group.</remarks>
+    private void DecideRecords()
+    {
+        var withRecord = 0;
+        foreach (var reason in _materialReasons.Values)
+            if (reason == PbrRecordReason.None) withRecord++;
+        var below = _recordUse.Off == PbrRecordReason.None && withRecord < _recordUse.Threshold;
+        Array.Clear(_recordCounts);
+        var groups = CollectionsMarshal.AsSpan(_groups);
+        for (var i = 0; i < groups.Length; i++)
+        {
+            ref var group = ref groups[i];
+            var reason = _materialReasons[group.Primitive.MaterialId];
+            if (reason == PbrRecordReason.None && below)
+            {
+                reason = PbrRecordReason.BelowThreshold;
+                group = group with { Record = -1 };
+            }
+            ref var counts = ref _recordCounts[(int)reason];
+            counts = counts with { Groups = counts.Groups + 1 };
+        }
+        foreach (var reason in _materialReasons.Values)
+        {
+            ref var counts = ref _recordCounts[(int)(reason == PbrRecordReason.None && below ? PbrRecordReason.BelowThreshold : reason)];
+            counts = counts with { Materials = counts.Materials + 1 };
+        }
+        _materialReasons.Clear();
+    }
+
+    /// <summary>The record <paramref name="materialId"/>'s groups read, or -1 where they bind its group, which
+    /// <see cref="_materialReasons"/> then says why: the frame's reason first, then the material's.</summary>
+    private int RecordOf(int materialId, MaterialResourceCache materials)
+    {
+        var record = -1;
+        var reason = _recordUse.Off;
+        if (reason == PbrRecordReason.None) record = materials.DrawRecordOf(materialId, out reason);
+        _materialReasons[materialId] = reason;
+        return record;
     }
 
     /// <summary>Writes each group's record over its slice of a view's visible list; a group without one leaves zero, which
@@ -571,7 +643,7 @@ internal sealed class GpuScene : IDisposable
                 group = _groups.Count;
                 _groupOf.Add((primitive, mirrored), group);
                 _groups.Add(new GpuDrawGroup(group, primitive, new Facing(materials.CullOf(primitive.MaterialId), mirrored),
-                    materials.GetDrawProgramId(primitive.MaterialId), Record: _materialRecords ? materials.DrawRecordOf(primitive.MaterialId) : -1));
+                    materials.GetDrawProgramId(primitive.MaterialId), Record: RecordOf(primitive.MaterialId, materials)));
                 _capacities.Add(0);
             }
             _levelGroups.Add((uint)group);

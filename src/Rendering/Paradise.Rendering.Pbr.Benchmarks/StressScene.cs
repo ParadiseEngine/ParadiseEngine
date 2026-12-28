@@ -458,6 +458,7 @@ internal static class StressScene
         var with = options.With;
         scene.Visibility.DepthPrimingEnabled = options.DepthPriming;
         scene.Visibility.MaterialRecords = options.MaterialRecords;
+        scene.Visibility.MaterialRecordThreshold = options.MaterialRecordThreshold;
         var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
         shadows.ShareAtlas = options.ShareShadowAtlas;
         shadows.ViewBudget = options.ShadowViews;

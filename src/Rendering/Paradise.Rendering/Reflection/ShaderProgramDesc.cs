@@ -102,7 +102,14 @@ public sealed record StorageBlockDesc(
     uint Group,
     uint Binding,
     uint ElementStride,
-    UniformFieldDesc[] Fields);
+    UniformFieldDesc[] Fields)
+{
+    /// <summary>The fields of each of <see cref="Fields"/> that is itself a struct, by its name, at their offsets from its
+    /// start.</summary>
+    /// <remarks>What checks a struct an element embeds against the layout it has elsewhere, in a constant buffer say.</remarks>
+    public IReadOnlyDictionary<string, UniformFieldDesc[]> StructFields { get; init; } =
+        new Dictionary<string, UniformFieldDesc[]>(StringComparer.Ordinal);
+}
 
 /// <summary>Slang-reflection-shaped shader program: modules, pipeline layout, vertex inputs, and
 /// the uniform-block byte layouts backing the pipeline layout's buffer entries.</summary>

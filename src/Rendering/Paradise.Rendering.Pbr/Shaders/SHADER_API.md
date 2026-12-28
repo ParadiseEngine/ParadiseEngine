@@ -40,7 +40,7 @@ without notice.
 | `shading.slang` | `shadePbrCore`, `shadePbrCoreMasked` |
 | `uniforms.slang` | `VertexInput`, `VertexOutput`, `FragmentInput`, `DrawUniforms` and its binding `draw` |
 | `froxelLights.slang` | The Forward+ light sets (included by `uniforms.slang`) and their binding `froxelLights`: `froxelAt(pixel, viewDepth)`, the froxel a fragment's pixel and view depth fall in; `froxelLightCount(froxel)` and `froxelLight(froxel, n)`, the lights that reach it, directional ones included, in ascending slot order: the lights a fragment there shades. Only while clustering is on (`frame.clusterParams.x >= 1`): without it every slot below `sceneLightCount()` shades |
-| `material.slang` | [The accessors](#reading-a-material-bound-or-from-its-record) `materialUniforms()`, `materialExtendedUniforms()` and `materialTexture(name)`, which read the fragment's material however the program was compiled. `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`, `MaterialDiffuseTransmission`), `materialCovers`, `materialCoverageAlpha`. Under `PARADISE_PBR_EXTENDED_MATERIAL` only, [the extended material](#the-extended-material): `ExtendedMaterialUniforms` and its binding `materialExtended`, the ten `material…Texture` bindings, and the bits of `materialExtended.textures` (`MaterialClearcoatTexture` to `MaterialHeightTexture`) |
+| `material.slang` | [The accessors](#reading-a-material-bound-or-from-its-record) `materialUniforms()`, `materialExtendedUniforms()` and `materialTexture(name)`, which read the fragment's material however the program was compiled, and for [a program's own parameters](#a-programs-own-parameters-in-a-record) `materialParameterBlock(binding, Type, name)`, `materialParameterTexture(binding, name)` and `materialParameters(name)`. `MaterialUniforms` and its binding `material`, the six standard texture and sampler bindings (`baseColorTexture`, `baseColorSampler`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`), `UvTransform`, `transformUv`, `transformBaseColorUv`, `transformMetallicRoughnessUv`, `transformNormalUv`, `transformOcclusionUv`, `transformEmissiveUv`, the `extensions` bits (`MaterialClearcoat`, `MaterialSheen`, `MaterialAnisotropy`, `MaterialSpecular`, `MaterialIor`, `MaterialIridescence`, `MaterialDiffuseTransmission`), `materialCovers`, `materialCoverageAlpha`. Under `PARADISE_PBR_EXTENDED_MATERIAL` only, [the extended material](#the-extended-material): `ExtendedMaterialUniforms` and its binding `materialExtended`, the ten `material…Texture` bindings, and the bits of `materialExtended.textures` (`MaterialClearcoatTexture` to `MaterialHeightTexture`) |
 | `lighting.slang` | `FrameUniforms` and its binding `frame`, `SceneLight`, `sceneLight(i)`, the shadow-view accessors `shadowViewClip`, `shadowViewRect`, `shadowViewData` and `shadowViewDepth`, `getDistanceAttenuation`, `getSpotAttenuation`, `sampleSceneLightShadow`, `PI`, `MaxSceneLights`, `MaxShadowViews`, `sceneLightCount`, `shadowViewCount` |
 | `pbrInstancing.slang` | `instanceDraws`, `visibleInstances`, `InstancedFragmentInput`, `pbrInstanceSlot`, `pbrTransformVertexInstanced`, `pbrInstanceDraw`. Under `PARADISE_PBR_BINDLESS_MATERIAL` only, what a record program's entry points are written with: `MaterialRecordLocation`, `RecordVertexOutput`, `RecordFragmentInput`, `pbrTransformVertexRecord` |
 | `surfaceShader.slang` | The entry point of a surface shader (a `SlangSurfaceShader` item), which includes `pbrCore.slang`: `SurfaceInput`, `SurfaceVertex`. The shader itself defines `void surface(SurfaceInput, inout PbrSurface)` and, optionally, `void displace(inout SurfaceVertex)`, which the generated programs call |
@@ -76,8 +76,8 @@ layout, so a change to one is a new version as well.
 A material program is compiled one of two ways (#604). *Bound*, the way every program was before shader API 5, group 2
 is one material's block and textures. Under `PARADISE_PBR_BINDLESS_MATERIAL` group 2 holds every material instead:
 `materialRecords`, a storage buffer of `MaterialRecord`s (a material's `MaterialUniforms`, its
-`ExtendedMaterialUniforms` and where each of its textures is), `materialTextures`, one unbounded array of textures,
-and `baseColorSampler` as before. The GPU-driven path draws through such *record programs* where the backend has
+`ExtendedMaterialUniforms`, where each of its textures is and its program's own block), `materialTextures`, one unbounded
+array of textures, and `baseColorSampler` as before. The GPU-driven path draws through such *record programs* where the backend has
 bindless tables (the Vulkan backend; WebGPU has none), so that one multi-draw spans materials. They exist as SPIR-V
 alone.
 
@@ -103,14 +103,90 @@ void surface(SurfaceInput input, inout PbrSurface s)
   them compiles bound only, and its materials keep their bind groups: on the GPU-driven path each still ends a
   multi-draw.
 - A surface shader is built to read records as well when its `SlangSurfaceShader` item says `Bindless="true"` (and
-  the build emits SPIR-V); it then fails to compile where it names a binding directly. Until a game's own parameters
-  ride in the record, a surface with bindings of its own (7 to 31) keeps bind groups whatever the item says, as does
-  one with a `displace` hook, which the GPU-driven path does not draw.
+  the build emits SPIR-V); it then fails to compile where it names a binding of the engine's directly. One with a
+  `displace` hook keeps bind groups whatever the item says: the GPU-driven path does not draw it.
 - A record program's fragment entry takes `RecordFragmentInput` and calls `selectMaterialRecord(input.materialRecord)`
   before anything reads the material; its vertex entry takes the record's index as an input stepped per instance at
-  `MaterialRecordLocation`. The generated programs do this; a whole program cannot be drawn from records yet.
+  `MaterialRecordLocation` and returns `pbrTransformVertexRecord`'s result. The generated programs do this. A whole
+  program writes both entries itself, under `#ifdef PARADISE_PBR_BINDLESS_MATERIAL`, compiles once more with the define
+  as a second, `SpirvOnly` shader, and hands that to `MaterialProgramOptions.RecordProgram`:
+
+  ```slang
+  // lava.slang                                   // lava.bindless.slang
+  #include "Common/pbrInstancing.slang"           #define PARADISE_PBR_BINDLESS_MATERIAL
+  ...                                             #include "lava.slang"
+  #ifdef PARADISE_PBR_BINDLESS_MATERIAL
+  [shader("vertex")]
+  RecordVertexOutput vertexMain(VertexInput input, [[vk::location(MaterialRecordLocation)]] uint materialRecord : MATERIALRECORD,
+      uint instanceId : SV_InstanceID)
+  {
+      return pbrTransformVertexRecord(input, instanceId, materialRecord);
+  }
+
+  [shader("fragment")]
+  float4 fragmentMain(RecordFragmentInput input) : SV_Target
+  {
+      selectMaterialRecord(input.materialRecord);
+      return shadeLava(input.surface);
+  }
+  #else
+  // vertexMain, vertexMainInstanced, fragmentMain and fragmentMainInstanced, as before
+  #endif
+  ```
+
 - A record program binds one more storage buffer than `pbrInstanced`, eight in all: WebGPU's default a stage, which
-  no device that has bindless tables is held to.
+  the engine holds its own programs to. **A program with a storage buffer of its own therefore has no record program
+  that fits, and keeps bind groups.**
+
+### A program's own parameters in a record
+
+A program's own bindings (group 2, 7 to 31) are one material's as well, so a record has to hold them for the program's
+materials to be drawn from records. Three macros make a declaration compile both ways (shader API 6):
+
+| Macro | Bound, it is | From a record |
+| --- | --- | --- |
+| `materialParameterBlock(binding, Type, name);` | `[[vk::binding(binding, 2)]] ConstantBuffer<Type> name;` | `Type` becomes the type of the record's `parameters` |
+| `materialParameterTexture(binding, name);` | `[[vk::binding(binding, 2)]] Texture2D<float4> name;` | `name` becomes the record's slot `parameterTextures[binding - 7]`, which `materialTexture(name)` reads |
+| `materialParameters(name)` | `name` | the record's `parameters` |
+
+```slang
+#include "Common/surfaceShader.slang"
+#include "Common/materialParameters.slang"
+
+struct Glow
+{
+    [Default3(1.0, 1.0, 1.0)] float3 tint;
+    [Range(0.0, 4.0)] float gain;
+};
+materialParameterBlock(8, Glow, glow);
+materialParameterTexture(7, glowMap);
+
+void surface(SurfaceInput input, inout PbrSurface s)
+{
+    float3 map = materialTexture(glowMap).Sample(baseColorSampler, input.texcoord).rgb;
+    s.emissive += materialParameters(glow).tint * materialParameters(glow).gain * map;
+}
+```
+
+- Bound, the program is the one the bindings written out compile to, and its reflection is the same: the generated
+  parameters type (`MaterialParameters="true"`, or a surface's own) and the C# that sets it do not change. On the
+  GPU-driven path with records, the same values are written into the material's record, and a change reaches it before
+  the next frame.
+- A record holds **one** block, whose fields end within `MaterialRecordParameterBytes` (208), and textures at bindings 7
+  to 22 (`MaterialParameterTextureCount`, 16), each a plain `Texture2D<float4>` read with `baseColorSampler` or any
+  sampler the engine binds. A second `materialParameterBlock` does not compile in a record program (slangc reports an
+  ambiguous reference to `MaterialRecordParameters`): put the fields in one block, or build the program without records.
+- A program keeps bind groups, and `PbrRenderer.LastPathReport.Records(PbrRecordReason.OwnBindings)` counts its
+  materials, where it has a binding a record does not hold: a second block or a larger one, a sampler of its own, a
+  texture array or 3D texture, a texture at binding 23 or above, a storage buffer, or a binding it declares directly in
+  its record program. So does one whose block a record would lay out otherwise than the constant buffer: an array of
+  scalars or of two- or three-component vectors, or a nested struct, which the two are padded differently for. Use
+  `float4`s for those. A material also keeps its group where it binds an extra entry or a frame target instead of
+  setting everything through the parameters type.
+- A record's sixteen slots are more than a bound program has room for on every device: the stock programs bind 15 of
+  WebGPU's default 16 sampled textures a stage, which leaves a game's bound program one of its own there, and its
+  materials need that program on every backend and in every pass that does not read records.
+- The macros are needed only for the record: a program that declares its bindings directly compiles bound as before.
 
 ## The extended material
 
@@ -211,6 +287,25 @@ the current record. `ShaderApiTests` fails when a header no longer declares the 
 names another version, or when the changelog has no entry for the current version.
 
 ## Changelog
+
+### Version 6
+
+#604, step 4: a program's own parameters ride in its materials' records. Nothing a bound program names changed or moved:
+a program compiled against version 6 without `PARADISE_PBR_BINDLESS_MATERIAL` is, in its WGSL and SPIR-V, the program
+version 5 compiled. Programs compiled against version 5 are refused at registration, as any other version is: a record
+program of version 5 reads records of 736 bytes, and the table now holds them at 1,024.
+
+- `MaterialRecord` grew from 736 to 1,024 bytes (`MaterialRecordBytes`). After `textures` it holds `parameters`, the
+  program's own block (at most `MaterialRecordParameterBytes`, 208; `NoMaterialParameters` for a program that declares
+  none), and `reserved`, which holds every program's record to the one size.
+- `MaterialTextureSlots` ends in `parameterTextures`, a slot for each of the program's own textures at bindings
+  `MaterialParameterBindingStart` (7) to 22 (`MaterialParameterTextureCount`, 16).
+- New: `materialParameterBlock(binding, Type, name)` and `materialParameterTexture(binding, name)`, which declare a
+  program's own block and textures so that they compile bound and into a record, and `materialParameters(name)`, which
+  reads the block either way ([a program's own parameters](#a-programs-own-parameters-in-a-record)). Macros, as the
+  accessors of version 5 are. Bindings declared directly stay valid and keep bind groups.
+- A whole program can be drawn from records: `MaterialProgramOptions.RecordProgram`.
+- Version 5 had no shim to remove, and no name is deprecated in this version.
 
 ### Version 5
 

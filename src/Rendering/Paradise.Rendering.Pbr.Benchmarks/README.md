@@ -47,7 +47,8 @@ Options:
 | `--transparent` | Alpha-blended spheres 30–130 m ahead of the camera | `0` |
 | `--debris` | Objects 5–20 cm across over the whole field, most of them a few pixels or less on screen | `0` |
 | `--materials` | Materials the field's meshes take in turn; with as many as `--meshes`, every mesh has its own ([below](#many-materials-on-the-gpu-driven-path-604)) | `8` |
-| `--material-records` | `false` binds a group for each material where the GPU-driven path would read them from records (`PbrVisibility.MaterialRecords`) | `true` |
+| `--material-records` | `PbrVisibility.MaterialRecords`: `auto` reads the GPU-driven path's materials from records where the groups hold at least `--material-record-threshold` of them, `on` always, `off` binds a group for each (`true` and `false` are `on` and `off`) | `auto` |
+| `--material-record-threshold` | `PbrVisibility.MaterialRecordThreshold`: the distinct materials from which `auto` reads records | `64` |
 | `--gi-probes-per-frame` | `PbrGi.ProbesPerFrame` with `--with gi`; `0` traces the whole volume every frame | `0` |
 | `--features` | Engine switches for the run, as `FeatureOverrides.Parse` reads them, such as `-rendering.depthNormalPrepass` | none |
 | `--passes` | `true` prints, under the table, each pass's median GPU ms and each CPU phase's median ms for every row | `false` |
@@ -125,8 +126,9 @@ are for: bound a group each, every material ends a multi-draw; read from records
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --backend vulkan --only multi-draw --meshes 400 --instances 2000 --materials 400 --passes true --report true --frames 40 --warmup 10
 ```
 
-`--materials 1` is the same scene with one material, the most there is to gain, and `--material-records false` the bind
-groups' path in the same build. 400 meshes of three levels, 2,000 instances, one shadowed sun, 1280x720, Vulkan backend
+`--materials 1` is the same scene with one material, the most there is to gain, and `--material-records off` the bind
+groups' path in the same build (`on` in the tables below, which were measured when the switch had two positions and
+records were its default). 400 meshes of three levels, 2,000 instances, one shadowed sun, 1280x720, Vulkan backend
 with multi-draw and indirect counts on an RX 6900 XT through Mesa's Dozen (WSL2). Medians of alternating runs with their
 ranges, 40 frames after 10 warm-up (26 December 2026, 05:14 to 05:41 UTC, 1-minute load 3 to 10 on 12 threads; `main` is
 9bf49c9 with the `--materials` option):
@@ -163,6 +165,102 @@ ranges, 40 frames after 10 warm-up (26 December 2026, 05:14 to 05:41 UTC, 1-minu
 - Shorter runs mislead here: with 20 frames after 5 warm-up the records' `Engine` read 4.0 ms against `main`'s 1.7, because
   frames that take 40 ms leave the runtime's tiered compiler less time before the measured ones than frames that take
   1.5 s. From 40 frames after 10 they agree, and at 120 after 30 the records' is 1.0 ms.
+
+### From how many materials records pay
+
+`PbrVisibility.MaterialRecords` is `Automatic` by default: records where the GPU-driven groups hold at least
+`MaterialRecordThreshold` distinct materials with a record. The same scene over one to eight materials, records on and
+off, `--only "GPU-driven, multi-draw"`, 120 frames after 30 warm-up, 5 alternating runs each, medians with ranges
+(26 December 2026, 13:31 to 13:43 UTC, 1-minute load 0.6 to 1.4 on 12 threads; no run failed):
+
+`Vulkan adapter: Vulkan, Microsoft Direct3D12 (AMD Radeon RX 6900 XT), driver Dozen, Mesa 27.0.0-devel (git-ccce802877), Discrete, hardware`
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --backend vulkan --only "GPU-driven, multi-draw" --meshes 400 --instances 2000 --materials 2 --material-records on --passes true --report true --frames 120 --warmup 30
+```
+
+| Materials | Frame ms, groups | Frame ms, records | Submit ms, groups | Submit ms, records | `Main` GPU ms, groups | `Main` GPU ms, records | Main calls | Shadow calls |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 30.67 (30.10–32.09) | 33.00 (31.61–34.87) | 22.72 (21.79–23.32) | 23.95 (23.41–24.87) | 0.268 (0.267–0.272) | 0.307 (0.306–0.311) | 7 / 7 | 28 / 28 |
+| 2 | 59.50 (56.53–65.92) | 31.73 (29.11–35.34) | 44.75 (42.17–48.81) | 23.11 (21.22–25.63) | 0.273 (0.270–0.278) | 0.306 (0.304–0.312) | 14 / 7 | 56 / 28 |
+| 3 | 88.43 (87.03–96.01) | 34.80 (30.28–37.64) | 66.61 (63.16–71.51) | 24.77 (21.82–27.07) | 0.274 (0.274–0.281) | 0.309 (0.305–0.310) | 21 / 7 | 84 / 28 |
+| 4 | 113.40 (110.64–124.62) | 29.63 (27.96–31.02) | 84.55 (81.62–93.13) | 21.44 (20.18–22.29) | 0.277 (0.274–0.278) | 0.307 (0.306–0.313) | 28 / 7 | 112 / 28 |
+| 8 | 217.57 (211.74–227.48) | 30.06 (28.40–31.49) | 165.10 (158.50–169.74) | 22.00 (20.61–23.23) | 0.283 (0.282–0.287) | 0.307 (0.307–0.308) | 54 / 7 | 216 / 28 |
+
+- Read through Dozen, records pay from the second material: it costs 42 more calls a frame (7 in the main pass, 7 count
+  draws in depth priming, 28 in the four shadow views), about 0.5 ms each, against 0.039 ms of `Main` that records cost
+  every frame. With one material they lose, `Main` 14% and nothing saved.
+- **On a native driver they pay from far more: `DefaultMaterialRecordThreshold` is 64.** The same scene on the RX 6900 XT's
+  own Vulkan driver (26.12.1, native Windows, 28 December 2026, [the run](https://github.com/ParadiseEngine/ParadiseEngine/pull/626#issuecomment-8155215273)), ten
+  alternating rounds of 120 frames after 1,000 warm-up, the machine quiet, `Frame` in ms:
+
+  | Materials | 1280x720, records | groups | 3840x2160, records | groups | Main / shadow calls, groups |
+  |---:|---:|---:|---:|---:|---:|
+  | 1 | 0.94 (0.92–0.94) | 0.94 (0.93–0.95) | 1.56 (1.56–1.57) | 1.52 (1.51–1.54) | 7 / 28 |
+  | 8 | 0.94 (0.93–0.95) | 0.94 (0.92–0.95) | 1.56 (1.56–1.58) | 1.52 (1.50–1.53) | 54 / 216 |
+  | 16 | 0.94 (0.93–0.94) | 0.93 (0.92–0.96) | 1.57 (1.55–1.57) | 1.53 (1.52–1.54) | 102 / 408 |
+  | 32 | 0.94 (0.93–0.95) | 0.96 (0.95–0.97) | 1.57 (1.56–1.60) | 1.56 (1.55–1.57) | 198 / 792 |
+  | **64** | 0.94 (0.92–0.95) | 1.08 (1.03–1.10) | 1.56 (1.55–1.58) | 1.69 (1.66–1.71) | 389 / 1,556 |
+  | 128 | 0.94 (0.93–0.95) | 1.10 (1.05–1.15) | 1.58 (1.54–1.58) | 1.72 (1.67–1.74) | 418 / 1,672 |
+  | 400 | 0.95 (0.94–0.96) | 0.93 (0.92–0.97) | 1.58 (1.58–1.59) | 1.56 (1.55–1.58) | 418 / 132 |
+
+  Records take 7 and 28 calls at every count. 64 is the lowest count tried where they are clearly faster at both sizes; at
+  3840x2160 the crossing lies above 16, and these runs place it no closer.
+- **What records save follows the calls, not the materials.** With 400, one a mesh, groups need few shadow calls and neither
+  way wins. A rule on the runs the groups would form might fit better than the count; nobody has tried it.
+- **Warm up long.** After 30 frames the renderer's CPU side is some five times slower than after 1,000, each call dearer with
+  it, and records seem to pay from 8 materials at 1280x720. That is a game's first frames and not its steady state.
+- `--report true` prints the decision under each row: `Materials of the GPU-driven groups: 8 in 1198 groups read from
+  records`, or `bind groups (BelowThreshold)`, with the other reasons a material keeps its group.
+
+### A game's parameters in the record: before and after
+
+Step 4 of #604 made a record 1,024 bytes where it was 736 (a program's own block and texture slots), and the switch
+automatic. `main` is a68ca34, where records were on by default; the branch is the pull request's, with its defaults of that
+day, a threshold of 2 (so with 8 and 400 materials it read records).
+The same command for both, `--materials 400`, `8` and `1`, 120 frames after 30 warm-up, 5 alternating runs each, medians
+with ranges (26 December 2026, 15:42 to 15:47 UTC, 1-minute load 0.8 to 1.1 on 12 threads; no run failed), on the
+adapter above:
+
+| GPU-driven, multi-draw | `main`, 400 | branch, 400 | `main`, 8 | branch, 8 | `main`, 1 | branch, 1 (automatic) | branch, 1, `--material-records on` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Engine ms | 0.69 (0.63–1.06) | 0.66 (0.64–0.91) | 0.67 (0.57–0.70) | 0.65 (0.60–0.72) | 0.61 (0.59–0.70) | 0.60 (0.59–0.94) | 0.66 (0.59–1.02) |
+| Submit ms | 22.21 (21.80–24.13) | 22.24 (21.63–27.16) | 22.65 (21.41–23.85) | 22.40 (21.25–24.11) | 22.40 (21.39–24.36) | 22.13 (21.70–25.49) | 24.49 (22.09–24.91) |
+| Frame ms | 30.37 (29.79–33.26) | 30.37 (30.26–38.04) | 30.60 (29.42–32.41) | 30.65 (29.84–32.29) | 30.36 (29.07–32.62) | 30.00 (29.65–35.43) | 32.68 (29.91–34.61) |
+| `Main`, GPU ms | 0.312 (0.308–0.314) | 0.313 (0.307–0.316) | 0.312 (0.307–0.314) | 0.313 (0.308–0.315) | 0.306 (0.306–0.312) | 0.273 (0.270–0.275) | 0.310 (0.306–0.314) |
+| Main / shadow calls | 7 / 28 | 7 / 28 | 7 / 28 | 7 / 28 | 7 / 28 | 7 / 28 | 7 / 28 |
+
+- The larger record costs nothing measurable: `Main` 0.312 to 0.313 ms with 400 materials and with 8.
+- With one material automatic binds the group, and `Main` is the bind groups' 0.273 ms where `main` read the record at
+  0.306.
+- `--out` and `--diff` find no pixel that differs between `main` and the branch with 400, 8 and 1 materials, nor between
+  `main` and the branch with `--material-records off`, in either multi-draw configuration.
+
+### Folding the extended variants on the record path (#604, proposal 4): measured, not built
+
+A record holds every texture slot whatever the material has, so a record program of an extended variant can draw the
+materials of its plain twin too (`ExtendedPlain` for the base program's, `ExtendedCoated` for `Coated`, `Extended` for
+`Layered`), which would halve the stock record programs and the pipelines a mixed scene breaks its runs on. Measured in a
+scratch build that sends each group read from a record through the twin (not in the tree): 64 materials,
+`--material-records on`, 5 alternating runs, 120 frames after 30 warm-up (26 December 2026, 15:51 to 16:01 UTC, load 0.9 to
+2.9), same adapter:
+
+| Scene | `Main` GPU ms, its own program | through the extended twin |
+|---|---:|---:|
+| stock materials (`pbrBindless` / `pbrBindlessExtendedPlain`) | 0.312 (0.308–0.314) | 0.301 (0.300–0.302) |
+| `--with coated-materials` (`Coated` / `ExtendedCoated`) | 0.339 (0.335–0.348) | 0.335 (0.332–0.340) |
+| `--with sheen-materials` (`Layered` / `Extended`) | 0.352 (0.351–0.365) | 0.369 (0.365–0.380) |
+| `--with mixed-materials` | 0.376 (0.374–0.379) | 0.378 (0.377–0.382) |
+
+- The images are the same, pixel for pixel, in all four scenes (`--diff`, maximum difference 0).
+- Folding costs the fragment nothing for stock and coated materials here, and 4.8% of `Main` for sheen ones.
+- It saved no call in `--with mixed-materials` (28 main-pass calls either way): that scene's four kinds are four pipelines
+  folded too, because a material with detail maps draws through its program's featured entries. Where a variant occurs
+  beside its twin, a coated material beside one with a textured coat say, folding would leave one pipeline for the two;
+  going by this scene's 28 main-pass and 112 shadow calls over four pipelines against 7 and 28 over one, that is 7
+  main-pass calls, 7 count draws and 28 shadow calls a pair. That was not measured: no option of the tool makes such a
+  scene.
+- Not decided here: it is three programs fewer against 5% on one of them, read through Dozen.
 
 ## Motion vectors in batches (#525)
 

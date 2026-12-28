@@ -160,6 +160,9 @@ public class PathReportTests
         await Assert.That(report.Draws(PbrDrawPath.GpuDriven).Calls).IsEqualTo(0);
         foreach (var pass in Enum.GetValues<PbrGeometryPass>())
             await Assert.That(report.Runs(pass)).IsEqualTo(default(PbrRunCounts));
+        foreach (var records in Enum.GetValues<PbrRecordReason>())
+            await Assert.That(report.Records(records)).IsEqualTo(default(PbrRecordCounts));
+        await Assert.That(report.MaterialRecords).IsFalse();
     }
 
     [Test]
@@ -221,6 +224,11 @@ public class PathReportTests
         // their records (#604); the box draws in both windings.
         await Assert.That(main.MaterialBreaks > 0).IsEqualTo(!pbr.SupportsMaterialRecords);
         await Assert.That(main.PipelineBreaks).IsGreaterThan(0);
+        // Every group's material is read from its record or keeps its bind group for one reason, the backend's where
+        // it has no bindless tables.
+        await Assert.That(Enum.GetValues<PbrRecordReason>().Sum(reason => report.Records(reason).Groups)).IsEqualTo(groups);
+        await Assert.That(report.MaterialRecords).IsEqualTo(pbr.SupportsMaterialRecords);
+        await Assert.That(report.Records(pbr.SupportsMaterialRecords ? PbrRecordReason.None : PbrRecordReason.NoBindlessTables).Groups).IsEqualTo(groups);
         var shadows = report.Runs(PbrGeometryPass.Shadows);
         await Assert.That(shadows.Views).IsEqualTo(pbr.Pipeline.Find<ShadowFeature>()!.CascadeCount);
         await Assert.That(shadows.MaterialBreaks).IsEqualTo(0);

@@ -108,7 +108,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
             _scene.Clear();
         }
         EnsurePipelines();
-        _scene.Sync(_ctx.Frame.GpuInstances, _ctx.Materials, records: _ctx.Scene.Visibility.MaterialRecords && _ctx.Programs.SupportsRecords);
+        _scene.Sync(_ctx.Frame.GpuInstances, _ctx.Materials, GpuRecordUse.Of(_ctx.Scene.Visibility, _ctx.Programs.SupportsRecords));
         if (_scene.LiveCount == 0 || _scene.GroupCount == 0) return;
         Active = true;
 

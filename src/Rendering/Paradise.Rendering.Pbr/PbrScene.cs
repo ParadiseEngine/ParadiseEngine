@@ -476,13 +476,39 @@ public sealed class PbrVisibility
     /// <see cref="GpuDrivenFeature"/>.</remarks>
     public bool GpuDriven;
 
-    /// <summary>With <see cref="GpuDriven"/>, on a backend with bindless tables (<see cref="IRenderer.SupportsBindless"/>): the main
-    /// pass reads each instance's material from its record in one table, so that one multi-draw spans materials.</summary>
-    /// <remarks>False binds a material's own group for its draws there too, as every other backend and the CPU path do; the
-    /// image is the same. A material draws from its record when it is of the built-in program, or of a surface shader
-    /// built with <c>Bindless="true"</c> and no binding of its own, and the table has room for it
-    /// (<see cref="PbrRenderer.MaxMaterialRecords"/> materials at once); the others keep their groups in the same frame.</remarks>
-    public bool MaterialRecords = true;
+    /// <summary>With <see cref="GpuDriven"/>, on a backend with bindless tables (<see cref="IRenderer.SupportsBindless"/>): whether
+    /// the main pass reads each instance's material from its record in one table, so that one multi-draw spans materials.</summary>
+    /// <remarks>The image is the same either way. A material has a record when its program has a record program (the built-in
+    /// one, a surface shader built with <c>Bindless="true"</c>, a whole program registered with one), a record can hold its
+    /// own bindings, and the table has room for it (<see cref="PbrRenderer.MaxMaterialRecords"/> materials at once); the
+    /// others keep their groups in the same frame, and <see cref="PbrPathReport.Records"/> says why.</remarks>
+    public PbrMaterialRecords MaterialRecords = PbrMaterialRecords.Automatic;
+
+    /// <summary>With <see cref="PbrMaterialRecords.Automatic"/>: the fewest distinct materials with a record among the
+    /// GPU-driven groups for which the main pass reads records.</summary>
+    /// <remarks>Records save a draw call for each material after the first and cost every fragment a read through the
+    /// texture table, so below some count of materials binding their groups is cheaper. Where that count lies depends on
+    /// what a draw call costs the driver and on how many pixels are shaded. <see cref="DefaultMaterialRecordThreshold"/> is
+    /// the lowest count measured on a native driver where they pay at 1280x720 and at 3840x2160 (#604); through Mesa's
+    /// Dozen, whose calls are a thousand times dearer, they pay from the second material. The count is taken when the
+    /// groups form, not every frame.</remarks>
+    public int MaterialRecordThreshold = DefaultMaterialRecordThreshold;
+
+    /// <summary>What <see cref="MaterialRecordThreshold"/> starts at.</summary>
+    public const int DefaultMaterialRecordThreshold = 64;
+}
+
+/// <summary>When the GPU-driven path's main pass reads materials from their records (<see cref="PbrVisibility.MaterialRecords"/>).</summary>
+public enum PbrMaterialRecords : byte
+{
+    /// <summary>Where the groups hold at least <see cref="PbrVisibility.MaterialRecordThreshold"/> distinct materials with a record.</summary>
+    Automatic,
+
+    /// <summary>For every material with a record.</summary>
+    On,
+
+    /// <summary>Never: every material binds its own group, as on a backend without bindless tables.</summary>
+    Off,
 }
 
 /// <summary>Fine direct-light shadows from the visible depth buffer, complementing shadow maps.
