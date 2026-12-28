@@ -25,6 +25,7 @@ internal readonly record struct FrameDraw(
 internal sealed class PbrFrameData
 {
     private readonly Dictionary<BatchKey, int> _batches = new(new BatchComparer());
+    private long[] _pipelineKeys = new long[16];
     private readonly LodSelection _lods = new();
     private readonly Dictionary<PbrMesh, MeshPath> _meshPaths = new(ReferenceEqualityComparer.Instance);
     private readonly ContentTally[] _content = new ContentTally[PbrPathReport.ReasonCount];
@@ -250,9 +251,13 @@ internal sealed class PbrFrameData
         }
     }
 
-    private void ReorderOpaque(MaterialResourceCache materials)
+    /// <summary>Orders the opaque draws by pipeline where <see cref="PbrInstancing.OrderByProgram"/> asks, and groups them
+    /// by primitive where <paramref name="regroup"/>, inside each run of draws whose materials allow reordering.</summary>
+    /// <remarks>Grouping after ordering keeps each pipeline's groups together, in the order they first appear.</remarks>
+    public void ReorderOpaque(MaterialResourceCache materials, bool regroup)
     {
-        if (Opaque.Count < 2) return;
+        var order = Instancing.OrderByProgram;
+        if (Opaque.Count < 2 || !(order || regroup)) return;
         if (_sortScratch.Length < Opaque.Count)
         {
             var capacity = DrawBufferCapacity.Grow(_sortScratch.Length, Opaque.Count);
@@ -270,10 +275,44 @@ internal sealed class PbrFrameData
             }
             var end = start + 1;
             while (end < Opaque.Count && materials.AllowsOpaqueReordering(Opaque[end].Primitive.MaterialId)) end++;
-            GroupSegment(start, end);
+            if (order) OrderSegment(materials, start, end);
+            if (regroup) GroupSegment(start, end);
             start = end;
         }
         _batches.Clear();
+    }
+
+    /// <summary>Sorts the draws from <paramref name="start"/> to <paramref name="end"/> by main-pass pipeline: pipelines in
+    /// the order they first appear, and each one's draws in the order they came.</summary>
+    private void OrderSegment(MaterialResourceCache materials, int start, int end)
+    {
+        var draws = CollectionsMarshal.AsSpan(Opaque);
+        var pipelines = 0;
+        var previous = 0L;
+        var pipeline = 0;
+        var reorder = false;
+        for (var i = start; i < end; i++)
+        {
+            ref readonly var draw = ref draws[i];
+            var key = materials.OpaquePipelineKey(draw.Primitive.MaterialId, draw.Primitive.Skinned, draw.Mirrored);
+            if (i == start || key != previous)
+            {
+                // A frame has few pipelines, so a scan of their keys beats hashing each draw's.
+                pipeline = _pipelineKeys.AsSpan(0, pipelines).IndexOf(key);
+                if (pipeline < 0)
+                {
+                    if (pipelines == _pipelineKeys.Length) Array.Resize(ref _pipelineKeys, pipelines * 2);
+                    pipeline = pipelines++;
+                    _pipelineKeys[pipeline] = key;
+                    _batchOffsets[pipeline] = 0;
+                }
+                previous = key;
+            }
+            if (i > start && pipeline < _batchForDraw[i - 1]) reorder = true;
+            _batchForDraw[i] = pipeline;
+            _batchOffsets[pipeline]++;
+        }
+        if (reorder) PlaceByBucket(start, end, pipelines);
     }
 
     private void GroupSegment(int start, int end)
@@ -301,18 +340,24 @@ internal sealed class PbrFrameData
             _batchForDraw[i] = batch;
             _batchOffsets[batch]++;
         }
-        if (!reorder) return;
+        if (reorder) PlaceByBucket(start, end, _batches.Count);
+    }
 
-        // Counting sort preserves first-appearance batch order and submission order within a batch.
+    /// <summary>Moves each draw from <paramref name="start"/> to <paramref name="end"/> to its bucket's place, given each
+    /// draw's bucket in <see cref="_batchForDraw"/> and each bucket's size in <see cref="_batchOffsets"/>.</summary>
+    /// <remarks>A counting sort: buckets keep their numbering's order, and a bucket's draws the order they came in.</remarks>
+    private void PlaceByBucket(int start, int end, int buckets)
+    {
         var offset = start;
-        for (var b = 0; b < _batches.Count; b++)
+        for (var b = 0; b < buckets; b++)
         {
             var count = _batchOffsets[b];
             _batchOffsets[b] = offset;
             offset += count;
         }
-        for (var i = start; i < end; i++) _sortScratch[_batchOffsets[_batchForDraw[i]]++] = Opaque[i];
-        _sortScratch.AsSpan(start, end - start).CopyTo(CollectionsMarshal.AsSpan(Opaque)[start..end]);
+        var draws = CollectionsMarshal.AsSpan(Opaque);
+        for (var i = start; i < end; i++) _sortScratch[_batchOffsets[_batchForDraw[i]]++] = draws[i];
+        _sortScratch.AsSpan(start, end - start).CopyTo(draws[start..end]);
         // Release scene references from the populated segment of the retained scratch array.
         Array.Clear(_sortScratch, start, end - start);
     }
@@ -357,7 +402,7 @@ internal sealed class PbrFrameData
 
     public void PreparePackedAndRegrouped(MaterialResourceCache materials, int capacity, byte[] uniformStaging, int uniformStride)
     {
-        ReorderOpaque(materials);
+        ReorderOpaque(materials, regroup: true);
         Packed = true;
         if (Draws.Length < capacity) Draws = new DrawUniformsGpu[capacity];
         StagePackedBucket(Opaque, 0, uniformStaging, uniformStride);

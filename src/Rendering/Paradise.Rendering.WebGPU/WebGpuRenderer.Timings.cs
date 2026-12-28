@@ -108,12 +108,14 @@ public sealed partial class WebGpuRenderer
             var queryDesc = new WebGpuSharp.QuerySetDescriptor { Label = "ParadisePassTimings", Type = WebGpuSharp.QueryType.Timestamp, Count = MaxTimedPasses * 2 };
             _timingQueries = _device.Device.CreateQuerySet(in queryDesc)
                 ?? throw new InvalidOperationException("Timestamp query set creation returned null.");
+            _device.References.Hold(_timingQueries);
             _timingResolve = _device.Device.CreateBuffer(new WebGpuSharp.BufferDescriptor
             {
                 Label = "ParadisePassTimingsResolve",
                 Size = MaxTimedPasses * 16,
                 Usage = WebGpuSharp.BufferUsage.QueryResolve | WebGpuSharp.BufferUsage.CopySrc,
             }) ?? throw new InvalidOperationException("Timing resolve buffer creation returned null.");
+            _device.References.Hold(_timingResolve);
         }
         return new WebGpuSharp.PassTimestampWrites
         {
@@ -157,12 +159,7 @@ public sealed partial class WebGpuRenderer
     /// completed.</summary>
     private bool TryRecycleTimingSlot(int slot)
     {
-        var buffer = _slotBuffers[slot] ??= _device.Device.CreateBuffer(new WebGpuSharp.BufferDescriptor
-        {
-            Label = "ParadisePassTimingsReadback",
-            Size = MaxTimedPasses * 16,
-            Usage = WebGpuSharp.BufferUsage.MapRead | WebGpuSharp.BufferUsage.CopyDst,
-        }) ?? throw new InvalidOperationException("Timing readback buffer creation returned null.");
+        var buffer = _slotBuffers[slot] ??= CreateTimingReadback();
         if (!_slotMapping[slot]) return true;
         if (!ReadbackMapping.Poll(_device.Instance, ref _slotMaps[slot])) return false;
         _slotMapping[slot] = false;
@@ -211,6 +208,18 @@ public sealed partial class WebGpuRenderer
             if (!_slotMapping[slot] && buffer.GetMapState() != WebGpuSharp.BufferMapState.Unmapped)
                 buffer.Unmap();
         }
+    }
+
+    private WebGpuSharp.Buffer CreateTimingReadback()
+    {
+        var buffer = _device.Device.CreateBuffer(new WebGpuSharp.BufferDescriptor
+        {
+            Label = "ParadisePassTimingsReadback",
+            Size = MaxTimedPasses * 16,
+            Usage = WebGpuSharp.BufferUsage.MapRead | WebGpuSharp.BufferUsage.CopyDst,
+        }) ?? throw new InvalidOperationException("Timing readback buffer creation returned null.");
+        _device.References.Hold(buffer);
+        return buffer;
     }
 
     private void DisposeTimings()

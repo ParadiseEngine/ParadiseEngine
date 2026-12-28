@@ -15,6 +15,28 @@ for `ReleasePrimitive`, `ReleaseMaterial` and `ReleaseMaterialProgram` ownership
 Storing an `IDisposable` object as an ECS managed component does not make ECS removal dispose it;
 the owning subsystem must release native resources explicitly before removing their references.
 
+On the WebGPU backend `Destroy*` and `Dispose` free GPU storage; the native objects themselves, and with the last
+of them the Dawn device, adapter and instance, are freed by WebGPUSharp's finalizers. Two things make that work
+(#612), and a third follows from it:
+
+- WebGPUSharp 0.5.8 wraps a new object with a second reference and its finalizer releases one, so an object made
+  through `Device.Create*`, `Texture.CreateView`, `Device.GetQueue` or the adapter request was never freed, and one
+  such object keeps its instance, whose backends hold a Direct3D 11 and a Vulkan device beside the one in use:
+  about 140 MB, 48 threads and 2,300 handles for every renderer created and disposed on an RX 6900 XT.
+  `WebGpuDevice` records each object it makes that way (`Internal/NativeReferences.cs`, `References.Hold`) and
+  releases the first reference when it is disposed. **A new call in the WebGPU backend that gets a wrapper from
+  WebGPUSharp holds it there**, or the renderer's instance outlives the process's use of it;
+  `RendererReleaseTests` and `DeviceReleaseTests` fail on Dawn's D3D12 backend where one is missed. The record
+  applies to the WebGPUSharp version it was verified on and to no other (`NativeReferences.VerifiedWebGpuSharp`,
+  which a test compares with the loaded assembly): read the new version's `FromHandle` methods before raising it.
+- The collector sees none of that memory, so `WebGpuDevice` reports what its adapter request and device added to
+  the process (`GC.AddMemoryPressure`, removed at disposal). Without it a host that allocates little between
+  renderers ran no collection: 24 bare renderers left 3,634 MB and 1,183 threads; with it, 40 stay between 542
+  and 591 MB.
+- A host that keeps a disposed renderer referenced keeps its instance, and so does one that makes objects on
+  `NativeDevice` through WebGPUSharp itself, which leaves the same reference behind (`Paradise.Ui.ImGui` and
+  `Paradise.Ui.Noesis` do; not addressed).
+
 Native and browser backends share the internal `RefCountedCache<TKey, TValue>` in
 `Paradise.Rendering`. Leases keep entries alive until the final release; `Clear` invalidates all
 current leases but permits new acquisitions, while `Dispose` permanently closes the cache.
@@ -141,8 +163,34 @@ reorder permission and alpha-masked materials form boundaries that grouping neve
 transparent draws retain back-to-front order.
 Compatibility includes the complete primitive descriptor and effective skinning mode.
 
+`scene.Instancing.OrderByProgram = true` orders the opaque draws by what binds a pipeline in the main
+pass (#613): the program a material draws with (each variant is one), the faces it culls, the draw's
+winding and its vertex stream. It is a stable sort (`PbrFrameData.OrderSegment`) inside the boundaries
+regrouping keeps: pipelines come in the order they first appear, and a pipeline's draws in the order
+they were submitted. It packs nothing and needs no instancing, only `rendering.drawPreparation`; with
+`PackAndRegroup` the draws are ordered first and grouped after, which keeps each program's groups
+together in the order they first appear. It defaults to false: like regrouping it can change the
+winner at equal depth, and it costs CPU time for each draw. On the benchmark's `--with mixed-materials`
+(four programs shuffled over 8,248 draws, 1920x1080, RX 6900 XT through Mesa's Dozen, medians of five
+alternating runs) it takes `Main` from 7.85 to 1.41 ms on the Vulkan backend and from 5.77 to 2.03 on
+Dawn, by binding 186 pipelines instead of 6,294, for 0.5 to 0.7 ms more of `Setup`; a scene of one
+program, or one that already comes in order, is scanned (about 0.1 ms for 12,500 draws) and left as
+it is. The ranges and the other orders are in the [benchmark's README](../../src/Rendering/Paradise.Rendering.Pbr.Benchmarks/README.md#opaque-draws-ordered-by-program-613).
+Nothing here has been measured natively yet.
+
+Preserve these contracts:
+
+- What selects a main-pass pipeline for an opaque draw that may be reordered belongs in
+  `MaterialResourceCache.OpaquePipelineKey`, or ordered draws alternate over it. Whether a draw is
+  instanced selects one too, and follows from the order, so it is not in the key.
+- The camera's opaque passes (the prepass, depth priming, the main pass and the motion vectors) draw the
+  list in the one order `DrawPreparationFeature` leaves (`PbrFrameData.ReorderOpaque`), so equal-depth
+  winners agree across them. None of them orders it again.
+- The main pass binds a pipeline only for a draw it makes. A draw the camera culled still asks for its
+  pipeline, so that one is built before the draw comes into view.
+
 Custom program registration accepts `MaterialProgramOptions`. `PreservesMeshBounds` enables
-camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits regrouping when
+camera culling for rigid, static primitives. `AllowsOpaqueReordering` permits regrouping and ordering when
 the scene opts in. `OpaqueCoverage` separately guarantees stock geometry without displacement
 or fragment discard for occlusion; a roof dissolve can preserve bounds without solid coverage.
 `StockAlphaCutout` promises that an alpha-masked material's fragments are discarded exactly where
@@ -541,8 +589,9 @@ through Dozen, medians of five alternating runs; the ranges are on #609):
 More programs are more pipeline switches where draws of different kinds alternate, and the CPU path keeps the order the instances
 come in. `--with mixed-materials` is the worst case, four kinds shuffled over 8,248 draws: there the split cost 10% on Vulkan (7.09 to
 7.79 ms) and 13% on Dawn (5.11 to 5.77), on top of what the switches cost before it. With `PackAndRegroup`, which
-draws each mesh and material together, or GPU-driven, which orders by program too, the split saves 3–8%: 1.67 to 1.54 on Vulkan regrouped, 2.36 to 2.29 on Dawn. So a game that mixes kinds
-of material turns one of the two on.
+draws each mesh and material together, or GPU-driven, which orders by program too, the split saves 3–8%: 1.67 to 1.54 on Vulkan regrouped, 2.36 to 2.29 on Dawn. `OrderByProgram`
+(#613) removes the switches alone, without packing: 1.41 ms on Vulkan and 2.03 on Dawn for the same draws. So a game that mixes kinds
+of material turns one of the three on.
 
 Every backend reports `IRenderer.MaxSampledTexturesPerShaderStage`. Dawn and the browser backend request all their
 adapter offers of that one limit and no other, never more, so no device that started before fails to start.
@@ -1384,6 +1433,18 @@ Preserve these contracts:
   types they are not, so neither ever reached the logger. Uncaptured errors log as event 61 and a lost device
   as 62, from Dawn's threads. Keep the request there when WebGPUSharp is updated, unless its callbacks are
   fixed and its descriptor takes chained structs.
+- `Internal/Direct3D12DeviceKeeper.cs` makes, before the process's first adapter request on any backend, one Dawn
+  instance with a Direct3D 12 adapter and keeps it for the life of the process (Windows only). Since #612 a disposed
+  renderer's instance is freed, and in a process that makes renderers on two threads that cost the Direct3D 12
+  device: device creation failed with `DXGI_ERROR_DEVICE_REMOVED` in 4 or 5 of every 10 runs of
+  `Paradise.Rendering.WebGPU.Test`, two tests at a time, on an RX 6900 XT, in none of 10 with one test at a time and
+  in none before, when nothing was freed. With the instance, none of 41 runs. Taken later it does not help (after
+  the first renderer's device: 9 of 12 runs lost the device; after a renderer on Dawn's Vulkan backend: 12 of 16),
+  so **nothing may ask Dawn for an adapter before `Direct3D12DeviceKeeper.Keep`**: `WebGpuDevice.Create` calls it
+  first. Why the order matters is not known; the loss was not reproduced through Dawn's C API alone. It costs a
+  renderer on D3D12 nothing, and gives a Windows process that only uses Dawn's Vulkan backend a D3D12 device it does
+  not draw with. After Dawn reports a device removed, the instance is released before the next adapter request and
+  made again (read, not run: no device was removed on purpose).
 - `WebGpuRendererOptions.PipelineCache` (`IWebGpuPipelineCache`, chained as Dawn's
   `DawnCacheDeviceDescriptor`) keeps what Dawn compiled. With FXC, D3D12 takes several seconds for each large
   SDF program, and the SDF renderer builds its programs up front: a cold start takes minutes, and the PBR
