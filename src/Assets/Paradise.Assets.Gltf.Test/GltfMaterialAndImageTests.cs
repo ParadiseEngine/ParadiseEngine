@@ -159,6 +159,10 @@ public class GltfMaterialAndImageTests
                     ["iridescenceThicknessMinimum"] = 150.0,
                     ["iridescenceThicknessMaximum"] = 450.0,
                 },
+                ["KHR_materials_diffuse_transmission"] = new JsonObject
+                {
+                    ["diffuseTransmissionFactor"] = 0.6, ["diffuseTransmissionColorFactor"] = new JsonArray { 0.2, 0.9, 0.4 },
+                },
             },
         };
         var materialIndex = b.AddMaterial(material);
@@ -181,6 +185,7 @@ public class GltfMaterialAndImageTests
         await Assert.That(m.Specular).IsEqualTo(new GltfSpecular(0.35f, new Vector3(0.9f, 0.85f, 0.8f)));
         await Assert.That(m.Ior).IsEqualTo(1.45f);
         await Assert.That(m.Iridescence).IsEqualTo(new GltfIridescence(0.25f, 1.6f, 150f, 450f));
+        await Assert.That(m.DiffuseTransmission).IsEqualTo(new GltfDiffuseTransmission(0.6f, new Vector3(0.2f, 0.9f, 0.4f)));
     }
 
     /// <summary>Every texture of the extensions is read as its image and its own transform (#578).</summary>
@@ -188,7 +193,7 @@ public class GltfMaterialAndImageTests
     public async Task every_extension_texture_is_read_with_its_image_and_its_transform()
     {
         var b = new GlbTestBuilder();
-        var textures = Enumerable.Range(0, 11).Select(i => b.AddTexture(source: b.AddImage(Ktx2Payload((byte)(i + 1))))).ToArray();
+        var textures = Enumerable.Range(0, 13).Select(i => b.AddTexture(source: b.AddImage(Ktx2Payload((byte)(i + 1))))).ToArray();
         JsonObject Slot(int i) => Transformed(textures[i], i / 16.0);
         static GltfTextureUse Expected(int i) => new(i, new GltfUvTransform(new Vector2(i / 16f, i / 16f + 0.5f), new Vector2(2f, 4f), i / 8f));
         var materialIndex = b.AddMaterial(new JsonObject
@@ -204,6 +209,10 @@ public class GltfMaterialAndImageTests
                 ["KHR_materials_specular"] = new JsonObject { ["specularTexture"] = Slot(6), ["specularColorTexture"] = Slot(7) },
                 ["KHR_materials_iridescence"] = new JsonObject { ["iridescenceTexture"] = Slot(8), ["iridescenceThicknessTexture"] = Slot(9) },
                 ["KHR_materials_transmission"] = new JsonObject { ["transmissionFactor"] = 0.5, ["transmissionTexture"] = Slot(10) },
+                ["KHR_materials_diffuse_transmission"] = new JsonObject
+                {
+                    ["diffuseTransmissionTexture"] = Slot(11), ["diffuseTransmissionColorTexture"] = Slot(12),
+                },
             },
         });
         var m = GltfSceneReader.Read(b.Build()).Materials[materialIndex];
@@ -219,6 +228,8 @@ public class GltfMaterialAndImageTests
         await Assert.That(m.Iridescence!.Texture).IsEqualTo(Expected(8));
         await Assert.That(m.Iridescence.ThicknessTexture).IsEqualTo(Expected(9));
         await Assert.That(m.TransmissionTexture).IsEqualTo(Expected(10));
+        await Assert.That(m.DiffuseTransmission!.Texture).IsEqualTo(Expected(11));
+        await Assert.That(m.DiffuseTransmission.ColorTexture).IsEqualTo(Expected(12));
     }
 
     /// <summary>An extension present with none of its properties takes glTF's defaults; one absent stays absent.</summary>
@@ -233,6 +244,7 @@ public class GltfMaterialAndImageTests
                 ["KHR_materials_specular"] = new JsonObject(),
                 ["KHR_materials_ior"] = new JsonObject(),
                 ["KHR_materials_iridescence"] = new JsonObject(),
+                ["KHR_materials_diffuse_transmission"] = new JsonObject(),
             },
         }, out var materialIndex);
         var m = GltfSceneReader.Read(b.Build()).Materials[materialIndex];
@@ -241,6 +253,7 @@ public class GltfMaterialAndImageTests
         await Assert.That(m.Specular).IsEqualTo(new GltfSpecular(1f, Vector3.One));
         await Assert.That(m.Ior).IsEqualTo(1.5f);
         await Assert.That(m.Iridescence).IsEqualTo(new GltfIridescence(0f, 1.3f, 100f, 400f));
+        await Assert.That(m.DiffuseTransmission).IsEqualTo(new GltfDiffuseTransmission(0f, Vector3.One));
         await Assert.That(m.Sheen).IsNull();
         await Assert.That(m.Anisotropy).IsNull();
         await Assert.That(m.NormalUvTransform).IsEqualTo(GltfUvTransform.Identity);
@@ -266,6 +279,7 @@ public class GltfMaterialAndImageTests
         await Assert.That(m.Clearcoat).IsNull();
         await Assert.That(m.Ior).IsNull();
         await Assert.That(m.Iridescence).IsNull();
+        await Assert.That(m.DiffuseTransmission).IsNull();
     }
 
     [Test]

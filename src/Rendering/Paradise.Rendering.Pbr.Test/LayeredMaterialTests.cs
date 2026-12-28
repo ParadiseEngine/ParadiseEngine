@@ -212,6 +212,17 @@ public partial class LayeredMaterialTests
             Anisotropy = new PbrAnisotropy { Strength = 0.6f, Rotation = 2.2f },
             Iridescence = new PbrIridescence { Factor = 0.5f, ThicknessMaximum = 320f }, EmissiveFactor = new Vector3(0.1f, 0f, 0.2f),
         },
+        s_plain with { DiffuseTransmission = new PbrDiffuseTransmission { Factor = 0.6f, ColorFactor = new Vector3(0.2f, 0.9f, 0.4f) } },
+        s_plain with
+        {
+            MetallicFactor = 0.4f, RoughnessFactor = 0.3f, Ior = 1.7f, Clearcoat = new PbrClearcoat { Factor = 0.7f, RoughnessFactor = 0.2f },
+            DiffuseTransmission = new PbrDiffuseTransmission { Factor = 1f, ColorFactor = new Vector3(0.9f, 0.6f, 0.3f) },
+        },
+        s_plain with
+        {
+            Sheen = new PbrSheen { ColorFactor = new Vector3(0.1f, 0.3f, 0.6f), RoughnessFactor = 0.6f },
+            DiffuseTransmission = new PbrDiffuseTransmission { Factor = 0.3f },
+        },
     ];
 
     /// <summary>The whole lighting of a flat surface at the frame's middle, one light or a uniform environment, against
@@ -229,7 +240,8 @@ public partial class LayeredMaterialTests
         {
             using var rig = new Rig(backend, stock ? null : Layered());
             var wrong = new List<string>();
-            foreach (var desc in Models().Select(static model => model with { NormalScale = 0f }))
+            // Only the stock programs shade diffuse transmission (#605).
+            foreach (var desc in Models().Where(model => stock || model.DiffuseTransmission is null).Select(static model => model with { NormalScale = 0f }))
             {
                 var quad = new PbrInstance { Mesh = Quad(rig, rig.Material(desc)) };
                 foreach (var viewDegrees in new[] { 0f, 40f, 70f })
@@ -239,7 +251,7 @@ public partial class LayeredMaterialTests
                     foreach (var (toLight, size) in new[]
                     {
                         (new Vector3(-sin, 0.02f, cos), 0f), (new Vector3(0.3f, 0.8f, 0.6f), 0f), (new Vector3(-0.9f, -0.1f, 0.3f), 0f),
-                        (new Vector3(0.2f, 0.4f, 0.8f), 12f),
+                        (new Vector3(0.2f, 0.4f, 0.8f), 12f), (new Vector3(0.3f, 0.2f, -0.8f), 0f),
                     })
                     {
                         var light = new PbrLight { Direction = Vector3.Normalize(toLight), Intensity = 1.5f, Specular = 0.7f, Size = size };

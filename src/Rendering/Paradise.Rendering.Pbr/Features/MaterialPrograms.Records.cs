@@ -3,8 +3,8 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>The record programs (#604): the instanced main-pass programs compiled with
 /// <c>PARADISE_PBR_BINDLESS_MATERIAL</c>, which read each instance's material from its record in
 /// <see cref="MaterialTable"/> instead of a bind group, so that the GPU-driven path draws many materials in one call.</summary>
-/// <remarks>One for each variant of the stock program (<c>pbrBindless</c>, <c>pbrBindless&lt;Name&gt;</c>) and for each a
-/// surface shader was built with. They exist as SPIR-V alone and are loaded only where <see cref="SupportsRecords"/>, when
+/// <remarks>One for each variant of the stock program but the translucent ones (<c>pbrBindless</c>,
+/// <c>pbrBindless&lt;Name&gt;</c>) and for each a surface shader was built with. They exist as SPIR-V alone and are loaded only where <see cref="SupportsRecords"/>, when
 /// a material first draws through one. All bind one group 2, the table's, and the instanced program's other groups; their
 /// vertices take the record's index from a second buffer stepped per instance (<c>MaterialRecordLocation</c>).</remarks>
 internal sealed partial class MaterialPrograms
@@ -26,11 +26,12 @@ internal sealed partial class MaterialPrograms
     public bool SupportsRecords => _renderer.SupportsBindless && _renderer.BindlessCapacity > MaterialTable.TexturesPerRecord;
 
     /// <summary>Whether <paramref name="programId"/>'s <paramref name="variant"/> has a record program: every variant of
-    /// the built-in program, and those a surface shader was built with.</summary>
+    /// the built-in program but the translucent ones, whose block no record holds, and those a surface shader was built
+    /// with. A material of any other keeps its bind group on the GPU-driven path.</summary>
     public bool ReadsRecords(int programId, PbrMaterialVariant variant)
     {
         if (_disposed || !SupportsRecords) return false;
-        if (programId == 0) return true;
+        if (programId == 0) return variant == PbrMaterialVariant.Base || PbrMaterialVariants.Of(variant).RecordProgram is not null;
         return programId <= _customPrograms.Count && _customPrograms[programId - 1] is { } custom && custom.Records.ContainsKey(variant);
     }
 
@@ -53,7 +54,8 @@ internal sealed partial class MaterialPrograms
     }
 
     private static string RecordProgramName(PbrMaterialVariant variant) =>
-        variant == PbrMaterialVariant.Base ? RecordProgram : PbrMaterialVariants.Of(variant).RecordProgram;
+        variant == PbrMaterialVariant.Base ? RecordProgram : PbrMaterialVariants.Of(variant).RecordProgram
+            ?? throw new ArgumentException($"The stock program has no record program of its {variant} variant.", nameof(variant));
 
     /// <summary>A record program under the layout its pipelines are built with, after checking that it reflects what the
     /// GPU-driven main pass binds: the instanced program's groups, the table's group and a record index per instance.</summary>

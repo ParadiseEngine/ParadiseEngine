@@ -180,9 +180,14 @@ internal static class StressScene
             RoughnessFactor = 0.4f + 0.06f * look,
             Ior = Ior(options), Specular = Specular(options), Clearcoat = Clearcoat(options),
             Sheen = Sheen(options), Anisotropy = Anisotropy(options), Iridescence = Iridescence(options),
+            DiffuseTransmission = DiffuseTransmission(options),
             Detail = Detail(options), Triplanar = Triplanar(options), Height = Height(options),
         }, Textures(options));
     }
+
+    private static PbrDiffuseTransmission? DiffuseTransmission(Options options) => (options.With & SceneFeatures.TranslucentMaterials) != 0
+        ? new PbrDiffuseTransmission { Factor = 0.5f, ColorFactor = new Vector3(0.6f, 0.9f, 0.3f) }
+        : null;
 
     private static float? Ior(Options options) => (options.With & SceneFeatures.LayeredMaterials) != 0 ? 1.7f : null;
 
@@ -271,6 +276,7 @@ internal static class StressScene
             DetailColor = Texture(70),
             DetailNormal = Texture(80),
             Height = Texture(90),
+            DiffuseTransmission = Texture(100),
         };
     }
 
@@ -287,6 +293,7 @@ internal static class StressScene
                 RoughnessFactor = 0.15f,
                 Ior = Ior(options), Specular = Specular(options), Clearcoat = Clearcoat(options),
                 Sheen = Sheen(options), Anisotropy = Anisotropy(options), Iridescence = Iridescence(options),
+                DiffuseTransmission = DiffuseTransmission(options),
                 Detail = Detail(options), Triplanar = Triplanar(options), Height = Height(options),
                 AlphaMode = PbrAlphaMode.Blend,
             }, Textures(options));

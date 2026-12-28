@@ -364,7 +364,8 @@ texel; before, a dielectric of roughness 0.04 returned 1.04 facing the viewer an
   reflection to pay for: under an ambient light with `SkyReflections` off a surface is shaded as before.
 - **Layered models** attenuate what lies under them as before, and nothing is reduced twice. The coat's weight and the
   sheen's scale apply to the base's sum, whose diffuse has already lost the base reflection's share. Specular strength,
-  color and IOR change the albedo with the reflection, and a strength of 0 leaves the diffuse whole.
+  color and IOR change the albedo with the reflection, and a strength of 0 leaves the diffuse whole. What a
+  [translucent](#translucent-materials) surface lets through is a share of the same diffuse and loses the same.
 - **Every path agrees**, since every main-pass program compiles this one function.
   `a_white_sphere_returns_what_it_receives_on_every_path` draws the furnace through the base, coated, layered and three
   extended variants and through a plain and a layered surface shader, each as single draws, instanced, GPU-driven,
@@ -493,6 +494,81 @@ The terms:
   gives the coat its result by the coat's own roughness: a smooth coat on a rough surface reflects the screen. An
   anisotropic surface takes the pass's reflection unbent, and a sheen takes none, its lobe being too wide.
 
+### Translucent materials
+
+`KHR_materials_diffuse_transmission` (#605) is the diffuse light a thin surface lets through: a leaf lit from behind shows
+the light on its front. Its shading is compiled only under `PARADISE_PBR_DIFFUSE_TRANSMISSION`, beside
+`PARADISE_PBR_LAYERED_MATERIAL`, in four more variants of the stock programs: `CoatedTranslucent` and `LayeredTranslucent`
+over the base bindings, `ExtendedCoatedTranslucent` and `ExtendedTranslucent` with the extension's texture. Each is the
+variant of the same lobes with the term. A material whose `PbrMaterialDesc.DiffuseTransmission` is set asks for the narrowest
+that shades all it uses (`MaterialResourceCache.WantedVariants`), and no other material asks for any.
+
+Preserve these contracts:
+
+- No other program holds the term or its data, and none changed with it: a material without the extension draws through the
+  program it drew through, compiled from the declarations it had. So the factors are not in `MaterialUniforms`, which every
+  program declares: they and the texture's transform are a block of their own, `materialDiffuseTransmission`
+  (`DiffuseTransmissionUniforms`, 48 bytes, group 2 binding 44), which the translucent variants alone declare. The texture
+  (`materialDiffuseTransmissionTexture`, the colour in RGB and the factor in alpha) is binding 43, the eleventh of the
+  extended textures, in the two extended ones alone, which bind 26 a stage. A change to the term goes inside the `#ifdef`
+  and leaves every other compiled file byte for byte as it was: compare them with `main`'s, as for the
+  [layered](#layered-materials) ones (`only_the_translucent_programs_hold_the_term`).
+- A translucent material binds a reserved entry whatever its variant, so where it is cut out it keeps a second bind group
+  for the passes without a variant, as an extended one does. `MaterialResourceCache.ReservedEntry` fills a variant's
+  reserved bindings by their numbers: a new one is a case there and a declaration in `Common/material.slang`.
+- Only the stock programs have the variants. A surface shader's or a whole program's material with the extension draws
+  without the term, and the renderer says so once a program (event 92). A translucent variant declares a reserved block,
+  which a surface's base program may not, so a surface needs variants of its own for it; what those cost every surface
+  shader's build is not decided (#605). Until a game's shader can reach them, `PbrSurface.diffuseTransmission` and
+  `diffuseTransmissionColor`, which exist only under the define, and the block are not in the shader API's record. The
+  extension's bit of `material.extensions`, `MaterialDiffuseTransmission`, is: a name added to version 5's.
+- **No [record](#material-records) holds the block or the texture**, and there is no record program of a translucent
+  variant (`PbrMaterialVariantInfo.RecordProgram` is null, and the define refuses `PARADISE_PBR_BINDLESS_MATERIAL`). On the
+  GPU-driven path of a backend with bindless tables a translucent material therefore keeps its bind group and draws through
+  its own program beside the records, ending a multi-draw as a material past the table does
+  (`a_translucent_material_keeps_its_bind_group_and_draws_beside_the_records`, and without a device
+  `without_a_device_a_translucent_material_gets_no_record_and_its_own_programs_pipeline`). A leaf is mostly cut out, which
+  no record draws either. Record programs for the four variants would be four more SPIR-V programs, about 2.6 MB of the
+  DLL by the size of the four they would stand beside, and a sixteenth texture slot and 48 bytes in every material's
+  record; whether that is worth it waits on how many variants stay (#605).
+- `MaterialModels.Shade` is the term's C# twin, and `LayeredMaterialTests.Translucent.cs` holds a leaf to the extension's
+  formula. The pixels it holds to a number are of a surface without reflection (a specular strength of 0), whose diffuse
+  light is whole whatever the stock model takes from it for the reflection (#593).
+
+The term:
+
+- **The two shares.** The factor's share `t` of the diffuse light crosses the surface and the rest is reflected: a light adds
+  `baseColor · (1 − t) · max(N·L, 0)` from the front and `diffuseTransmissionColor · t · max(−N·L, 0)` from behind, each
+  times `1 − metallic` and the light, whose size widens either cosine. The factor and the colour are cut to 0–1, so the
+  shares sum to no more than the diffuse light: in a white furnace a surface that lets through its own base colour returns
+  what it returned without the extension. Both are shares of what the reflection leaves
+  ([diffuse and reflection](#diffuse-and-reflection)), under a light and under the environment alike.
+- **The shadow** is read on the light's side of the surface, as a front that faced the light reads it: the lookup is lifted
+  along the flipped geometric normal. Lifted along the surface's own it would land behind the surface, in the shadow the
+  surface casts itself. So a leaf is not shadowed by itself and is by what stands between it and the light, which a closed
+  mesh's far wall does: light does not cross two walls. Contact shadows march the depth buffer from the visible side, and
+  leave a light behind the surface alone.
+- **The side** a light is on is the surface's own to say, by its geometric normal, and not a normal map's. With the shadow
+  read on the light's side, the surface's own shadow no longer hides a reflection that a map leaning toward a light behind
+  would add, so the front's lobes and the coat fade out once the light has left the front, and what crosses once it has
+  left the back: gone 1/16 of a cosine (3.6°) past the light's edge (`TranslucentSideFade`), where a normal without a map
+  has no light left. A step would draw a line across a mapped surface. This holds for a light without shadows too, which
+  is where a translucent surface differs from the same surface with a factor of 0.
+- **The ambient** behind the surface is the hemisphere, the harmonics or the probes about the flipped normal. The harmonics'
+  linear band changes sign; the probes are those the front weighs, read along the opposite direction. One occlusion serves
+  both sides.
+- **Under the other layers.** A sheen scales what crosses by what it leaves at the view, and a clear coat lies over it as over
+  all else. `KHR_materials_transmission`'s glass response applies to the sum, as before.
+- **Not shaded:** the light a leaf lets through does not go on to the ground behind it, whose shadow of the leaf stays whole,
+  nor into the probes, which trace the base layer as for every layered material. `KHR_materials_volume`'s attenuation of
+  what crosses a thick medium belongs to #517's Transparency group, and the diffusion across a surface to #605's second
+  model.
+
+What it costs is known only in bytes: the eight programs add 10.8 MB to `Paradise.Rendering.Pbr.dll` (22.8 to 33.6 MB), of
+which 5.5 MB is SPIR-V and 4.0 MB the two copies of the reflection. The session that wrote it had no GPU, so the `Main`
+pass's cost is the native run's to measure, with the benchmark's `--with translucent-materials`, alone and beside
+`sheen-materials`, `extended-materials` and `detail-materials`, against `coated-materials` and no option (#605).
+
 ### Shader hot reload
 
 `Paradise.Rendering.ShaderReload` is a development tool that no other package references
@@ -586,7 +662,9 @@ Preserve these contracts:
 - The stock headers read the material through the accessors of shader API 5 (`materialUniforms()`,
   `materialExtendedUniforms()`, `materialTexture(name)`), never `material.` or a texture binding by name: the
   [record programs](#material-records) compile the same headers without those bindings. The accessors are macros
-  for the bindings' own names in every other program, which is why those stay byte for byte what they were.
+  for the bindings' own names in every other program, which is why those stay byte for byte what they were. The one
+  block read by its name is `materialDiffuseTransmission`, under `PARADISE_PBR_DIFFUSE_TRANSMISSION`, which no record
+  holds and no record program is compiled with ([translucent materials](#translucent-materials)).
 - Every program a game's shader can include binds at most 15 sampled textures a stage, so that a game's program
   has one of WebGPU's default 16 for itself (`SampledTextureBudgetTests`, beside `StorageBufferBudgetTests`). A
   new stock texture binding takes that slot from every game: it needs the owner's decision, not a test edit. A
@@ -607,6 +685,8 @@ default has 16, so they are bound only by a second variant of the main-pass prog
 the glTF extensions; `ExtendedCoated` has specular, IOR and clear coat; `Extended` has every lobe. A surface shader has
 `Extended` alone, since it may set a sheen on any material. "The extended variant" below means any of the three. It adds group-2 bindings 32 to 42, a second uniform block
 (`ExtendedMaterialUniforms`: the textures' transforms and the features' fields) and ten textures, 25 a stage in all.
+`ExtendedCoated` and `Extended` each have a [translucent](#translucent-materials) twin, which binds an eleventh texture and
+a block besides, and is an extended variant in everything said below.
 
 But for `ExtendedPlain` it shades with the [layered](#layered-materials) terms, and the stock path (`applyExtensionTextures` in
 `Common/surface.slang`) resolves their fields of `PbrSurface` from the factors and the textures the material has (#591);
@@ -879,7 +959,8 @@ Preserve these contracts:
   group is built again, in `GpuDrivenFeature.Setup` and never while recording, when its textures or its buffer changed.
   `materials_added_and_removed_over_many_frames_leak_no_slot_and_show_no_stale_texture` churns materials for forty
   frames beside a renderer that binds groups, and counts the slots.
-- **The programs.** `pbrBindless` and `pbrBindless<Variant>`, one for each of `PbrMaterialVariants.All`: the instanced
+- **The programs.** `pbrBindless` and `pbrBindless<Variant>`, one for each of `PbrMaterialVariants.All` but the
+  [translucent](#translucent-materials) ones, whose block no record holds and whose materials keep their groups: the instanced
   program compiled with `PARADISE_PBR_BINDLESS_MATERIAL`, with the rigid vertex entry and the fragment entries without the
   cutout, which is all the path draws. Under the define `Common/material.slang` declares the records (group 2, binding 0),
   the sampler (2) and the texture table (63, the group's highest, which a bind group sizes for itself) in place of the

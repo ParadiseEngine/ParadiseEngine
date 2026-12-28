@@ -64,6 +64,11 @@ internal enum SceneFeatures
     /// that is already in the order <see cref="OrderByProgram"/> would give it (#613).</summary>
     SortedInstances = 1 << 23,
 
+    /// <summary>Every material lets half of its diffuse light through (<c>KHR_materials_diffuse_transmission</c>) and draws
+    /// through a translucent program: the narrow one, or with one of the lobes' options the one with every lobe; with
+    /// <see cref="ExtendedMaterials"/> or a feature's option, the extended ones (#605).</summary>
+    TranslucentMaterials = 1 << 24,
+
     /// <summary>Everything a game ships with; <see cref="Regroup"/> and <see cref="OrderByProgram"/> are draw-order choices,
     /// not features, and stay out, as do <see cref="ExtendedMaterials"/>, <see cref="LayeredMaterials"/> and the ones after
     /// it, which change the scene's materials or their order.</summary>
@@ -109,6 +114,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         ("mixed-materials", SceneFeatures.MixedMaterials),
         ("order-by-program", SceneFeatures.OrderByProgram),
         ("sorted-instances", SceneFeatures.SortedInstances),
+        ("translucent-materials", SceneFeatures.TranslucentMaterials),
         ("all", SceneFeatures.All),
     ];
 
