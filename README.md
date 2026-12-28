@@ -184,8 +184,9 @@ naming it: use it for a run that is to verify something on a GPU, since Dawn and
 software adapter without a word when the GPU or its driver is down. Every GPU run prints the
 adapter, driver and backend it used, as `GPU adapter: ...`. On Linux the Dawn library needs LLVM's C++ runtime (`libc++1`,
 `libc++abi1`, `libunwind-<llvm>`), and a machine without a GPU can use Mesa's lavapipe
-(`mesa-vulkan-drivers`, `libvulkan1`). CI also runs every Coyote runner, the CPU suite on Windows
-and macOS, and gates NuGet publishing on all of it.
+(`mesa-vulkan-drivers`, `libvulkan1`). CI also runs every Coyote runner and the CPU suite on Windows.
+The macOS lanes (the CPU suite, and the GPU suite on Metal) run only before a release, or when the .NET Test workflow is
+started by hand. NuGet publishing is gated on all of it.
 
 ## Asset projects
 

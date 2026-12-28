@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # By hand, to check a branch on macOS without starting a release.
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: "Run the macOS lanes (CPU suite, and the GPU suite on Metal)"
+        type: boolean
+        default: true
   # The publish workflow runs this first, so no package ships from an untested commit.
   workflow_call:
     inputs:
@@ -317,7 +324,7 @@ jobs:
   # Both lanes build everything and run the CPU suite. macOS runners expose Metal, so a third lane
   # runs the GPU suite there on real hardware, beside the macOS CPU lane rather than after it: the
   # PBR suite alone takes about four minutes. Windows only has WARP, which is too slow to be useful
-  # next to lavapipe and Metal. The macOS lanes run only before a release (the macos input), so the
+  # next to lavapipe and Metal. The macOS lanes run only before a release or by hand (the macos input), so the
   # PBR GPU suite, which lavapipe can't hold, is first run there too.
   platforms:
     name: test (${{ matrix.name }})
