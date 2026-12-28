@@ -237,6 +237,9 @@ programs compiled against version 4 are still refused at registration, as any ot
   are and whether they hold lists. A shader should not read any of it. A program compiled against version 4 is
   refused as before; one compiled against version 5's headers before #621, which no release carried, draws the
   first 32 decals of a frame that has more, and rebuilt it draws them all.
+- Since #593 `shadePbrCore` and `shadePbrCoreMasked` take from a dielectric's diffuse what its reflection returns, so no
+  surface returns more than it receives. Every program that calls them draws bright dielectrics darker toward their
+  rims. No declaration changed, so this is not a new version.
 
 ### Version 4
 
@@ -277,9 +280,6 @@ records of four words and lists now, and `FrameUniforms` ends in `lightSets` whe
 - Since #591 the stock path applies the extensions' textures to `PbrSurface`'s fields in the extended variant. A surface
   that applied one itself should stop. No declaration changed, so this is not a new version.
 - Added since, with no new version: [where a material's textures are read](#where-a-materials-textures-are-read) (#590).
-- Since #593 `shadePbrCore` and `shadePbrCoreMasked` take from a dielectric's diffuse what its reflection returns, so no
-  surface returns more than it receives. Every program that calls them draws bright dielectrics darker toward their
-  rims. No declaration changed, so this is not a new version.
 
 ### Version 3
 
