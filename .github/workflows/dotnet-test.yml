@@ -5,8 +5,21 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # By hand, to check a branch on macOS without starting a release.
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: "Run the macOS lanes (CPU suite, and the GPU suite on Metal)"
+        type: boolean
+        default: true
   # The publish workflow runs this first, so no package ships from an untested commit.
   workflow_call:
+    inputs:
+      # Pull requests and pushes to main have no inputs, so they skip the macOS lanes; a release runs them.
+      macos:
+        description: "Run the macOS lanes (CPU suite, and the GPU suite on Metal)"
+        type: boolean
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}-${{ github.event_name }}
@@ -27,35 +40,7 @@ jobs:
       coyote: ${{ steps.select.outputs.coyote }}
       slang: ${{ steps.select.outputs.slang }}
       aot: ${{ steps.select.outputs.aot }}
-      mac: ${{ steps.mac.outputs.label }}
     steps:
-      # Picks who runs the macOS part: the Mac whose runner label the variable MAC_RUNNER names while it is online and
-      # idle, GitHub's otherwise. Listing runners takes a token with read access to the repository's administration,
-      # RUNNERS_TOKEN; without it, or on any error, GitHub's. Forks', Dependabot's and a release's runs never ask. This only
-      # routes: what keeps forks' code off the Mac is that their runs wait for approval (Settings, Actions).
-      - name: Is our Mac free
-        id: mac
-        if: >-
-          vars.MAC_RUNNER != '' && github.workflow == '.NET Test'
-          && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
-          && github.event.pull_request.user.login != 'dependabot[bot]'))
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          GH_TOKEN: ${{ secrets.RUNNERS_TOKEN }}
-          LABEL: ${{ vars.MAC_RUNNER }}
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::No RUNNERS_TOKEN secret: the macOS part runs on GitHub's runners."
-          elif ! free=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
-            --jq '[.runners[] | select(.status == "online" and (.busy | not) and any(.labels[]; .name == env.LABEL))] | length'); then
-            echo "::warning::Couldn't list the runners (has RUNNERS_TOKEN expired?): the macOS part runs on GitHub's runners."
-          elif [ "$free" -gt 0 ]; then
-            echo "$LABEL is online and idle."
-            echo "label=$LABEL" >> "$GITHUB_OUTPUT"
-          else
-            echo "$LABEL is busy or offline: the macOS part runs on GitHub's runners."
-          fi
       - uses: actions/checkout@v4
         with:
           # A pull request checks out its merge commit, whose first parent is the base it merges into.
@@ -263,7 +248,7 @@ jobs:
           LP_NUM_THREADS: "2"
           PARADISE_GPU_TIMEOUT_SECONDS: "60"
           # lavapipe keeps GPU memory in system RAM, and the PBR suite's atlases exhaust the hosted
-          # runner (it is shut down mid-suite). The macOS lane runs that suite on Metal instead.
+          # runner (it is shut down mid-suite). The macOS lane runs that suite on Metal instead, before a release.
           GPU_SKIP_PROJECTS: Paradise.Rendering.Pbr.Test
           # NoesisGUI license for Paradise.Ui.Noesis tests; without these the tests still run
           # (unlicensed Noesis renders for 10 minutes per session). The key must be issued for the
@@ -339,20 +324,22 @@ jobs:
   # Both lanes build everything and run the CPU suite. macOS runners expose Metal, so a third lane
   # runs the GPU suite there on real hardware, beside the macOS CPU lane rather than after it: the
   # PBR suite alone takes about four minutes. Windows only has WARP, which is too slow to be useful
-  # next to lavapipe and Metal.
+  # next to lavapipe and Metal. The macOS lanes run only before a release or by hand (the macos input), so the
+  # PBR GPU suite, which lavapipe can't hold, is first run there too.
   platforms:
     name: test (${{ matrix.name }})
     needs: changes
     if: needs.changes.outputs.build == 'true'
-    # The GPU lane runs on our own Mac when the changes job found it free, beside the CPU lane on GitHub's.
-    runs-on: ${{ matrix.os == 'macos-latest' && matrix.phase == 'gpu' && needs.changes.outputs.mac || matrix.os }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: windows-latest, os: windows-latest, phase: cpu }
-          - { name: macos-latest, os: macos-latest, phase: cpu }
-          - { name: macos-latest gpu, os: macos-latest, phase: gpu }
+        include: >-
+          ${{ fromJSON(inputs.macos
+          && '[{"name":"windows-latest","os":"windows-latest","phase":"cpu"},
+          {"name":"macos-latest","os":"macos-latest","phase":"cpu"},
+          {"name":"macos-latest gpu","os":"macos-latest","phase":"gpu"}]'
+          || '[{"name":"windows-latest","os":"windows-latest","phase":"cpu"}]') }}
     defaults:
       run:
         shell: bash
