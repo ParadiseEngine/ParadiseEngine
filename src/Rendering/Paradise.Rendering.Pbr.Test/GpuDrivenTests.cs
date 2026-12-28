@@ -73,6 +73,9 @@ public class GpuDrivenTests
             Ssao = new PbrSsao { Enabled = true },
             ClearColor = new ColorRgba(0, 0, 0, 1),
         };
+        // Where the backend has bindless tables, the GPU-driven frames read their materials from records (#604), as few as
+        // the fixture's are: automatic would bind their groups.
+        scene.Visibility.MaterialRecords = PbrMaterialRecords.On;
         scene.Lights.Add(new PbrLight
         {
             Type = PbrLightType.Directional, Direction = Vector3.Normalize(new Vector3(0.4f, 1f, 0.3f)),

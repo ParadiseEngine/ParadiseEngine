@@ -171,9 +171,13 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>Materials the field's meshes take in turn: with as many as <c>--meshes</c>, every mesh has its own (#604).</summary>
     public int Materials { get; init; } = StressScene.DefaultMaterials;
 
-    /// <summary><c>--material-records false</c>: the GPU-driven path binds a group for each material where it would read
-    /// their records (<c>PbrVisibility.MaterialRecords</c>, #604).</summary>
-    public bool MaterialRecords { get; init; } = true;
+    /// <summary><c>--material-records auto</c>, <c>on</c> or <c>off</c>: whether the GPU-driven path reads materials from
+    /// their records or binds a group for each (<c>PbrVisibility.MaterialRecords</c>, #604).</summary>
+    public PbrMaterialRecords MaterialRecords { get; init; } = PbrMaterialRecords.Automatic;
+
+    /// <summary><c>--material-record-threshold</c>: the materials from which <c>auto</c> reads records
+    /// (<c>PbrVisibility.MaterialRecordThreshold</c>).</summary>
+    public int MaterialRecordThreshold { get; init; } = PbrVisibility.DefaultMaterialRecordThreshold;
 
     /// <summary><c>PbrGi.ProbesPerFrame</c> with <c>--with gi</c>; 0, the renderer's default, traces the whole volume each frame.</summary>
     public int GiProbesPerFrame { get; init; }
@@ -186,6 +190,12 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
 
     /// <summary><c>ShadowFeature.ShareAtlas</c>.</summary>
     public bool ShareShadowAtlas { get; init; }
+
+    /// <summary><c>ShadowFeature.ViewBudget</c>: the most shadow views a frame plans (#583).</summary>
+    public int ShadowViews { get; init; } = ShadowFeature.DefaultViewBudget;
+
+    /// <summary><c>ShadowFeature.AtlasSize</c>.</summary>
+    public uint ShadowAtlas { get; init; } = 4096;
 
     /// <summary>A pass name, or a CPU phase as <c>cpu.Compile</c>, whose time is printed for every measured frame.</summary>
     public string? Series { get; init; }
@@ -257,11 +267,14 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (Transparent > 0) parts.Add($"{Transparent} transparent instances");
         if (Debris > 0) parts.Add($"{Debris} small objects");
         if (Materials != StressScene.DefaultMaterials) parts.Add($"{Materials} material{(Materials == 1 ? "" : "s")} over the field's meshes");
-        if (!MaterialRecords) parts.Add("material records off");
+        if (MaterialRecords != PbrMaterialRecords.Automatic) parts.Add($"material records {(MaterialRecords == PbrMaterialRecords.On ? "on" : "off")}");
+        if (MaterialRecordThreshold != PbrVisibility.DefaultMaterialRecordThreshold) parts.Add($"records from {MaterialRecordThreshold} materials");
         if ((With & SceneFeatures.Gi) != 0) parts.Add(GiProbesPerFrame > 0 ? $"{GiProbesPerFrame} probes a frame" : "whole probe volume each frame");
         if (Features is not null) parts.Add($"switches {Features}");
         if (ShadowRedraw) parts.Add("every shadow view redrawn");
         if (ShareShadowAtlas) parts.Add("shadow atlas shared");
+        if (ShadowViews != ShadowFeature.DefaultViewBudget) parts.Add($"up to {ShadowViews} shadow views");
+        if (ShadowAtlas != 4096) parts.Add($"shadow atlas of {ShadowAtlas}");
         if (TraceGeometryAtLoad) parts.Add("trace geometry built at load");
         return parts.Count == 0 ? "one shadowed sun, nothing else" : "one shadowed sun, " + string.Join(", ", parts);
     }
@@ -313,11 +326,23 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--transparent" => options with { Transparent = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--debris" => options with { Debris = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--materials" => options with { Materials = int.Parse(value, CultureInfo.InvariantCulture) },
-                "--material-records" => options with { MaterialRecords = bool.Parse(value) },
+                "--material-records" => options with
+                {
+                    MaterialRecords = value.ToLowerInvariant() switch
+                    {
+                        "auto" => PbrMaterialRecords.Automatic,
+                        "on" or "true" => PbrMaterialRecords.On,
+                        "off" or "false" => PbrMaterialRecords.Off,
+                        _ => throw new ArgumentException($"--material-records is auto, on or off, not '{value}'."),
+                    },
+                },
+                "--material-record-threshold" => options with { MaterialRecordThreshold = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--gi-probes-per-frame" => options with { GiProbesPerFrame = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--passes" => options with { Passes = bool.Parse(value) },
                 "--series" => options with { Series = value },
                 "--share-shadow-atlas" => options with { ShareShadowAtlas = bool.Parse(value) },
+                "--shadow-views" => options with { ShadowViews = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--shadow-atlas" => options with { ShadowAtlas = uint.Parse(value, CultureInfo.InvariantCulture) },
                 "--shadow-redraw" => options with { ShadowRedraw = bool.Parse(value) },
                 "--repeat" => options with { Repeat = Math.Max(1, int.Parse(value, CultureInfo.InvariantCulture)) },
                 "--out" => options with { OutDirectory = value },

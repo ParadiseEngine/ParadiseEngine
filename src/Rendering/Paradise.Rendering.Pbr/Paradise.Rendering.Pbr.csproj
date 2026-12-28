@@ -18,9 +18,10 @@
     <IsTrimmable>true</IsTrimmable>
     <IsAotCompatible>true</IsAotCompatible>
     <!-- A C# struct for each the shaders lay out in a buffer (ShaderStructsGenerator), but for those written by hand:
-         FrameLight is a union of a light and a shadow view, and BvhNode is Paradise.Geometry's. -->
+         FrameLight is a union of a light and a shadow view, BvhNode is Paradise.Geometry's, and MaterialRecord is held to
+         its size by an offset Slang's reflection leaves out (MaterialTable.cs). -->
     <SlangShaderStructs>true</SlangShaderStructs>
-    <SlangShaderStructsExclude>FrameLight,BvhNode</SlangShaderStructsExclude>
+    <SlangShaderStructsExclude>FrameLight,BvhNode,MaterialRecord</SlangShaderStructsExclude>
   </PropertyGroup>
 
   <Import Project="$(MSBuildThisFileDirectory)../../Slang.targets" />

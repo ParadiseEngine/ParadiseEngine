@@ -5,8 +5,8 @@
     CompileSlangShaders does, for Paradise.Rendering.ShaderReload (shader hot reload in development
     builds). It names the compiler, whether SPIR-V is emitted, the -I directories in the build's
     order and each SlangShader's source, program name (its file name, the Shaders.<name>
-    resource prefix) and SpirvOnly flag, and each SlangSurfaceShader's name and source, whose
-    generated programs (SlangSurfaceShaders.targets) are among the shaders. Slang.targets imports
+    resource prefix) and SpirvOnly flag, and each SlangSurfaceShader's name, source and Bindless flag,
+    whose generated programs (SlangSurfaceShaders.targets) are among the shaders. Slang.targets imports
     this file; both packages that ship Slang.targets ship it beside it.
 
     Written to $(SlangShaderManifestFile) on every build with shaders, and copied to the output
@@ -42,9 +42,12 @@
       <_SlangManifestShader>
         <Json>{"name": "%(Filename)", "source": "$([System.String]::Copy('%(FullPath)').Replace('\', '\\').Replace('"', '\"'))", "spirvOnly": %(SpirvOnlyJson)}</Json>
       </_SlangManifestShader>
-      <_SlangManifestSurface Include="@(SlangSurfaceShader)" />
+      <_SlangManifestSurface Include="@(SlangSurfaceShader)">
+        <BindlessJson>false</BindlessJson>
+        <BindlessJson Condition="'%(SlangSurfaceShader.Bindless)' == 'true'">true</BindlessJson>
+      </_SlangManifestSurface>
       <_SlangManifestSurface>
-        <Json>{"name": "%(Filename)", "source": "$([System.String]::Copy('%(FullPath)').Replace('\', '\\').Replace('"', '\"'))"}</Json>
+        <Json>{"name": "%(Filename)", "source": "$([System.String]::Copy('%(FullPath)').Replace('\', '\\').Replace('"', '\"'))", "bindless": %(BindlessJson)}</Json>
       </_SlangManifestSurface>
     </ItemGroup>
     <PropertyGroup>

@@ -27,7 +27,7 @@ namespace Paradise.Rendering.ShaderReload;
 /// <see cref="PbrRenderer.ReloadEngineProgram"/>. They compile from <c>Paradise.Rendering.Pbr</c>'s own manifest, which
 /// a build of the engine from source copies beside the application (a project reference, outside Release); the packages
 /// carry none.</para>
-/// <para>The frame never waits for a compile. A compile error, or a program <see cref="PbrRenderer.ReloadMaterialProgram"/>
+/// <para>The frame never waits for a compile. A compile error, or a program <see cref="PbrRenderer.ReloadMaterialProgram(int, ShaderProgramDesc)"/>
 /// or <see cref="PbrRenderer.ReloadSurfaceShader"/> refuses (a changed group-2 layout, one the frame's layout rejects, or
 /// a surface's vertex hook added or removed), is logged and leaves the registered program drawing; saving a fixed file
 /// recovers. Materials, their IDs and their bind groups stay as they are.</para>
@@ -89,9 +89,22 @@ public sealed partial class MaterialProgramReloader : IDisposable
         _watcher.Watch(programId, [shader]);
     }
 
+    /// <summary>Replaces custom program <paramref name="programId"/> and its record program
+    /// (<see cref="MaterialProgramOptions.RecordProgram"/>) together whenever either shader, or a file one includes, changes, so
+    /// that its materials keep drawing from their records.</summary>
+    /// <remarks>Watched without its record program, a program registered with one is left without it by its first edit, and
+    /// its materials draw from their bind groups from then on.</remarks>
+    public void Watch(int programId, SlangShaderSource shader, SlangShaderSource recordShader)
+    {
+        ArgumentNullException.ThrowIfNull(shader);
+        ArgumentNullException.ThrowIfNull(recordShader);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(programId);
+        _watcher.Watch(programId, [shader, recordShader]);
+    }
+
     /// <summary>Replaces surface shader <paramref name="programId"/>'s programs whenever <paramref name="surface"/>'s
     /// file, or a file its programs include, changes; generated and compiled with the manifest's compiler and include
-    /// directories, as the build generates and compiles them.</summary>
+    /// directories, as the build generates and compiles them: its record programs too, where the build made them.</summary>
     public void Watch(int programId, SlangSurfaceSource surface)
     {
         ArgumentNullException.ThrowIfNull(surface);
@@ -152,6 +165,8 @@ public sealed partial class MaterialProgramReloader : IDisposable
             try
             {
                 if (result.Surface?.Shader is { } surface) _renderer.ReloadSurfaceShader(result.Key, surface);
+                else if (result.Compilations.Count > 1)
+                    _renderer.ReloadMaterialProgram(result.Key, result.Compilations[0].Program!, result.Compilations[1].Program!);
                 else _renderer.ReloadMaterialProgram(result.Key, result.Compilations[0].Program!);
             }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException)

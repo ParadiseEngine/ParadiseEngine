@@ -124,17 +124,40 @@ public class ShadowMathTests
     {
         var allocator = new ShadowAtlasAllocator();
         var requests = Enumerable.Range(0, 300).Select(light => new ShadowAtlasRequest(light, 6, 128, light)).ToArray();
-        allocator.Allocate(8192, requests, maxViews: FrameUniformsGpu.MaxShadowViews);
+        const int limit = ShadowFeature.DefaultViewBudget;
+        allocator.Allocate(8192, requests, maxViews: limit);
         for (var light = 0; light < 300; light++)
-            await Assert.That(allocator.Tiles(light).Length).IsEqualTo(light >= 300 - FrameUniformsGpu.MaxShadowViews / 6 ? 6 : 0);
+            await Assert.That(allocator.Tiles(light).Length).IsEqualTo(light >= 300 - limit / 6 ? 6 : 0);
+        await Assert.That(allocator.PastViewLimit).IsEqualTo(300 - limit / 6);
         var kept = allocator.Tiles(299).ToArray();
 
         requests[0] = new ShadowAtlasRequest(0, 1, 128, -1);
-        allocator.Allocate(8192, requests, maxViews: FrameUniformsGpu.MaxShadowViews + 1);
+        allocator.Allocate(8192, requests, maxViews: limit + 1);
         await Assert.That(allocator.Tiles(0).Length).IsEqualTo(1);
         await Assert.That(allocator.Tiles(1).Length).IsEqualTo(0);
+        await Assert.That(allocator.PastViewLimit).IsEqualTo(299 - limit / 6);
         await Assert.That(allocator.Tiles(299).SequenceEqual(kept)).IsTrue();
         await Assert.That(allocator.Tiles(5000).IsEmpty).IsTrue();
+    }
+
+    /// <summary>The largest atlas holds <see cref="FrameUniformsGpu.MaxShadowViews"/> of the smallest tiles and no more:
+    /// what the most a view budget can be is taken from. Past it the atlas has no room, whatever the limit.</summary>
+    [Test]
+    public async Task the_largest_atlas_holds_the_most_views_a_budget_can_ask_for()
+    {
+        var lights = FrameUniformsGpu.MaxShadowViews / 6 + 1;
+        var requests = Enumerable.Range(0, lights).Select(light => new ShadowAtlasRequest(light, 6, 128, 0)).ToArray();
+        foreach (var share in new[] { false, true })
+        {
+            var allocator = new ShadowAtlasAllocator();
+            allocator.Allocate(8192, Shared(requests, share), maxViews: int.MaxValue);
+            var tiles = Enumerable.Range(0, lights).SelectMany(light => allocator.Tiles(light).ToArray()).ToArray();
+            await Assert.That(tiles.Length).IsEqualTo(FrameUniformsGpu.MaxShadowViews / 6 * 6);
+            await Assert.That(allocator.Tiles(lights - 1).IsEmpty).IsTrue();
+            await Assert.That(allocator.PastViewLimit).IsEqualTo(0);
+            await Assert.That(tiles.All(tile => tile.Size == 128 && tile.X % 128 == 0 && tile.Y % 128 == 0 && tile.X < 8192 && tile.Y < 8192)).IsTrue();
+            await Assert.That(tiles.Select(tile => (tile.X, tile.Y)).Distinct().Count()).IsEqualTo(tiles.Length);
+        }
     }
 
     private static ShadowAtlasRequest[] Shared(IEnumerable<ShadowAtlasRequest> requests, bool share) =>

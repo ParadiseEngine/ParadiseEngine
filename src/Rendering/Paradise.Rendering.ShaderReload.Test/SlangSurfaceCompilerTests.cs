@@ -12,6 +12,13 @@ public class SlangSurfaceCompilerTests
     private static readonly string[] s_outputs = [".wgsl", ".spv", ".reflection.json", ".raw-reflection.json"];
     private static readonly string[] s_programs = ["", .. PbrMaterialVariants.OfSurfaces.Select(static info => info.SurfaceSuffix),
         .. PbrMaterialVariants.OfSurfaces.Where(static info => info.HasDepthProgram).Select(static info => info.SurfaceDepthSuffix), ".depth", ".motion"];
+    // What a surface marked Bindless="true" has besides, where the build emits SPIR-V: its record programs.
+    private static readonly string[] s_recordPrograms = [PbrMaterialVariants.RecordSuffix,
+        .. PbrMaterialVariants.OfSurfaces.Select(static info => info.SurfaceRecordSuffix)];
+
+    /// <summary>The suffixes of the programs the build made of surface <paramref name="name"/>.</summary>
+    private static string[] ProgramsOf(string name) =>
+        Manifest.FindSurface(name)!.Bindless && Manifest.EmitSpirv ? [.. s_programs, .. s_recordPrograms] : s_programs;
     // A surface is one slangc process a program (the main program, its variants, the depth ones and motion), all at
     // once: about 9 s on a 12-core machine, and GitHub's macOS runner, which runs other tests beside it, did not
     // finish one within a minute. The limit only has to end a watcher that never rests.
@@ -32,7 +39,8 @@ public class SlangSurfaceCompilerTests
     [Test]
     public async Task the_manifest_names_each_surface_shader_and_its_file()
     {
-        await Assert.That(Manifest.Surfaces.Select(static surface => surface.Name)).IsEquivalentTo(["glowSurface", "swellSurface"]);
+        await Assert.That(Manifest.Surfaces.Select(static surface => surface.Name)).IsEquivalentTo(["emberSurface", "glowSurface", "swellSurface"]);
+        await Assert.That(Manifest.Surfaces.Where(static surface => surface.Bindless).Select(static surface => surface.Name)).IsEquivalentTo(["emberSurface"]);
         var glow = Manifest.FindSurface("glowSurface")!;
         await Assert.That(File.Exists(glow.Path)).IsTrue();
         await Assert.That(Path.GetFileName(Path.GetDirectoryName(glow.Path))).IsEqualTo("Surfaces");
@@ -50,7 +58,9 @@ public class SlangSurfaceCompilerTests
         var generation = new SlangCompiler(manifest).GenerateSurface(manifest.FindSurface(name)!, output.Path);
         var built = Path.GetDirectoryName(manifest.Find(name).Path)!;
 
-        await Assert.That(generation.Files.Count).IsEqualTo(2 + s_programs.Length).Because("the programs' sources, the probe and the description");
+        var programs = ProgramsOf(name);
+        await Assert.That(generation.Files.Count).IsEqualTo(3 + programs.Length).Because("the programs' sources, the options, the probe and the description");
+        await Assert.That(generation.Files.Select(Path.GetFileName)).Contains(name + ".options");
         foreach (var file in generation.Files)
         {
             var expected = Path.Combine(built, Path.GetFileName(file));
@@ -59,8 +69,12 @@ public class SlangSurfaceCompilerTests
         }
 
         await Assert.That(generation.Displaces).IsEqualTo(name == "swellSurface");
-        await Assert.That((string[])[generation.Main.Name, .. generation.Variants.Values.Concat(generation.DepthVariants.Values).Select(static variant => variant.Name), generation.Depth.Name, generation.Motion.Name])
-            .IsEquivalentTo(s_programs.Select(suffix => name + suffix));
+        await Assert.That((string[])[generation.Main.Name, .. generation.Variants.Values.Concat(generation.DepthVariants.Values).Concat(generation.Records.Values)
+                .Select(static variant => variant.Name), generation.Depth.Name, generation.Motion.Name])
+            .IsEquivalentTo(programs.Select(suffix => name + suffix));
+        // The record programs are SPIR-V alone, as the build's items are, and only they.
+        await Assert.That(generation.Records.Values.All(static record => record.SpirvOnly)).IsTrue();
+        await Assert.That(generation.Records.Count).IsEqualTo(name == "emberSurface" && manifest.EmitSpirv ? s_recordPrograms.Length : 0);
     }
 
     [Test]
@@ -73,7 +87,8 @@ public class SlangSurfaceCompilerTests
         await Assert.That(compilation.Succeeded).IsTrue()
             .Because(string.Join("\n", compilation.Programs.Select(static program => program.Diagnostics)));
 
-        foreach (var program in s_programs.Select(suffix => name + suffix))
+        var programs = ProgramsOf(name);
+        foreach (var program in programs.Select(suffix => name + suffix))
         {
             foreach (var extension in s_outputs)
             {
@@ -87,8 +102,11 @@ public class SlangSurfaceCompilerTests
         await Assert.That(File.ReadAllBytes(description).AsSpan().SequenceEqual(Embedded($"Shaders.{name}.surface.json"))).IsTrue();
         var shader = compilation.Shader!;
         await Assert.That(shader.Displaces).IsEqualTo(compilation.Displaces);
-        await Assert.That((string[])[shader.Main.Name!, .. shader.Variants.Values.Concat(shader.DepthVariants.Values).Select(static variant => variant.Name!), shader.Depth.Name!, shader.Motion.Name!])
-            .IsEquivalentTo(s_programs.Select(suffix => $"Shaders.{name}{suffix}"));
+        await Assert.That((string[])[shader.Main.Name!, .. shader.Variants.Values.Concat(shader.DepthVariants.Values).Concat(shader.Records.Values)
+                .Select(static variant => variant.Name!), shader.Depth.Name!, shader.Motion.Name!])
+            .IsEquivalentTo(programs.Select(suffix => $"Shaders.{name}{suffix}"));
+        // The record programs come under the variants they stand in for, as PbrSurfaceShader.Load gives the build's.
+        await Assert.That(shader.Records.Keys).IsEquivalentTo(PbrSurfaceShader.Load(Assembly, "Shaders." + name).Records.Keys);
     }
 
     [Test]

@@ -7,11 +7,12 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>
 /// <para>The generated type holds each uniform block as a blittable struct at the reflected offsets and sets it through checked
 /// properties; textures and samplers are properties too. It knows nothing of where the bytes go: the material cache it is
-/// added to owns that storage (today a uniform buffer a block, created by <see cref="MaterialResourceCache.AddMaterial(in PbrMaterialDesc, PbrMaterialTextures, int, MaterialParameters, ReadOnlySpan{BindGroupEntryDesc}, ReadOnlySpan{MaterialTarget})"/>
-/// and destroyed with the material), so another storage, such as a record in a table, can back the same type.</para>
+/// added to owns that storage, a uniform buffer a block, created by <see cref="MaterialResourceCache.AddMaterial(in PbrMaterialDesc, PbrMaterialTextures, int, MaterialParameters, ReadOnlySpan{BindGroupEntryDesc}, ReadOnlySpan{MaterialTarget})"/>
+/// and destroyed with the material, and, where the GPU-driven path draws the material from its record (#604), the record as
+/// well: its block's bytes and a slot of the table for each of its textures.</para>
 /// <para>Setting a property allocates nothing. Once the parameters belong to a material, a change is uploaded before the next
-/// frame is recorded (<see cref="MaterialResourceCache.UploadParameters"/>); a texture or sampler change rebuilds the material's
-/// bind group then. Use them from the thread that renders, like the cache.</para>
+/// frame is recorded (<see cref="MaterialResourceCache.UploadParameters"/>), to the buffer and to the record in place; a texture
+/// or sampler change rebuilds the material's bind group then. Use them from the thread that renders, like the cache.</para>
 /// </remarks>
 public abstract class MaterialParameters
 {

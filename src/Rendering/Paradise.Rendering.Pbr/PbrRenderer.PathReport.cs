@@ -30,6 +30,10 @@ public sealed partial class PbrRenderer
             _pathReport.SetContent((PbrPathReason)reason, frame.Content((PbrPathReason)reason));
         for (var pass = 0; pass < PbrPathReport.PassCount; pass++)
             _pathReport.SetRuns((PbrGeometryPass)pass, frame.GpuRuns.Of((PbrGeometryPass)pass));
+        // As the groups the frame drew formed; they form again before a frame draws them otherwise.
+        if (frame.GpuDriven && Pipeline.Find<GpuDrivenFeature>() is { Active: true } gpuDriven)
+            for (var reason = 0; reason < PbrPathReport.RecordReasonCount; reason++)
+                _pathReport.SetRecords((PbrRecordReason)reason, gpuDriven.Scene.RecordCounts((PbrRecordReason)reason));
         CountDraws(ref _pathReport, _pathReportStream, frame.GpuDriven,
             Pipeline.Find<OcclusionCullingFeature>()?.IndirectBuffer ?? default);
         _pathReportStream = default;

@@ -54,6 +54,45 @@ public enum PbrPathReason : byte
     NoInstancedProgram,
 }
 
+/// <summary>Why the GPU-driven path's main pass binds a material's own group instead of reading its record
+/// (<see cref="PbrVisibility.MaterialRecords"/>); <see cref="None"/> for one it reads.</summary>
+/// <remarks>A material gets one reason, the first that applies in the order of the values: the frame's, then the
+/// material's own. They come from what the path decides by when its groups form (<c>GpuScene.RebuildGroups</c>,
+/// <c>MaterialResourceCache.DrawRecordOf</c>), so the report follows the behaviour.</remarks>
+public enum PbrRecordReason : byte
+{
+    /// <summary>Read from its record.</summary>
+    None,
+
+    /// <summary>The backend has no bindless tables (<see cref="PbrRenderer.SupportsMaterialRecords"/> is false).</summary>
+    NoBindlessTables,
+
+    /// <summary><see cref="PbrVisibility.MaterialRecords"/> is <see cref="PbrMaterialRecords.Off"/>.</summary>
+    RecordsOff,
+
+    /// <summary><see cref="PbrVisibility.MaterialRecords"/> is <see cref="PbrMaterialRecords.Automatic"/> and the groups hold
+    /// fewer distinct materials with a record than <see cref="PbrVisibility.MaterialRecordThreshold"/>.</summary>
+    BelowThreshold,
+
+    /// <summary>The material binds something a record does not hold: an extra entry or a frame target, or bindings of its
+    /// program's own that are more than one uniform block and plain 2D textures.</summary>
+    OwnBindings,
+
+    /// <summary>The material's program has no record program, or none of the variant that draws the material.</summary>
+    /// <remarks>Now, or when the material was made: a record is given then and never later, so a material made while its
+    /// program had no record program keeps this reason after a reload brings one.</remarks>
+    NoRecordProgram,
+
+    /// <summary>The table had no room when the material was made: <see cref="PbrRenderer.MaxMaterialRecords"/> materials had a
+    /// record, or its textures found no slot.</summary>
+    TableFull,
+}
+
+/// <summary>Materials of the GPU-driven groups and the groups that draw them.</summary>
+/// <param name="Materials">Distinct materials.</param>
+/// <param name="Groups">Groups, one per primitive and winding in use, at every level of detail.</param>
+public readonly record struct PbrRecordCounts(int Materials, int Groups);
+
 /// <summary>The raster passes that draw scene geometry, as <see cref="PbrPathReport"/> counts them.</summary>
 public enum PbrGeometryPass : byte
 {
@@ -148,10 +187,12 @@ public struct PbrPathReport
     public const int PassCount = (int)PbrGeometryPass.OccluderDepth + 1;
     public const int PathCount = (int)PbrDrawPath.CpuPerDraw + 1;
     public const int ReasonCount = (int)PbrPathReason.NoInstancedProgram + 1;
+    public const int RecordReasonCount = (int)PbrRecordReason.TableFull + 1;
 
     private DrawTable _draws;
     private ReasonTable _content;
     private RunTable _runs;
+    private RecordTable _records;
     private PipelineTable _pipelines;
 
     /// <summary>Whether the frame ran the GPU-driven path: the scene asked for it and the backend and instancing allow it.</summary>
@@ -204,6 +245,16 @@ public struct PbrPathReport
     /// <summary>The runs the GPU-driven groups formed in <paramref name="pass"/>; none on a frame without the path.</summary>
     public readonly PbrRunCounts Runs(PbrGeometryPass pass) => _runs[(int)pass];
 
+    /// <summary>The materials of the GPU-driven groups, and those groups, that the main pass draws for
+    /// <paramref name="reason"/>: from their records for <see cref="PbrRecordReason.None"/>, binding each material's own group
+    /// for any other. None on a frame without the path.</summary>
+    public readonly PbrRecordCounts Records(PbrRecordReason reason) => _records[(int)reason];
+
+    /// <summary>Whether the frame's main pass read any material from its record.</summary>
+    public readonly bool MaterialRecords => _records[(int)PbrRecordReason.None].Groups > 0;
+
+    internal void SetRecords(PbrRecordReason reason, PbrRecordCounts counts) => _records[(int)reason] = counts;
+
     /// <summary>The pipelines <paramref name="pass"/> bound.</summary>
     public readonly PbrPipelineCounts Pipelines(PbrGeometryPass pass) => _pipelines[(int)pass];
 
@@ -233,6 +284,12 @@ public struct PbrPathReport
     private struct RunTable
     {
         private PbrRunCounts _element;
+    }
+
+    [InlineArray(RecordReasonCount)]
+    private struct RecordTable
+    {
+        private PbrRecordCounts _element;
     }
 
     [InlineArray(PassCount)]

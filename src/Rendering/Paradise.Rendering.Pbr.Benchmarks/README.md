@@ -36,6 +36,8 @@ Options:
 | `--spot-lights` | Spot lights 6 m above the field, 25–95 m ahead of the camera, pointing down | `0` |
 | `--shadowed-spot-lights` | How many of `--spot-lights` cast shadows | `0` |
 | `--share-shadow-atlas` | `ShadowFeature.ShareAtlas`: lights the atlas has no room for at full resolution are lowered together rather than dropped | `false` |
+| `--shadow-views` | `ShadowFeature.ViewBudget`: the most shadow views a frame plans, up to 4,096 ([below](#shadow-views-beyond-384-583)) | `384` |
+| `--shadow-atlas` | `ShadowFeature.AtlasSize`: 4096 holds 1,024 of the smallest tiles and 8192 holds 4,096 | `4096` |
 | `--light-field` | How many times larger each side of the point and spot lights' grids is, at least 1 | `1` |
 | `--decals` | Decals 2.5 m across projected down onto the field, on a grid 20–100 m ahead of the camera, four tints by turns (#621) | `0` |
 | `--fog-volumes` | Local fog volumes 5 m across standing on the field, on the same grid; they turn the fog on, as `--with fog` does (#621) | `0` |
@@ -45,7 +47,8 @@ Options:
 | `--transparent` | Alpha-blended spheres 30–130 m ahead of the camera | `0` |
 | `--debris` | Objects 5–20 cm across over the whole field, most of them a few pixels or less on screen | `0` |
 | `--materials` | Materials the field's meshes take in turn; with as many as `--meshes`, every mesh has its own ([below](#many-materials-on-the-gpu-driven-path-604)) | `8` |
-| `--material-records` | `false` binds a group for each material where the GPU-driven path would read them from records (`PbrVisibility.MaterialRecords`) | `true` |
+| `--material-records` | `PbrVisibility.MaterialRecords`: `auto` reads the GPU-driven path's materials from records where the groups hold at least `--material-record-threshold` of them, `on` always, `off` binds a group for each (`true` and `false` are `on` and `off`) | `auto` |
+| `--material-record-threshold` | `PbrVisibility.MaterialRecordThreshold`: the distinct materials from which `auto` reads records | `64` |
 | `--gi-probes-per-frame` | `PbrGi.ProbesPerFrame` with `--with gi`; `0` traces the whole volume every frame | `0` |
 | `--features` | Engine switches for the run, as `FeatureOverrides.Parse` reads them, such as `-rendering.depthNormalPrepass` | none |
 | `--passes` | `true` prints, under the table, each pass's median GPU ms and each CPU phase's median ms for every row | `false` |
@@ -123,8 +126,9 @@ are for: bound a group each, every material ends a multi-draw; read from records
 dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --backend vulkan --only multi-draw --meshes 400 --instances 2000 --materials 400 --passes true --report true --frames 40 --warmup 10
 ```
 
-`--materials 1` is the same scene with one material, the most there is to gain, and `--material-records false` the bind
-groups' path in the same build. 400 meshes of three levels, 2,000 instances, one shadowed sun, 1280x720, Vulkan backend
+`--materials 1` is the same scene with one material, the most there is to gain, and `--material-records off` the bind
+groups' path in the same build (`on` in the tables below, which were measured when the switch had two positions and
+records were its default). 400 meshes of three levels, 2,000 instances, one shadowed sun, 1280x720, Vulkan backend
 with multi-draw and indirect counts on an RX 6900 XT through Mesa's Dozen (WSL2). Medians of alternating runs with their
 ranges, 40 frames after 10 warm-up (26 December 2026, 05:14 to 05:41 UTC, 1-minute load 3 to 10 on 12 threads; `main` is
 9bf49c9 with the `--materials` option):
@@ -161,6 +165,102 @@ ranges, 40 frames after 10 warm-up (26 December 2026, 05:14 to 05:41 UTC, 1-minu
 - Shorter runs mislead here: with 20 frames after 5 warm-up the records' `Engine` read 4.0 ms against `main`'s 1.7, because
   frames that take 40 ms leave the runtime's tiered compiler less time before the measured ones than frames that take
   1.5 s. From 40 frames after 10 they agree, and at 120 after 30 the records' is 1.0 ms.
+
+### From how many materials records pay
+
+`PbrVisibility.MaterialRecords` is `Automatic` by default: records where the GPU-driven groups hold at least
+`MaterialRecordThreshold` distinct materials with a record. The same scene over one to eight materials, records on and
+off, `--only "GPU-driven, multi-draw"`, 120 frames after 30 warm-up, 5 alternating runs each, medians with ranges
+(26 December 2026, 13:31 to 13:43 UTC, 1-minute load 0.6 to 1.4 on 12 threads; no run failed):
+
+`Vulkan adapter: Vulkan, Microsoft Direct3D12 (AMD Radeon RX 6900 XT), driver Dozen, Mesa 27.0.0-devel (git-ccce802877), Discrete, hardware`
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --backend vulkan --only "GPU-driven, multi-draw" --meshes 400 --instances 2000 --materials 2 --material-records on --passes true --report true --frames 120 --warmup 30
+```
+
+| Materials | Frame ms, groups | Frame ms, records | Submit ms, groups | Submit ms, records | `Main` GPU ms, groups | `Main` GPU ms, records | Main calls | Shadow calls |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 30.67 (30.10–32.09) | 33.00 (31.61–34.87) | 22.72 (21.79–23.32) | 23.95 (23.41–24.87) | 0.268 (0.267–0.272) | 0.307 (0.306–0.311) | 7 / 7 | 28 / 28 |
+| 2 | 59.50 (56.53–65.92) | 31.73 (29.11–35.34) | 44.75 (42.17–48.81) | 23.11 (21.22–25.63) | 0.273 (0.270–0.278) | 0.306 (0.304–0.312) | 14 / 7 | 56 / 28 |
+| 3 | 88.43 (87.03–96.01) | 34.80 (30.28–37.64) | 66.61 (63.16–71.51) | 24.77 (21.82–27.07) | 0.274 (0.274–0.281) | 0.309 (0.305–0.310) | 21 / 7 | 84 / 28 |
+| 4 | 113.40 (110.64–124.62) | 29.63 (27.96–31.02) | 84.55 (81.62–93.13) | 21.44 (20.18–22.29) | 0.277 (0.274–0.278) | 0.307 (0.306–0.313) | 28 / 7 | 112 / 28 |
+| 8 | 217.57 (211.74–227.48) | 30.06 (28.40–31.49) | 165.10 (158.50–169.74) | 22.00 (20.61–23.23) | 0.283 (0.282–0.287) | 0.307 (0.307–0.308) | 54 / 7 | 216 / 28 |
+
+- Read through Dozen, records pay from the second material: it costs 42 more calls a frame (7 in the main pass, 7 count
+  draws in depth priming, 28 in the four shadow views), about 0.5 ms each, against 0.039 ms of `Main` that records cost
+  every frame. With one material they lose, `Main` 14% and nothing saved.
+- **On a native driver they pay from far more: `DefaultMaterialRecordThreshold` is 64.** The same scene on the RX 6900 XT's
+  own Vulkan driver (26.12.1, native Windows, 28 December 2026, [the run](https://github.com/ParadiseEngine/ParadiseEngine/pull/626#issuecomment-8155215273)), ten
+  alternating rounds of 120 frames after 1,000 warm-up, the machine quiet, `Frame` in ms:
+
+  | Materials | 1280x720, records | groups | 3840x2160, records | groups | Main / shadow calls, groups |
+  |---:|---:|---:|---:|---:|---:|
+  | 1 | 0.94 (0.92–0.94) | 0.94 (0.93–0.95) | 1.56 (1.56–1.57) | 1.52 (1.51–1.54) | 7 / 28 |
+  | 8 | 0.94 (0.93–0.95) | 0.94 (0.92–0.95) | 1.56 (1.56–1.58) | 1.52 (1.50–1.53) | 54 / 216 |
+  | 16 | 0.94 (0.93–0.94) | 0.93 (0.92–0.96) | 1.57 (1.55–1.57) | 1.53 (1.52–1.54) | 102 / 408 |
+  | 32 | 0.94 (0.93–0.95) | 0.96 (0.95–0.97) | 1.57 (1.56–1.60) | 1.56 (1.55–1.57) | 198 / 792 |
+  | **64** | 0.94 (0.92–0.95) | 1.08 (1.03–1.10) | 1.56 (1.55–1.58) | 1.69 (1.66–1.71) | 389 / 1,556 |
+  | 128 | 0.94 (0.93–0.95) | 1.10 (1.05–1.15) | 1.58 (1.54–1.58) | 1.72 (1.67–1.74) | 418 / 1,672 |
+  | 400 | 0.95 (0.94–0.96) | 0.93 (0.92–0.97) | 1.58 (1.58–1.59) | 1.56 (1.55–1.58) | 418 / 132 |
+
+  Records take 7 and 28 calls at every count. 64 is the lowest count tried where they are clearly faster at both sizes; at
+  3840x2160 the crossing lies above 16, and these runs place it no closer.
+- **What records save follows the calls, not the materials.** With 400, one a mesh, groups need few shadow calls and neither
+  way wins. A rule on the runs the groups would form might fit better than the count; nobody has tried it.
+- **Warm up long.** After 30 frames the renderer's CPU side is some five times slower than after 1,000, each call dearer with
+  it, and records seem to pay from 8 materials at 1280x720. That is a game's first frames and not its steady state.
+- `--report true` prints the decision under each row: `Materials of the GPU-driven groups: 8 in 1198 groups read from
+  records`, or `bind groups (BelowThreshold)`, with the other reasons a material keeps its group.
+
+### A game's parameters in the record: before and after
+
+Step 4 of #604 made a record 1,024 bytes where it was 736 (a program's own block and texture slots), and the switch
+automatic. `main` is a68ca34, where records were on by default; the branch is the pull request's, with its defaults of that
+day, a threshold of 2 (so with 8 and 400 materials it read records).
+The same command for both, `--materials 400`, `8` and `1`, 120 frames after 30 warm-up, 5 alternating runs each, medians
+with ranges (26 December 2026, 15:42 to 15:47 UTC, 1-minute load 0.8 to 1.1 on 12 threads; no run failed), on the
+adapter above:
+
+| GPU-driven, multi-draw | `main`, 400 | branch, 400 | `main`, 8 | branch, 8 | `main`, 1 | branch, 1 (automatic) | branch, 1, `--material-records on` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Engine ms | 0.69 (0.63–1.06) | 0.66 (0.64–0.91) | 0.67 (0.57–0.70) | 0.65 (0.60–0.72) | 0.61 (0.59–0.70) | 0.60 (0.59–0.94) | 0.66 (0.59–1.02) |
+| Submit ms | 22.21 (21.80–24.13) | 22.24 (21.63–27.16) | 22.65 (21.41–23.85) | 22.40 (21.25–24.11) | 22.40 (21.39–24.36) | 22.13 (21.70–25.49) | 24.49 (22.09–24.91) |
+| Frame ms | 30.37 (29.79–33.26) | 30.37 (30.26–38.04) | 30.60 (29.42–32.41) | 30.65 (29.84–32.29) | 30.36 (29.07–32.62) | 30.00 (29.65–35.43) | 32.68 (29.91–34.61) |
+| `Main`, GPU ms | 0.312 (0.308–0.314) | 0.313 (0.307–0.316) | 0.312 (0.307–0.314) | 0.313 (0.308–0.315) | 0.306 (0.306–0.312) | 0.273 (0.270–0.275) | 0.310 (0.306–0.314) |
+| Main / shadow calls | 7 / 28 | 7 / 28 | 7 / 28 | 7 / 28 | 7 / 28 | 7 / 28 | 7 / 28 |
+
+- The larger record costs nothing measurable: `Main` 0.312 to 0.313 ms with 400 materials and with 8.
+- With one material automatic binds the group, and `Main` is the bind groups' 0.273 ms where `main` read the record at
+  0.306.
+- `--out` and `--diff` find no pixel that differs between `main` and the branch with 400, 8 and 1 materials, nor between
+  `main` and the branch with `--material-records off`, in either multi-draw configuration.
+
+### Folding the extended variants on the record path (#604, proposal 4): measured, not built
+
+A record holds every texture slot whatever the material has, so a record program of an extended variant can draw the
+materials of its plain twin too (`ExtendedPlain` for the base program's, `ExtendedCoated` for `Coated`, `Extended` for
+`Layered`), which would halve the stock record programs and the pipelines a mixed scene breaks its runs on. Measured in a
+scratch build that sends each group read from a record through the twin (not in the tree): 64 materials,
+`--material-records on`, 5 alternating runs, 120 frames after 30 warm-up (26 December 2026, 15:51 to 16:01 UTC, load 0.9 to
+2.9), same adapter:
+
+| Scene | `Main` GPU ms, its own program | through the extended twin |
+|---|---:|---:|
+| stock materials (`pbrBindless` / `pbrBindlessExtendedPlain`) | 0.312 (0.308–0.314) | 0.301 (0.300–0.302) |
+| `--with coated-materials` (`Coated` / `ExtendedCoated`) | 0.339 (0.335–0.348) | 0.335 (0.332–0.340) |
+| `--with sheen-materials` (`Layered` / `Extended`) | 0.352 (0.351–0.365) | 0.369 (0.365–0.380) |
+| `--with mixed-materials` | 0.376 (0.374–0.379) | 0.378 (0.377–0.382) |
+
+- The images are the same, pixel for pixel, in all four scenes (`--diff`, maximum difference 0).
+- Folding costs the fragment nothing for stock and coated materials here, and 4.8% of `Main` for sheen ones.
+- It saved no call in `--with mixed-materials` (28 main-pass calls either way): that scene's four kinds are four pipelines
+  folded too, because a material with detail maps draws through its program's featured entries. Where a variant occurs
+  beside its twin, a coated material beside one with a textured coat say, folding would leave one pipeline for the two;
+  going by this scene's 28 main-pass and 112 shadow calls over four pipelines against 7 and 28 over one, that is 7
+  main-pass calls, 7 count draws and 28 shadow calls a pair. That was not measured: no option of the tool makes such a
+  scene.
+- Not decided here: it is three programs fewer against 5% on one of them, read through Dozen.
 
 ## Motion vectors in batches (#525)
 
@@ -1260,7 +1360,8 @@ scene: the GI frame differed from run to run. On the RX 6900 XT machine above, a
 ### Lights and shadow views in a storage buffer (#545)
 
 The scene lights and shadow views moved out of the 49,616-byte frame uniform block into one storage buffer,
-`frameLights`: the lights first, then the shadow views. The limits stay at 64 lights and 384 views.
+`frameLights`: the lights first, then the shadow views. The limits stay at 64 lights and 384 views (both became
+budgets since: [lights](#step-3-up-to-1024-lights), [shadow views](#shadow-views-beyond-384-583)).
 
 Measured on the RX 6900 XT machine above (Windows 11), 1280x720, at cbc3377 (with #550 and `main` at 9b0d2ea merged
 in). Before is `main` at 9b0d2ea unless the table says otherwise. Each side ran twice, in the order before, after,
@@ -1617,6 +1718,86 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 - **Images**, `--out` then `--diff` against b92c12a on both backends: no pixel differs in `--scenario lights`, `--scenario
   shadows`, the fog and `--with all` rows of step 2, the GI row above, and 50,000 GPU-driven multi-draw instances with
   lights. The probes sum a hit's lights in another order now, which could move last bits; it moved none here.
+
+### Shadow views beyond 384 (#583)
+
+`ShadowFeature.ViewBudget` replaces the limit of 384 views: 384 by default, 4,096 at most, which is what an 8192 atlas
+holds in 128-texel tiles. `--shadow-views` sets it and `--shadow-atlas` the atlas; with `--share-shadow-atlas true` the
+scene's shadowed point lights are lowered together until they fit, so their count decides the views. Under the table,
+`--passes true` prints each row's views, the frame's limit and the lights left without a shadow.
+
+```sh
+# 63, 127, 340 and 640 shadowed point lights beside the sun: 382, 766, 2,044 and 3,844 views
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "CPU path" --point-lights 127 --shadowed-lights 127 --share-shadow-atlas true --shadow-views 4096 --passes true --backend dawn-d3d12,vulkan
+# the same with 340 and 640 lights and --shadow-atlas 8192; with --moving 500; with --shadow-redraw true; and --only "GPU-driven"
+```
+
+**The CPU's side alone, on an Apple M3 Max**: the scene above through `PbrRenderer.RenderFrame` on a backend that
+records and draws nothing, so without a backend's encoding and without any GPU time (the session that made the
+change had no GPU; its harness is in #620). Whole frame, ms, medians of three runs of 150 frames:
+
+| Shadowed point lights | Views | Every local view kept | 500 instances moving | Every view drawn (`--shadow-redraw true`) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 4 | 4.52 (4.52-4.63) | 4.93 (4.82-4.96) | |
+| 63 | 382 | 4.66 (4.63-4.74) | 10.66 (10.50-10.80) | 11.93 (11.91-12.55) |
+| 127 | 766 | 4.78 (4.75-4.80) | 15.97 (14.76-16.16) | 19.05 (17.50-19.14) |
+| 340 | 2,044 | 4.94 (4.94-5.02) | 30.09 (28.14-30.78) | 38.78 (35.22-38.90) |
+| 640 | 3,844 | 5.18 (5.18-5.21) | 48.86 (48.52-49.83) | 64.30 (64.20-65.55) |
+
+The machine was shared with other builds while these ran (2026-12-26, 04:13-04:17 UTC, load average 5.6-6.5 on 14
+cores).
+
+- **Kept views are nearly free**, 3,462 more of them 0.5 ms: the budget bounds the frames that draw their views.
+- **A drawn view costs the CPU 15 to 19 microseconds here**, its casters' culling and recording. That is why
+  the default stays at 384.
+- **500 moving instances cost nearly what drawing every view does**, though a third of the views are drawn (118 of 382,
+  1,127 of 3,844), on `main` as here. The figures fit what the code does, and it was not profiled: the first face a point
+  light draws lists the casters near the light by testing every caster of the frame (#506 item 4), about 0.1 ms a light
+  at 12,500 casters, and the moving instances reach a face of most lights. So the CPU's cost follows the lights that
+  draw any face, times the casters.
+- **At 382 views nothing moves**, against `main` at 9bf49c9, five alternating runs a side of 300 frames (03:47-03:50
+  UTC, load 3.8-6.0), `main` / this change: 4.28 (4.20-4.55) / 4.27 (4.23-4.61) kept, 10.59 (10.03-11.46) / 10.20
+  (10.07-10.64) with 500 instances moving, 12.19 (11.63-12.58) / 11.63 (11.50-12.20) with every view drawn, and 4.09
+  (4.03-4.35) / 4.09 (4.02-4.33) without local lights. What a backend is handed is the same too: this scene's frame is
+  79,309 commands with its 382 views kept, 98,257 with every view drawn and 693,926 GPU-driven, and each stream is
+  bit for bit `main`'s, as is every buffer the frame uploads but the 464-byte frame block, which now carries the view
+  count. Every program the engine compiles is byte for byte `main`'s.
+- **GPU-driven**, the frame's views stop at 894 with 12,500 instances at three levels, where their visible lists fill
+  one storage binding (340 lights asked for 2,044 views and 148 got their shadows), and each view records one
+  indirect call a group: 229,582 for 382 views of 600 groups, 3.98 ms a frame against 0.60 with the sun alone, 7.47
+  for 766 views and 8.92 for 892 (three runs each; 3.91 on `main` against 3.88 at 382 views, four alternating runs).
+
+**On the RX 6900 XT**, native Windows, Dawn on D3D12 (the vendored library) / the Vulkan backend, at a92c683, the
+commands above, one run each of 60 frames after 10 with the CPU 5-17% busy before it (the whole run is in
+[#620](https://github.com/ParadiseEngine/ParadiseEngine/pull/620#issuecomment-8090108358)). No device error in any
+row. CPU path, ms:
+
+| Lights | Views | Drawn a frame | `Shadow.Atlas` | `Main` | `cpu.Compile` | Frame |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 127 | 766 | 4, the rest kept | 0.786 / 0.762 | 1.704 / 1.420 | 3.83 / 3.57 | 26.22 / 14.63 |
+| 127 | 766 | 294 (`--moving 500`) | 1.573 / 1.486 | 1.704 / 1.442 | 21.66 / 21.14 | 48.34 / 33.12 |
+| 127 | 766 | all (`--shadow-redraw true`) | 2.359 / 2.179 | 1.704 / 1.418 | 27.83 / 26.37 | 56.53 / 38.73 |
+| 340 | 2,044 | 4, the rest kept | 0.786 / 0.762 | 3.867 / 3.240 | 4.21 / 5.05 | 30.09 / 20.95 |
+| 340 | 2,044 | 771 (`--moving 500`) | 2.949 / 2.713 | 3.932 / 3.305 | 52.37 / 50.95 | 88.85 / 67.28 |
+| 340 | 2,044 | all (`--shadow-redraw true`) | 5.046 / 4.539 | 3.867 / 3.268 | 66.29 / 67.47 | 110.53 / 86.09 |
+| 640 | 3,844 | 4, the rest kept | 0.786 / 0.762 | 7.274 / 6.108 | 4.19 / 3.48 | 34.05 / 19.50 |
+| 640 | 3,844 | 1,461 (`--moving 500`) | 5.046 / 4.567 | 7.406 / 6.255 | 96.69 / 98.46 | 146.26 / 122.50 |
+| 640 | 3,844 | all (`--shadow-redraw true`) | 8.913 / 8.060 | 7.340 / 6.178 | 118.73 / 120.14 | 183.01 / 149.49 |
+
+- **Kept views cost the GPU nothing**: `Shadow.Atlas` is the sun's 0.79 / 0.76 ms at every count. Drawing all 3,844
+  takes it 8.9 / 8.1 ms. `Main` grows with the lights that shade, which grow with the views here.
+- **At 382 views nothing moves on a GPU either**, `main` at fa3bb01 against a92c683, four alternating runs a side:
+  `Shadow.Atlas` 0.786 / 0.760 and `Main` 1.049 / 0.89 on both sides, within a timer step on D3D12 and 0.01 ms on
+  Vulkan, kept, moving and redrawn, and the images are `main`'s bit for bit.
+- **GPU-driven wants multi-draw.** 766 views are 460,366 indirect calls a frame: the Vulkan backend submits them in
+  48 ms (`Shadow.Atlas` 16.6 ms), and with multi-draw 20,682 calls in 2.7 ms (11.6 ms). Dawn on D3D12 takes 17 s a
+  frame for 382 views without multi-draw, on `main` as here, and 0.1 to 0.4 s with it.
+- **Dawn loses the device where one pass holds too many multi-draw calls** (`Too many multiDrawIndexedIndirect calls to
+  validate`): between 174,704 and 177,632 of them, on `main` as here. The stock scene's 27 runs a view stay under it
+  at 4,096 views; `--meshes 4000` with 60 shadowed lights passes it. Nothing limits the views for it.
+- **The records' dispatch** (above 4,194,240 records): `main` at 382 views and `--meshes 4000` (some 11,450 groups) is
+  refused every frame on D3D12 (`Dispatch workgroup count X (68337) exceeds max compute workgroups per dimension`);
+  a92c683 draws `364 views of at most 366`.
 
 ### The diffuse loses what the reflection takes (#593)
 

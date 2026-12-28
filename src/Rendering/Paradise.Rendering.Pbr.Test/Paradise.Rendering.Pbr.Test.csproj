@@ -14,7 +14,10 @@
   <ItemGroup>
     <!-- Compile fixtures through the include path used by game extension shaders. -->
     <SlangShader Include="Shaders/*.slang" />
-    <SlangShader Update="Shaders/lavaFixture.slang;Shaders/parameterLayoutFixture.slang;Shaders/instancedMaterialFixture.slang;Shaders/refractionFixture.slang" MaterialParameters="true" />
+    <SlangShader Update="Shaders/lavaFixture.slang;Shaders/parameterLayoutFixture.slang;Shaders/instancedMaterialFixture.slang;Shaders/refractionFixture.slang;Shaders/recordProgramFixture.slang;Shaders/wideBlockFixture.slang" MaterialParameters="true" />
+    <!-- A whole program's record program (MaterialProgramOptions.RecordProgram): the same source under
+         PARADISE_PBR_BINDLESS_MATERIAL, which indexes an unbounded array of textures. -->
+    <SlangShader Update="Shaders/recordProgramFixture.bindless.slang;Shaders/wideBlockFixture.bindless.slang" SpirvOnly="true" />
     <SlangIncludeDir Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/" />
     <!-- Track shared includes so changes rebuild fixtures against the current layout. -->
     <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/Common/**/*.slang" />
@@ -26,8 +29,9 @@
          each with bindings of its own; rawSurface opts out, for a binding the generator would refuse. -->
     <SlangSurfaceShader Include="Shaders/Surfaces/*.slang" />
     <SlangSurfaceShader Update="Shaders/Surfaces/rawSurface.slang" MaterialParameters="false" />
-    <!-- Reads its material through the accessors, so it is built to read records too (MaterialRecordTests). -->
-    <SlangSurfaceShader Update="Shaders/Surfaces/recordSurface.slang" Bindless="true" />
+    <!-- Read their materials through the accessors, glowSurface its own parameters too, so they are built to read records
+         as well (MaterialRecordTests). -->
+    <SlangSurfaceShader Update="Shaders/Surfaces/recordSurface.slang;Shaders/Surfaces/glowSurface.slang;Shaders/Surfaces/gainsSurface.slang" Bindless="true" />
   </ItemGroup>
 
   <ItemGroup>

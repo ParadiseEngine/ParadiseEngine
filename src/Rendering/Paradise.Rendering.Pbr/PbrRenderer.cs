@@ -95,6 +95,7 @@ public sealed partial class PbrRenderer : IDisposable
             CoverageGroup = () => _programs.CoverageGroup,
             ParallaxIgnored = name => LogParallaxIgnored(_log, name ?? "(unnamed)"),
             ReadsRecords = _programs.ReadsRecords,
+            RecordParameters = _programs.RecordParametersOf,
             RecordGroup = () => _programs.RecordGroup,
         };
         _ctx.Materials = Materials;
@@ -305,16 +306,37 @@ public sealed partial class PbrRenderer : IDisposable
     /// entry points and <see cref="MaterialProgramOptions"/> the program was registered with, and its group-2 layout
     /// must be the one the program's materials were built with. A program that fails either is refused before
     /// anything changes, so the registered one keeps drawing. Otherwise the program's cached pipelines are destroyed
-    /// and rebuild on their next use. Shader hot reload (<c>Paradise.Rendering.ShaderReload</c>) calls this.</remarks>
+    /// and rebuild on their next use. Shader hot reload (<c>Paradise.Rendering.ShaderReload</c>) calls this. A program
+    /// registered with a <see cref="MaterialProgramOptions.RecordProgram"/> is left without one, which was compiled from the
+    /// source before the edit: its materials draw from their bind groups until
+    /// <see cref="ReloadMaterialProgram(int, ShaderProgramDesc, ShaderProgramDesc)"/> replaces both.</remarks>
     /// <exception cref="ArgumentException">No custom program is registered as <paramref name="programId"/>.</exception>
     /// <exception cref="InvalidOperationException">The program is invalid, not layout-compatible with the frame, or
     /// changes the program's group-2 layout; the message names the binding.</exception>
-    public void ReloadMaterialProgram(int programId, ShaderProgramDesc program)
+    public void ReloadMaterialProgram(int programId, ShaderProgramDesc program) => ReloadProgram(programId, program, null);
+
+    /// <summary>Replaces a registered custom program's shaders and its record program together
+    /// (<see cref="MaterialProgramOptions.RecordProgram"/>), as <see cref="ReloadMaterialProgram(int, ShaderProgramDesc)"/>
+    /// replaces the first: its materials keep drawing from their records, with the replacement.</summary>
+    /// <remarks>A material gets its record when it is made and never later: one made while the program had no record program,
+    /// after <see cref="ReloadMaterialProgram(int, ShaderProgramDesc)"/> say, keeps its bind group when this brings one back,
+    /// and <see cref="PbrPathReport.Records"/> counts it under <see cref="PbrRecordReason.NoRecordProgram"/>.</remarks>
+    /// <exception cref="InvalidOperationException">Also where <paramref name="recordProgram"/> is not a record program of
+    /// this engine's headers.</exception>
+    public void ReloadMaterialProgram(int programId, ShaderProgramDesc program, ShaderProgramDesc recordProgram)
+    {
+        ArgumentNullException.ThrowIfNull(recordProgram);
+        ReloadProgram(programId, program, recordProgram);
+    }
+
+    private void ReloadProgram(int programId, ShaderProgramDesc program, ShaderProgramDesc? recordProgram)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(program);
         if (_rendering) throw new InvalidOperationException("Reload material programs between frames.");
-        _programs.Reload(Materials, programId, program);
+        _programs.Reload(Materials, programId, program, recordProgram);
+        // Whether its materials draw from their records follows the programs it came with.
+        Pipeline.Find<GpuDrivenFeature>()?.Scene.InvalidateGroups();
     }
 
     /// <summary>Replaces a registered surface shader's programs, every pass's, under its ID, keeping its materials and
@@ -836,6 +858,7 @@ public sealed partial class PbrRenderer : IDisposable
     internal int SkinnedPipelineVariantCountForTest => _programs.SkinnedPipelineCount;
     internal int CustomProgramCountForTest => _programs.CustomProgramCount;
     internal int SurfacePipelineCountForTest(SurfacePass pass) => _programs.SurfacePipelineCount(pass);
+    internal int RecordPipelineCountForTest => _programs.RecordPipelineCount;
     internal int PackedDrawCapacityForTest => _ctx.Frame.Draws.Length;
     internal int JointCapacityForTest => _ctx.JointCapacity;
     internal bool FramePackingEnabledForTest => _ctx.Frame.Packed;

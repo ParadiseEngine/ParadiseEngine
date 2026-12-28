@@ -9,9 +9,9 @@ static const float PI = 3.14159265359;
 // frame's own count is sceneLightCount(): loop to that. Mirrored by FrameUniformsGpu.MaxSceneLights.
 static const int MaxSceneLights = 1024;
 
-// Shadow views a frame may plan, independent of the light count and the physical atlas extent.
-// Mirrored by FrameUniformsGpu.MaxShadowViews.
-static const int MaxShadowViews = 384;
+// The most shadow views any frame plans, whatever the host's budget (ShadowFeature.ViewBudget). No table is sized by it;
+// a frame's own count is shadowViewCount(): loop to that. Mirrored by FrameUniformsGpu.MaxShadowViews.
+static const int MaxShadowViews = 4096;
 
 struct SceneLight
 {
@@ -51,7 +51,7 @@ struct FrameUniforms
     float4   clusterParams;  // x: tilesX, y: tilesY, z: zSlices, w: cluster far (x<1 disables)
     float4   shadowSettings; // x: 1/atlasSize, y: tonemap mode, z: exposure, w: white
     float4   time;           // x: elapsed seconds (procedural material animation), y: TAA sample (0 without TAA), zw unused
-    float4   shadowFilter;   // x: maximum PCSS radius in texels, y: cascade blend fraction, z: frameLights element of shadow view 0
+    float4   shadowFilter;   // x: maximum PCSS radius in texels, y: cascade blend fraction, z: frameLights element of shadow view 0, w: shadow view count
     // Inverse of the camera view-projection: how a screen-space effect turns a pre-pass depth
     // back into a world position, instead of storing positions at 32-bit float per pixel.
     float4x4 invViewProj;
@@ -94,6 +94,13 @@ SceneLight sceneLight(int i)
     light.shadowAtlas = frameLights[i].words[4];
     light.sizeParams = frameLights[i].words[5];
     return light;
+}
+
+/// The shadow views this frame planned: shadow view v is one for v from 0 to this count - 1. A light's own are
+/// light.shadowAtlas.y views from light.spotAngles.z.
+int shadowViewCount()
+{
+    return (int)frame.shadowFilter.w;
 }
 
 /// Shadow view v's element of frameLights; a light's views are v = light.spotAngles.z + face.

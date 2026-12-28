@@ -1,6 +1,6 @@
 namespace Paradise.Rendering.Pbr;
 
-/// <summary>What replacing a registered custom program (<see cref="PbrRenderer.ReloadMaterialProgram"/>) checks beyond
+/// <summary>What replacing a registered custom program (<see cref="PbrRenderer.ReloadMaterialProgram(int, ShaderProgramDesc)"/>) checks beyond
 /// registration and the group-2 layout.</summary>
 internal static class MaterialProgramReplacement
 {

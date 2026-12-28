@@ -121,14 +121,25 @@ the same frame. The path needs instancing and `IRenderer.SupportsIndirectFirstIn
 `rendering.gpuDriven` switch (on by default); without them the frame stays on the CPU path, which
 remains the default. `GpuDrivenTests` compares its frames, visible lists and uploads with the CPU path.
 
-Where the backend has bindless tables (`IRenderer.SupportsBindless`: the Vulkan backend), the main pass reads
+Where the backend has bindless tables (`IRenderer.SupportsBindless`: the Vulkan backend), the main pass can read
 each of these instances' materials from a record in one table instead of binding a group for it (#604), so a
-multi-draw spans materials: a scene of 400 materials draws in the calls of one. `scene.Visibility.MaterialRecords`
-(default true) turns that off, and the image is the same either way. It serves materials of the built-in program
-and of a surface shader built with `Bindless="true"`, up to `PbrRenderer.MaxMaterialRecords` (4,096) at once; the
-others keep their bind groups in the same frame. Reading a record costs a fragment a little (12% of `Main` in the
-benchmark's scene on one device), so a scene of few materials may prefer it off: see
-[material records](../../../docs/development/rendering.md#material-records).
+multi-draw spans materials: a scene of 400 materials draws in the calls of one. The image is the same either way.
+`scene.Visibility.MaterialRecords` is `PbrMaterialRecords.Automatic` by default, `On` or `Off`: reading a record costs
+every fragment a little (2 to 11% of `Main` in the benchmark's scene on a native driver, more the larger the frame) and
+saves calls where materials share meshes, so automatic reads records only where the GPU-driven groups hold at least
+`scene.Visibility.MaterialRecordThreshold` distinct materials with a record. Its default, 64, is the lowest count tried
+where the frame was clearly faster from records on a native driver. Where calls are dear, as through a translation layer
+such as Mesa's Dozen, set it to 2.
+
+A material has a record when its program has a record program (the built-in program; a surface shader built with
+`Bindless="true"`; a whole program registered with `MaterialProgramOptions.RecordProgram`), a record can hold the
+program's own bindings (one uniform block of at most 208 bytes and 2D textures at bindings 7 to 22, declared with
+`materialParameterBlock` and `materialParameterTexture` and set through the generated parameters type), and the table
+has room, up to `PbrRenderer.MaxMaterialRecords` (4,096) at once. The others keep their bind groups in the same frame,
+and `PbrRenderer.LastPathReport.Records(reason)` says how many for which reason: `RecordsOff`, `BelowThreshold`,
+`OwnBindings`, `NoRecordProgram`, `TableFull`, or `NoBindlessTables` on another backend. See
+[material records](../../../docs/development/rendering.md#material-records) and
+[the shader API](Shaders/SHADER_API.md#a-programs-own-parameters-in-a-record).
 
 ### What stays off the path
 
@@ -361,7 +372,8 @@ or none, before its layout checks, naming both versions: rebuild the shader agai
 runs with. A name a version replaced stays as a deprecated shim for that version, so the shader still
 builds and draws, with an MSBuild warning (`SLANG31200`) at each use that names the replacement.
 Shader API 5 adds accessors that read a material however its program was compiled, from its bind group or
-from its record: a surface shader that reads through them can be drawn from records.
+from its record, and shader API 6 macros that declare a program's own block and textures both ways: a surface
+shader or a whole program written with them can be drawn from records, its own parameters included.
 
 ## Typed material parameters
 
@@ -382,6 +394,12 @@ lava.Flow = 0.8f; // reaches the GPU before the next frame, allocating nothing
 
 See [runtime render assets](../../../docs/development/runtime-render-assets.md#typed-material-parameters)
 for what is generated, what is checked and what is refused.
+
+The same type sets a program's parameters where the GPU-driven path draws its materials from
+[records](../../../docs/development/rendering.md#a-programs-own-parameters): declare the block and the textures with
+`materialParameterBlock` and `materialParameterTexture` instead of their bindings
+([the shader API](Shaders/SHADER_API.md#a-programs-own-parameters-in-a-record)), and a change still reaches the GPU
+before the next frame, in the record as in the material's own buffer.
 
 ## DDGI debugging
 
@@ -477,8 +495,9 @@ A frame shades the first lights of `scene.Lights`, so put the ones that matter f
 hold more. `LastDroppedLights` counts those left out, and the first frame that leaves any out logs a warning.
 What a light costs is mostly the pixels it reaches: on an RX 6900 XT at 1920x1080, 1,024 lights spread over
 the benchmark's field took the main pass from 1.11 to 2.10 ms, and 1,024 crowded on a sixteenth of it to
-7.54 ms (Dawn, D3D12); assigning them to froxels took 0.33 ms or less. Shadows have limits of their own
-([SHADOWS.md](SHADOWS.md)).
+7.54 ms (Dawn, D3D12); assigning them to froxels took 0.33 ms or less. Shadows have a budget of their own,
+`ShadowFeature.ViewBudget`: 384 shadow views a frame by default, up to 4,096
+([SHADOWS.md](SHADOWS.md#view-budget-583)).
 
 ## How many decals and fog volumes a frame holds
 

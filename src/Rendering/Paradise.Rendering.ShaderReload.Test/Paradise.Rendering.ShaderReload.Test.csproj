@@ -17,8 +17,10 @@
     <SlangIncludeDir Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/" />
     <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/Common/**/*.slang" />
     <SlangShaderInclude Include="$(MSBuildThisFileDirectory)../Paradise.Rendering.Pbr/Shaders/Surface/**/*.slang" />
-    <!-- One surface shader without a vertex hook and one with, which the run-time generation must give as the build does. -->
+    <!-- One surface shader without a vertex hook, one with, and one built to read records too, which the run-time
+         generation must give as the build does. -->
     <SlangSurfaceShader Include="Shaders/Surfaces/*.slang" />
+    <SlangSurfaceShader Update="Shaders/Surfaces/emberSurface.slang" Bindless="true" />
   </ItemGroup>
 
   <ItemGroup>

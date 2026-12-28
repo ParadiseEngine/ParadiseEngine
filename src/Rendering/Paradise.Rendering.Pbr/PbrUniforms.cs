@@ -51,7 +51,7 @@ public struct FrameLightGpu
 
 /// <summary>lighting.slang's <c>FrameUniforms</c>: the camera and frame constants.</summary>
 /// <remarks>The lights and shadow views travel in the <c>frameLights</c> storage buffer
-/// (<see cref="FrameLightGpu"/>); <see cref="ShadowFilter"/>.z says where the views start.</remarks>
+/// (<see cref="FrameLightGpu"/>); <see cref="ShadowFilter"/>.z says where the views start and .w how many the frame planned.</remarks>
 public partial struct FrameUniformsGpu
 {
     /// <summary>The most scene lights any frame shades, whatever its <see cref="PbrRenderer.LightBudget"/>. No table or
@@ -61,9 +61,10 @@ public partial struct FrameUniformsGpu
     /// <summary><see cref="FrameLightSetsGpu.Sun"/> of a frame without a directional light.</summary>
     public const uint NoSunLight = uint.MaxValue;
 
-    /// <summary>Shadow views a frame may plan: up to four views per directional light, one per spot,
-    /// and six per point light, all packed into one independently sized depth atlas.</summary>
-    public const int MaxShadowViews = 384;
+    /// <summary>The most shadow views any frame plans, whatever its <see cref="ShadowFeature.ViewBudget"/>: up to four
+    /// per directional light, one per spot and six per point light. No table or buffer is sized by it: it is what the
+    /// largest atlas (8192) holds in the smallest tiles (128), so no frame could place more.</summary>
+    public const int MaxShadowViews = 4096;
 }
 
 /// <summary>lighting.slang's <c>FrameLightSets</c>: what the frame's light sets hold beyond the lights.</summary>
