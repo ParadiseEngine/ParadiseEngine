@@ -385,7 +385,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
                 LightsWithoutShadow - LightsPastViewLimit, _atlasSize, FrameUniformsGpu.MaxShadowViews);
     }
 
-    [LoggerMessage(EventId = 98, Level = LogLevel.Warning,
+    [LoggerMessage(EventId = 102, Level = LogLevel.Warning,
         Message = "{Casting} lights cast shadows and {Without} have none: the views of {PastLimit} would pass the frame's limit of {Limit} ({LimitSource}), and the {AtlasSize}-texel atlas had no room for {NoRoom}. Raise ShadowFeature.ViewBudget (at most {Max}) or AtlasSize, set ShareAtlas, or give the lights that matter a higher ShadowPriority.")]
     private static partial void LogLightsWithoutShadow(ILogger logger, int casting, int without, int pastLimit, int limit,
         string limitSource, int noRoom, uint atlasSize, int max);
