@@ -39,10 +39,37 @@ public class SdfRendererGpuTests
     /// <param name="InteriorMismatches">Mismatches no rounding difference between float pipelines excuses.</param>
     private readonly record struct Agreement(int Total, int Hits, int Interior, int Mismatches, int InteriorMismatches);
 
-    private static Agreement CompareWithCpuField(byte[] pixels, SdfScene scene)
+    /// <summary>What the CPU field predicts of one pixel.</summary>
+    /// <param name="Stable">The color holds across the pixel's interior (<see cref="TestFrame.Interior"/>).</param>
+    private readonly record struct CpuPixel((int R, int G, int B) Color, bool Hit, bool Stable);
+
+    /// <summary>The CPU field's prediction of every pixel of an emission-only scene.</summary>
+    /// <remarks>Five rays a pixel, each folding every shape at every step: seconds for a grid scene, so a test that
+    /// compares several frames of one scene makes its image once.</remarks>
+    private static CpuPixel[] CpuImage(SdfScene scene)
     {
         var field = new SdfField();
         field.Set(scene);
+        var image = new CpuPixel[Size * Size];
+        Parallel.For(0, (int)Size, y =>
+        {
+            for (var x = 0; x < Size; x++)
+            {
+                var center = TestFrame.PixelCenter(x, y);
+                var expected = Expected(field, scene, center, out var hit);
+                var stable = true;
+                foreach (var offset in TestFrame.Interior)
+                    stable &= TestFrame.Near(Expected(field, scene, center + offset, out _), expected, 6);
+                image[y * (int)Size + x] = new CpuPixel(expected, hit, stable);
+            }
+        });
+        return image;
+    }
+
+    private static Agreement CompareWithCpuField(byte[] pixels, SdfScene scene) => CompareWithCpuField(pixels, CpuImage(scene));
+
+    private static Agreement CompareWithCpuField(byte[] pixels, CpuPixel[] image)
+    {
         var hits = 0;
         var interior = 0;
         var mismatches = 0;
@@ -51,12 +78,8 @@ public class SdfRendererGpuTests
         {
             for (var x = 0; x < Size; x++)
             {
-                var center = TestFrame.PixelCenter(x, y);
-                var expected = Expected(field, scene, center, out var hit);
+                var (expected, hit, stable) = image[y * (int)Size + x];
                 if (hit) hits++;
-                var stable = true;
-                foreach (var offset in TestFrame.Interior)
-                    stable &= TestFrame.Near(Expected(field, scene, center + offset, out _), expected, 6);
                 if (stable) interior++;
                 if (TestFrame.Near(TestFrame.Pixel(pixels, Size, x, y), expected, 12)) continue;
                 mismatches++;
@@ -132,7 +155,8 @@ public class SdfRendererGpuTests
         await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.Cone", "Sdf.Scene", "Sdf.Composite"])).IsTrue();
         await Assert.That(cone.Ran).IsTrue();
         await Assert.That(feature.UsedCone).IsTrue();
-        var started = CompareWithCpuField(on, scene);
+        var image = CpuImage(scene);
+        var started = CompareWithCpuField(on, image);
 
         // Off, the frame runs the grid programs it always did, from the eye.
         switches.Set(SdfFeatures.Cone.Id, false);
@@ -141,7 +165,7 @@ public class SdfRendererGpuTests
         await Assert.That(cone.Ran).IsFalse();
         await Assert.That(feature.UsedGrid).IsTrue();
         await Assert.That(feature.UsedCone).IsFalse();
-        var marched = CompareWithCpuField(off, scene);
+        var marched = CompareWithCpuField(off, image);
 
         // Either way the field's own pixels, and the same frame again once it is back on.
         await Assert.That(started.InteriorMismatches).IsEqualTo(0);
@@ -204,8 +228,9 @@ public class SdfRendererGpuTests
         await Assert.That(differing).IsLessThan((int)(Size * Size) / 200);
         // And they disagree with the CPU field nowhere the march from the eye does not. (At this
         // orthographic camera's far grazing ground both do, alike.)
-        var started = CompareWithCpuField(pixels, scene);
-        var fromEye = CompareWithCpuField(marched, scene);
+        var image = CpuImage(scene);
+        var started = CompareWithCpuField(pixels, image);
+        var fromEye = CompareWithCpuField(marched, image);
         await Assert.That(started.InteriorMismatches).IsLessThanOrEqualTo(fromEye.InteriorMismatches);
         if (!orthographic) await Assert.That(started.InteriorMismatches).IsEqualTo(0);
         // Every pole and wire shows.
