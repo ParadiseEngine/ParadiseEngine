@@ -251,14 +251,14 @@ public class SdfStandInTests
             }
             return scene;
         }
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), size, size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), size, size);
         var chosen = TestFrame.Render(backend, renderer, Row(resolved: false));
         var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
         await Assert.That(feature.InstanceCount).IsEqualTo(8);
         await Assert.That(feature.StandInCount).IsEqualTo(7);
 
         // The same frame as one whose instances name the groups it chose, to the byte.
-        using var placing = new SdfRenderer(backend, new FeatureSwitches(), size, size);
+        using var placing = TestFrame.Renderer(backend, new FeatureSwitches(), size, size);
         var placed = TestFrame.Render(backend, placing, Row(resolved: true));
         await Assert.That(placing.Pipeline.Find<SdfSceneFeature>()!.StandInCount).IsEqualTo(0);
         await Assert.That(chosen.AsSpan().SequenceEqual(placed)).IsTrue();

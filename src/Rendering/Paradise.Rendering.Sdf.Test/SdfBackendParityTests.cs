@@ -41,7 +41,7 @@ public class SdfBackendParityTests
 
     private static byte[] Render(IReadbackRenderer backend, SdfScene scene)
     {
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         for (var i = 0; i < 3; i++) renderer.RenderFrame(scene);
         return backend.ReadbackColor(out _, out _).ToArray();
     }

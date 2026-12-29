@@ -20,6 +20,13 @@ internal static class TestFrame
         }
     }
 
+    /// <summary>A renderer that builds the scene and probe programs its frames run, and no others.</summary>
+    /// <remarks>A device compiles each program anew, and lavapipe keeps none between devices: built up front, as a
+    /// game's renderer builds them, they took 228 of the suite's 344 seconds on Vulkan in CI.
+    /// <see cref="SdfComputeProgramTests"/> builds them all.</remarks>
+    public static SdfRenderer Renderer(IRenderer backend, FeatureSwitches switches, uint width, uint height) =>
+        new(backend, switches, width, height, logger: null, buildsProgramsUpFront: false);
+
     /// <summary>A scene whose pixels are predictable: flat sky, no ambient, no tone curve.</summary>
     public static SdfScene LinearScene(SdfCamera camera) => new()
     {

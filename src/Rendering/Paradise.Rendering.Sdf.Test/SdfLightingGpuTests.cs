@@ -72,7 +72,7 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = DarkScene(GroundCamera());
         scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
         // Two units up, pointing straight down: full strength within 20° of the axis, none past 30°.
@@ -112,7 +112,7 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var emission = new Vector3(1f, 0.25f, 0f);
         var eye = new Vector3(0f, 0f, 5f);
         var scene = TestFrame.LinearScene(TestFrame.Perspective(eye, Vector3.Zero));
@@ -165,7 +165,7 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.LinearScene(GroundCamera());
         scene.Sky = scene.Sky with { AmbientIntensity = 1f };
         // A mirror floor; the roughness is raised to the renderer's minimum of 0.03.
@@ -203,7 +203,7 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var frame = new WebGpuFrame(backend, renderer);
         var scene = DarkScene(GroundCamera());
         scene.Reflections = new SdfReflections { Enabled = true };
@@ -253,7 +253,7 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var frame = new WebGpuFrame(backend, renderer);
         // A sky of radiance 0.5 in every direction over grey ground, and nothing else lit.
         var scene = TestFrame.LinearScene(GroundCamera());
@@ -302,7 +302,7 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var frame = new WebGpuFrame(backend, renderer);
         var scene = DarkScene(GroundCamera());
         scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
@@ -364,7 +364,7 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var frame = new WebGpuFrame(backend, renderer);
         // Seen from behind the wall. Its lit face is at z = -1.2, a fifth of a cell behind the
         // probes at z = -1, which are bright; the ground behind it lies between them and the dark
@@ -402,7 +402,7 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = DarkScene(TestFrame.Orthographic(new Vector3(0f, 6f, -6f), Vector3.Zero, 6f));
         scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
         scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(0f, 1f, -1.25f), new Vector3(2.5f, 1f, 0.05f), 0f) with { Material = Matte(1f) });
@@ -443,7 +443,7 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var frame = new WebGpuFrame(backend, renderer);
         // The scene of probes_carry_a_lit_walls_color_onto_ground_the_light_misses: the ground
         // before the wall is lit by nothing but the wall's bounce, which every probe around it
@@ -501,7 +501,7 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.LinearScene(GroundCamera());
         var grey = new Vector3(0.5f);
         scene.Sky = new SdfSky { Zenith = grey, Horizon = grey, Ground = grey, AmbientIntensity = 1f };
@@ -540,7 +540,7 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var frame = new WebGpuFrame(backend, renderer);
         var scene = DarkScene(GroundCamera());
         scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
@@ -586,7 +586,7 @@ public class SdfLightingGpuTests
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
         var switches = new FeatureSwitches();
-        using var renderer = new SdfRenderer(backend, switches, Size, Size);
+        using var renderer = TestFrame.Renderer(backend, switches, Size, Size);
         // The wall from probes_occlude_the_sky_and_return_what_the_ground_bounces: under the bare
         // sky it shows (142, 142, 142), and lit from converged probes (124, 124, 124).
         var scene = TestFrame.LinearScene(GroundCamera());
@@ -619,7 +619,7 @@ public class SdfLightingGpuTests
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
         var switches = new FeatureSwitches();
-        using var renderer = new SdfRenderer(backend, switches, Size, Size);
+        using var renderer = TestFrame.Renderer(backend, switches, Size, Size);
         var scene = TestFrame.LinearScene(GroundCamera());
         scene.Sky = scene.Sky with { AmbientIntensity = 1f };
         scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
@@ -691,8 +691,8 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var steady = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
-        using var failing = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var steady = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
+        using var failing = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var failure = new FailingFeature();
         failing.Pipeline.Add(failure, SdfFeatureOrder.Gi + 1);
         var scene = TestFrame.LinearScene(GroundCamera());
@@ -739,8 +739,8 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var separate = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
-        using var inScene = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var separate = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
+        using var inScene = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.LinearScene(TestFrame.Perspective(new Vector3(2.5f, 2.2f, 4.5f), new Vector3(0f, 0.6f, 0f), MathF.PI / 3.5f, 0.5f));
         scene.Sky = scene.Sky with { AmbientIntensity = 1f };
         scene.Fog = new SdfFog { Enabled = true, Density = 0.15f };
@@ -778,7 +778,7 @@ public class SdfLightingGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = DarkScene(TestFrame.Perspective(new Vector3(0f, 0f, 5f), Vector3.Zero));
         scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 1f) with { Material = TestFrame.Emissive(4f, 4f, 4f) });
         // The silhouette is 17 pixels out.
@@ -818,7 +818,7 @@ public class SdfLightingGpuTests
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
         var switches = new FeatureSwitches();
-        using var renderer = new SdfRenderer(backend, switches, Size, Size);
+        using var renderer = TestFrame.Renderer(backend, switches, Size, Size);
         var scene = DarkScene(TestFrame.Perspective(new Vector3(0f, 0f, 5f), Vector3.Zero));
         scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 1f) with { Material = TestFrame.Emissive(1f, 1f, 1f) });
 

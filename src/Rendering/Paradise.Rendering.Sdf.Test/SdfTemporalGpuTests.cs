@@ -79,8 +79,8 @@ public class SdfTemporalGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var plain = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
-        using var temporal = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var plain = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
+        using var temporal = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.ParityScene();
         var expected = TestFrame.Render(backend, plain, scene).ToArray();
 
@@ -101,8 +101,8 @@ public class SdfTemporalGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var plain = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
-        using var temporal = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var plain = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
+        using var temporal = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         // A tube about 0.8 of a pixel across, the hit threshold included.
         var scene = DarkScene();
         scene.Shapes.Add(ThinTorus(0.02f));
@@ -132,8 +132,8 @@ public class SdfTemporalGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var steady = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
-        using var failing = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var steady = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
+        using var failing = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var failure = new FailingFeature();
         failing.Pipeline.Add(failure, SdfFeatureOrder.Temporal + 1);
         var scene = DarkScene();

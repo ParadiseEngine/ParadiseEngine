@@ -7,9 +7,10 @@ namespace Paradise.Rendering.Sdf;
 /// <summary>Holds renderer resources and frame data shared by SDF features.</summary>
 internal sealed class SdfContext : IDisposable
 {
-    public SdfContext(IRenderer renderer, uint width, uint height)
+    public SdfContext(IRenderer renderer, uint width, uint height, bool buildsProgramsUpFront)
     {
         Renderer = renderer;
+        BuildsProgramsUpFront = buildsProgramsUpFront;
         Width = Math.Max(1, width);
         Height = Math.Max(1, height);
         Targets = new GraphTextureRegistry(renderer);
@@ -32,6 +33,10 @@ internal sealed class SdfContext : IDisposable
     public BufferHandle ConeUniforms { get; }
 
     public IRenderer Renderer { get; }
+
+    /// <summary>Whether a feature builds in its constructor every program a frame may run.</summary>
+    public bool BuildsProgramsUpFront { get; }
+
     public GraphTextureRegistry Targets { get; }
     public BindGroupCache BindGroups { get; }
     public SamplerHandle LinearClampSampler { get; }

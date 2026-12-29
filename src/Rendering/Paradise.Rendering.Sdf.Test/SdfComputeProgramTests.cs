@@ -1,6 +1,7 @@
 namespace Paradise.Rendering.Sdf.Test;
 
-/// <summary>Every compute program the renderer ships, built as a pipeline on the backend the suite runs on.</summary>
+/// <summary>Every compute program the renderer ships, and every program a new renderer builds, as pipelines on the backend
+/// the suite runs on.</summary>
 /// <remarks>Dawn reports a pipeline its backend's compiler rejects as a validation error rather than
 /// an exception, and dispatching that pipeline then does nothing. On D3D12, FXC rejected the grid
 /// build's scan (a barrier in a loop it could not prove uniform, X3663), so the grid was never
@@ -40,5 +41,17 @@ public class SdfComputeProgramTests
         // The grid build alone has 26 entry points; the cone, fallback and probe programs add more.
         await Assert.That(built).IsGreaterThan(30);
         await Assert.That(failed).IsEmpty();
+    }
+
+    [Test]
+    public async Task a_new_renderer_builds_its_programs_up_front_without_a_validation_error()
+    {
+        using var backend = TestFrame.Backend(4);
+        if (backend is null) return;
+        TestBackend.PushValidationScope(backend);
+        using (new SdfRenderer(backend, new FeatureSwitches(), 4, 4))
+        {
+        }
+        await Assert.That(TestBackend.PopValidationScope(backend)).IsEmpty();
     }
 }

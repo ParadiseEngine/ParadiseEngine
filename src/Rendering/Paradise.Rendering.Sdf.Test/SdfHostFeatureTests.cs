@@ -89,7 +89,7 @@ public class SdfHostFeatureTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var plane = new DepthPlaneFeature(backend);
         renderer.Pipeline.Add(plane, SdfFeatureOrder.Scene + 1);
         var scene = TestFrame.ParityScene();
@@ -138,7 +138,7 @@ public class SdfHostFeatureTests
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
         var switches = new FeatureSwitches();
-        using var renderer = new SdfRenderer(backend, switches, Size, Size);
+        using var renderer = TestFrame.Renderer(backend, switches, Size, Size);
         var plane = new DepthPlaneFeature(backend) { Depth = 0.5f };
         renderer.Pipeline.Add(plane);
         var scene = TestFrame.ParityScene();
