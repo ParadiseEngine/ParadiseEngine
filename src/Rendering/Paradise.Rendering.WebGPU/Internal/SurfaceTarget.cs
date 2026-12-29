@@ -68,7 +68,7 @@ internal sealed class SurfaceTarget(SurfaceState surface) : IPresentationTarget
 
     public void Present()
     {
-        surface.Native.Present();
+        using (AutoreleasePool.Begin()) surface.Native.Present();
         // The texture belongs to the compositor again from here.
         ReleaseFrame();
     }

@@ -32,6 +32,11 @@ D3D12 backend where one is missed. From that follow:
   which releases them at the next frame.
 - A pipeline holds its shader modules, cached or not, since it may be built after its shader was destroyed
   (`WebGpuDevice.RetainShader`).
+- On Apple's platforms a surface presents inside an autorelease pool (`Internal/AutoreleasePool.cs`). Dawn autoreleases
+  a few objects for each presented frame, one of which holds the device, and a .NET thread drains no pool by itself.
+
+On macOS, `DawnObjects.AssertNoneLeft` (`src/Shared`) counts Dawn's live objects, so a test there fails for any one that is
+left; give a new native object's path one (`DeviceReleaseTests`, `SurfaceGpuTests` and the UI suites have them).
 
 Native and browser backends share the internal `RefCountedCache<TKey, TValue>` in
 `Paradise.Rendering`. Leases keep entries alive until the final release; `Clear` invalidates all

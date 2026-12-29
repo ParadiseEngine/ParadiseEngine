@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Paradise.WebGPU;
 
-// DawnInterop's are the assembly's only P/Invokes, and every type they pass is what Dawn's C API takes.
+// The assembly's P/Invokes, DawnInterop's and AutoreleasePool's, pass only what the native functions take.
 [assembly: DisableRuntimeMarshalling]
 
 namespace Paradise.Rendering.WebGPU.Internal;
