@@ -15,6 +15,7 @@ internal sealed class BuildSession
     private (long Mtime, long Size)? _index;
 
     public required BuildIndex Index { get; set; }
+    public required MaterialTextures Materials { get; init; }
     public required string Environment { get; init; }
     public required string? Profile { get; init; }
     public required ProjectOutputTarget Target { get; init; }
@@ -34,6 +35,11 @@ internal sealed class BuildSession
             if (_owners.TryGetValue(path, out var owners)) selected.UnionWith(owners);
             var asset = SidecarMeta.IsSidecarPath(path) ? SidecarMeta.AssetPathFor(path) : path;
             if (sources.IsUnderRoot(asset)) selected.Add(sources.Relative(asset));
+        }
+
+        foreach (var texture in Materials.Refresh(fileSystem, sources, changed))
+        {
+            selected.UnionWith(sources.PathsOf(texture).Select(sources.Relative));
         }
 
         // Output and external-input metadata are not covered by an assets-only watcher.

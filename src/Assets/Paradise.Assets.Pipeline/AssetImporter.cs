@@ -58,6 +58,18 @@ public sealed record ImportContext(
     /// <summary>The build's shared cooked model, when the runner provides one; null cooks per document.</summary>
     internal CookedModelCache? CookedModels { get; init; }
 
+    /// <summary>What the project's materials bind; null when the host supplies none.</summary>
+    internal MaterialTextures? Materials { get; init; }
+
+    /// <summary>The preset the materials binding this asset need, or null when none does; either answer is recorded as an input.</summary>
+    internal TexturePreset? MaterialPreset()
+    {
+        if (Materials is null || Meta is null) return null;
+        var preset = Materials.PresetOf(Meta.Guid);
+        (FileSystem as ObservedSources)?.NoteMaterialUse(Asset, preset);
+        return preset;
+    }
+
     /// <summary>Case-insensitive, with dot.</summary>
     public bool HasExtension(params ReadOnlySpan<string> extensions)
     {
