@@ -16,8 +16,8 @@ public class RendererReleaseTests
     /// <summary>Six PBR renderers, each on a backend of its own, drawn once and disposed one after another, leave on
     /// Windows fewer than 24 threads and 512 handles behind between them, and add less than 100 MB each to the process.</summary>
     /// <remarks>
-    /// <para>Collected after the loop, since finalizers are what free the WebGPU backend's native objects. Before #612's
-    /// fix each renderer kept about 150 MB, 50 threads and 2,300 handles on Dawn's D3D12 backend (RX 6900 XT): six added
+    /// <para>One native object that nobody releases keeps its device, adapter and instance. Before #612's
+    /// fix each renderer so kept about 150 MB, 50 threads and 2,300 handles on Dawn's D3D12 backend (RX 6900 XT): six added
     /// 878 MB, 300 threads and 13,738 handles, and a test class with a renderer a test ran out of memory.</para>
     /// <para>The threads and handles are the exact measure: a device chain that is still alive holds its driver's. The
     /// memory bound is a coarse one, because private bytes move with the allocator: with the fix the six added -39 MB

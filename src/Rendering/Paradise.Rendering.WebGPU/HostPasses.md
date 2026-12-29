@@ -26,7 +26,8 @@ Declare native work, which Noesis needs because its render device is native, wit
 that already drive a WebGPU device directly. `WebGpuRenderer.OverlayPass` has been removed.
 
 ```csharp
-// Construct once on the render thread; keep the UI renderer alive through submission.
+// Construct once on the render thread; keep the UI renderer alive through submission, and dispose it there
+// before the renderer.
 var callback = new WebGpuHostPass(noesis.RecordOverlay);
 
 // In IRenderFeature.Setup, declare this each frame:
@@ -50,8 +51,10 @@ renderer.Submit(scene.Record());
 ```
 
 The callback executes during submission, outside any open stream pass, after earlier
-passes and before later passes and frame capture. It must close all native passes it
-opens. The target is modeled as loaded and stored; declare additional native texture
+passes and before later passes and frame capture. It must end and release all native passes it
+opens (`using var pass = encoder.BeginRenderPass(...)`, then `pass.End()`): the binding's handles are plain values
+that no finalizer releases, and one left keeps the renderer's Dawn device for the life of the process. The encoder
+and the target stay the renderer's. The target is modeled as loaded and stored; declare additional native texture
 and buffer dependencies through `Reads` and `Writes`. A private target with no consumer
 is culled, including its callback. `SubmitOffscreen` supports explicit imported targets.
 

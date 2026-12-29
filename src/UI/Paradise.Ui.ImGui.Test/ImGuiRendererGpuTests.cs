@@ -28,11 +28,10 @@ public class ImGuiRendererGpuTests
             return;
         }
 
-        var device = ImGuiWebGpuRendererTests.TryCreateDevice();
-        if (device is null)
+        using var gpu = ImGuiWebGpuRendererTests.TryCreateDevice();
+        if (gpu is null)
         {
             backend.Dispose();
-            GpuRequirement.Skip("No WebGPU adapter available.");
             return;
         }
 
@@ -45,9 +44,9 @@ public class ImGuiRendererGpuTests
         var pending = new List<ImGuiTextureOp>();
         ops.DrainTo(pending);
 
-        using var native = new ImGuiWebGpuRenderer(device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
+        using var native = new ImGuiWebGpuRenderer(gpu.Device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
         native.ApplyTextureOps([.. pending]);
-        var expected = ImGuiWebGpuRendererTests.RenderOverGreen(device, native, snapshot).Pixels;
+        var expected = ImGuiWebGpuRendererTests.RenderOverGreen(gpu, native, snapshot).Pixels;
 
         byte[] actual;
         using (backend)

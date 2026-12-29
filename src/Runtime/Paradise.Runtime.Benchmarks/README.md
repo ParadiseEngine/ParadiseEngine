@@ -8,8 +8,6 @@ through the real `CooperativeHost` or threaded `ParadiseHost` and reports, after
 - exact thread-local bytes per phase: simulation tick and publish, asset update, extraction,
   scene animation and `RenderFrame`, the last split into renderer stages and per built-in
   feature by probe features placed between them (`--no-probes` removes them);
-- with the WebGPU backend, live WebGPUSharp native handles, which a finalizer releases only when a
-  collection runs;
 - with `--types`, the allocated types sampled from the runtime's `GCAllocationTick` events.
 
 Results, the changes that reached zero and how CI keeps it there:

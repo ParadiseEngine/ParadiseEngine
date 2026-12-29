@@ -25,8 +25,8 @@ program from; it has a binding of its own, so it gets a generated parameters typ
 A custom material program marked MaterialParameters="true" must get its generated parameters type
 (from the PBR package's analyzer), which the consumer's C# sets, as it sets the surface's and loads it.
 
-For win-x64 the consumer must resolve the WebGPU package's own Dawn and the DXC beside it, once each, and not
-WebGPUSharp's Dawn, which its build targets replace.
+The consumer must resolve Dawn for each desktop platform once, from Paradise.WebGPU.Native, which the WebGPU package
+brings, and that package's build files must put DXC beside the win-x64 one.
 """
 
 from __future__ import annotations
@@ -227,10 +227,18 @@ def check_consumer_shader(work: Path, framework: str, output: str) -> bool:
 
 
 WEBGPU_PACKAGE = "Paradise.Rendering.WebGPU"
+DAWN_PACKAGE = "Paradise.WebGPU.Native"
+DAWN_LIBRARIES = {
+    "win-x64": "webgpu_dawn.dll",
+    "linux-x64": "libwebgpu_dawn.so",
+    "linux-arm64": "libwebgpu_dawn.so",
+    "osx-x64": "libwebgpu_dawn.dylib",
+    "osx-arm64": "libwebgpu_dawn.dylib",
+}
 
 
-def check_consumer_dawn(work: Path, environment: dict[str, str]) -> bool:
-    """The WebGPU package's targets put its win-x64 Dawn and DXC in the place of WebGPUSharp's Dawn."""
+def check_consumer_dawn(work: Path, framework: str, environment: dict[str, str]) -> bool:
+    """The WebGPU package brings Dawn for every desktop platform, and DXC beside it on Windows."""
     completed = subprocess.run(
         ["dotnet", "msbuild", "StagedConsumer.csproj", "-t:ResolvePackageAssets", "-getItem:RuntimeTargetsCopyLocalItems"],
         cwd=work, env=environment, check=False, capture_output=True, text=True)
@@ -239,13 +247,18 @@ def check_consumer_dawn(work: Path, environment: dict[str, str]) -> bool:
         print("::error::The consumer's native libraries do not resolve.")
         return False
     items = json.loads(completed.stdout)["Items"]["RuntimeTargetsCopyLocalItems"]
-    for name in ("webgpu_dawn.dll", "dxcompiler.dll"):
+    for platform, name in DAWN_LIBRARIES.items():
         sources = [item["FullPath"] for item in items
-                   if item["DestinationSubPath"].replace("\\", "/") == f"runtimes/win-x64/native/{name}"]
-        if len(sources) != 1 or f"/{WEBGPU_PACKAGE.lower()}/" not in sources[0].replace("\\", "/") or not Path(sources[0]).is_file():
-            print(f"::error::A win-x64 consumer must take {name} from {WEBGPU_PACKAGE} alone, but resolves {sources}.")
+                   if item["DestinationSubPath"].replace("\\", "/") == f"runtimes/{platform}/native/{name}"]
+        if len(sources) != 1 or f"/{DAWN_PACKAGE.lower()}/" not in sources[0].replace("\\", "/") or not Path(sources[0]).is_file():
+            print(f"::error::A {platform} consumer must take {name} from {DAWN_PACKAGE} alone, but resolves {sources}.")
             return False
-    print(f"A win-x64 consumer takes Dawn and DXC from {WEBGPU_PACKAGE}.")
+    output = work / "bin" / "Release" / framework / "runtimes" / "win-x64" / "native"
+    missing = [name for name in ("dxcompiler.dll", "dxil.dll") if not (output / name).is_file()]
+    if missing:
+        print(f"::error::The consumer's output has no {' or '.join(missing)} beside the win-x64 Dawn: D3D12 would fall back to FXC.")
+        return False
+    print(f"A consumer takes Dawn from {DAWN_PACKAGE} on {', '.join(DAWN_LIBRARIES)}, with DXC on win-x64.")
     return True
 
 
@@ -301,7 +314,7 @@ def consume(feed: Path, version: str, ids: list[str], framework: str) -> int:
             return 1
         if SHADER_PACKAGES.issubset(ids) and not check_consumer_shader(work, framework, output):
             return 1
-        if WEBGPU_PACKAGE in ids and not check_consumer_dawn(work, environment):
+        if WEBGPU_PACKAGE in ids and not check_consumer_dawn(work, framework, environment):
             return 1
     print(f"The staged packages restore and build as a {framework} consumer.")
     return 0

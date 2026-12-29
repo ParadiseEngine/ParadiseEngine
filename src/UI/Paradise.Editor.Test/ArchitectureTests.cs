@@ -49,7 +49,7 @@ public partial class ArchitectureTests
 
     // The csproj comment claims this library never owns a window, an input pump or a renderer.
     // Referencing Paradise.Ui.ImGui to obtain the binding would quietly make that false — it
-    // carries WebGPUSharp and the frame-owning core — and nothing else would notice.
+    // carries Paradise.WebGPU and the frame-owning core — and nothing else would notice.
     [Test]
     public async Task the_imgui_layer_takes_the_binding_and_not_the_runtime()
     {
@@ -57,7 +57,7 @@ public partial class ArchitectureTests
             .Select(name => name.Name ?? "").ToArray();
         await Assert.That(referenced).Contains("Hexa.NET.ImGui");
         await Assert.That(referenced).DoesNotContain("Paradise.Ui.ImGui");
-        await Assert.That(referenced).DoesNotContain("WebGPUSharp");
+        await Assert.That(referenced).DoesNotContain("Paradise.WebGPU");
     }
 
     [GeneratedRegex(@"\b(File|Directory|FileStream|StreamReader|StreamWriter|Path)\.")]

@@ -61,9 +61,8 @@ public sealed record WebGpuRendererOptions
 
     /// <summary>Which compiler Dawn's D3D12 backend hands its HLSL to (its <c>use_dxc</c> toggle): true for DXC, false for
     /// FXC, and null, the default, for what the Dawn library chooses, which is DXC where the library was built with it.</summary>
-    /// <remarks>On win-x64 this package brings a Dawn library built with DXC, with <c>dxcompiler.dll</c>, which has to lie
-    /// beside it or no device can be created. WebGPUSharp's own library, which win-arm64 and builds with
-    /// <c>ParadiseDawnDxc=false</c> use, has FXC alone and ignores this.
+    /// <remarks>On win-x64 Paradise.WebGPU.Native, which this package depends on, puts Microsoft's <c>dxcompiler.dll</c> and
+    /// <c>dxil.dll</c> beside Dawn in the build and publish output; Dawn finds them only there.
     /// What one compiler compiled is cached under other keys than the other's. Other backends ignore it.</remarks>
     public bool? UseDxc { get; init; }
 }
