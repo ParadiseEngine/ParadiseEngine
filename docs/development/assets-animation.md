@@ -214,7 +214,9 @@ as a `MaterialUse` input: adding, editing or deleting a material re-encodes exac
 whose preset that changes. A new texture slot needs its preset in `MaterialTextures`.
 
 `extract` records the preset of each image it creates, and updates it when a re-export binds the image
-to another slot. It leaves alone a preset the author changed and an image that has none.
+to another slot. It leaves alone a preset the author changed and an image that has none. The recorded
+preset outranks the material, so after binding an extracted image to another slot by hand in the
+`.material`, change the preset in the image's sidecar too, or delete it to follow the material.
 `verify` refuses a texture in a normal slot whose sidecar sets any other preset: the runtime reads a
 normal map's Y from alpha, where only `normal` puts it.
 
