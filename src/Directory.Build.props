@@ -42,6 +42,8 @@
        Drop net10.0 once the SDK publishes browser-wasm with PublishAot. -->
   <PropertyGroup>
     <ParadiseTargetFrameworks>net10.0;net11.0</ParadiseTargetFrameworks>
+    <!-- No project's shaders depend on its target framework: compile them once (Slang.targets). -->
+    <SlangShadersTargetFramework>net11.0</SlangShadersTargetFramework>
   </PropertyGroup>
 
   <!-- Runtime async (.NET 11): the compiler emits async methods as runtime-native async instead of
