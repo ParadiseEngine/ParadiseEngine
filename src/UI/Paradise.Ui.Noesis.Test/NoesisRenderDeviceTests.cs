@@ -319,6 +319,21 @@ public class NoesisRenderDeviceTests
         await Assert.That((int)inside.R).IsLessThan(120);
     }
 
+    /// <summary>Everything a disposed render device created is released, the textures Noesis has not dropped yet
+    /// included, and so the WebGPU device goes (#634).</summary>
+    [Test]
+    public async Task a_disposed_render_device_leaves_no_dawn_object_alive()
+    {
+        EnsureNoesis();
+        await DawnObjects.AssertNoneLeft(() =>
+        {
+            using var gpu = TryCreateDevice();
+            if (gpu is null) return false;
+            RenderSurface(gpu, includeFilledPath: true);
+            return true;
+        }).ConfigureAwait(false);
+    }
+
     private static (byte[] Pixels, int UnalignedMaps, string? ValidationError) RenderSurface(WebGpuTestDevice gpu, bool includeFilledPath)
     {
         var root = new DenseFieldSurface

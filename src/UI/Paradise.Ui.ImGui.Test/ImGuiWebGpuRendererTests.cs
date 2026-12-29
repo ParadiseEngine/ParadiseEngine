@@ -108,6 +108,34 @@ public class ImGuiWebGpuRendererTests
         await Assert.That(RenderOverGreen(gpu, renderer, snapshot).IsBackgroundAt(100, 50)).IsTrue();
     }
 
+    /// <summary>What the overlay creates on a renderer's device goes with it, and so the device goes with the renderer
+    /// (#634).</summary>
+    [Test]
+    public async Task a_disposed_overlay_leaves_no_dawn_object_alive()
+    {
+        using var imgui = new ImGuiTestContext(Width, Height);
+        var ops = new ImGuiTextureOps();
+        var drawData = imgui.Frame(() => ImGuiTestContext.Panel("hello"));
+        ImGuiTextureCapture.CaptureFrom(drawData, ops);
+        var snapshot = new ImGuiDrawSnapshot();
+        snapshot.Capture(drawData);
+        var captured = new List<ImGuiTextureOp>();
+        ops.DrainTo(captured);
+
+        await DawnObjects.AssertNoneLeft(() =>
+        {
+            using var gpu = TryCreateDevice();
+            if (gpu is null) return false;
+            using var renderer = new ImGuiWebGpuRenderer(gpu.Device, TextureFormat.RGBA8Unorm);
+            // Applied twice: the second replaces a live texture, which waits out its retirement and goes at disposal.
+            renderer.ApplyTextureOps([.. captured]);
+            RenderOverGreen(gpu, renderer, snapshot);
+            renderer.ApplyTextureOps([.. captured]);
+            RenderOverGreen(gpu, renderer, snapshot);
+            return true;
+        }).ConfigureAwait(false);
+    }
+
     internal readonly record struct Readback(byte[] Pixels)
     {
         public (byte R, byte G, byte B) At(int x, int y)

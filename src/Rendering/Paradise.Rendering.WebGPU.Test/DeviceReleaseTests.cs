@@ -45,6 +45,25 @@ public class DeviceReleaseTests
         await Assert.That(after.Bytes - before.Bytes).IsLessThan(Renderers * BytesARenderer);
     }
 
+    [Test]
+    [NotInParallel]
+    public Task a_disposed_renderer_leaves_no_dawn_object_alive() => DawnObjects.AssertNoneLeft(CreateUseAndDispose);
+
+    /// <summary>A build Dawn has started when the renderer goes still hands back a pipeline, which must go too.</summary>
+    [Test]
+    [NotInParallel]
+    public Task a_renderer_disposed_while_dawn_builds_its_pipelines_leaves_no_dawn_object_alive() => DawnObjects.AssertNoneLeft(static () =>
+    {
+        if (TryCreate() is not { } renderer) return false;
+        using (renderer)
+        {
+            var pipeline = renderer.CreateComputePipeline(ShaderProgramLoader.Load(typeof(DeviceReleaseTests).Assembly, "Shaders.compute"));
+            renderer.DeviceForTest.Need(pipeline);
+            renderer.DeviceForTest.Builder!.Pump();
+        }
+        return true;
+    });
+
     /// <summary>Where Dawn has Direct3D 12, one instance holds it from before the first renderer, and stays the same
     /// one while renderers come and go.</summary>
     /// <remarks>Letting go of it after a removal is not exercised here: it would leave the rest of the process without
@@ -80,21 +99,25 @@ public class DeviceReleaseTests
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool CreateUseAndDispose()
     {
-        WebGpuRenderer renderer;
-        try
-        {
-            renderer = GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(32, 32));
-        }
-        catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
-        {
-            GpuRequirement.Skip(error.Message);
-            return false;
-        }
+        if (TryCreate() is not { } renderer) return false;
         using (renderer)
         {
             DrawWithEveryKindOfObject(renderer);
         }
         return true;
+    }
+
+    private static WebGpuRenderer? TryCreate()
+    {
+        try
+        {
+            return GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(new WebGpuRendererOptions { PipelineCache = null }, 32, 32));
+        }
+        catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
+        {
+            GpuRequirement.Skip(error.Message);
+            return null;
+        }
     }
 
     /// <summary>A compute pass into a storage texture and a raster pass that samples it, read back: buffers, a texture,
