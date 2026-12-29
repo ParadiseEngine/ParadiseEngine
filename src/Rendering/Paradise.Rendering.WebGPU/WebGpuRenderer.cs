@@ -10,25 +10,18 @@ using System.Threading.Tasks;
 using System.Reflection;
 using Paradise.Rendering.WebGPU.Internal;
 using Paradise.Rendering.Internal;
-using WgWebGPU = WebGpuSharp.WebGPU;
-using WgTexture = WebGpuSharp.Texture;
-using WgTextureDescriptor = WebGpuSharp.TextureDescriptor;
-using WgTextureFormat = WebGpuSharp.TextureFormat;
-using WgTextureUsage = WebGpuSharp.TextureUsage;
-using WgTextureDimension = WebGpuSharp.TextureDimension;
-using WgLoadOp = WebGpuSharp.LoadOp;
-using WgStoreOp = WebGpuSharp.StoreOp;
-using WgColor = WebGpuSharp.Color;
-using WgExtent3D = WebGpuSharp.Extent3D;
-using WgRenderPassEncoder = WebGpuSharp.RenderPassEncoder;
-using WgBuffer = WebGpuSharp.Buffer;
-using WgCommandEncoder = WebGpuSharp.CommandEncoder;
-using WgCommandBuffer = WebGpuSharp.CommandBuffer;
-using WgComputePassEncoder = WebGpuSharp.ComputePassEncoder;
-using WgCommandEncoderHandle = WebGpuSharp.FFI.CommandEncoderHandle;
-using WgTextureViewHandle = WebGpuSharp.FFI.TextureViewHandle;
-using WgMarshal = WebGpuSharp.Marshalling.WebGPUMarshal;
-using WgFfi = WebGpuSharp.FFI.WebGPU_FFI;
+using WgTexture = Paradise.WebGPU.Texture;
+using WgTextureView = Paradise.WebGPU.TextureView;
+using WgLoadOp = Paradise.WebGPU.LoadOp;
+using WgStoreOp = Paradise.WebGPU.StoreOp;
+using WgColor = Paradise.WebGPU.Color;
+using WgExtent3D = Paradise.WebGPU.Extent3D;
+using WgRenderPassEncoder = Paradise.WebGPU.RenderPassEncoder;
+using WgBuffer = Paradise.WebGPU.Buffer;
+using WgCommandEncoder = Paradise.WebGPU.CommandEncoder;
+using WgCommandBuffer = Paradise.WebGPU.CommandBuffer;
+using WgComputePassEncoder = Paradise.WebGPU.ComputePassEncoder;
+using WgSurface = Paradise.WebGPU.Surface;
 
 namespace Paradise.Rendering.WebGPU;
 
@@ -122,28 +115,35 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         var allowUnsafeApis = options.AllowUnsafeApis;
         var pipelineCache = options.PipelineCache;
         var log = logger ?? NullLogger.Instance;
-        var instance = allowUnsafeApis
-            ? DawnNative.CreateInstance("allow_unsafe_apis")
-            : WgWebGPU.CreateInstance()
-                ?? throw new InvalidOperationException("WebGPU.CreateInstance returned null — Dawn natives may be missing.");
+        var headless = surface.Platform == SurfacePlatform.Headless;
+        var instance = DawnInstance.Create();
+        WgSurface nativeSurface = default;
+        try
+        {
+            if (!headless) nativeSurface = SurfaceFactory.Create(instance, surface);
+            _device = WebGpuDevice.Create(instance, nativeSurface, log, backendType, allowUnsafeApis, pipelineCache,
+                options.SkipShaderOptimizations, options.MaxSampledTexturesPerShaderStage, options.UseDxc);
+        }
+        catch
+        {
+            nativeSurface.Dispose();
+            instance.Dispose();
+            throw;
+        }
 
         // The ONE decision, and it is construction rather than behaviour: which target to build.
         // Everything after this line asks the target and never asks which kind it is.
-        if (surface.Platform == SurfacePlatform.Headless)
+        try
         {
-            _device = WebGpuDevice.Create(instance, compatibleSurface: null, log, backendType, allowUnsafeApis, pipelineCache,
-                options.SkipShaderOptimizations, options.MaxSampledTexturesPerShaderStage, options.UseDxc);
-            _target = new OffscreenTarget(_device, surface.Width, surface.Height);
+            _target = headless
+                ? new OffscreenTarget(_device, surface.Width, surface.Height)
+                : new SurfaceTarget(new SurfaceState(_device, nativeSurface, surface.Width, surface.Height, options.AllowCapture));
         }
-        else
+        catch
         {
-            var nativeSurface = SurfaceFactory.Create(instance, surface);
-            var references = new NativeReferences();
-            references.Hold(nativeSurface);
-            _device = WebGpuDevice.Create(instance, nativeSurface, log, backendType, allowUnsafeApis, pipelineCache,
-                options.SkipShaderOptimizations, options.MaxSampledTexturesPerShaderStage, options.UseDxc, references);
-            _target = new SurfaceTarget(
-                new SurfaceState(_device, nativeSurface, surface.Width, surface.Height, options.AllowCapture));
+            nativeSurface.Dispose();
+            _device.Dispose();
+            throw;
         }
 
         if (!_target.PacesFrames) _fences = new FrameFences(_device.Queue, _device.Instance);
@@ -185,10 +185,10 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
 
         if (!TryAcquireBackbufferView(out var view)) return;
 
-        var (encoder, rawEncoder) = CreateCommandEncoder();
+        using var encoder = _device.Device.CreateCommandEncoder();
         var clear = new RenderPassDesc(1, null);
         clear[0] = new ColorAttachmentDesc(RenderViewHandle.Invalid, LoadOp.Clear, StoreOp.Store, clearColor);
-        BeginPass(rawEncoder, clear, view).End();
+        using (var pass = BeginPass(encoder, clear, view)) pass.End();
         // EVERY path that presents a frame serves the capture queue. Miss one and a caller that
         // happens to drive the renderer through it waits forever on a task nothing will complete.
         var pending = RecordPendingCaptures(encoder);
@@ -196,7 +196,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     }
 
     /// <summary>Paces, submits and presents a recorded frame, then completes its captures.</summary>
-    /// <remarks>The pacing wait runs after recording, so the CPU records frame N while the GPU
+    /// <remarks>Releases <paramref name="commandBuffer"/>. The pacing wait runs after recording, so the CPU records frame N while the GPU
     /// runs N-1. If pacing, submission or presentation throws, the captures recorded on this frame
     /// have already left the queue, so they are failed here and their staging buffers destroyed;
     /// otherwise a host awaiting one would wait forever.</remarks>
@@ -208,7 +208,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         {
             var frame = _submittedFrames + 1;
             FramePacer.BeforeFrameSubmit(frame);
-            _device.Queue.Submit(commandBuffer);
+            _device.Queue.Submit([commandBuffer]);
             _submittedFrames = frame;
             _fences?.Track(frame);
             FinishTimings(frame);
@@ -218,6 +218,10 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         {
             FailPendingCaptures(pending, error);
             throw;
+        }
+        finally
+        {
+            commandBuffer.Dispose();
         }
 
         CompletePendingCaptures(pending);
@@ -239,15 +243,6 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         }
     }
 
-    /// <summary>A command encoder and its raw handle, which a backbuffer pass begins on.</summary>
-    /// <remarks>The pair the managed <c>Device.CreateCommandEncoder</c> builds, keeping the handle it
-    /// does not expose.</remarks>
-    private (WgCommandEncoder Encoder, WgCommandEncoderHandle Raw) CreateCommandEncoder()
-    {
-        var raw = WgMarshal.GetHandle(_device.Device).CreateCommandEncoder(default(WebGpuSharp.CommandEncoderDescriptor));
-        return (raw.ToSafeHandle(), raw);
-    }
-
     /// <summary>Submit a stream that renders only into explicit offscreen targets.</summary>
     /// <remarks>No backbuffer is acquired or presented. Resource retirement is independent of
     /// presentation; WebGPU preserves work submitted before a resource is destroyed.</remarks>
@@ -256,10 +251,16 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         ObjectDisposedException.ThrowIf(_disposed, this);
         RenderCommandStreamValidator.Validate(in stream, allowBackbuffer: false, _pipelineHasDepth);
 
-        var (encoder, rawEncoder) = CreateCommandEncoder();
-        ExecuteStream(in stream, encoder, rawEncoder, backbuffer: default);
-        var commandBuffer = encoder.Finish();
-        _device.Queue.Submit(commandBuffer);
+        using var encoder = _device.Device.CreateCommandEncoder();
+        ExecuteStream(in stream, encoder, backbuffer: default);
+        SubmitWork(encoder);
+    }
+
+    /// <summary>Submits what <paramref name="encoder"/> recorded outside a presenting frame.</summary>
+    private void SubmitWork(WgCommandEncoder encoder)
+    {
+        using var commandBuffer = encoder.Finish();
+        _device.Queue.Submit([commandBuffer]);
     }
 
     // -------- Resource creation / destruction --------
@@ -269,8 +270,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     public ShaderHandle CreateShader(in ShaderDesc desc)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var wgsl = System.Text.Encoding.UTF8.GetString(desc.Source);
-        return _device.CreateShader(wgsl, desc.Name ?? string.Empty);
+        return _device.CreateShader(desc.Source, desc.Name ?? string.Empty);
     }
 
     /// <summary>Slang-output shader creation path. Carries the entry-point name forward so the
@@ -285,7 +285,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         // Live shaders and pipelines retain independent shares of the native module cache.
-        _device.DetachShader(handle, out _);
+        _device.DestroyShader(handle);
     }
 
     public BufferHandle CreateBuffer(in BufferDesc desc)
@@ -314,9 +314,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         ObjectDisposedException.ThrowIf(_disposed, this);
         // Destroy forbids future use; WebGPU reclaims storage after already-submitted work ends.
         // Holding the native object until a presenting frame would leak in offscreen-only hosts.
-        if (!_device.DetachBuffer(handle, out var native))
-            return;
-        native.Destroy();
+        _device.DestroyBuffer(handle);
     }
 
     /// <summary>Write <paramref name="data"/> into an existing buffer at <paramref name="offset"/>
@@ -338,30 +336,58 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         if (size == 0 || size % 4 != 0 || offset % 4 != 0)
             throw new ArgumentException("Buffer readback offset and size must be non-zero multiples of four.", nameof(size));
         var native = _device.ResolveBuffer(handle);
-        var staging = _device.Device.CreateBuffer(new WebGpuSharp.BufferDescriptor
-        {
-            Label = "ParadiseBufferReadback",
-            Size = size,
-            Usage = WebGpuSharp.BufferUsage.MapRead | WebGpuSharp.BufferUsage.CopyDst,
-        }) ?? throw new InvalidOperationException("Readback buffer creation returned null.");
-        _device.References.Hold(staging);
+        var staging = CreateReadbackBuffer("ParadiseBufferReadback"u8, size);
         try
         {
-            var encoder = _device.Device.CreateCommandEncoder();
+            using var encoder = _device.Device.CreateCommandEncoder();
             encoder.CopyBufferToBuffer(native, offset, staging, 0, size);
-            _device.Queue.Submit(encoder.Finish());
-            _device.Queue.OnSubmittedWorkSync(ReadbackTimeoutNs);
-            staging.MapSync(WebGpuSharp.MapMode.Read, 0, (nuint)size, ReadbackTimeoutNs);
-            var result = new byte[size];
-            staging.GetConstMappedRange(0, (nuint)size, (ReadOnlySpan<byte> mapped) => mapped.CopyTo(result));
-            return result;
+            SubmitWork(encoder);
+            NativeWait.SubmittedWork(_device.Instance, _device.Queue, ReadbackTimeoutNs);
+            ReadbackMapping.Map(_device.Instance, staging, (nuint)size, ReadbackTimeoutNs);
+            return staging.GetConstMappedRange(0, (nuint)size).ToArray();
         }
         finally
         {
-            if (staging.GetMapState() == WebGpuSharp.BufferMapState.Mapped) staging.Unmap();
-            staging.Destroy();
+            DestroyReadbackBuffer(staging);
         }
     }
+
+    // MapRead may only be combined with CopyDst (WebGPU usage-validity rule).
+    private WgBuffer CreateReadbackBuffer(ReadOnlySpan<byte> label, ulong size) =>
+        _device.Device.CreateBuffer(new Paradise.WebGPU.BufferDescriptor
+        {
+            Label = label,
+            Size = size,
+            Usage = Paradise.WebGPU.BufferUsage.MapRead | Paradise.WebGPU.BufferUsage.CopyDst,
+        });
+
+    /// <summary>Destroys and releases a readback buffer; destroying it unmaps it, or aborts a mapping still pending.</summary>
+    private static void DestroyReadbackBuffer(WgBuffer buffer)
+    {
+        buffer.Destroy();
+        buffer.Dispose();
+    }
+
+    /// <summary>Copies the rows of a mapped readback, padded to WebGPU's row alignment, into a tight array.</summary>
+    private static byte[] ReadPaddedRows(WgBuffer mapped, uint paddedRow, uint tightRow, uint rows)
+    {
+        var padded = mapped.GetConstMappedRange(0, (nuint)((ulong)paddedRow * rows));
+        var pixels = new byte[tightRow * rows];
+        for (var y = 0u; y < rows; y++)
+            padded.Slice((int)(y * paddedRow), (int)tightRow).CopyTo(pixels.AsSpan((int)(y * tightRow)));
+        return pixels;
+    }
+
+    /// <summary>A copy of the first mip of <paramref name="texture"/> into <paramref name="staging"/>, recorded.</summary>
+    private static void CopyToReadback(WgCommandEncoder encoder, WgTexture texture, WgBuffer staging, uint width, uint height, uint paddedRow) =>
+        encoder.CopyTextureToBuffer(
+            new Paradise.WebGPU.TexelCopyTextureInfo { Texture = texture },
+            new Paradise.WebGPU.TexelCopyBufferInfo
+            {
+                Buffer = staging,
+                Layout = new Paradise.WebGPU.TexelCopyBufferLayout { BytesPerRow = paddedRow, RowsPerImage = height },
+            },
+            new WgExtent3D { Width = width, Height = height });
 
     /// <inheritdoc/>
     public TextureCompressionFormats SupportedTextureCompression => _device.TextureCompression;
@@ -372,9 +398,10 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     public GpuAdapterInfo Adapter => _device.AdapterInfo;
 
     /// <summary>The adapter of a Dawn device a host created itself, as <see cref="Adapter"/> describes a renderer's.</summary>
-    public static GpuAdapterInfo DescribeAdapter(WebGpuSharp.Device device)
+    /// <exception cref="ArgumentException"><paramref name="device"/> is no device.</exception>
+    public static GpuAdapterInfo DescribeAdapter(Paradise.WebGPU.Device device)
     {
-        ArgumentNullException.ThrowIfNull(device);
+        if (device == default) throw new ArgumentException("The device is a null handle.", nameof(device));
         return WebGpuDevice.Describe(device);
     }
 
@@ -414,10 +441,10 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         ObjectDisposedException.ThrowIf(_disposed, this);
         var entry = _device.ResolveTexture(handle);
         _device.Queue.WriteTexture(
-            new WebGpuSharp.TexelCopyTextureInfo { Texture = entry.Texture, MipLevel = mipLevel },
+            new Paradise.WebGPU.TexelCopyTextureInfo { Texture = entry.Texture, MipLevel = mipLevel },
             data,
-            new WebGpuSharp.TexelCopyBufferLayout { Offset = 0, BytesPerRow = bytesPerRow, RowsPerImage = rowsPerImage },
-            new WgExtent3D(width, height, depthOrArrayLayers));
+            new Paradise.WebGPU.TexelCopyBufferLayout { Offset = 0, BytesPerRow = bytesPerRow, RowsPerImage = rowsPerImage },
+            new WgExtent3D { Width = width, Height = height, DepthOrArrayLayers = depthOrArrayLayers });
     }
 
     /// <inheritdoc/>
@@ -426,18 +453,16 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         ObjectDisposedException.ThrowIf(_disposed, this);
         var entry = _device.ResolveTexture(handle);
         _device.Queue.WriteTexture(
-            new WebGpuSharp.TexelCopyTextureInfo { Texture = entry.Texture, MipLevel = mipLevel, Origin = new WebGpuSharp.Origin3D(originX, originY, 0) },
+            new Paradise.WebGPU.TexelCopyTextureInfo { Texture = entry.Texture, MipLevel = mipLevel, Origin = new Paradise.WebGPU.Origin3D { X = originX, Y = originY } },
             data,
-            new WebGpuSharp.TexelCopyBufferLayout { Offset = 0, BytesPerRow = bytesPerRow, RowsPerImage = height },
-            new WgExtent3D(width, height, 1));
+            new Paradise.WebGPU.TexelCopyBufferLayout { Offset = 0, BytesPerRow = bytesPerRow, RowsPerImage = height },
+            new WgExtent3D { Width = width, Height = height });
     }
 
     public void DestroyTexture(TextureHandle handle)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_device.DetachTexture(handle, out var native))
-            return;
-        native.Texture.Destroy();
+        _device.DestroyTexture(handle);
     }
 
     /// <summary>Create an explicit view into a texture (a chosen dimension / array-layer range) —
@@ -452,8 +477,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     public void DestroyTextureView(TextureViewHandle handle)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        // Views have no explicit destroy; native references preserve submitted use.
-        _device.DetachTextureView(handle, out _);
+        _device.DestroyTextureView(handle);
     }
 
     public SamplerHandle CreateSampler(in SamplerDesc desc)
@@ -465,7 +489,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     public void DestroySampler(SamplerHandle handle)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _device.DetachSampler(handle, out _);
+        _device.DestroySampler(handle);
     }
 
     public BindGroupHandle CreateBindGroup(in BindGroupDesc desc)
@@ -477,7 +501,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     public void DestroyBindGroup(BindGroupHandle handle)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _device.DetachBindGroup(handle, out _);
+        _device.DestroyBindGroup(handle);
     }
 
     /// <inheritdoc/>
@@ -518,7 +542,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         // First DestroyPipeline doesn't invalidate the second handle — matches the contract of
         // every other resource type (BufferHandle, TextureHandle, ShaderHandle).
         var vertex = _device.ResolveShader(desc.VertexShader);
-        var fragment = desc.FragmentShader.IsValid ? _device.ResolveShader(desc.FragmentShader) : null;
+        Paradise.WebGPU.ShaderModule? fragment = desc.FragmentShader.IsValid ? _device.ResolveShader(desc.FragmentShader) : null;
         var descriptor = desc;
         DeferredPipeline? building = null;
         var lease = _pipelineCache.Acquire(desc, vertex, fragment, () =>
@@ -807,18 +831,18 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     public void DestroyComputePipeline(ComputePipelineHandle handle)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        // Unlike render pipelines there is no content cache: detaching drops the only managed
-        // reference. Safe — WebGPU pipelines have no explicit destroy, and Dawn refcounts
-        // in-flight GPU use until the queue drains.
-        _device.DetachComputePipeline(handle);
+        _device.DestroyComputePipeline(handle);
     }
 
     // -------- Command stream submission --------
 
-    /// <summary>The raw WebGPUSharp device, for subsystems that record their own passes through
+    /// <summary>The raw WebGPU device, for subsystems that record their own passes through
     /// <see cref="WebGpuHostPass"/> (they need it to create pipelines/buffers/textures). Treat as
     /// read-only infrastructure — resource lifetime stays with the creating subsystem.</summary>
-    public WebGpuSharp.Device NativeDevice
+    /// <remarks>Borrowed: the renderer releases it when it is disposed. A subsystem that keeps it past that takes a
+    /// reference of its own (<c>AddRef</c>) and releases it, and releases everything it creates: one object left keeps
+    /// the renderer's whole Dawn device for the life of the process.</remarks>
+    public Paradise.WebGPU.Device NativeDevice
     {
         get
         {
@@ -827,12 +851,24 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         }
     }
 
-    /// <summary><see cref="ColorFormat"/> in WebGPUSharp's vocabulary — the other half of what an
+    /// <summary>The Dawn instance <see cref="NativeDevice"/> belongs to, whose <c>WaitAny</c> and <c>ProcessEvents</c>
+    /// complete what the device was asked: a mapping, an error scope, an asynchronous pipeline.</summary>
+    /// <remarks>Borrowed, as <see cref="NativeDevice"/> is, and used on the render thread only.</remarks>
+    public Paradise.WebGPU.Instance NativeInstance
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return _device.Instance;
+        }
+    }
+
+    /// <summary><see cref="ColorFormat"/> in WebGPU's vocabulary — the other half of what an
     /// <see cref="WebGpuHostPass"/> subsystem needs, since its pipeline's color target must match the
     /// backbuffer or the backend rejects it at draw time. Without this a host has to maintain its
     /// own copy of the engine-to-WebGPU format table to wire up a subsystem it does not otherwise
     /// have to understand.</summary>
-    public WebGpuSharp.TextureFormat NativeColorFormat
+    public Paradise.WebGPU.TextureFormat NativeColorFormat
     {
         get
         {
@@ -856,8 +892,8 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
 
         if (!TryAcquireBackbufferView(out var view)) return false;
 
-        var (encoder, rawEncoder) = CreateCommandEncoder();
-        var timedPasses = ExecuteStream(in stream, encoder, rawEncoder, view, timed: true);
+        using var encoder = _device.Device.CreateCommandEncoder();
+        var timedPasses = ExecuteStream(in stream, encoder, view, timed: true);
         ResolveTimings(encoder, timedPasses);
         // AFTER the overlay, so a capture is what the frame actually shows rather than the scene
         // without its UI — and before Finish, so the copy rides the frame's own command buffer.
@@ -886,57 +922,23 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         var paddedBytesPerRow = (unpaddedBytesPerRow + 255u) & ~255u;
         var bufferSize = (ulong)paddedBytesPerRow * height;
 
-        var readback = _device.Device.CreateBuffer(new WebGpuSharp.BufferDescriptor
-        {
-            Label = "ParadiseReadback",
-            Size = bufferSize,
-            // MapRead may only be combined with CopyDst (WebGPU usage-validity rule).
-            Usage = WebGpuSharp.BufferUsage.MapRead | WebGpuSharp.BufferUsage.CopyDst,
-            MappedAtCreation = false,
-        }) ?? throw new InvalidOperationException("Readback buffer creation returned null.");
-        _device.References.Hold(readback);
-
-        var encoder = _device.Device.CreateCommandEncoder();
-        var source = new WebGpuSharp.TexelCopyTextureInfo { Texture = readable, MipLevel = 0 };
-        var destination = new WebGpuSharp.TexelCopyBufferInfo
-        {
-            Buffer = readback,
-            Layout = new WebGpuSharp.TexelCopyBufferLayout
-            {
-                Offset = 0,
-                BytesPerRow = paddedBytesPerRow,
-                RowsPerImage = height,
-            },
-        };
-        var copySize = new WgExtent3D(width, height, 1);
-        encoder.CopyTextureToBuffer(in source, in destination, in copySize);
-        _device.Queue.Submit(encoder.Finish());
-
-        var rows = height;
-        var pixels = new byte[unpaddedBytesPerRow * rows];
-        var rowStride = paddedBytesPerRow;
-        var tightStride = unpaddedBytesPerRow;
+        var readback = CreateReadbackBuffer("ParadiseReadback"u8, bufferSize);
         // Destroy the staging buffer no matter what — a map timeout or a copy exception in this
         // window must not leak it, since this method is called repeatedly (--screenshot, tests).
         try
         {
+            using var encoder = _device.Device.CreateCommandEncoder();
+            CopyToReadback(encoder, readable, readback, width, height, paddedBytesPerRow);
+            SubmitWork(encoder);
             // Wait for the copy to land, then synchronously map and un-pad each row into a tight buffer.
-            _device.Queue.OnSubmittedWorkSync(ReadbackTimeoutNs);
-            readback.MapSync(WebGpuSharp.MapMode.Read, 0, (nuint)bufferSize, ReadbackTimeoutNs);
-            readback.GetConstMappedRange(0, (nuint)bufferSize, (ReadOnlySpan<byte> mapped) =>
-            {
-                for (var y = 0u; y < rows; y++)
-                    mapped.Slice((int)(y * rowStride), (int)tightStride)
-                          .CopyTo(pixels.AsSpan((int)(y * tightStride)));
-            });
+            NativeWait.SubmittedWork(_device.Instance, _device.Queue, ReadbackTimeoutNs);
+            ReadbackMapping.Map(_device.Instance, readback, (nuint)bufferSize, ReadbackTimeoutNs);
+            return ReadPaddedRows(readback, paddedBytesPerRow, unpaddedBytesPerRow, height);
         }
         finally
         {
-            // Release the mapped range before destroying its staging buffer.
-            if (readback.GetMapState() == WebGpuSharp.BufferMapState.Mapped) readback.Unmap();
-            readback.Destroy();
+            DestroyReadbackBuffer(readback);
         }
-        return pixels;
     }
 
     /// <summary>Queues capture of the next rendered frame, including its overlay.</summary>
@@ -1012,32 +1014,8 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
             var width = _target.Width;
             var height = _target.Height;
             var paddedRow = (width * 4u + 255u) & ~255u;
-            var staging = _device.Device.CreateBuffer(new WebGpuSharp.BufferDescriptor
-            {
-                Label = "ParadiseCaptureStaging",
-                Size = (ulong)paddedRow * height,
-                Usage = WebGpuSharp.BufferUsage.MapRead | WebGpuSharp.BufferUsage.CopyDst,
-                MappedAtCreation = false,
-            });
-            if (staging is null)
-            {
-                request.TrySetException(new InvalidOperationException("Capture staging buffer creation returned null."));
-                continue;
-            }
-            _device.References.Hold(staging);
-
-            var source = new WebGpuSharp.TexelCopyTextureInfo { Texture = texture, MipLevel = 0 };
-            var destination = new WebGpuSharp.TexelCopyBufferInfo
-            {
-                Buffer = staging,
-                Layout = new WebGpuSharp.TexelCopyBufferLayout
-                {
-                    Offset = 0,
-                    BytesPerRow = paddedRow,
-                    RowsPerImage = height,
-                },
-            };
-            encoder.CopyTextureToBuffer(in source, in destination, new WgExtent3D(width, height, 1));
+            var staging = CreateReadbackBuffer("ParadiseCaptureStaging"u8, (ulong)paddedRow * height);
+            CopyToReadback(encoder, texture, staging, width, height, paddedRow);
             (pending ??= []).Add((request, staging, width, height, paddedRow));
         }
 
@@ -1062,7 +1040,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         var timeoutNs = ReadbackTimeoutNs;
         try
         {
-            if (waitForSubmittedWork is null) _device.Queue.OnSubmittedWorkSync(timeoutNs);
+            if (waitForSubmittedWork is null) NativeWait.SubmittedWork(_device.Instance, _device.Queue, timeoutNs);
             else waitForSubmittedWork();
         }
         catch (Exception error)
@@ -1075,18 +1053,8 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         {
             try
             {
-                var size = (nuint)((ulong)paddedRow * height);
-                staging.MapSync(WebGpuSharp.MapMode.Read, 0, size, ReadbackTimeoutNs);
-                var tight = width * 4u;
-                var pixels = new byte[tight * height];
-                staging.GetConstMappedRange(0, size, (ReadOnlySpan<byte> mapped) =>
-                {
-                    for (var y = 0u; y < height; y++)
-                    {
-                        mapped.Slice((int)(y * paddedRow), (int)tight).CopyTo(pixels.AsSpan((int)(y * tight)));
-                    }
-                });
-                request.TrySetResult(new ColorReadback(pixels, width, height));
+                ReadbackMapping.Map(_device.Instance, staging, (nuint)((ulong)paddedRow * height), timeoutNs);
+                request.TrySetResult(new ColorReadback(ReadPaddedRows(staging, paddedRow, width * 4u, height), width, height));
             }
             catch (Exception ex)
             {
@@ -1094,8 +1062,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
             }
             finally
             {
-                if (staging.GetMapState() == WebGpuSharp.BufferMapState.Mapped) staging.Unmap();
-                staging.Destroy();
+                DestroyReadbackBuffer(staging);
             }
         }
     }
@@ -1121,8 +1088,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         {
             try
             {
-                if (destroyStaging is null) staging.Destroy();
-                else destroyStaging(staging);
+                (destroyStaging ?? DestroyReadbackBuffer)(staging);
             }
             catch (Exception cleanupError)
             {
@@ -1136,7 +1102,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     /// <remarks>The stream was validated by <see cref="RenderCommandStreamValidator"/>; only native concerns
     /// (stale handles, callback types) can still throw here.</remarks>
     private int ExecuteStream(
-        in RenderCommandStream stream, WgCommandEncoder encoder, WgCommandEncoderHandle rawEncoder, WgTextureViewHandle backbuffer, bool timed = false)
+        in RenderCommandStream stream, WgCommandEncoder encoder, WgTextureView backbuffer, bool timed = false)
     {
         var passes = stream.Passes.Span;
         var commands = stream.Commands.Span;
@@ -1162,7 +1128,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                         if (host.Callback is not WebGpuHostPass callback)
                             throw new NotSupportedException("Host callback does not support WebGPU.");
                         var target = host.Target.IsValid ? _device.ResolveTextureView(host.Target)
-                            : !WgTextureViewHandle.IsNull(backbuffer) ? _target.CurrentView
+                            : backbuffer != default ? backbuffer
                             : throw new InvalidOperationException("SubmitOffscreen host callbacks require an explicit target.");
                         // Native callbacks own their passes; preserve their ordinal but report no timing.
                         if (timed) _hostTimingSlots.Add(passOrdinal);
@@ -1177,7 +1143,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                         var timing = timed ? TimestampsFor(passOrdinal) : null;
                         if (timing is not null) timedPasses = passOrdinal + 1;
                         passOrdinal++;
-                        activePass = BeginPass(rawEncoder, passes[passIndex], backbuffer, timing);
+                        activePass = BeginPass(encoder, passes[passIndex], backbuffer, timing);
                         break;
                     }
                     case RenderCommandKind.EndPass:
@@ -1186,7 +1152,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                         // native encoder twice.
                         var passToEnd = activePass;
                         activePass = null;
-                        passToEnd?.End();
+                        End(passToEnd);
                         break;
                     }
                     case RenderCommandKind.SetPipeline:
@@ -1267,7 +1233,8 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                         if (!_device.SupportsMultiDrawIndirect)
                             throw new NotSupportedException("The device was not granted multi-draw indirect; check SupportsMultiDrawIndirect.");
                         var d = cmd.MultiDrawIndexedIndirect;
-                        DawnNative.MultiDrawIndexedIndirect(pass, _device.ResolveBuffer(d.Buffer), d.Offset, d.DrawCount);
+                        // No GPU-written count: the records say how many draws there are.
+                        pass.MultiDrawIndexedIndirect(_device.ResolveBuffer(d.Buffer), d.Offset, d.DrawCount, drawCountBuffer: default);
                         break;
                     }
                     case RenderCommandKind.SetViewport:
@@ -1289,15 +1256,13 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                         var computeTiming = timed ? TimestampsFor(passOrdinal) : null;
                         if (computeTiming is not null) timedPasses = passOrdinal + 1;
                         passOrdinal++;
-                        if (computeTiming is { } writes)
-                        {
-                            var computeDesc = new WebGpuSharp.ComputePassDescriptor { Label = "ParadiseComputePass", TimestampWrites = writes };
-                            activeComputePass = encoder.BeginComputePass(in computeDesc);
-                        }
-                        else
-                        {
-                            activeComputePass = encoder.BeginComputePass();
-                        }
+                        activeComputePass = computeTiming is null
+                            ? encoder.BeginComputePass()
+                            : encoder.BeginComputePass(new Paradise.WebGPU.ComputePassDescriptor
+                            {
+                                Label = "ParadiseComputePass"u8,
+                                TimestampWrites = computeTiming,
+                            });
                         break;
                     }
                     case RenderCommandKind.EndComputePass:
@@ -1305,7 +1270,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                         // Null-before-End for the same double-End reason as EndPass above.
                         var computeToEnd = activeComputePass;
                         activeComputePass = null;
-                        computeToEnd?.End();
+                        End(computeToEnd);
                         break;
                     }
                     case RenderCommandKind.SetComputePipeline:
@@ -1339,10 +1304,24 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
             // doesn't leave the native render-pass encoder un-Ended (Dawn requires every
             // BeginRenderPass to be matched with End before the encoder is finished). On the
             // happy path activePass was nulled before the try-block exited.
-            activePass?.End();
-            activeComputePass?.End();
+            End(activePass);
+            End(activeComputePass);
         }
         return timedPasses;
+    }
+
+    /// <summary>Ends a pass, if there is one, and releases its encoder.</summary>
+    private static void End(WgRenderPassEncoder? pass)
+    {
+        if (pass is not { } open) return;
+        using (open) open.End();
+    }
+
+    /// <inheritdoc cref="End(WgRenderPassEncoder?)"/>
+    private static void End(WgComputePassEncoder? pass)
+    {
+        if (pass is not { } open) return;
+        using (open) open.End();
     }
 
     /// <summary>Hands the builder the pipelines <paramref name="commands"/> bind, in the order they bind them, before
@@ -1375,10 +1354,9 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
             ? "Compute command issued inside a render pass — compute commands need a BeginComputePass scope."
             : "Compute command issued outside of an active BeginComputePass/EndComputePass scope.");
 
-    /// <remarks>Begun through the raw descriptor, which every attachment, including a backbuffer known
-    /// only by its handle, enters as a handle. It is what WebGPUSharp's managed descriptor marshals to.</remarks>
-    private unsafe WgRenderPassEncoder BeginPass(
-        WgCommandEncoderHandle encoder, RenderPassDesc pass, WgTextureViewHandle backbuffer, WebGpuSharp.PassTimestampWrites? timing = null)
+    /// <returns>The pass, which the caller ends and releases.</returns>
+    private WgRenderPassEncoder BeginPass(
+        WgCommandEncoder encoder, RenderPassDesc pass, WgTextureView backbuffer, Paradise.WebGPU.PassTimestampWrites? timing = null)
     {
         // Zero color attachments (a depth-only pass, e.g. a shadow layer fill), or up to
         // MaxColorAttachments, each targeting either the backbuffer (ColorView invalid) or an
@@ -1386,18 +1364,18 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         var colorCount = pass.ColorAttachmentCount;
 
         // Every attachment stays on the stack instead of an array per pass.
-        var colors = stackalloc WebGpuSharp.FFI.RenderPassColorAttachmentFFI[RenderPassDesc.MaxColorAttachments];
+        Span<Paradise.WebGPU.RenderPassColorAttachment> colors = stackalloc Paradise.WebGPU.RenderPassColorAttachment[RenderPassDesc.MaxColorAttachments];
         for (var slot = 0; slot < colorCount; slot++)
         {
             var src = pass[slot];
             // Offscreen color target when a ColorView is supplied; otherwise the backbuffer.
             var colorView = src.ColorView.IsValid
-            ? WgMarshal.GetHandle(_device.ResolveTextureView(src.ColorView))
-            : !WgTextureViewHandle.IsNull(backbuffer) ? backbuffer : throw new InvalidOperationException(
+            ? _device.ResolveTextureView(src.ColorView)
+            : backbuffer != default ? backbuffer : throw new InvalidOperationException(
                 "SubmitOffscreen streams must render only into explicit ColorView targets — " +
                 "this pass targets the backbuffer. Use Submit for the frame's presenting stream.");
             // Reject unmapped enum values instead of silently treating them as Clear/Discard.
-            colors[slot] = new WebGpuSharp.FFI.RenderPassColorAttachmentFFI
+            colors[slot] = new Paradise.WebGPU.RenderPassColorAttachment
             {
                 View = colorView,
                 LoadOp = src.Load switch
@@ -1412,23 +1390,21 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                     StoreOp.Discard => WgStoreOp.Discard,
                     _ => throw new NotSupportedException($"StoreOp '{src.Store}' has no WebGPU mapping."),
                 },
-                ClearValue = new WgColor(src.ClearValue.R, src.ClearValue.G, src.ClearValue.B, src.ClearValue.A),
+                ClearValue = new WgColor { R = src.ClearValue.R, G = src.ClearValue.G, B = src.ClearValue.B, A = src.ClearValue.A },
             };
         }
 
-        var depthAttachment = default(WebGpuSharp.FFI.RenderPassDepthStencilAttachmentFFI);
-        var hasDepth = false;
+        Paradise.WebGPU.RenderPassDepthStencilAttachment? depthAttachment = null;
         if (pass.Depth is { } depth)
         {
-            hasDepth = true;
             // Render into an explicit view when provided (one layer of a depth array), else the
             // texture's default view. DepthTexture always identifies the underlying resource.
             var depthView = depth.DepthView.IsValid
                 ? _device.ResolveTextureView(depth.DepthView)
                 : _device.ResolveTexture(depth.DepthTexture).View;
-            depthAttachment = new WebGpuSharp.FFI.RenderPassDepthStencilAttachmentFFI
+            depthAttachment = new Paradise.WebGPU.RenderPassDepthStencilAttachment
             {
-                View = WgMarshal.GetHandle(depthView),
+                View = depthView,
                 DepthLoadOp = depth.DepthLoad switch
                 {
                     LoadOp.Load => WgLoadOp.Load,
@@ -1445,33 +1421,16 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
             };
         }
 
-        var timestamps = default(WebGpuSharp.FFI.PassTimestampWritesFFI);
-        if (timing is { } writes)
+        return encoder.BeginRenderPass(new Paradise.WebGPU.RenderPassDescriptor
         {
-            timestamps = new WebGpuSharp.FFI.PassTimestampWritesFFI
-            {
-                QuerySet = WgMarshal.GetHandle(writes.QuerySet),
-                BeginningOfPassWriteIndex = writes.BeginningOfPassWriteIndex,
-                EndOfPassWriteIndex = writes.EndOfPassWriteIndex,
-            };
-        }
-
-        var label = colorCount == 0 ? "ParadiseDepthPass"u8 : "ParadiseRenderPass"u8;
-        fixed (byte* labelBytes = label)
-        {
-            var desc = new WebGpuSharp.FFI.RenderPassDescriptorFFI
-            {
-                Label = WebGpuSharp.FFI.StringViewFFI.CreateExplicitlySized(labelBytes, label.Length),
-                ColorAttachmentCount = (nuint)colorCount,
-                ColorAttachments = colorCount == 0 ? null : colors,
-                DepthStencilAttachment = hasDepth ? &depthAttachment : null,
-                TimestampWrites = timing is null ? null : &timestamps,
-            };
-            return encoder.BeginRenderPass(in desc).ToSafeHandle();
-        }
+            Label = colorCount == 0 ? "ParadiseDepthPass"u8 : "ParadiseRenderPass"u8,
+            ColorAttachments = colors[..colorCount],
+            DepthStencilAttachment = depthAttachment,
+            TimestampWrites = timing,
+        });
     }
 
-    private bool TryAcquireBackbufferView(out WgTextureViewHandle view) => _target.TryAcquireView(out view);
+    private bool TryAcquireBackbufferView(out WgTextureView view) => _target.TryAcquireView(out view);
 
     /// <summary>Source-compatible forwarder to <see cref="ShaderProgramLoader.Load"/>.</summary>
     /// <remarks>New callers should use the backend-neutral loader directly.</remarks>
@@ -1483,7 +1442,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
 
     internal int PipelineCacheCountForTest => _pipelineCache.Count;
 
-    /// <summary>Test-only access to observe detached native wrappers without rooting them.</summary>
+    /// <summary>Test-only access to the slots, the pipeline queue and the native device.</summary>
     internal WebGpuDevice DeviceForTest => _device;
 
     public void Dispose()

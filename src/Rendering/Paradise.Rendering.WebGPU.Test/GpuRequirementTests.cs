@@ -70,13 +70,13 @@ public class GpuRequirementTests
     }
 
     [Test]
-    [Arguments(WebGpuSharp.AdapterType.DiscreteGPU, GpuAdapterType.Discrete)]
-    [Arguments(WebGpuSharp.AdapterType.IntegratedGPU, GpuAdapterType.Integrated)]
-    [Arguments(WebGpuSharp.AdapterType.CPU, GpuAdapterType.Cpu)]
-    [Arguments(WebGpuSharp.AdapterType.Unknown, GpuAdapterType.Unknown)]
-    public async Task dawns_adapter_type_carries_over(WebGpuSharp.AdapterType reported, GpuAdapterType type)
+    [Arguments(Paradise.WebGPU.AdapterType.DiscreteGPU, GpuAdapterType.Discrete)]
+    [Arguments(Paradise.WebGPU.AdapterType.IntegratedGPU, GpuAdapterType.Integrated)]
+    [Arguments(Paradise.WebGPU.AdapterType.CPU, GpuAdapterType.Cpu)]
+    [Arguments(Paradise.WebGPU.AdapterType.Unknown, GpuAdapterType.Unknown)]
+    public async Task dawns_adapter_type_carries_over(Paradise.WebGPU.AdapterType reported, GpuAdapterType type)
     {
-        var adapter = WebGpuDevice.Describe(WebGpuSharp.BackendType.D3D12, reported, "Some adapter", "Some driver");
+        var adapter = WebGpuDevice.Describe(Paradise.WebGPU.BackendType.D3D12, reported, "Some adapter", "Some driver");
 
         await Assert.That(adapter.Type).IsEqualTo(type);
         await Assert.That(adapter.Backend).IsEqualTo("Dawn on D3D12");
@@ -87,10 +87,10 @@ public class GpuRequirementTests
     [Test]
     public async Task warp_as_dawn_reports_it_is_software_and_an_adapter_dawn_cannot_type_goes_by_its_name()
     {
-        var warp = WebGpuDevice.Describe(WebGpuSharp.BackendType.D3D12, WebGpuSharp.AdapterType.CPU, "Microsoft Basic Render Driver", null);
-        var untypedWarp = WebGpuDevice.Describe(WebGpuSharp.BackendType.D3D12, WebGpuSharp.AdapterType.Unknown, "Microsoft Basic Render Driver", null);
-        var untypedGpu = WebGpuDevice.Describe(WebGpuSharp.BackendType.Vulkan, WebGpuSharp.AdapterType.Unknown, "AMD Radeon RX 6900 XT", null);
-        var nameless = WebGpuDevice.Describe(WebGpuSharp.BackendType.Vulkan, WebGpuSharp.AdapterType.Unknown, null, null);
+        var warp = WebGpuDevice.Describe(Paradise.WebGPU.BackendType.D3D12, Paradise.WebGPU.AdapterType.CPU, "Microsoft Basic Render Driver", null);
+        var untypedWarp = WebGpuDevice.Describe(Paradise.WebGPU.BackendType.D3D12, Paradise.WebGPU.AdapterType.Unknown, "Microsoft Basic Render Driver", null);
+        var untypedGpu = WebGpuDevice.Describe(Paradise.WebGPU.BackendType.Vulkan, Paradise.WebGPU.AdapterType.Unknown, "AMD Radeon RX 6900 XT", null);
+        var nameless = WebGpuDevice.Describe(Paradise.WebGPU.BackendType.Vulkan, Paradise.WebGPU.AdapterType.Unknown, null, null);
 
         await Assert.That(warp.IsSoftware).IsTrue();
         await Assert.That(untypedWarp.IsSoftware).IsTrue();
@@ -105,8 +105,8 @@ public class GpuRequirementTests
     public async Task requiring_hardware_refuses_an_adapter_dawn_gave_neither_a_type_nor_a_name()
     {
         // What a failed adapter query leaves: not software by anything it says, and not shown to be a GPU either.
-        var unidentified = WebGpuDevice.Describe(WebGpuSharp.BackendType.D3D12, WebGpuSharp.AdapterType.Unknown, null, null);
-        var namedOnly = WebGpuDevice.Describe(WebGpuSharp.BackendType.D3D12, WebGpuSharp.AdapterType.Unknown, "AMD Radeon RX 6900 XT", null);
+        var unidentified = WebGpuDevice.Describe(Paradise.WebGPU.BackendType.D3D12, Paradise.WebGPU.AdapterType.Unknown, null, null);
+        var namedOnly = WebGpuDevice.Describe(Paradise.WebGPU.BackendType.D3D12, Paradise.WebGPU.AdapterType.Unknown, "AMD Radeon RX 6900 XT", null);
 
         var refusal = GpuRequirement.Refusal(unidentified, GpuRequirementLevel.Hardware);
 
@@ -135,12 +135,12 @@ public class GpuRequirementTests
         {
             var adapter = renderer.Adapter;
             Console.WriteLine(adapter);
-            await Assert.That(renderer.NativeDevice.GetAdapterInfo(out var native)).IsEqualTo(WebGpuSharp.Status.Success);
+            await Assert.That(renderer.NativeDevice.GetAdapterInfo(out var native)).IsEqualTo(Paradise.WebGPU.Status.Success);
             await Assert.That(adapter.Backend).IsEqualTo($"Dawn on {native.BackendType}");
             await Assert.That(adapter.Name).IsEqualTo(native.Device);
             await Assert.That(adapter.Name.Length).IsGreaterThan(0);
             await Assert.That(adapter.IsIdentified).IsTrue();
-            await Assert.That(adapter.Type == GpuAdapterType.Cpu).IsEqualTo(native.AdapterType == WebGpuSharp.AdapterType.CPU);
+            await Assert.That(adapter.Type == GpuAdapterType.Cpu).IsEqualTo(native.AdapterType == Paradise.WebGPU.AdapterType.CPU);
             await Assert.That(WebGpuRenderer.DescribeAdapter(renderer.NativeDevice)).IsEqualTo(adapter);
             await Assert.That(((IRenderer)renderer).Adapter).IsEqualTo(adapter);
         }

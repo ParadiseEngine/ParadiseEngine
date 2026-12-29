@@ -1,5 +1,5 @@
 using Paradise.Rendering.Internal;
-using WgShaderModule = WebGpuSharp.ShaderModule;
+using WgShaderModule = Paradise.WebGPU.ShaderModule;
 
 namespace Paradise.Rendering.WebGPU.Internal;
 

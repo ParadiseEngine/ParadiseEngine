@@ -1,6 +1,6 @@
 using System;
 using System.Linq;
-using WebGpuSharp;
+using Paradise.WebGPU;
 using System.Globalization;
 
 namespace Paradise.Ui.Noesis.Test;
@@ -96,7 +96,7 @@ public class NoesisRenderDeviceTests
             GpuRequirement.Skip("No WebGPU adapter available.");
             return;
         }
-        using var noesisDevice = new NoesisRenderDevice(device, WebGpuSharp.TextureFormat.RGBA8Unorm);
+        using var noesisDevice = new NoesisRenderDevice(device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
         var count = noesisDevice.PrewarmPipelines();
         // 52 supported variants x 2 states + 3 masking states. Dawn validates each pipeline
         // synchronously — an invalid WGSL port fails here, not at first draw.
@@ -114,7 +114,7 @@ public class NoesisRenderDeviceTests
             GpuRequirement.Skip("No WebGPU adapter available.");
             return;
         }
-        using var noesisDevice = new NoesisRenderDevice(device, WebGpuSharp.TextureFormat.RGBA8Unorm);
+        using var noesisDevice = new NoesisRenderDevice(device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
 
         // The native contract is `const void** data`: one pointer per mip level, NOT one
         // contiguous allocation (regression: treating it as pixels SIGBUSed on the first
@@ -199,14 +199,14 @@ public class NoesisRenderDeviceTests
         view.SetFlags(global::Noesis.RenderFlags.PPAA);
         view.SetSize(Width, Height);
 
-        using var noesisDevice = new NoesisRenderDevice(device, WebGpuSharp.TextureFormat.RGBA8Unorm);
+        using var noesisDevice = new NoesisRenderDevice(device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
         view.Renderer.Init(noesisDevice);
 
         var target = device.CreateTexture(new TextureDescriptor
         {
             Label = "NoesisTest.Target",
             Size = new Extent3D(Width, Height, 1),
-            Format = WebGpuSharp.TextureFormat.RGBA8Unorm,
+            Format = Paradise.WebGPU.TextureFormat.RGBA8Unorm,
             Usage = TextureUsage.RenderAttachment | TextureUsage.CopySrc,
             MipLevelCount = 1,
             SampleCount = 1,
@@ -227,7 +227,7 @@ public class NoesisRenderDeviceTests
                 View = targetView,
                 LoadOp = LoadOp.Clear,
                 StoreOp = StoreOp.Store,
-                ClearValue = new WebGpuSharp.Color(0.2, 0.2, 0.2, 1.0),
+                ClearValue = new Paradise.WebGPU.Color(0.2, 0.2, 0.2, 1.0),
                 DepthSlice = null,
             },
         };
@@ -423,14 +423,14 @@ public class NoesisRenderDeviceTests
         var view = global::Noesis.GUI.CreateView(root);
         view.SetSize(Width, Height);
 
-        using var noesisDevice = new NoesisRenderDevice(device, WebGpuSharp.TextureFormat.RGBA8Unorm);
+        using var noesisDevice = new NoesisRenderDevice(device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
         view.Renderer.Init(noesisDevice);
 
         var target = device.CreateTexture(new TextureDescriptor
         {
             Label = "NoesisTest.DenseTarget",
             Size = new Extent3D(Width, Height, 1),
-            Format = WebGpuSharp.TextureFormat.RGBA8Unorm,
+            Format = Paradise.WebGPU.TextureFormat.RGBA8Unorm,
             Usage = TextureUsage.RenderAttachment | TextureUsage.CopySrc,
             MipLevelCount = 1,
             SampleCount = 1,
@@ -451,7 +451,7 @@ public class NoesisRenderDeviceTests
                 View = targetView,
                 LoadOp = LoadOp.Clear,
                 StoreOp = StoreOp.Store,
-                ClearValue = new WebGpuSharp.Color(0.0, 0.0, 0.0, 1.0),
+                ClearValue = new Paradise.WebGPU.Color(0.0, 0.0, 0.0, 1.0),
                 DepthSlice = null,
             },
         };

@@ -12,7 +12,12 @@
          net10.0 builds of projects that log reference it. -->
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
     <!-- Rendering -->
-    <PackageVersion Include="WebGPUSharp" Version="0.5.8" />
+    <!-- Our binding of WebGPU (github.com/ParadiseEngine/Paradise.WebGPU) and the Dawn it is generated from, always in
+         one version, which is Dawn's own release. Dawn changes its API without notice: read the release notes of the
+         versions between, and run the GPU suites. DawnInteropTests compares the structs that
+         Paradise.Rendering.WebGPU/Internal/DawnInterop.cs declares by hand. -->
+    <PackageVersion Include="Paradise.WebGPU" Version="20261225.195847.1" />
+    <PackageVersion Include="Paradise.WebGPU.Native" Version="20261225.195847.1" />
     <!-- The Vulkan backend: function-pointer bindings and VMA (LibraryImport, native vma per RID), both
          NativeAOT-clean. Keep the two in lockstep; VMA's package pins the Vortice.Vulkan it was built against. -->
     <PackageVersion Include="Vortice.Vulkan" Version="3.4.0" />

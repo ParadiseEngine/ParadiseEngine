@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using WebGpuSharp;
-using WebGpuSharp.FFI;
+using Paradise.WebGPU;
+using Paradise.WebGPU.FFI;
 
 namespace Paradise.Runtime.Benchmarks;
 

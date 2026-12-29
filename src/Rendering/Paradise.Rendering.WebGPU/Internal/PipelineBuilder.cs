@@ -1,7 +1,5 @@
 using System.Diagnostics;
-using WebGpuSharp;
-using WebGpuSharp.FFI;
-using WebGpuSharp.Marshalling;
+using Paradise.WebGPU;
 
 namespace Paradise.Rendering.WebGPU.Internal;
 
@@ -24,7 +22,7 @@ namespace Paradise.Rendering.WebGPU.Internal;
 /// every lookup among them was a hit, or every one a miss, and <see cref="PipelineCacheOutcome.Unknown"/> otherwise.</para>
 /// Used from the thread that owns the device only.
 /// </remarks>
-internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits, long Misses)> cacheLookups,
+internal sealed class PipelineBuilder(Instance instance, Func<(long Hits, long Misses)> cacheLookups,
     Action<DeferredPipeline, PipelineCacheOutcome> report)
 {
     /// <summary>Requests with Dawn at a time: its worker threads.</summary>
@@ -37,6 +35,9 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
     internal static readonly TimeSpan HelpAfter = TimeSpan.FromMilliseconds(50);
 
     private const ulong WaitSliceNs = 10_000_000UL;
+
+    /// <summary>How long <see cref="ReleaseAbandoned"/> waits for builds a destroyed device no longer runs.</summary>
+    private static readonly TimeSpan s_abandonedTimeout = TimeSpan.FromSeconds(5);
 
     private readonly List<DeferredPipeline> _unbound = [];
     private readonly List<DeferredPipeline> _bound = [];
@@ -165,9 +166,10 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
         }
     }
 
-    /// <summary>Drops everything queued and stops the callbacks of what Dawn is still building from reaching it.</summary>
-    /// <remarks>Waits for nothing: closing the device waits for the builds Dawn has started, and with nothing built before
-    /// a stream binds it, those are only builds a stream started and then failed before waiting for.</remarks>
+    /// <summary>Drops everything queued, and what Dawn is still building once it ends.</summary>
+    /// <remarks>Waits for nothing: destroying the device waits for the builds Dawn has started, and with nothing built
+    /// before a stream binds it, those are only builds a stream started and then failed before waiting for.
+    /// <see cref="ReleaseAbandoned"/> then releases them.</remarks>
     public void Shutdown()
     {
         Retire(0);
@@ -176,8 +178,15 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
         Abandon(_building);
         _unbound.Clear();
         _bound.Clear();
-        _building.Clear();
         _built.Clear();
+    }
+
+    /// <summary>Releases the pipelines Dawn was still building at <see cref="Shutdown"/>, after the device was destroyed.</summary>
+    /// <remarks>Each would otherwise keep the device, and with it the instance, for the life of the process.</remarks>
+    public void ReleaseAbandoned()
+    {
+        var started = Stopwatch.GetTimestamp();
+        while (_building.Count > 0 && Stopwatch.GetElapsedTime(started) < s_abandonedTimeout) Retire(WaitSliceNs);
     }
 
     private static void Abandon(List<DeferredPipeline> pipelines)
@@ -187,7 +196,6 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
             // Out of the queue first, so abandoning it leaves the list being walked as it is.
             pipeline.Queue = null;
             pipeline.Abandon();
-            DawnPipelineRequests.Forget(pipeline);
         }
     }
 
@@ -236,16 +244,13 @@ internal sealed unsafe class PipelineBuilder(Instance instance, Func<(long Hits,
         if (count == 0) return;
         Span<FutureWaitInfo> waits = stackalloc FutureWaitInfo[PrimingBurst + Lanes];
         for (var i = 0; i < count; i++) waits[i] = new FutureWaitInfo { Future = _building[i].Future };
-        fixed (FutureWaitInfo* infos = waits)
-        {
-            var status = WebGPU_FFI.InstanceWaitAny(WebGPUMarshal.GetHandle(instance), (nuint)count, infos, timeoutNs);
-            if (status is not (WaitStatus.Success or WaitStatus.TimedOut))
-                throw new InvalidOperationException($"Waiting for Dawn's pipeline builds failed: {status}.");
-        }
+        var status = instance.WaitAny(waits[..count], timeoutNs);
+        if (status is not (WaitStatus.Success or WaitStatus.TimedOut))
+            throw new InvalidOperationException($"Waiting for Dawn's pipeline builds failed: {status}.");
         for (var i = 0; i < _building.Count;)
         {
             var pipeline = _building[i];
-            if (pipeline.InFlight)
+            if (!pipeline.TryComplete())
             {
                 i++;
                 continue;

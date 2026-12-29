@@ -17,7 +17,7 @@
     <PackageReference Include="Paradise.ImGui" />
     <!-- Fonts come out of a mount the host chooses, not off a host path. -->
     <PackageReference Include="Zio" />
-    <PackageReference Include="WebGPUSharp" />
+    <PackageReference Include="Paradise.WebGPU" />
   </ItemGroup>
 
   <ItemGroup>

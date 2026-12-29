@@ -7,11 +7,11 @@ namespace Paradise.Rendering.WebGPU.Test;
 public class BackendSelectionTests
 {
     [Test]
-    [Arguments(WebGpuBackend.Default, WebGpuSharp.BackendType.Undefined)]
-    [Arguments(WebGpuBackend.Vulkan, WebGpuSharp.BackendType.Vulkan)]
-    [Arguments(WebGpuBackend.Direct3D12, WebGpuSharp.BackendType.D3D12)]
-    [Arguments(WebGpuBackend.Metal, WebGpuSharp.BackendType.Metal)]
-    public async Task backend_maps_to_the_requested_native_api(WebGpuBackend backend, WebGpuSharp.BackendType expected)
+    [Arguments(WebGpuBackend.Default, Paradise.WebGPU.BackendType.Undefined)]
+    [Arguments(WebGpuBackend.Vulkan, Paradise.WebGPU.BackendType.Vulkan)]
+    [Arguments(WebGpuBackend.Direct3D12, Paradise.WebGPU.BackendType.D3D12)]
+    [Arguments(WebGpuBackend.Metal, Paradise.WebGPU.BackendType.Metal)]
+    public async Task backend_maps_to_the_requested_native_api(WebGpuBackend backend, Paradise.WebGPU.BackendType expected)
     {
         await Assert.That(WebGpuDevice.NativeBackend(backend)).IsEqualTo(expected);
     }
@@ -69,7 +69,7 @@ public class BackendSelectionTests
         }
 
         await Assert.That(failure).IsNotNull();
-        await Assert.That(failure!.InnerException is WebGpuSharp.WebGPUException).IsTrue();
+        await Assert.That(failure!.InnerException!.Message).Contains(nameof(Paradise.WebGPU.RequestAdapterStatus.Unavailable));
         await Assert.That(failure.Message.Contains(WebGpuDevice.NativeBackend(backend).ToString(), StringComparison.Ordinal)).IsTrue();
         await Assert.That(failure.Message.Contains("No fallback was attempted.", StringComparison.Ordinal)).IsTrue();
     }
@@ -103,8 +103,8 @@ public class BackendSelectionTests
         using (renderer)
         {
             var status = renderer.NativeDevice.GetAdapterInfo(out var adapter);
-            await Assert.That(status).IsEqualTo(WebGpuSharp.Status.Success);
-            await Assert.That(adapter.BackendType).IsEqualTo(WebGpuSharp.BackendType.Vulkan);
+            await Assert.That(status).IsEqualTo(Paradise.WebGPU.Status.Success);
+            await Assert.That(adapter.BackendType).IsEqualTo(Paradise.WebGPU.BackendType.Vulkan);
 
             renderer.RenderClearFrame(new ColorRgba(1, 0, 0, 1));
             var pixels = renderer.ReadbackColor(out var width, out var height);

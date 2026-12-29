@@ -1,22 +1,17 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using Microsoft.Extensions.Logging;
-using WebGpuSharp;
-using WebGpuSharp.FFI;
-using WgMarshal = WebGpuSharp.Marshalling.WebGPUMarshal;
+using Paradise.WebGPU;
+using static Paradise.Rendering.WebGPU.Internal.DawnInterop;
 
 namespace Paradise.Rendering.WebGPU.Internal;
 
-/// <summary>Requests a device through Dawn's C API rather than WebGPUSharp's, with the uncaptured-error
-/// and device-lost callbacks delivered and an optional <see cref="IWebGpuPipelineCache"/>.</summary>
+/// <summary>Requests a device with Dawn's toggles and an optional <see cref="IWebGpuPipelineCache"/>, and logs its
+/// uncaptured errors and its loss.</summary>
 /// <remarks>
-/// WebGPUSharp 0.5.8 stores <see cref="DeviceDescriptor.UncapturedErrorCallback"/> and
-/// <see cref="DeviceDescriptor.DeviceLostCallback"/>, but its native callbacks cast them to delegate
-/// types that take the device as well, so the casts fail and the exceptions are swallowed: no error
-/// or lost device ever reached the logger. Nor does its descriptor take Dawn's chained
-/// <c>DawnCacheDeviceDescriptor</c>.
+/// Through Dawn's C API (<see cref="DawnInterop"/>), since Paradise.WebGPU's descriptor takes neither of Dawn's chained
+/// <c>DawnTogglesDescriptor</c> and <c>DawnCacheDeviceDescriptor</c>.
 /// Dawn may call these callbacks on any thread. Each device's sink is looked up by an id rather than
 /// a <see cref="GCHandle"/>, so a callback after the device is disposed finds nothing instead of a
 /// freed handle.
@@ -37,47 +32,17 @@ internal static unsafe class DawnDevice
         public long CacheMisses;
     }
 
-    // Dawn's WGPUDawnCacheDeviceDescriptor and its two callback infos (webgpu.h of Dawn 42d0e90,
-    // the build WebGPUSharp 0.5.8 ships).
-    [StructLayout(LayoutKind.Sequential)]
-    private struct LoadCallbackInfo
-    {
-        public ChainedStruct* NextInChain;
-        public delegate* unmanaged[Cdecl]<nuint, byte*, nuint, byte*, void*, void*, nuint> Callback;
-        public void* Userdata1;
-        public void* Userdata2;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct StoreCallbackInfo
-    {
-        public ChainedStruct* NextInChain;
-        public delegate* unmanaged[Cdecl]<nuint, byte*, nuint, byte*, void*, void*, void> Callback;
-        public void* Userdata1;
-        public void* Userdata2;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct CacheDeviceDescriptor
-    {
-        public ChainedStruct Chain;
-        public StringViewFFI IsolationKey;
-        public LoadCallbackInfo Load;
-        public StoreCallbackInfo Store;
-    }
-
     private sealed class Requested
     {
-        public RequestDeviceStatus Status;
-        public DeviceHandle Device;
-        public string? Message;
+        public RequestDeviceResult Result;
     }
 
     private static readonly ConcurrentDictionary<nint, Sink> s_sinks = new();
     private static readonly ConcurrentDictionary<nint, Requested> s_requests = new();
     private static long s_nextId;
 
-    /// <summary>Requests the device; returns it with the id of its sink, which <see cref="Release"/> frees.</summary>
+    /// <summary>Requests the device; returns it, for the caller to release, with the id of its sink, which
+    /// <see cref="Release"/> frees.</summary>
     /// <param name="skipShaderOptimizations">Enables Dawn's <c>d3d_skip_shader_optimizations</c> device toggle, which has
     /// FXC compile with <c>D3DCOMPILE_SKIP_OPTIMIZATION</c>.</param>
     /// <param name="maxSampledTexturesPerShaderStage">The one limit raised over WebGPU's defaults: Dawn refuses the device
@@ -101,27 +66,43 @@ internal static unsafe class DawnDevice
             fixed (byte* skipOptimizationsPtr = skipOptimizations)
             fixed (byte* dxcPtr = dxc)
             {
-                // Limits' constructor leaves every other limit undefined, which asks for its default.
-                var limits = new Limits { MaxSampledTexturesPerShaderStage = maxSampledTexturesPerShaderStage };
-                var descriptor = new DeviceDescriptorFFI
+                // Every other limit stays undefined, which asks for its default.
+                var limits = NativeLimits.Undefined;
+                limits.MaxSampledTexturesPerShaderStage = maxSampledTexturesPerShaderStage;
+                var descriptor = new NativeDeviceDescriptor
                 {
-                    Label = new StringViewFFI { Data = labelPtr, Length = (nuint)label.Length },
+                    Label = new NativeStringView { Data = labelPtr, Length = (nuint)label.Length },
                     RequiredFeatureCount = (nuint)features.Length,
                     RequiredFeatures = featurePtr,
                     RequiredLimits = &limits,
+                    DefaultQueue = new NativeQueueDescriptor { Label = NativeStringView.Null },
+                    DeviceLostCallbackInfo = new NativeCallbackInfo
+                    {
+                        Mode = CallbackMode.AllowSpontaneous,
+                        Callback = (delegate* unmanaged[Cdecl]<nint*, DeviceLostReason, NativeStringView, void*, void*, void>)&OnDeviceLost,
+                        Userdata1 = (void*)id,
+                    },
+                    UncapturedErrorCallbackInfo = new NativeModelessCallbackInfo
+                    {
+                        Callback = (delegate* unmanaged[Cdecl]<nint*, ErrorType, NativeStringView, void*, void*, void>)&OnUncapturedError,
+                        Userdata1 = (void*)id,
+                    },
                 };
-                descriptor.DeviceLostCallbackInfo.Mode = CallbackMode.AllowSpontaneous;
-                descriptor.DeviceLostCallbackInfo.Callback = &OnDeviceLost;
-                descriptor.DeviceLostCallbackInfo.Userdata1 = (void*)id;
-                descriptor.UncapturedErrorCallbackInfo.Callback = &OnUncapturedError;
-                descriptor.UncapturedErrorCallbackInfo.Userdata1 = (void*)id;
 
-                var cache = new CacheDeviceDescriptor
+                var cache = new NativeCacheDeviceDescriptor
                 {
-                    Chain = new ChainedStruct { SType = SType.DawnCacheDeviceDescriptor },
-                    IsolationKey = StringViewFFI.NullValue,
-                    Load = new LoadCallbackInfo { Callback = &OnLoad, Userdata1 = (void*)id },
-                    Store = new StoreCallbackInfo { Callback = &OnStore, Userdata1 = (void*)id },
+                    Chain = new NativeChainedStruct { SType = CacheDeviceDescriptorType },
+                    IsolationKey = NativeStringView.Null,
+                    Load = new NativeModelessCallbackInfo
+                    {
+                        Callback = (delegate* unmanaged[Cdecl]<nuint, byte*, nuint, byte*, void*, void*, nuint>)&OnLoad,
+                        Userdata1 = (void*)id,
+                    },
+                    Store = new NativeModelessCallbackInfo
+                    {
+                        Callback = (delegate* unmanaged[Cdecl]<nuint, byte*, nuint, byte*, void*, void*, void>)&OnStore,
+                        Userdata1 = (void*)id,
+                    },
                 };
                 if (sink.Cache is not null) descriptor.NextInChain = &cache.Chain;
 
@@ -132,9 +113,9 @@ internal static unsafe class DawnDevice
                 if (skipShaderOptimizations) enabledToggles[enabled++] = skipOptimizationsPtr;
                 if (useDxc == true) enabledToggles[enabled++] = dxcPtr;
                 if (useDxc == false) disabledToggles[disabled++] = dxcPtr;
-                var toggles = new DawnNative.DawnTogglesDescriptor
+                var toggles = new NativeTogglesDescriptor
                 {
-                    Chain = new ChainedStruct { SType = SType.DawnTogglesDescriptor, Next = descriptor.NextInChain },
+                    Chain = new NativeChainedStruct { SType = TogglesDescriptorType, Next = descriptor.NextInChain },
                     EnabledToggleCount = enabled,
                     EnabledToggles = enabledToggles,
                     DisabledToggleCount = disabled,
@@ -142,22 +123,17 @@ internal static unsafe class DawnDevice
                 };
                 if (enabled + disabled > 0) descriptor.NextInChain = &toggles.Chain;
 
-                var future = WebGPU_FFI.AdapterRequestDevice(WgMarshal.GetHandle(adapter), &descriptor, new RequestDeviceCallbackInfoFFI
+                var future = AdapterRequestDevice(adapter.Handle, &descriptor, new NativeCallbackInfo
                 {
                     Mode = CallbackMode.WaitAnyOnly,
-                    Callback = &OnRequested,
+                    Callback = (delegate* unmanaged[Cdecl]<RequestDeviceStatus, nint, NativeStringView, void*, void*, void>)&OnRequested,
                     Userdata1 = (void*)id,
                 });
-                var wait = new FutureWaitInfo { Future = future };
-                var status = WebGPU_FFI.InstanceWaitAny(WgMarshal.GetHandle(instance), 1, &wait, timeoutNs);
-                GC.KeepAlive(adapter);
-                if (status != WaitStatus.Success)
-                    throw new InvalidOperationException($"WebGPU device request did not complete: {status}.");
+                if (!NativeWait.Poll(instance, future.ToFuture(), timeoutNs))
+                    throw new InvalidOperationException($"WebGPU device request did not complete within {timeoutNs / 1e9:0.#} s.");
             }
-            if (requested.Status != RequestDeviceStatus.Success || DeviceHandle.IsNull(requested.Device))
-                throw new InvalidOperationException($"WebGPU device creation failed ({requested.Status}): {requested.Message}");
-            var device = WgMarshal.ToSafeHandle<Device, DeviceHandle>(requested.Device, instance)
-                ?? throw new InvalidOperationException("WebGPU device creation returned null.");
+            if (!requested.Result.TryGetValue(out var device))
+                throw new InvalidOperationException($"WebGPU device creation failed ({requested.Result.Status}): {requested.Result.Message}");
             return (device, id);
         }
         catch
@@ -174,28 +150,16 @@ internal static unsafe class DawnDevice
     /// <summary>Stops a device's callbacks from reaching its sink.</summary>
     public static void Release(nint sinkId) => s_sinks.TryRemove(sinkId, out _);
 
-    private static string Decode(StringViewFFI message)
-    {
-        if (message.Data == null) return string.Empty;
-        return message.Length == WebGPU_FFI.STRLEN
-            ? Marshal.PtrToStringUTF8((nint)message.Data) ?? string.Empty
-            : Encoding.UTF8.GetString(message.Data, checked((int)message.Length));
-    }
-
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void OnRequested(RequestDeviceStatus status, DeviceHandle device, StringViewFFI message, void* userdata1, void* userdata2)
+    private static void OnRequested(RequestDeviceStatus status, nint device, NativeStringView message, void* userdata1, void* userdata2)
     {
         try
         {
-            if (!s_requests.TryGetValue((nint)userdata1, out var requested))
-            {
+            if (s_requests.TryGetValue((nint)userdata1, out var requested))
+                requested.Result = new RequestDeviceResult(status, new Device(device), Decode(message));
+            else
                 // The request timed out and its caller gave up: the device is nobody's.
-                if (!DeviceHandle.IsNull(device)) WebGPU_FFI.DeviceRelease(device);
-                return;
-            }
-            requested.Status = status;
-            requested.Device = device;
-            requested.Message = Decode(message);
+                new Device(device).Dispose();
         }
         catch
         {
@@ -204,7 +168,7 @@ internal static unsafe class DawnDevice
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void OnUncapturedError(DeviceHandle* device, ErrorType type, StringViewFFI message, void* userdata1, void* userdata2)
+    private static void OnUncapturedError(nint* device, ErrorType type, NativeStringView message, void* userdata1, void* userdata2)
     {
         try
         {
@@ -219,7 +183,7 @@ internal static unsafe class DawnDevice
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void OnDeviceLost(DeviceHandle* device, DeviceLostReason reason, StringViewFFI message, void* userdata1, void* userdata2)
+    private static void OnDeviceLost(nint* device, DeviceLostReason reason, NativeStringView message, void* userdata1, void* userdata2)
     {
         try
         {

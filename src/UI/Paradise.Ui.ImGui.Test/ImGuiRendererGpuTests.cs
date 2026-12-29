@@ -45,7 +45,7 @@ public class ImGuiRendererGpuTests
         var pending = new List<ImGuiTextureOp>();
         ops.DrainTo(pending);
 
-        using var native = new ImGuiWebGpuRenderer(device, WebGpuSharp.TextureFormat.RGBA8Unorm);
+        using var native = new ImGuiWebGpuRenderer(device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
         native.ApplyTextureOps([.. pending]);
         var expected = ImGuiWebGpuRendererTests.RenderOverGreen(device, native, snapshot).Pixels;
 

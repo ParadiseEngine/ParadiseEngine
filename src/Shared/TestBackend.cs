@@ -80,7 +80,7 @@ internal static class TestBackend
         switch (renderer)
         {
             case WebGpuRenderer webGpu:
-                webGpu.NativeDevice.PushErrorScope(WebGpuSharp.ErrorFilter.Validation);
+                webGpu.NativeDevice.PushErrorScope(Paradise.WebGPU.ErrorFilter.Validation);
                 break;
             case VulkanRenderer vulkan:
                 s_validationBaselines.AddOrUpdate(vulkan, new StrongBox<int>(vulkan.ValidationErrorCount));
@@ -96,7 +96,7 @@ internal static class TestBackend
         switch (renderer)
         {
             case WebGpuRenderer webGpu:
-                return webGpu.NativeDevice.PopErrorScopeSync(5_000_000_000UL).message ?? string.Empty;
+                return webGpu.NativeInstance.PopErrorScope(webGpu.NativeDevice).Message;
             case VulkanRenderer vulkan:
                 var baseline = s_validationBaselines.TryGetValue(vulkan, out var box) ? box.Value : 0;
                 var errors = vulkan.ValidationErrorCount - baseline;

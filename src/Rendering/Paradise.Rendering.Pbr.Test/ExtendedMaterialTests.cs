@@ -61,7 +61,7 @@ public class ExtendedMaterialTests
         if (backend is WebGpuRenderer webGpu)
         {
             // Only that limit is raised: the others stay what every WebGPU device grants.
-            var limits = webGpu.NativeDevice.GetLimits();
+            webGpu.NativeDevice.GetLimits(out Paradise.WebGPU.Limits limits);
             await Assert.That(limits.MaxSampledTexturesPerShaderStage).IsEqualTo(granted);
             await Assert.That(limits.MaxStorageBuffersPerShaderStage).IsEqualTo(8u);
             await Assert.That(limits.MaxBindGroups).IsEqualTo(4u);

@@ -1,5 +1,5 @@
 using Paradise.Windowing;
-using WebGpuSharp;
+using Paradise.WebGPU;
 using Zio;
 using Zio.FileSystems;
 
@@ -206,9 +206,9 @@ public class NoesisViewCoreTests
     }
 
     [Test]
-    [Arguments(WebGpuSharp.TextureFormat.RGBA8Unorm)]
-    [Arguments(WebGpuSharp.TextureFormat.BGRA8Unorm)]
-    public async Task frames_after_a_noesis_overlay_still_reach_the_target(WebGpuSharp.TextureFormat format)
+    [Arguments(Paradise.WebGPU.TextureFormat.RGBA8Unorm)]
+    [Arguments(Paradise.WebGPU.TextureFormat.BGRA8Unorm)]
+    public async Task frames_after_a_noesis_overlay_still_reach_the_target(Paradise.WebGPU.TextureFormat format)
     {
         var device = TryCreateDevice();
         if (device is null)
@@ -264,7 +264,7 @@ public class NoesisViewCoreTests
                     View = targetView,
                     LoadOp = LoadOp.Clear,
                     StoreOp = StoreOp.Store,
-                    ClearValue = new WebGpuSharp.Color(r, g, b, 1.0),
+                    ClearValue = new Paradise.WebGPU.Color(r, g, b, 1.0),
                     DepthSlice = null,
                 },
             };
@@ -329,8 +329,8 @@ public class NoesisViewCoreTests
     }
 
     [Test]
-    [Arguments(WebGpuSharp.TextureFormat.BGRA8Unorm)]
-    public async Task concurrent_sim_ticks_do_not_freeze_the_target(WebGpuSharp.TextureFormat format)
+    [Arguments(Paradise.WebGPU.TextureFormat.BGRA8Unorm)]
+    public async Task concurrent_sim_ticks_do_not_freeze_the_target(Paradise.WebGPU.TextureFormat format)
     {
         var device = TryCreateDevice();
         if (device is null)
@@ -399,7 +399,7 @@ public class NoesisViewCoreTests
                     View = targetView,
                     LoadOp = LoadOp.Clear,
                     StoreOp = StoreOp.Store,
-                    ClearValue = new WebGpuSharp.Color(r, g, b, 1.0),
+                    ClearValue = new Paradise.WebGPU.Color(r, g, b, 1.0),
                     DepthSlice = null,
                 },
             };
@@ -473,7 +473,7 @@ public class NoesisViewCoreTests
         }
 
         var core = new NoesisViewCore(MountXaml(), XamlPath, 256, 256);
-        var overlay = new NoesisOverlayRenderer(core, device, WebGpuSharp.TextureFormat.RGBA8Unorm);
+        var overlay = new NoesisOverlayRenderer(core, device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
 
         try
         {
@@ -489,7 +489,7 @@ public class NoesisViewCoreTests
         {
             Label = "NoesisHostTest.Target",
             Size = new Extent3D(256, 256, 1),
-            Format = WebGpuSharp.TextureFormat.RGBA8Unorm,
+            Format = Paradise.WebGPU.TextureFormat.RGBA8Unorm,
             Usage = TextureUsage.RenderAttachment,
             MipLevelCount = 1,
             SampleCount = 1,

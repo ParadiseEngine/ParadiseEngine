@@ -34,16 +34,22 @@ public class PipelineCacheTests
         NativeResource<DeferredRenderPipeline> Create()
         {
             creations++;
-            // Cache ownership needs no native calls; stand-ins keep this regression independent of a GPU.
-            return new NativeResource<DeferredRenderPipeline>(null!, []);
+            // Cache ownership needs no native calls: a pipeline never built keeps this regression independent of a GPU.
+            return new NativeResource<DeferredRenderPipeline>(new DeferredRenderPipeline(new RenderPipelineRecipe
+            {
+                Device = default,
+                VertexModule = default,
+                VertexEntryPoint = [],
+                VertexBuffers = [],
+            }), []);
         }
-        using var first = cache.Acquire(descriptor, null!, null, Create);
+        using var first = cache.Acquire(descriptor, default, null, Create);
         using var duplicate = cache.Acquire(descriptor with
         {
             Name = "Same native pipeline",
             VertexShader = new ShaderHandle(7, 1),
             FragmentShader = new ShaderHandle(8, 1),
-        }, null!, null, static () => throw new InvalidOperationException("Rebuilt live pipeline."));
+        }, default, null, static () => throw new InvalidOperationException("Rebuilt live pipeline."));
         await Assert.That(ReferenceEquals(first.Value, duplicate.Value)).IsTrue();
 
         switch (mutation)
@@ -66,7 +72,7 @@ public class PipelineCacheTests
         bindings[0] = binding;
         pushConstants[0] = pushConstant;
 
-        using var replacement = cache.Acquire(descriptor, null!, null, Create);
+        using var replacement = cache.Acquire(descriptor, default, null, Create);
         await Assert.That(creations).IsEqualTo(2);
         await Assert.That(replacement.Value).IsNotNull();
         await Assert.That(cache.Count).IsEqualTo(1);

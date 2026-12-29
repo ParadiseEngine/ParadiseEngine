@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using Hexa.NET.ImGui;
 using ImGuiApi = Hexa.NET.ImGui.ImGui;
-using WebGpuSharp;
+using Paradise.WebGPU;
 
 namespace Paradise.Ui.ImGui.Test;
 
@@ -189,7 +189,7 @@ public class ImGuiWebGpuRendererTests
                 View = targetView,
                 LoadOp = LoadOp.Clear,
                 StoreOp = StoreOp.Store,
-                ClearValue = new WebGpuSharp.Color(0.0, 0.4, 0.0, 1.0),
+                ClearValue = new Paradise.WebGPU.Color(0.0, 0.4, 0.0, 1.0),
                 DepthSlice = null,
             },
         };

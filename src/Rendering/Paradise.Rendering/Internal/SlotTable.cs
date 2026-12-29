@@ -7,15 +7,16 @@ namespace Paradise.Rendering.Internal;
 /// handles to backend objects of type <typeparamref name="T"/>. Generation 0 is reserved as the
 /// invalid sentinel — every issued handle has <c>Generation &gt;= 1</c>, matching the
 /// <c>IsValid</c> contract on <c>Paradise.Rendering</c>'s handle structs.</summary>
-internal sealed class SlotTable<T> where T : class
+internal sealed class SlotTable<T>
 {
     private readonly List<Slot> _slots = new();
     private readonly Stack<uint> _free = new();
 
     private struct Slot
     {
-        public T? Value;
+        public T Value;
         public uint Generation;
+        public bool Occupied;
     }
 
     public int Count => _slots.Count - _free.Count;
@@ -26,11 +27,12 @@ internal sealed class SlotTable<T> where T : class
         {
             ref var slot = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_slots)[(int)index];
             slot.Value = value;
+            slot.Occupied = true;
             return (index, slot.Generation);
         }
 
         index = (uint)_slots.Count;
-        _slots.Add(new Slot { Value = value, Generation = 1 });
+        _slots.Add(new Slot { Value = value, Generation = 1, Occupied = true });
         return (index, 1u);
     }
 
@@ -38,14 +40,14 @@ internal sealed class SlotTable<T> where T : class
     {
         if (index >= (uint)_slots.Count)
         {
-            value = null!;
+            value = default!;
             return false;
         }
 
         var slot = _slots[(int)index];
-        if (slot.Generation != generation || slot.Value is null)
+        if (slot.Generation != generation || !slot.Occupied)
         {
-            value = null!;
+            value = default!;
             return false;
         }
 
@@ -65,18 +67,19 @@ internal sealed class SlotTable<T> where T : class
     {
         if (index >= (uint)_slots.Count)
         {
-            value = null!;
+            value = default!;
             return false;
         }
         ref var slot = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_slots)[(int)index];
-        if (slot.Generation != generation || slot.Value is null)
+        if (slot.Generation != generation || !slot.Occupied)
         {
-            value = null!;
+            value = default!;
             return false;
         }
 
         value = slot.Value;
-        slot.Value = null;
+        slot.Value = default!;
+        slot.Occupied = false;
         unchecked { slot.Generation++; }
         if (slot.Generation == 0) slot.Generation = 1;
 
@@ -88,7 +91,7 @@ internal sealed class SlotTable<T> where T : class
     public IEnumerable<T> Values()
     {
         foreach (var slot in _slots)
-            if (slot.Value is not null)
+            if (slot.Occupied)
                 yield return slot.Value;
     }
 

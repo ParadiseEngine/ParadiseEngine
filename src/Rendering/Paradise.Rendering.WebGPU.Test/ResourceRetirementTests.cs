@@ -1,16 +1,14 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
-using WebGpuSharp.Marshalling;
 
 namespace Paradise.Rendering.WebGPU.Test;
 
 public class ResourceRetirementTests
 {
     [Test]
-    public async Task offscreen_work_completes_after_inputs_are_destroyed_without_retaining_native_wrappers()
+    public async Task offscreen_work_completes_after_its_inputs_and_pipeline_are_released()
     {
         using var renderer = TryCreateHeadlessOrSkip();
         if (renderer is null) return;
@@ -40,15 +38,6 @@ public class ResourceRetirementTests
             }
             previousInput = retired.Input;
             previousTexture = retired.Texture;
-
-            // Readback waits for submitted work but never presents. A frame-deferred release
-            // queue would still root these wrappers even after all GPU work has completed.
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-            foreach (var reference in retired.NativeReferences)
-                await Assert.That(reference.IsAlive).IsFalse();
-            GC.KeepAlive(renderer);
         }
         renderer.DestroyBuffer(output);
     }
@@ -78,9 +67,12 @@ public class ResourceRetirementTests
         var log = new DeviceLog();
         using var renderer = TryCreateHeadlessOrSkip(log);
         if (renderer is null) return;
-        var borrowedDevice = renderer.NativeDevice;
-        var instance = renderer.DeviceForTest.Instance;
-        var lost = WebGPUMarshal.GetHandle(borrowedDevice).GetLostFuture();
+        // References of the host's own, which outlive the renderer's.
+        using var device = renderer.NativeDevice;
+        using var instance = renderer.NativeInstance;
+        device.AddRef();
+        instance.AddRef();
+        var lost = device.GetLostFuture();
         await Assert.That(LossCompleted(instance, lost)).IsFalse();
 
         renderer.Dispose();
@@ -94,8 +86,57 @@ public class ResourceRetirementTests
 
         await Assert.That(completed).IsTrue();
         await Assert.That(log.Events.Any(entry => entry.Level == LogLevel.Critical || entry.Id.Id == 62)).IsFalse();
-        GC.KeepAlive(borrowedDevice);
-        GC.KeepAlive(renderer);
+    }
+
+    /// <summary>A pipeline is built when a stream first binds it, which may be after its shader was destroyed, and one
+    /// found in the cache must be of the same shader: Dawn gives a freed module's address to the next one.</summary>
+    [Test]
+    public async Task a_pipeline_outlives_the_uncached_shader_it_is_built_from()
+    {
+        using var renderer = TryCreateHeadlessOrSkip();
+        if (renderer is null) return;
+        var red = CreatePipelineAndDestroyShader(renderer, "1.0, 0.0, 0.0");
+        var green = CreatePipelineAndDestroyShader(renderer, "0.0, 1.0, 0.0");
+
+        await Assert.That(Draw(renderer, red).AsSpan(0, 3).ToArray()).IsEquivalentTo(new byte[] { 0, 0, 255 });
+        await Assert.That(Draw(renderer, green).AsSpan(0, 3).ToArray()).IsEquivalentTo(new byte[] { 0, 255, 0 });
+        await Assert.That(renderer.PipelineCacheCountForTest).IsEqualTo(2);
+    }
+
+    private static PipelineHandle CreatePipelineAndDestroyShader(WebGpuRenderer renderer, string color)
+    {
+        var shader = renderer.CreateShader(new ShaderDesc("Uncached", ShaderStage.Vertex | ShaderStage.Fragment, System.Text.Encoding.UTF8.GetBytes($$"""
+            @vertex fn vs_main(@builtin(vertex_index) i : u32) -> @builtin(position) vec4<f32> {
+                return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.5, 1.0);
+            }
+            @fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>({{color}}, 1.0); }
+            """), "vs_main"));
+        var pipeline = renderer.CreatePipeline(new PipelineDesc
+        {
+            Name = "Uncached",
+            VertexShader = shader,
+            VertexEntryPoint = "vs_main",
+            FragmentShader = shader,
+            FragmentEntryPoint = "fs_main",
+            Topology = PrimitiveTopology.TriangleList,
+            ColorFormat = renderer.ColorFormat,
+        });
+        renderer.DestroyShader(shader);
+        return pipeline;
+    }
+
+    private static byte[] Draw(WebGpuRenderer renderer, PipelineHandle pipeline)
+    {
+        var commands = new ArrayBufferWriter<RenderCommand>();
+        var encoder = new RenderCommandEncoder(commands);
+        encoder.BeginPass(0);
+        encoder.SetPipeline(pipeline);
+        encoder.Draw(new DrawCommand(3, 1, 0, 0));
+        encoder.EndPass();
+        var pass = new RenderPassDesc(1, null);
+        pass[0] = new ColorAttachmentDesc(RenderViewHandle.Invalid, LoadOp.Clear, StoreOp.Store, ColorRgba.Black);
+        renderer.Submit(new RenderCommandStream(commands.WrittenMemory, new[] { pass }));
+        return renderer.ReadbackColor(out _, out _);
     }
 
     [Test]
@@ -110,20 +151,23 @@ public class ResourceRetirementTests
         var cancelled = new TaskCompletionSource<ColorReadback>();
         cancelled.SetCanceled();
         var requests = new[] { first, second, cancelled };
-        var buffers = requests.Select(_ => renderer.NativeDevice.CreateBuffer(new WebGpuSharp.BufferDescriptor
+        var buffers = requests.Select(_ => renderer.NativeDevice.CreateBuffer(new Paradise.WebGPU.BufferDescriptor
         {
-            Label = "FailedCaptureStaging", Size = 256,
-            Usage = WebGpuSharp.BufferUsage.MapRead | WebGpuSharp.BufferUsage.CopyDst,
+            Label = "FailedCaptureStaging"u8, Size = 256,
+            Usage = Paradise.WebGPU.BufferUsage.MapRead | Paradise.WebGPU.BufferUsage.CopyDst,
         })).ToArray();
+        // A reference of the test's own, to ask the buffers afterwards.
+        foreach (var buffer in buffers) buffer.AddRef();
         var pending = requests.Select((request, index) => (request, buffers[index], 1u, 1u, 256u)).ToList();
         var timeout = new TimeoutException("Injected queue completion timeout.");
         var cleanupError = new InvalidOperationException("Injected staging cleanup failure.");
         var destroyCalls = 0;
         var allSettledBeforeCleanup = true;
-        Action<WebGpuSharp.Buffer>? destroy = cleanupFails ? buffer =>
+        Action<Paradise.WebGPU.Buffer>? destroy = cleanupFails ? buffer =>
         {
             allSettledBeforeCleanup &= requests.All(request => request.Task.IsCompleted);
             buffer.Destroy();
+            buffer.Dispose();
             if (++destroyCalls == 1) throw cleanupError;
         } : null;
         Action complete = () => renderer.CompletePendingCaptures(pending, () => throw timeout, destroy);
@@ -147,19 +191,16 @@ public class ResourceRetirementTests
         await Assert.That(ReferenceEquals(second.Task.Exception!.InnerException, timeout)).IsTrue();
         await Assert.That(cancelled.Task.IsCanceled).IsTrue();
         foreach (var buffer in buffers)
-            await Assert.That(() => buffer.MapSync(WebGpuSharp.MapMode.Read, 0, 4, 5_000_000_000UL))
-                .Throws<WebGpuSharp.WebGPUException>().WithMessageContaining("destroyed");
+        {
+            var mapping = renderer.NativeInstance.Complete(buffer.MapAsync(Paradise.WebGPU.MapMode.Read, 0, 4));
+            await Assert.That(mapping.Status).IsNotEqualTo(Paradise.WebGPU.MapAsyncStatus.Success);
+            await Assert.That(mapping.Message).Contains("destroyed");
+            buffer.Dispose();
+        }
     }
 
-    private static unsafe bool LossCompleted(WebGpuSharp.Instance instance, WebGpuSharp.Future future)
-    {
-        var info = new WebGpuSharp.FutureWaitInfo { Future = future };
-        var status = WebGPUMarshal.GetHandle(instance).WaitAny(1, &info, 0);
-        if (status is not (WebGpuSharp.WaitStatus.Success or WebGpuSharp.WaitStatus.TimedOut))
-            throw new InvalidOperationException($"Device loss wait failed: {status}.");
-        GC.KeepAlive(instance);
-        return info.Completed;
-    }
+    private static bool LossCompleted(Paradise.WebGPU.Instance instance, Paradise.WebGPU.Future future) =>
+        Internal.NativeWait.Poll(instance, future, 0);
 
     private sealed class DeviceLog : ILogger
     {
@@ -170,10 +211,8 @@ public class ResourceRetirementTests
             Func<TState, Exception?, string> formatter) => Events.Enqueue((logLevel, eventId));
     }
 
-    private sealed record RetiredResources(
-        BufferHandle Input, TextureHandle Texture, RenderCommandStream Stream, WeakReference[] NativeReferences);
+    private sealed record RetiredResources(BufferHandle Input, TextureHandle Texture, RenderCommandStream Stream);
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static RetiredResources SubmitAndRetire(WebGpuRenderer renderer, ShaderProgramDesc program, BufferHandle output, uint multiplier)
     {
         var input = renderer.CreateBufferWithData<uint>(new BufferDesc("RetirementInput", 0, BufferUsage.Storage), new uint[] { multiplier });
@@ -191,17 +230,6 @@ public class ResourceRetirementTests
             BindGroupEntryDesc.ForSampler(2, sampler),
             BindGroupEntryDesc.ForBuffer(3, output, 0, 4),
         }));
-        var device = renderer.DeviceForTest;
-        WeakReference[] references =
-        [
-            new(device.ResolveBuffer(input)),
-            new(device.ResolveTexture(texture).Texture),
-            new(device.ResolveTexture(texture).View),
-            new(device.ResolveTextureView(view)),
-            new(device.ResolveSampler(sampler)),
-            new(device.ResolveBindGroup(group)),
-            new(device.ResolveComputePipeline(pipeline)),
-        ];
         var writer = new ArrayBufferWriter<RenderCommand>();
         var encoder = new RenderCommandEncoder(writer);
         encoder.BeginComputePass();
@@ -222,7 +250,7 @@ public class ResourceRetirementTests
         renderer.DestroyBuffer(input);
         renderer.DestroyTexture(texture);
 
-        return new RetiredResources(input, texture, stream, references);
+        return new RetiredResources(input, texture, stream);
     }
 
     private static TextureDesc TextureDescriptor() => new(

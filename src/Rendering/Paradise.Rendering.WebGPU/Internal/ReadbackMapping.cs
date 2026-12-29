@@ -1,59 +1,48 @@
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using WebGpuSharp;
-using WebGpuSharp.FFI;
-using WebGpuSharp.Marshalling;
+using Paradise.WebGPU;
+using WgBuffer = Paradise.WebGPU.Buffer;
 
 namespace Paradise.Rendering.WebGPU.Internal;
 
-/// <summary>Maps a readback on the calling thread without Dawn's timed native waits.</summary>
+/// <summary>A mapping Dawn was asked for, which a wait on its future completes.</summary>
+internal readonly record struct PendingMap(Future Future, Task<BufferMapResult> Request);
+
+/// <summary>Maps readback buffers on the calling thread.</summary>
+/// <remarks>The caller owns the buffer exclusively and must unmap it in a finally block, including on failure.</remarks>
 internal static class ReadbackMapping
 {
-    /// <remarks>The caller owns the buffer exclusively and must unmap it in a finally block,
-    /// including on failure. No callback captures managed or stack state: a cancelled mapping
-    /// may complete after a timeout. Zero-timeout polling avoids the D3D12 event retention in
-    /// the timed queue-wait/map-wait sequence in WebGPUSharp 0.5.7.</remarks>
-    internal static void Map(Instance instance, WebGpuSharp.Buffer buffer, nuint bytes)
+    /// <summary>Maps the first <paramref name="bytes"/> of <paramref name="buffer"/> for reading, waiting for the GPU
+    /// work that uses it.</summary>
+    /// <exception cref="TimeoutException">The mapping did not complete within <paramref name="timeoutNs"/>.</exception>
+    /// <exception cref="InvalidOperationException">Dawn refused the mapping.</exception>
+    internal static void Map(Instance instance, WgBuffer buffer, nuint bytes, ulong timeoutNs)
     {
-        var info = Request(buffer, bytes);
-        Await(instance, buffer, ref info, TimeSpan.FromSeconds(5));
+        var (future, request) = Request(buffer, bytes);
+        ThrowUnlessMapped(NativeWait.Complete(instance, future, request, timeoutNs, "GPU readback"));
     }
 
     /// <summary>Starts mapping the first <paramref name="bytes"/> of <paramref name="buffer"/> for reading.</summary>
     /// <remarks>The mapping completes once the GPU has finished the work that uses the buffer, inside a
     /// <see cref="Poll"/> or <see cref="Await"/> on this thread.</remarks>
-    internal static unsafe FutureWaitInfo Request(WebGpuSharp.Buffer buffer, nuint bytes) => new()
+    internal static PendingMap Request(WgBuffer buffer, nuint bytes)
     {
-        Future = WebGPUMarshal.GetHandle(buffer).MapAsync(MapMode.Read, 0, bytes, new BufferMapCallbackInfoFFI
-        {
-            Mode = CallbackMode.WaitAnyOnly,
-            Callback = &Mapped,
-        }),
-    };
-
-    /// <summary>Whether a requested mapping has completed, without waiting.</summary>
-    internal static unsafe bool Poll(Instance instance, ref FutureWaitInfo info)
-    {
-        if (info.Completed) return true;
-        fixed (FutureWaitInfo* wait = &info)
-        {
-            var status = WebGPUMarshal.GetHandle(instance).WaitAny(1, wait, 0);
-            if (status is not (WaitStatus.Success or WaitStatus.TimedOut))
-                throw new InvalidOperationException($"Readback wait failed: {status}.");
-            return wait->Completed;
-        }
+        var request = buffer.MapAsync(MapMode.Read, 0, bytes, out var future);
+        return new PendingMap(future, request);
     }
 
+    /// <summary>Whether a requested mapping has completed, without waiting.</summary>
+    internal static bool Poll(Instance instance, in PendingMap map) =>
+        map.Request.IsCompleted || NativeWait.Poll(instance, map.Future, 0);
+
     /// <summary>Polls a requested mapping until it completes, yielding between polls, and checks that it mapped.</summary>
-    /// <remarks>On failure the pending mapping is aborted and its cancellation drained, so the buffer is unmapped.</remarks>
-    internal static unsafe void Await(Instance instance, WebGpuSharp.Buffer buffer, ref FutureWaitInfo info, TimeSpan timeout)
+    /// <remarks>Without Dawn's timed waits, which held native handles for each timing readback on D3D12. On failure the
+    /// pending mapping is aborted and its cancellation drained, so the buffer is unmapped.</remarks>
+    internal static void Await(Instance instance, WgBuffer buffer, in PendingMap map, TimeSpan timeout)
     {
-        var nativeBuffer = WebGPUMarshal.GetHandle(buffer);
         var started = Stopwatch.GetTimestamp();
         try
         {
-            while (!Poll(instance, ref info))
+            while (!Poll(instance, map))
             {
                 if (Stopwatch.GetElapsedTime(started) >= timeout)
                     throw new TimeoutException($"GPU readback did not complete within {timeout.TotalSeconds:0.#} seconds.");
@@ -62,18 +51,17 @@ internal static class ReadbackMapping
         }
         catch
         {
-            // Abort a pending map and drain its cancellation callback without a timed wait.
-            nativeBuffer.Unmap();
-            fixed (FutureWaitInfo* wait = &info) WebGPUMarshal.GetHandle(instance).WaitAny(1, wait, 0);
+            // Abort a pending map and drain its cancellation without a timed wait.
+            buffer.Unmap();
+            NativeWait.Poll(instance, map.Future, 0);
             throw;
         }
-        if (nativeBuffer.GetMapState() != BufferMapState.Mapped)
-            throw new InvalidOperationException("GPU readback mapping failed.");
+        ThrowUnlessMapped(map.Request.GetAwaiter().GetResult());
     }
 
-    // Dawn requires a callback even when only the future and final map state are consumed.
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static unsafe void Mapped(MapAsyncStatus status, StringViewFFI message, void* first, void* second)
+    private static void ThrowUnlessMapped(in BufferMapResult result)
     {
+        if (result.Status != MapAsyncStatus.Success)
+            throw new InvalidOperationException($"GPU readback mapping failed ({result.Status}): {result.Message}");
     }
 }

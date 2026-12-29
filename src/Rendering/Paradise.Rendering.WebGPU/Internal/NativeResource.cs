@@ -1,14 +1,18 @@
 namespace Paradise.Rendering.WebGPU.Internal;
 
-/// <summary>Keeps native resource dependencies cached until the owning resource is released.</summary>
-internal sealed class NativeResource<T>(T native, List<IDisposable> dependencies) : IDisposable where T : class
+/// <summary>Owns a native object and keeps what it depends on cached until the object is released.</summary>
+internal sealed class NativeResource<T>(T native, List<IDisposable> dependencies) : IDisposable where T : IDisposable
 {
+    private bool _disposed;
+
     public T Native { get; } = native;
 
     public void Dispose()
     {
-        // A pipeline not built yet must never be built from the modules and layout released below.
-        if (Native is DeferredPipeline pipeline) pipeline.Abandon();
+        if (_disposed) return;
+        _disposed = true;
+        // First: a pipeline not built yet must never be built from the modules and layout released below.
+        Native.Dispose();
         foreach (var dependency in dependencies) dependency.Dispose();
         dependencies.Clear();
     }

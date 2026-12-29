@@ -71,6 +71,7 @@
   <ItemGroup>
     <!-- Fails GPU tests instead of skipping them when PARADISE_REQUIRE_GPU=1 (the CI GPU lane). -->
     <Compile Include="$(MSBuildThisFileDirectory)../../Shared/GpuRequirement.cs" Link="Shared/GpuRequirement.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../Shared/WebGpuRequests.cs" Link="Shared/WebGpuRequests.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../../Shared/TestBackend.cs" Link="Shared/TestBackend.cs" />
     <Using Include="Paradise.Testing" />
   </ItemGroup>

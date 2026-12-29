@@ -1,16 +1,14 @@
-using WebGpuSharp;
-using WebGpuSharp.FFI;
-using WgComputePipeline = WebGpuSharp.ComputePipeline;
-using WgComputePipelineHandle = WebGpuSharp.FFI.ComputePipelineHandle;
-using WgRenderPipeline = WebGpuSharp.RenderPipeline;
+using Paradise.WebGPU;
+using WgComputePipeline = Paradise.WebGPU.ComputePipeline;
+using WgRenderPipeline = Paradise.WebGPU.RenderPipeline;
 
 namespace Paradise.Rendering.WebGPU.Internal;
 
 /// <summary>A native pipeline the backend was asked for: waiting in <see cref="PipelineBuilder"/>'s queue, being built
 /// by Dawn, or built.</summary>
-/// <remarks>Everything but <see cref="Complete"/>'s bookkeeping runs on the thread that owns the device. Dawn calls
-/// <see cref="Complete"/> inside a wait made on that thread (its requests are <c>WaitAnyOnly</c>), never on its own.</remarks>
-internal abstract class DeferredPipeline
+/// <remarks>Used from the thread that owns the device only. Dawn completes a request inside a wait made on that thread,
+/// never on its own, and <see cref="TryComplete"/> then takes the answer.</remarks>
+internal abstract class DeferredPipeline : IDisposable
 {
     internal enum Stage : byte
     {
@@ -38,10 +36,7 @@ internal abstract class DeferredPipeline
     /// <summary>A submitted stream binds it.</summary>
     public bool Needed { get; set; }
 
-    /// <summary>Dawn holds a request for it whose callback has not run yet.</summary>
-    public bool InFlight { get; private set; }
-
-    /// <summary>The future of its request while <see cref="InFlight"/>.</summary>
+    /// <summary>The future of its last request.</summary>
     public Future Future { get; private set; }
 
     public Description? Report { get; set; }
@@ -52,16 +47,21 @@ internal abstract class DeferredPipeline
     /// <summary>The time the thread that owns the device spent on it: creating it, waiting for it and building it.</summary>
     public TimeSpan Spent { get; set; }
 
+    /// <summary>What Dawn said when its asynchronous creation failed.</summary>
+    public string? FailureMessage { get; protected set; }
+
     /// <summary>Hands the pipeline to Dawn's asynchronous creation.</summary>
     public void Request()
     {
         Future = RequestNative();
-        InFlight = true;
         State = Stage.Building;
     }
 
     /// <summary>Builds the pipeline on this thread, synchronously.</summary>
     public abstract void Build();
+
+    /// <summary>Takes Dawn's answer to <see cref="Request"/> if a wait has completed it; false while Dawn still builds.</summary>
+    public abstract bool TryComplete();
 
     /// <summary>Drops what the pipeline still needs to be built.</summary>
     public void Abandon()
@@ -72,107 +72,105 @@ internal abstract class DeferredPipeline
         DropRecipe();
     }
 
-    /// <summary>Dawn's answer to <see cref="Request"/>; takes the native pipeline it carries, or releases it.</summary>
-    internal void Complete(CreatePipelineAsyncStatus status, nuint native, string? message)
+    /// <summary>Abandons the pipeline, or releases it once built.</summary>
+    public void Dispose()
     {
-        InFlight = false;
-        if (State != Stage.Building)
-        {
-            ReleaseNative(native);
-            return;
-        }
-        if (status == CreatePipelineAsyncStatus.Success && native != 0)
+        Abandon();
+        ReleaseNative();
+    }
+
+    protected abstract Future RequestNative();
+
+    protected abstract void ReleaseNative();
+
+    protected abstract void DropRecipe();
+}
+
+/// <inheritdoc/>
+internal abstract class DeferredPipeline<T> : DeferredPipeline where T : struct, IDisposable
+{
+    /// <summary>The native pipeline once <see cref="DeferredPipeline.Stage.Built"/>; null before, and once released.</summary>
+    public T? Native { get; private set; }
+
+    protected static InvalidOperationException Destroyed() => new("The pipeline was destroyed before it was built.");
+
+    protected void Adopt(T native)
+    {
+        Native = native;
+        State = Stage.Built;
+        DropRecipe();
+    }
+
+    /// <summary>Takes the pipeline Dawn answered with, or releases it when nobody waits for it any more.</summary>
+    protected void Complete(CreatePipelineAsyncStatus status, T native, string message)
+    {
+        if (State == Stage.Building && status == CreatePipelineAsyncStatus.Success)
         {
             Adopt(native);
-            State = Stage.Built;
-            DropRecipe();
             return;
         }
-        ReleaseNative(native);
+        native.Dispose();
+        if (State != Stage.Building) return;
         FailureMessage = message;
         State = Stage.Failed;
     }
 
-    /// <summary>What Dawn said when its asynchronous creation failed.</summary>
-    public string? FailureMessage { get; private set; }
-
-    protected abstract Future RequestNative();
-
-    protected abstract void Adopt(nuint native);
-
-    protected abstract void ReleaseNative(nuint native);
-
-    protected abstract void DropRecipe();
-
-    protected void MarkBuilt()
+    protected override void ReleaseNative()
     {
-        State = Stage.Built;
-        DropRecipe();
+        Native?.Dispose();
+        Native = null;
     }
 }
 
-/// <inheritdoc/>
-internal abstract class DeferredPipeline<T> : DeferredPipeline where T : class
-{
-    /// <summary>The native pipeline once <see cref="DeferredPipeline.Stage.Built"/>; null before.</summary>
-    public T? Native { get; protected set; }
-}
-
-/// <summary>A render or depth-only pipeline, with the descriptor it is built from.</summary>
-internal sealed class DeferredRenderPipeline(RenderPipelineRecipe recipe, NativeReferences references) : DeferredPipeline<WgRenderPipeline>
+/// <summary>A render or depth-only pipeline, with what it is built from.</summary>
+internal sealed class DeferredRenderPipeline(RenderPipelineRecipe recipe) : DeferredPipeline<WgRenderPipeline>
 {
     private RenderPipelineRecipe? _recipe = recipe;
+    private Task<CreateRenderPipelineResult>? _request;
 
-    public override void Build()
+    public override void Build() => Adopt((_recipe ?? throw Destroyed()).CreateNow());
+
+    public override bool TryComplete()
     {
-        var recipe = _recipe ?? throw new InvalidOperationException("The pipeline was destroyed before it was built.");
-        Native = recipe.CreateNow();
-        references.Hold(Native);
-        MarkBuilt();
+        if (_request is not { } request) return true;
+        if (!request.IsCompleted) return false;
+        _request = null;
+        var (status, pipeline, message) = request.GetAwaiter().GetResult();
+        Complete(status, pipeline, message);
+        return true;
     }
 
-    protected override Future RequestNative() =>
-        (_recipe ?? throw new InvalidOperationException("The pipeline was destroyed before it was built.")).Request(this);
-
-    protected override void Adopt(nuint native)
+    protected override Future RequestNative()
     {
-        Native = new RenderPipelineHandle(native).ToSafeHandle();
-        references.Hold(Native);
-    }
-
-    protected override void ReleaseNative(nuint native)
-    {
-        if (native != 0) new RenderPipelineHandle(native).Release();
+        _request = (_recipe ?? throw Destroyed()).Request(out var future);
+        return future;
     }
 
     protected override void DropRecipe() => _recipe = null;
 }
 
 /// <summary>A compute pipeline, with what it is built from.</summary>
-internal sealed class DeferredComputePipeline(ComputePipelineRecipe recipe, NativeReferences references) : DeferredPipeline<WgComputePipeline>
+internal sealed class DeferredComputePipeline(ComputePipelineRecipe recipe) : DeferredPipeline<WgComputePipeline>
 {
     private ComputePipelineRecipe? _recipe = recipe;
+    private Task<CreateComputePipelineResult>? _request;
 
-    public override void Build()
+    public override void Build() => Adopt((_recipe ?? throw Destroyed()).CreateNow());
+
+    public override bool TryComplete()
     {
-        var recipe = _recipe ?? throw new InvalidOperationException("The pipeline was destroyed before it was built.");
-        Native = recipe.CreateNow();
-        references.Hold(Native);
-        MarkBuilt();
+        if (_request is not { } request) return true;
+        if (!request.IsCompleted) return false;
+        _request = null;
+        var (status, pipeline, message) = request.GetAwaiter().GetResult();
+        Complete(status, pipeline, message);
+        return true;
     }
 
-    protected override Future RequestNative() =>
-        (_recipe ?? throw new InvalidOperationException("The pipeline was destroyed before it was built.")).Request(this);
-
-    protected override void Adopt(nuint native)
+    protected override Future RequestNative()
     {
-        Native = new WgComputePipelineHandle(native).ToSafeHandle();
-        references.Hold(Native);
-    }
-
-    protected override void ReleaseNative(nuint native)
-    {
-        if (native != 0) new WgComputePipelineHandle(native).Release();
+        _request = (_recipe ?? throw Destroyed()).Request(out var future);
+        return future;
     }
 
     protected override void DropRecipe() => _recipe = null;

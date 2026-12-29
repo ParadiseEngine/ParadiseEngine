@@ -6,38 +6,22 @@ using TUnit.Core;
 
 namespace Paradise.Rendering.WebGPU.Test;
 
-/// <summary>A disposed renderer's instance, adapter, device and objects are freed once WebGPUSharp's wrappers of them
-/// are (#612).</summary>
+/// <summary>A disposed renderer's instance, adapter, device and objects are freed with it (#612).</summary>
 public class DeviceReleaseTests
 {
     private const int WarmUp = 2;
     private const int Renderers = 8;
     private const long BytesARenderer = 100L << 20;
 
-    /// <summary>The engine releases the references WebGPUSharp leaves behind only for the version it was verified on.</summary>
-    /// <remarks>On any other WebGPUSharp the engine releases nothing and a disposed renderer's device chain is never
-    /// freed, as before #612. Before changing <see cref="NativeReferences.VerifiedWebGpuSharp"/>, read the new version's
-    /// <c>FromHandle</c> methods: where they still add a reference to an object that was returned with one, raise the
-    /// version; where they no longer do, <see cref="NativeReferences"/> has to go, since releasing a reference that is
-    /// not there frees objects their wrappers still use.</remarks>
-    [Test]
-    public async Task the_loaded_webgpusharp_is_the_version_whose_references_the_engine_releases()
-    {
-        await Assert.That(typeof(WebGpuSharp.Device).Assembly.GetName().Version).IsEqualTo(NativeReferences.VerifiedWebGpuSharp);
-        await Assert.That(NativeReferences.AppliesToLoadedWebGpuSharp).IsTrue();
-    }
-
     /// <summary>Eight renderers created, used and disposed one after another leave on Windows fewer than 24 threads and
     /// 512 handles behind between them, and add less than 100 MB each to the process.</summary>
     /// <remarks>
-    /// <para>Collected after the loop, since finalizers are what free WebGPUSharp's objects. Before #612's fix each
-    /// renderer kept about 140 MB, 48 threads and 2,300 handles on Dawn's D3D12 backend (RX 6900 XT): its instance never
-    /// died, and held the Direct3D 11 and Vulkan devices Dawn had made while choosing an adapter. Eight added 1,134 MB,
-    /// 392 threads and 18,275 handles.</para>
-    /// <para>The threads and handles are the exact measure: a device chain that is still alive holds its driver's. With
-    /// the fix eight runs of this loop added none of either. The memory bound is a coarse one, because private bytes
-    /// move with the allocator: those runs added 27 to 75 MB in all. Where an instance costs less than the bound, only
-    /// the threads and handles show a leak.</para>
+    /// <para>One native object that nobody releases keeps its device, adapter and instance. Before #612 each renderer so
+    /// kept about 140 MB, 48 threads and 2,300 handles on Dawn's D3D12 backend (RX 6900 XT): the Direct3D 11 and Vulkan
+    /// devices Dawn had made while choosing an adapter. Eight added 1,134 MB, 392 threads and 18,275 handles.</para>
+    /// <para>The threads and handles are the exact measure: a device chain that is still alive holds its driver's. The
+    /// memory bound is a coarse one, because private bytes move with the allocator. Where an instance costs less than
+    /// the bound, only the threads and handles show a leak.</para>
     /// </remarks>
     [Test]
     [NotInParallel]
@@ -61,40 +45,6 @@ public class DeviceReleaseTests
         await Assert.That(after.Bytes - before.Bytes).IsLessThan(Renderers * BytesARenderer);
     }
 
-    /// <summary>A device records each object made on it, keeps the record when the object is destroyed, and holds
-    /// nothing once it is disposed.</summary>
-    [Test]
-    public async Task a_renderer_records_what_it_creates_and_releases_it_when_disposed()
-    {
-        WebGpuRenderer renderer;
-        try
-        {
-            renderer = GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(32, 32));
-        }
-        catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
-        {
-            GpuRequirement.Skip(error.Message);
-            return;
-        }
-        using (renderer)
-        {
-            var references = renderer.DeviceForTest.References;
-            // The adapter, the queue and the headless target's texture.
-            await Assert.That(references.Count).IsEqualTo(3);
-
-            var texture = renderer.CreateTexture(new TextureDesc(
-                "Recorded", 4, 4, 1, 1, 1, TextureDimension.D2, TextureFormat.Rgba8Unorm, TextureUsage.TextureBinding));
-            // The texture and its default view.
-            await Assert.That(references.Count).IsEqualTo(5);
-            renderer.DestroyTexture(texture);
-            // Held until the device is disposed, not released as the object is destroyed.
-            await Assert.That(references.Count).IsEqualTo(5);
-
-            renderer.Dispose();
-            await Assert.That(references.Count).IsEqualTo(0);
-        }
-    }
-
     /// <summary>Where Dawn has Direct3D 12, one instance holds it from before the first renderer, and stays the same
     /// one while renderers come and go.</summary>
     /// <remarks>Letting go of it after a removal is not exercised here: it would leave the rest of the process without
@@ -116,12 +66,12 @@ public class DeviceReleaseTests
     /// <summary>Only a report that the Direct3D device was removed makes the engine let go of that instance: a device
     /// Dawn refused to create, or one a host destroyed, does not.</summary>
     [Test]
-    [Arguments(WebGpuSharp.DeviceLostReason.Unknown, "ID3D12Device::CreateDescriptorHeap failed with DXGI_ERROR_DEVICE_REMOVED (0x887A0005)", true)]
-    [Arguments(WebGpuSharp.DeviceLostReason.FailedCreation, "Failed to create device: ID3D12Device::CreateDescriptorHeap failed with DXGI_ERROR_DEVICE_REMOVED (0x887A0005)", true)]
-    [Arguments(WebGpuSharp.DeviceLostReason.FailedCreation, "Required limit (17) is greater than the supported limit (16).", false)]
-    [Arguments(WebGpuSharp.DeviceLostReason.Unknown, "A valid external Instance reference no longer exists.", false)]
-    [Arguments(WebGpuSharp.DeviceLostReason.Destroyed, "DXGI_ERROR_DEVICE_REMOVED", false)]
-    public async Task only_a_removed_direct3d_device_counts_as_a_removal(WebGpuSharp.DeviceLostReason reason, string message, bool removal)
+    [Arguments(Paradise.WebGPU.DeviceLostReason.Unknown, "ID3D12Device::CreateDescriptorHeap failed with DXGI_ERROR_DEVICE_REMOVED (0x887A0005)", true)]
+    [Arguments(Paradise.WebGPU.DeviceLostReason.FailedCreation, "Failed to create device: ID3D12Device::CreateDescriptorHeap failed with DXGI_ERROR_DEVICE_REMOVED (0x887A0005)", true)]
+    [Arguments(Paradise.WebGPU.DeviceLostReason.FailedCreation, "Required limit (17) is greater than the supported limit (16).", false)]
+    [Arguments(Paradise.WebGPU.DeviceLostReason.Unknown, "A valid external Instance reference no longer exists.", false)]
+    [Arguments(Paradise.WebGPU.DeviceLostReason.Destroyed, "DXGI_ERROR_DEVICE_REMOVED", false)]
+    public async Task only_a_removed_direct3d_device_counts_as_a_removal(Paradise.WebGPU.DeviceLostReason reason, string message, bool removal)
     {
         await Assert.That(Direct3D12DeviceKeeper.IsRemoval(reason, message)).IsEqualTo(removal);
     }
@@ -200,7 +150,7 @@ public class DeviceReleaseTests
         renderer.Submit(new RenderCommandStream(commands.WrittenMemory, new[] { pass }));
         if (renderer.ReadbackColor(out _, out _).AsSpan().IndexOfAnyExcept((byte)0) < 0)
             throw new InvalidOperationException("The renderer drew nothing.");
-        // Destroyed while the renderer lives: their references are still released with the device.
+        // Released by themselves, before the renderer releases the rest.
         renderer.DestroyBindGroup(blitGroup);
         renderer.DestroyBuffer(writeBuffer);
     }
