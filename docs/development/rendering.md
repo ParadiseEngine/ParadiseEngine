@@ -679,6 +679,10 @@ Preserve these contracts:
   has one of WebGPU's default 16 for itself (`SampledTextureBudgetTests`, beside `StorageBufferBudgetTests`). A
   new stock texture binding takes that slot from every game: it needs the owner's decision, not a test edit. A
   material's own texture goes in the [extended material](#extended-materials) instead.
+- `CompileSlangShaders` runs one slangc a shader, `SlangMaxParallelism` at a time (one a processor by default). A
+  multi-targeted project that sets `SlangShadersTargetFramework` compiles its shaders in that target framework alone and
+  copies them in the others; `src/Directory.Build.props` sets it for the engine, whose shaders no target framework
+  changes. A project whose shaders, include paths or `SlangEmitSpirv` do differ by target framework must clear it.
 - `Slang.Diagnostics.targets` turns slangc's diagnostics (`-enable-machine-readable-diagnostics`, one
   `obj/…/shaders/<name>.diagnostics` per shader) into MSBuild errors at compile time and warnings on every
   build, coded `SLANG<number>`; `tools/slang/test_shader_diagnostics.py` checks the deprecation warning's
