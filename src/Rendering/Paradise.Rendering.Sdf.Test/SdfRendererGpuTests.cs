@@ -39,10 +39,37 @@ public class SdfRendererGpuTests
     /// <param name="InteriorMismatches">Mismatches no rounding difference between float pipelines excuses.</param>
     private readonly record struct Agreement(int Total, int Hits, int Interior, int Mismatches, int InteriorMismatches);
 
-    private static Agreement CompareWithCpuField(byte[] pixels, SdfScene scene)
+    /// <summary>What the CPU field predicts of one pixel.</summary>
+    /// <param name="Stable">The color holds across the pixel's interior (<see cref="TestFrame.Interior"/>).</param>
+    private readonly record struct CpuPixel((int R, int G, int B) Color, bool Hit, bool Stable);
+
+    /// <summary>The CPU field's prediction of every pixel of an emission-only scene.</summary>
+    /// <remarks>Five rays a pixel, each folding every shape at every step: seconds for a grid scene, so a test that
+    /// compares several frames of one scene makes its image once.</remarks>
+    private static CpuPixel[] CpuImage(SdfScene scene)
     {
         var field = new SdfField();
         field.Set(scene);
+        var image = new CpuPixel[Size * Size];
+        Parallel.For(0, (int)Size, y =>
+        {
+            for (var x = 0; x < Size; x++)
+            {
+                var center = TestFrame.PixelCenter(x, y);
+                var expected = Expected(field, scene, center, out var hit);
+                var stable = true;
+                foreach (var offset in TestFrame.Interior)
+                    stable &= TestFrame.Near(Expected(field, scene, center + offset, out _), expected, 6);
+                image[y * (int)Size + x] = new CpuPixel(expected, hit, stable);
+            }
+        });
+        return image;
+    }
+
+    private static Agreement CompareWithCpuField(byte[] pixels, SdfScene scene) => CompareWithCpuField(pixels, CpuImage(scene));
+
+    private static Agreement CompareWithCpuField(byte[] pixels, CpuPixel[] image)
+    {
         var hits = 0;
         var interior = 0;
         var mismatches = 0;
@@ -51,12 +78,8 @@ public class SdfRendererGpuTests
         {
             for (var x = 0; x < Size; x++)
             {
-                var center = TestFrame.PixelCenter(x, y);
-                var expected = Expected(field, scene, center, out var hit);
+                var (expected, hit, stable) = image[y * (int)Size + x];
                 if (hit) hits++;
-                var stable = true;
-                foreach (var offset in TestFrame.Interior)
-                    stable &= TestFrame.Near(Expected(field, scene, center + offset, out _), expected, 6);
                 if (stable) interior++;
                 if (TestFrame.Near(TestFrame.Pixel(pixels, Size, x, y), expected, 12)) continue;
                 mismatches++;
@@ -76,7 +99,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.ParityScene();
 
         var agreement = CompareWithCpuField(TestFrame.Render(backend, renderer, scene), scene);
@@ -97,7 +120,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.WithFarShapes(TestFrame.ParityScene());
 
         var agreement = CompareWithCpuField(TestFrame.Render(backend, renderer, scene), scene);
@@ -114,7 +137,7 @@ public class SdfRendererGpuTests
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
         var switches = new FeatureSwitches();
-        using var renderer = new SdfRenderer(backend, switches, Size, Size);
+        using var renderer = TestFrame.Renderer(backend, switches, Size, Size);
         var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
         var cone = renderer.Pipeline.Find<SdfConeFeature>()!;
 
@@ -132,7 +155,8 @@ public class SdfRendererGpuTests
         await Assert.That(renderer.LastPassNames.SequenceEqual(["Sdf.Cone", "Sdf.Scene", "Sdf.Composite"])).IsTrue();
         await Assert.That(cone.Ran).IsTrue();
         await Assert.That(feature.UsedCone).IsTrue();
-        var started = CompareWithCpuField(on, scene);
+        var image = CpuImage(scene);
+        var started = CompareWithCpuField(on, image);
 
         // Off, the frame runs the grid programs it always did, from the eye.
         switches.Set(SdfFeatures.Cone.Id, false);
@@ -141,7 +165,7 @@ public class SdfRendererGpuTests
         await Assert.That(cone.Ran).IsFalse();
         await Assert.That(feature.UsedGrid).IsTrue();
         await Assert.That(feature.UsedCone).IsFalse();
-        var marched = CompareWithCpuField(off, scene);
+        var marched = CompareWithCpuField(off, image);
 
         // Either way the field's own pixels, and the same frame again once it is back on.
         await Assert.That(started.InteriorMismatches).IsEqualTo(0);
@@ -158,7 +182,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         // Down a street: poles and wires two or three pixels wide, far and near, each in its own
         // color, against the ground and the sky. A beam a tile wide passes beside them; if one
         // stepped past them, its tile's rays would start beyond them.
@@ -191,7 +215,7 @@ public class SdfRendererGpuTests
         // The same scene marched from the eye.
         var switches = new FeatureSwitches();
         switches.Set(SdfFeatures.Cone.Id, false);
-        using var marching = new SdfRenderer(backend, switches, Size, Size);
+        using var marching = TestFrame.Renderer(backend, switches, Size, Size);
         var marched = TestFrame.Render(backend, marching, scene);
         await Assert.That(marching.Pipeline.Find<SdfSceneFeature>()!.UsedCone).IsFalse();
 
@@ -204,8 +228,9 @@ public class SdfRendererGpuTests
         await Assert.That(differing).IsLessThan((int)(Size * Size) / 200);
         // And they disagree with the CPU field nowhere the march from the eye does not. (At this
         // orthographic camera's far grazing ground both do, alike.)
-        var started = CompareWithCpuField(pixels, scene);
-        var fromEye = CompareWithCpuField(marched, scene);
+        var image = CpuImage(scene);
+        var started = CompareWithCpuField(pixels, image);
+        var fromEye = CompareWithCpuField(marched, image);
         await Assert.That(started.InteriorMismatches).IsLessThanOrEqualTo(fromEye.InteriorMismatches);
         if (!orthographic) await Assert.That(started.InteriorMismatches).IsEqualTo(0);
         // Every pole and wire shows.
@@ -225,7 +250,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.InstancedParityScene();
 
         var agreement = CompareWithCpuField(TestFrame.Render(backend, renderer, scene), scene);
@@ -252,7 +277,7 @@ public class SdfRendererGpuTests
         byte[] Draw(bool far)
         {
             using var backend = TestFrame.Backend(Size)!;
-            using var renderer = new SdfRenderer(backend, OwnShadows(), Size, Size);
+            using var renderer = TestFrame.Renderer(backend, OwnShadows(), Size, Size);
             var scene = new SdfScene { Camera = TestFrame.Perspective(new Vector3(3f, 2.5f, 4.5f), new Vector3(0f, 0.5f, 0f)) };
             scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.7f) });
             scene.Shapes.Add(SdfShape.Box(Matrix4x4.CreateTranslation(-0.8f, 0.6f, -0.5f), new Vector3(0.6f, 0.6f, 0.2f), 0.05f) with
@@ -329,7 +354,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         // Scene shapes of every kind and operation, a blending ground, a wall plane and a clipping
         // intersection, and instances of blending, carving and clipping groups among them.
         var scene = SdfGridTests.Mixed(out var side);
@@ -409,7 +434,7 @@ public class SdfRendererGpuTests
         var scene = SdfGridTests.Mixed(out var side);
         scene.Camera = TestFrame.Perspective(new Vector3(0f, 8f, side * 0.6f), Vector3.Zero, far: 200f);
         scene.Lights.Add(new SdfLight { Direction = new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
-        using var moving = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var moving = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         TestFrame.Render(backend, moving, scene);
 
         // A few frames, each moving a few shapes and instances: blends whose margins reach their
@@ -437,7 +462,7 @@ public class SdfRendererGpuTests
         }
 
         // A moving scene keeps its grid's box and cells while it can, so a new renderer builds on them.
-        using var fresh = new SdfRenderer(backend, new FeatureSwitches(FeatureOverrides.Parse("+rendering.sdfParallelMargins")), Size, Size);
+        using var fresh = TestFrame.Renderer(backend, new FeatureSwitches(FeatureOverrides.Parse("+rendering.sdfParallelMargins")), Size, Size);
         await Assert.That(fresh.SceneData.ParallelMargins).IsTrue();
         fresh.SceneData.Grid.PlanOnGridOf(moving.SceneData.Grid);
         var redrawn = TestFrame.Render(backend, fresh, scene);
@@ -478,7 +503,7 @@ public class SdfRendererGpuTests
     /// cells: every record and pruned list, every cell's count and whole list, and the image.</summary>
     private static void AssertBuiltOnItsGrid(IReadbackRenderer backend, SdfRenderer moving, SdfScene scene, byte[] drawn)
     {
-        using var fresh = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var fresh = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         fresh.SceneData.GpuBuild.AlwaysKeepsLists = true;
         fresh.SceneData.Grid.PlanOnGridOf(moving.SceneData.Grid);
         var redrawn = TestFrame.Render(backend, fresh, scene);
@@ -518,7 +543,7 @@ public class SdfRendererGpuTests
         var scene = SdfGridTests.Mixed(out var side);
         scene.Camera = TestFrame.Perspective(new Vector3(0f, 8f, side * 0.6f), Vector3.Zero, far: 200f);
         scene.Lights.Add(new SdfLight { Direction = new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
-        using var moving = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var moving = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var build = moving.SceneData.GpuBuild;
         // An arena too small for any list: every patch that needs it runs out and builds the grid.
         if (smallArena) build.ArenaOverride = 8;
@@ -568,7 +593,7 @@ public class SdfRendererGpuTests
         // A walker past the field's edge, alone in setting its bounds there.
         scene.Instances.Add(new SdfInstance(1, Matrix4x4.CreateTranslation(side * 0.5f + 2f, 0f, 0f)));
         var walker = scene.Instances.Count - 1;
-        using var moving = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var moving = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var build = moving.SceneData.GpuBuild;
         TestFrame.Render(backend, moving, scene);
         await Assert.That(build.LastUpdate).IsEqualTo(SdfGridUpdate.Repacked);
@@ -629,7 +654,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         // The CPU's grid, which prunes a still scene on a worker; the GPU's prunes as it builds.
         renderer.SceneData.GpuGrid = false;
         // The frame path: the lists prune on a worker, upload once, and a change starts over. That the
@@ -684,7 +709,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var camera = TestFrame.Orthographic(new Vector3(0f, 0f, 6f), Vector3.Zero, 6f);
 
         // 306 boxes facing the camera, each its own color: one the buffer dropped would leave its
@@ -720,7 +745,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         // Low over a hard ground that runs to the far plane, where the march used to creep. The
         // renderer leaves a plane out of a ray until the ray reaches it, so everything that can
         // interrupt that is here: a crater carved below the ground, a wall plane, shapes standing
@@ -759,7 +784,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         // Rods, slats, discs and a ring, turned and scaled, crossing each other: most rays pass
         // inside their bounding spheres and far from the shapes, so each ray selects by the
         // shapes' own extent, and a ray it left out of a shape it needed would draw the wrong one.
@@ -796,7 +821,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         // Parallel rays rising at 0.1 from a coarse threshold of 5 cm, starting from 6 cm below
         // the ground to 14 cm above it (the eye, 1 cm lower, plus the near plane's rise). Rising faster than the threshold grows, a ray hits the
         // ground only if it starts within 5 cm of it, so a band of rows begins inside the
@@ -826,7 +851,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         // Forty spheres strung along the view axis: every ray through the middle of the frame
         // passes all of them, more than a ray's selection holds, while rays at the edge pass few.
         var scene = TestFrame.LinearScene(TestFrame.Perspective(new Vector3(0f, 0f, 5f), Vector3.Zero));
@@ -852,7 +877,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, OwnShadows(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, OwnShadows(), Size, Size);
         var scene = TestFrame.LinearScene(GroundCamera());
         scene.Sky = new SdfSky { Zenith = Vector3.One, Horizon = Vector3.One, Ground = Vector3.One, AmbientIntensity = 0.3f };
         scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
@@ -875,7 +900,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.LinearScene(TestFrame.Perspective(new Vector3(0f, 0f, 5f), Vector3.Zero));
         scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 1f) with { Material = Matte(0.5f) });
         var light = new SdfLight { Direction = Vector3.UnitZ, CastsShadows = false };
@@ -909,7 +934,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.LinearScene(TestFrame.Perspective(new Vector3(0f, 0f, 5f), Vector3.Zero));
         scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 1f) with { Material = Matte(0.5f) });
         const int Count = 24;
@@ -935,7 +960,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.LinearScene(GroundCamera());
         scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
         scene.Shapes.Add(SdfShape.Sphere(new Vector3(0f, 1.5f, 0f), 0.5f));
@@ -964,7 +989,7 @@ public class SdfRendererGpuTests
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
         var switches = new FeatureSwitches();
-        using var renderer = new SdfRenderer(backend, switches, Size, Size);
+        using var renderer = TestFrame.Renderer(backend, switches, Size, Size);
         var mask = renderer.Pipeline.Find<SdfShadowMaskFeature>()!;
         var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
         var scene = MaskScene();
@@ -1037,7 +1062,7 @@ public class SdfRendererGpuTests
         (byte[] Pixels, IReadOnlyList<string> Passes) Draw(ulong? capacity, bool skip = false)
         {
             using var backend = TestFrame.Backend(Size)!;
-            using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+            using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
             var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
             feature.FallbackCapacityForTests = capacity;
             feature.SkipsFallbackForTests = skip;
@@ -1135,7 +1160,7 @@ public class SdfRendererGpuTests
         const uint size = 99;
         using var backend = TestFrame.Backend(size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), size, size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), size, size);
         var mask = renderer.Pipeline.Find<SdfShadowMaskFeature>()!;
         var scene = TestFrame.LinearScene(GroundCamera());
         scene.Tracing = scene.Tracing with { ShadowResolution = resolution };
@@ -1214,7 +1239,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         // World X maps onto the image as in GroundCamera, over 7 units either side.
         var scene = TestFrame.LinearScene(TestFrame.Orthographic(new Vector3(0f, 10f, 10f), Vector3.Zero, 14f));
         scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
@@ -1238,7 +1263,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         // A shadow ray leaving a flat face along its normal reads a field that grows exactly as
         // fast as it travels, so consecutive samples' spheres touch only behind the ray's origin.
         var scene = TestFrame.LinearScene(TestFrame.Orthographic(new Vector3(0f, 6f, 0.01f), Vector3.Zero, 6f));
@@ -1266,7 +1291,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         // The normal of a hit is each shape's local gradient turned back to world space. Seen and
         // lit straight along a turned face's normal, the face shows Lambert at normal incidence
         // (the albedo) and a rough specular lobe of about 0.01, whatever the turn.
@@ -1295,7 +1320,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, OwnShadows(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, OwnShadows(), Size, Size);
         // A soft light: each shadow ray selects shapes by a wide cone, and the penumbra, which is
         // estimated between samples rather than at them, spans many pixels.
         var scene = TestFrame.LinearScene(GroundCamera());
@@ -1339,7 +1364,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.LinearScene(GroundCamera());
         scene.Shapes.Add(SdfShape.Plane() with { Material = Matte(0.5f) });
         var light = new SdfLight { Type = SdfLightType.Point, Position = new Vector3(0f, 1f, 0f), Range = 2f };
@@ -1360,7 +1385,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.LinearScene(GroundCamera());
         var white = Vector3.One;
         scene.Sky = new SdfSky { Zenith = white, Horizon = white, Ground = white };
@@ -1387,7 +1412,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         // The crease test's scene and camera, scaled: with the reach scaled alike, the crease
         // darkens as it does at a metre.
         var white = Vector3.One;
@@ -1427,7 +1452,7 @@ public class SdfRendererGpuTests
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
         var switches = new FeatureSwitches();
-        using var renderer = new SdfRenderer(backend, switches, Size, Size);
+        using var renderer = TestFrame.Renderer(backend, switches, Size, Size);
         var scene = TestFrame.LinearScene(TestFrame.Perspective(new Vector3(0f, 0f, 5f), Vector3.Zero));
         scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 1f) with { Material = TestFrame.Emissive(1f, 0.25f, 0f) });
 
@@ -1450,7 +1475,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var camera = TestFrame.Perspective(new Vector3(0f, 0f, 5f), Vector3.Zero);
 
         var crowded = TestFrame.LinearScene(camera);
@@ -1532,7 +1557,7 @@ public class SdfRendererGpuTests
         byte[] Draw(bool instanced)
         {
             using var backend = TestFrame.Backend(Size)!;
-            using var renderer = new SdfRenderer(backend, OwnShadows(), Size, Size);
+            using var renderer = TestFrame.Renderer(backend, OwnShadows(), Size, Size);
             var scene = Scene(instanced);
             byte[] pixels = [];
             // Long enough for the probes to settle.
@@ -1568,7 +1593,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var feature = renderer.Pipeline.Find<SdfSceneFeature>()!;
         SdfScene Scene()
         {
@@ -1610,7 +1635,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.LinearScene(TestFrame.Orthographic(new Vector3(0f, 0f, 6f), Vector3.Zero, 6f));
         var right = SdfShape.Sphere(new Vector3(1f, 0f, 0f), 0.5f) with { Material = TestFrame.Emissive(0f, 1f, 0f) };
         var placed = new SdfShapeGroup();
@@ -1634,7 +1659,7 @@ public class SdfRendererGpuTests
     {
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.LinearScene(TestFrame.Perspective(new Vector3(0f, 0f, 5f), Vector3.Zero));
         scene.Shapes.Add(SdfShape.Sphere(Vector3.Zero, 1f) with { Material = TestFrame.Emissive(1f, 0f, 0f) });
         renderer.RenderFrame(scene);
@@ -1662,7 +1687,7 @@ public class SdfRendererGpuTests
 
         using var backend = TestFrame.Backend(Size);
         if (backend is null) return;
-        using var renderer = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var renderer = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         await Assert.That(renderer.Pipeline.Features.Select(feature => feature.Definition).SequenceEqual(SdfFeatures.All)).IsTrue();
     }
 }

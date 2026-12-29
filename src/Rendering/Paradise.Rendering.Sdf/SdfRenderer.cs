@@ -51,11 +51,18 @@ public sealed class SdfRenderer : IDisposable
     /// <param name="height">Frame height in pixels.</param>
     /// <param name="logger">Where frame-graph diagnostics go.</param>
     public SdfRenderer(IRenderer renderer, FeatureSwitches switches, uint width, uint height, ILogger? logger = null)
+        : this(renderer, switches, width, height, logger, buildsProgramsUpFront: true)
+    {
+    }
+
+    /// <summary>For tests, which draw a few frames each: without <paramref name="buildsProgramsUpFront"/> the scene and
+    /// probe programs are built the first frame that runs them.</summary>
+    internal SdfRenderer(IRenderer renderer, FeatureSwitches switches, uint width, uint height, ILogger? logger, bool buildsProgramsUpFront)
     {
         ArgumentNullException.ThrowIfNull(renderer);
         ArgumentNullException.ThrowIfNull(switches);
         _renderer = renderer;
-        _ctx = new SdfContext(renderer, width, height);
+        _ctx = new SdfContext(renderer, width, height, buildsProgramsUpFront);
         _graph = new FrameGraph(_ctx.Targets, _ctx.BindGroups, logger ?? NullLogger.Instance);
         Pipeline = new RenderPipeline(_ctx.Width, _ctx.Height, switches);
         Pipeline

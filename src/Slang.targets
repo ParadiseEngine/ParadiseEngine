@@ -8,6 +8,10 @@
     Slang.Diagnostics.targets (imported at the end, packed beside this file) reports slangc's
     diagnostics as MSBuild warnings and errors with their file and line.
     SlangEmitSpirv=false skips the SPIR-V (only the Vulkan backend reads it).
+    SlangMaxParallelism caps how many slangc processes a project runs at once, by default one a processor.
+    SlangShadersTargetFramework names the one target framework of a multi-targeted project that compiles the
+    shaders, for the others to copy; unset, each compiles its own. Set it only where the shaders, their include
+    paths and SlangEmitSpirv are the same in every target framework.
 
     Cache: $(NuGetPackageRoot)_slang/$(SlangVersion)/$(_SlangResolvedRid), or <repo>/.slang-cache
     when NuGetPackageRoot is unset. The cache survives dotnet clean.
@@ -29,7 +33,129 @@
     <_SlangManifestText>$([System.IO.File]::ReadAllText('$(SlangManifestPath)'))</_SlangManifestText>
     <SlangVersion>$([System.Text.RegularExpressions.Regex]::Match($(_SlangManifestText), '"version"\s*:\s*"([^"]+)"').Groups[1].Value)</SlangVersion>
     <SlangEmitSpirv Condition="'$(SlangEmitSpirv)' == ''">true</SlangEmitSpirv>
+    <SlangMaxParallelism Condition="'$(SlangMaxParallelism)' == ''">$([System.Environment]::ProcessorCount)</SlangMaxParallelism>
   </PropertyGroup>
+
+  <!-- Runs slangc once an item of Runs, several at a time, with the item's Arguments; what it prints goes to the item's
+       Diagnostics file. slangc is single-threaded, and a project here compiles up to a hundred shaders. -->
+  <UsingTask TaskName="RunSlangc"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <Task>
+      <Code Type="Class" Language="cs"><![CDATA[
+      using System;
+      using System.Collections.Generic;
+      using System.Diagnostics;
+      using System.IO;
+      using System.Linq;
+      using System.Text;
+      using System.Threading;
+      using System.Threading.Tasks;
+      using Microsoft.Build.Framework;
+      using Microsoft.Build.Utilities;
+
+      public class RunSlangc : Microsoft.Build.Utilities.Task, ICancelableTask
+      {
+          private readonly CancellationTokenSource _cancellation = new CancellationTokenSource();
+
+          [Required]
+          public string Compiler { get; set; }
+
+          [Required]
+          public ITaskItem[] Runs { get; set; }
+
+          [Required]
+          public string WorkingDirectory { get; set; }
+
+          [Required]
+          public int MaxParallelism { get; set; }
+
+          [Output]
+          public ITaskItem[] ExitCodes { get; set; }
+
+          public void Cancel()
+          {
+              _cancellation.Cancel();
+          }
+
+          public override bool Execute()
+          {
+              // Shaders that share a base name share their output files, so they take turns.
+              var turns = Runs.GroupBy(run => run.GetMetadata("Diagnostics"), StringComparer.OrdinalIgnoreCase)
+                  .Select(group => group.GroupBy(run => run.GetMetadata("Arguments")).Select(same => same.First()).ToList())
+                  .ToList();
+              var exitCodes = new HashSet<int>();
+              var options = new ParallelOptions
+              {
+                  MaxDegreeOfParallelism = Math.Max(1, MaxParallelism),
+                  CancellationToken = _cancellation.Token,
+              };
+              try
+              {
+                  Parallel.ForEach(turns, options, turn =>
+                  {
+                      foreach (var run in turn)
+                      {
+                          var exitCode = Run(run.GetMetadata("Arguments"), run.GetMetadata("Diagnostics"));
+                          lock (exitCodes) exitCodes.Add(exitCode);
+                      }
+                  });
+              }
+              catch (OperationCanceledException)
+              {
+                  return false;
+              }
+              catch (AggregateException failure)
+              {
+                  foreach (var error in failure.Flatten().InnerExceptions)
+                      if (!(error is OperationCanceledException)) Log.LogErrorFromException(error);
+                  return false;
+              }
+              ExitCodes = exitCodes.Select(code => (ITaskItem)new TaskItem(code.ToString())).ToArray();
+              return true;
+          }
+
+          private int Run(string arguments, string diagnostics)
+          {
+              Log.LogMessage(MessageImportance.Normal, "{0}", "\"" + Compiler + "\" " + arguments);
+              var start = new ProcessStartInfo(Compiler, arguments)
+              {
+                  WorkingDirectory = WorkingDirectory,
+                  UseShellExecute = false,
+                  CreateNoWindow = true,
+                  RedirectStandardOutput = true,
+                  RedirectStandardError = true,
+                  StandardOutputEncoding = Encoding.UTF8,
+                  StandardErrorEncoding = Encoding.UTF8,
+              };
+              using (var process = Process.Start(start))
+              using (_cancellation.Token.Register(() => Kill(process)))
+              {
+                  var error = process.StandardError.ReadToEndAsync();
+                  var output = process.StandardOutput.ReadToEnd();
+                  output += error.GetAwaiter().GetResult();
+                  process.WaitForExit();
+                  _cancellation.Token.ThrowIfCancellationRequested();
+                  File.WriteAllText(diagnostics, output);
+                  return process.ExitCode;
+              }
+          }
+
+          private static void Kill(Process process)
+          {
+              try
+              {
+                  process.Kill();
+              }
+              catch (InvalidOperationException)
+              {
+                  // Already exited.
+              }
+          }
+      }
+      ]]></Code>
+    </Task>
+  </UsingTask>
 
   <Import Project="$(MSBuildThisFileDirectory)SlangMaterialParameters.targets" />
 
@@ -130,11 +256,43 @@
            Text="Slang shader '%(SlangShader.Identity)' is SpirvOnly, which needs SlangEmitSpirv=true: it has no WGSL, and with SPIR-V off nothing would embed a module for it." />
   </Target>
 
+  <!-- What CompileSlangShaders is newer than. A target framework that shares another's shaders asks for that one's
+       outputs; MSBuild builds them once, however many projects and target frameworks ask. -->
+  <Target Name="_ResolveSlangCompileInputs" Condition="@(SlangShader-&gt;Count()) &gt; 0">
+    <PropertyGroup>
+      <_SlangCopiesShaders>false</_SlangCopiesShaders>
+      <_SlangCopiesShaders Condition="'$(SlangShadersTargetFramework)' != '' And '$(TargetFrameworks)' != '' And '$(TargetFramework)' != '$(SlangShadersTargetFramework)'">true</_SlangCopiesShaders>
+    </PropertyGroup>
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="_GetSlangShaderOutputs" Properties="TargetFramework=$(SlangShadersTargetFramework)"
+             Condition="'$(_SlangCopiesShaders)' == 'true'">
+      <Output TaskParameter="TargetOutputs" ItemName="_SlangSharedOutput" />
+    </MSBuild>
+    <ItemGroup>
+      <_SlangCompileInput Include="@(_SlangSharedOutput)" />
+      <_SlangCompileInput Include="@(SlangShaderInclude);@(_SlangSearchPathInclude);$(_SlangInputManifest);$(SlangManifestPath);$(MSBuildAllProjects)"
+                          Condition="'$(_SlangCopiesShaders)' != 'true'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- After the WGSL patch, which rewrites some of the outputs. -->
+  <Target Name="_GetSlangShaderOutputs" DependsOnTargets="CompileSlangShaders;_PatchShadowDepthTextureWgsl" Returns="@(_SlangShaderOutput)">
+    <PropertyGroup>
+      <_SlangOutputDir>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)shaders'))</_SlangOutputDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <_SlangShaderOutput Include="@(SlangShader-&gt;'$(_SlangOutputDir)/%(Filename).wgsl')" />
+      <_SlangShaderOutput Include="@(SlangShader-&gt;'$(_SlangOutputDir)/%(Filename).reflection.json')" />
+      <_SlangShaderOutput Include="@(SlangShader-&gt;'$(_SlangOutputDir)/%(Filename).raw-reflection.json')" />
+      <_SlangShaderOutput Include="@(SlangShader-&gt;'$(_SlangOutputDir)/%(Filename).spv')" />
+      <_SlangShaderOutput Include="@(SlangShader-&gt;'$(_SlangOutputDir)/%(Filename).diagnostics')" />
+    </ItemGroup>
+  </Target>
+
   <Target Name="CompileSlangShaders"
-          DependsOnTargets="RestoreSlang;_CollectSlangShaderInputs"
+          DependsOnTargets="RestoreSlang;_CollectSlangShaderInputs;_ResolveSlangCompileInputs"
           BeforeTargets="BeforeBuild;PrepareResources;PrepareResourceNames"
           Condition="@(SlangShader-&gt;Count()) &gt; 0"
-          Inputs="@(SlangShader);@(SlangShaderInclude);@(_SlangSearchPathInclude);$(_SlangInputManifest);$(SlangManifestPath);$(MSBuildAllProjects)"
+          Inputs="@(SlangShader);@(_SlangCompileInput)"
           Outputs="@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).wgsl');@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).reflection.json');@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).raw-reflection.json');@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).spv');@(SlangShader-&gt;'$(IntermediateOutputPath)shaders/%(Filename).diagnostics')">
 
     <PropertyGroup>
@@ -155,39 +313,51 @@
       </_SlangIncludeArg>
     </ItemGroup>
 
+    <PropertyGroup>
+      <_SlangIncludeArguments>@(_SlangIncludeArg-&gt;'-I &quot;%(SearchPath)&quot;', ' ')</_SlangIncludeArguments>
+    </PropertyGroup>
+
+    <Copy SourceFiles="@(_SlangSharedOutput)" DestinationFiles="@(_SlangSharedOutput-&gt;'$(_SlangOutputDir)/%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+
     <!-- One slangc run emits both targets: the program is laid out once, so the reflection describes the
          WGSL and the SPIR-V alike (descriptor sets are WGSL groups, bindings are bindings). The SPIR-V holds
          every entry point under its own name; entry points that need an optional device feature belong in a
          file of their own, since a module declares the capabilities of all its entry points. -->
-    <!-- Each run's diagnostics go to <name>.diagnostics, which Slang.Diagnostics.targets reports with their
-         file and line: errors below, warnings on every build. -->
-    <Exec Command="&quot;$(SlangcPath)&quot; &quot;%(SlangShader.FullPath)&quot; @(_SlangIncludeArg-&gt;'-I &quot;%(SearchPath)&quot;', ' ') -target wgsl -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).wgsl&quot; -target spirv -fvk-use-entrypoint-name -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).spv&quot; -reflection-json &quot;$(_SlangOutputDir)/%(SlangShader.Filename).reflection.json&quot; -enable-machine-readable-diagnostics &gt; &quot;$(_SlangOutputDir)/%(SlangShader.Filename).diagnostics&quot; 2&gt;&amp;1"
-          Condition="'$(SlangEmitSpirv)' == 'true' And '%(SlangShader.SpirvOnly)' != 'true'"
-          ConsoleToMSBuild="true" IgnoreExitCode="true">
-      <Output TaskParameter="ExitCode" ItemName="_SlangcExitCode" />
-    </Exec>
-    <Exec Command="&quot;$(SlangcPath)&quot; &quot;%(SlangShader.FullPath)&quot; @(_SlangIncludeArg-&gt;'-I &quot;%(SearchPath)&quot;', ' ') -target wgsl -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).wgsl&quot; -reflection-json &quot;$(_SlangOutputDir)/%(SlangShader.Filename).reflection.json&quot; -enable-machine-readable-diagnostics &gt; &quot;$(_SlangOutputDir)/%(SlangShader.Filename).diagnostics&quot; 2&gt;&amp;1"
-          Condition="'$(SlangEmitSpirv)' != 'true' And '%(SlangShader.SpirvOnly)' != 'true'"
-          ConsoleToMSBuild="true" IgnoreExitCode="true">
-      <Output TaskParameter="ExitCode" ItemName="_SlangcExitCode" />
-    </Exec>
     <!-- SpirvOnly="true" marks a shader WGSL cannot express (ray queries, mesh shaders, wave operations, 64-bit
          atomics, unbounded arrays): it compiles to SPIR-V alone and embeds empty WGSL, so without SPIR-V nothing
          could run it; _CheckSlangSpirvOnly refuses one when SPIR-V is off. -->
-    <Exec Command="&quot;$(SlangcPath)&quot; &quot;%(SlangShader.FullPath)&quot; @(_SlangIncludeArg-&gt;'-I &quot;%(SearchPath)&quot;', ' ') -target spirv -fvk-use-entrypoint-name -o &quot;$(_SlangOutputDir)/%(SlangShader.Filename).spv&quot; -reflection-json &quot;$(_SlangOutputDir)/%(SlangShader.Filename).reflection.json&quot; -enable-machine-readable-diagnostics &gt; &quot;$(_SlangOutputDir)/%(SlangShader.Filename).diagnostics&quot; 2&gt;&amp;1"
-          Condition="'%(SlangShader.SpirvOnly)' == 'true'"
-          ConsoleToMSBuild="true" IgnoreExitCode="true">
-      <Output TaskParameter="ExitCode" ItemName="_SlangcExitCode" />
-    </Exec>
-    <ReportSlangDiagnostics Files="@(SlangShader-&gt;'$(_SlangOutputDir)/%(Filename).diagnostics')" Severity="error" ExitCodes="@(_SlangcExitCode)" />
-    <WriteLinesToFile File="$(_SlangOutputDir)/%(SlangShader.Filename).wgsl" Lines="" Overwrite="true" Condition="'%(SlangShader.SpirvOnly)' == 'true'" />
+    <!-- Each run's diagnostics go to <name>.diagnostics, which Slang.Diagnostics.targets reports with their
+         file and line: errors below, warnings on every build. -->
+    <ItemGroup Condition="'$(_SlangCopiesShaders)' != 'true'">
+      <_SlangcRun Include="@(SlangShader)">
+        <WgslArguments></WgslArguments>
+        <WgslArguments Condition="'%(SlangShader.SpirvOnly)' != 'true'">-target wgsl -o &quot;$(_SlangOutputDir)/%(Filename).wgsl&quot;</WgslArguments>
+        <SpirvArguments></SpirvArguments>
+        <SpirvArguments Condition="'$(SlangEmitSpirv)' == 'true'">-target spirv -fvk-use-entrypoint-name -o &quot;$(_SlangOutputDir)/%(Filename).spv&quot;</SpirvArguments>
+        <Diagnostics>$(_SlangOutputDir)/%(Filename).diagnostics</Diagnostics>
+      </_SlangcRun>
+      <_SlangcRun>
+        <Arguments>&quot;%(FullPath)&quot; $(_SlangIncludeArguments) %(WgslArguments) %(SpirvArguments) -reflection-json &quot;$(_SlangOutputDir)/%(Filename).reflection.json&quot; -enable-machine-readable-diagnostics</Arguments>
+      </_SlangcRun>
+    </ItemGroup>
+    <RunSlangc Compiler="$(SlangcPath)" Runs="@(_SlangcRun)" WorkingDirectory="$(MSBuildProjectDirectory)" MaxParallelism="$(SlangMaxParallelism)"
+               Condition="'$(_SlangCopiesShaders)' != 'true'">
+      <Output TaskParameter="ExitCodes" ItemName="_SlangcExitCode" />
+    </RunSlangc>
+    <ReportSlangDiagnostics Files="@(_SlangcRun-&gt;'%(Diagnostics)')" Severity="error" ExitCodes="@(_SlangcExitCode)"
+                            Condition="'$(_SlangCopiesShaders)' != 'true'" />
+    <WriteLinesToFile File="$(_SlangOutputDir)/%(_SlangcRun.Filename).wgsl" Lines="" Overwrite="true" Condition="'%(_SlangcRun.SpirvOnly)' == 'true'" />
+    <!-- slangc leaves a WGSL file whose text did not change as it was, older than the input that had it compiled:
+         every later build would compile the shader again. -->
+    <Touch Files="@(_SlangcRun-&gt;'$(_SlangOutputDir)/%(Filename).wgsl')" />
     <!-- Keeps the incremental Outputs satisfied when SPIR-V is off. -->
-    <Touch Files="@(SlangShader-&gt;'$(_SlangOutputDir)/%(Filename).spv')" AlwaysCreate="true" Condition="'$(SlangEmitSpirv)' != 'true'" />
+    <Touch Files="@(_SlangcRun-&gt;'$(_SlangOutputDir)/%(Filename).spv')" AlwaysCreate="true" Condition="'$(SlangEmitSpirv)' != 'true'" />
 
     <!-- Keep a separately named raw-reflection resource for compiler-contract golden tests.
          The runtime loader currently transforms the raw JSON, so these two resources are identical. -->
-    <Copy SourceFiles="@(SlangShader-&gt;'$(_SlangOutputDir)/%(Filename).reflection.json')"
-          DestinationFiles="@(SlangShader-&gt;'$(_SlangOutputDir)/%(Filename).raw-reflection.json')"
+    <Copy SourceFiles="@(_SlangcRun-&gt;'$(_SlangOutputDir)/%(Filename).reflection.json')"
+          DestinationFiles="@(_SlangcRun-&gt;'$(_SlangOutputDir)/%(Filename).raw-reflection.json')"
           SkipUnchangedFiles="true" />
   </Target>
 

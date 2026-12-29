@@ -19,7 +19,7 @@ public class ContinuousRunGpuTests
     {
         using var backend = Backend();
         if (backend is null) return;
-        using var sdf = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var sdf = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.ParityScene();
         var timed = backend.SupportsPassTiming;
         backend.PassTimingEnabled = timed;
@@ -45,7 +45,7 @@ public class ContinuousRunGpuTests
     {
         using var backend = Backend();
         if (backend is null) return;
-        using var sdf = new SdfRenderer(backend, new FeatureSwitches(), Size, Size);
+        using var sdf = TestFrame.Renderer(backend, new FeatureSwitches(), Size, Size);
         var scene = TestFrame.ParityScene();
         backend.PassTimingEnabled = false;
         var settings = new ContinuousSettings(Warmup: 2, Frames: 8, Observe: false, ReadTimings: false);

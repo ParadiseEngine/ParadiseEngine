@@ -26,14 +26,13 @@ public sealed class SdfSceneFeature : IRenderFeature
     private readonly GraphBinding[] _resolveBindings = new GraphBinding[4];
     private readonly GraphBinding[] _ambientBindings = new GraphBinding[16];
 
+    private const int SceneVariants = 5;
+
     private readonly SdfContext _ctx;
     // Each program three times, as SdfSceneData.ProgramVariant picks: for the list or hierarchy, for the grid of a large scene ([1]), and
     // for the grid of a scene with instances ([2]). The scene programs twice more, for the frames whose eye rays start where the
     // cone prepass let them: the grid's ([3]) and the instanced grid's ([4]).
-    private readonly Variant[] _scene = new Variant[5];
-    private readonly Variant[] _sceneReflections = new Variant[5];
-    private readonly Variant[] _sceneProbesReflections = new Variant[5];
-    private readonly Variant[] _sceneGBuffer = new Variant[5];
+    private readonly Variant?[] _marching = new Variant?[4 * SceneVariants];
     // Each scene program again, for the frames the shadow mask pass ran in (SdfShadowMaskFeature),
     // by program and then variant, built the first frame that runs it.
     private readonly Variant?[] _masked = new Variant?[12];
@@ -48,7 +47,7 @@ public sealed class SdfSceneFeature : IRenderFeature
     private ulong _fallbackPixelBytes;
     private int _fallbackIndex;
     private int _resolveIndex;
-    private readonly Variant[] _ambient = new Variant[3];
+    private readonly Variant?[] _ambient = new Variant?[3];
     private int _variant;
     private int _sceneVariant;
     private bool _usesMask;
@@ -60,29 +59,27 @@ public sealed class SdfSceneFeature : IRenderFeature
     internal SdfSceneFeature(SdfContext ctx)
     {
         _ctx = ctx;
+        if (!ctx.BuildsProgramsUpFront) return;
         // Every program up front: a broken one fails construction rather than a frame, and the
         // first frame with probes or reflections does not stall on a pipeline build.
-        for (var variant = 0; variant < 3; variant++)
-        {
-            var suffix = SdfSceneData.ProgramSuffix(variant);
-            _scene[variant] = CreateScene("Shaders.sdfScene" + suffix, probes: false, ambientTargets: false);
-            _sceneReflections[variant] = CreateScene("Shaders.sdfSceneReflections" + suffix, probes: false, ambientTargets: false);
-            _sceneProbesReflections[variant] = CreateScene("Shaders.sdfSceneProbesReflections" + suffix, probes: true, ambientTargets: false);
-            _sceneGBuffer[variant] = CreateScene("Shaders.sdfSceneGBuffer" + suffix, probes: false, ambientTargets: true);
-            var ambient = SdfContext.LoadProgram("Shaders.sdfAmbient" + suffix);
-            SdfUniformLayout.ValidateScene(ambient, probes: true);
-            // Adds the difference the probes make to what the scene pass wrote.
-            _ambient[variant] = new Variant(_ctx.Renderer.CreatePipeline(ambient, SdfTargets.HdrFormat, blend: BlendMode.Additive),
-                SdfContext.FindGroup(ambient, 0));
-        }
-        for (var variant = 3; variant < 5; variant++)
-        {
-            var suffix = SceneSuffix(variant);
-            _scene[variant] = CreateScene("Shaders.sdfScene" + suffix, probes: false, ambientTargets: false, cone: true);
-            _sceneReflections[variant] = CreateScene("Shaders.sdfSceneReflections" + suffix, probes: false, ambientTargets: false, cone: true);
-            _sceneProbesReflections[variant] = CreateScene("Shaders.sdfSceneProbesReflections" + suffix, probes: true, ambientTargets: false, cone: true);
-            _sceneGBuffer[variant] = CreateScene("Shaders.sdfSceneGBuffer" + suffix, probes: false, ambientTargets: true, cone: true);
-        }
+        foreach (var program in (Program[])[Program.Sky, Program.Reflections, Program.ProbesReflections, Program.GBuffer])
+            for (var variant = 0; variant < SceneVariants; variant++) Marching(program, variant);
+        for (var variant = 0; variant < _ambient.Length; variant++) Ambient(variant);
+    }
+
+    /// <summary>The scene pass's program in a frame without the shadow mask.</summary>
+    private Variant Marching(Program program, int variant) =>
+        _marching[SceneVariants * (int)program + variant] ??= CreateScene(ProgramName(program) + SceneSuffix(variant),
+            probes: program == Program.ProbesReflections, ambientTargets: program == Program.GBuffer, cone: variant >= 3);
+
+    /// <summary>The ambient pass's program, which adds the difference the probes make to what the scene pass wrote.</summary>
+    private Variant Ambient(int variant)
+    {
+        if (_ambient[variant] is { } built) return built;
+        var program = SdfContext.LoadProgram("Shaders.sdfAmbient" + SdfSceneData.ProgramSuffix(variant));
+        SdfUniformLayout.ValidateScene(program, probes: true);
+        return _ambient[variant] = new Variant(_ctx.Renderer.CreatePipeline(program, SdfTargets.HdrFormat, blend: BlendMode.Additive),
+            SdfContext.FindGroup(program, 0));
     }
 
     private Variant Masked(Program program)
@@ -375,9 +372,10 @@ public sealed class SdfSceneFeature : IRenderFeature
 
         if (program == Program.GBuffer)
         {
+            var ambient = Ambient(_variant);
             graph.AddRasterPass("Sdf.Ambient", RenderPassEvent.Opaque, offset: 3)
                 .Color(0, hdr, LoadOp.Load)
-                .BindGroup(0, "SdfAmbient", _ambient[_variant].Layout, SdfContext.Declared(_ambient[_variant].Layout,
+                .BindGroup(0, "SdfAmbient", ambient.Layout, SdfContext.Declared(ambient.Layout,
                 [
                     frameUniforms, shapes, probeAtlas, probeUniforms,
                     GraphBinding.Texture(4, depth), GraphBinding.Texture(5, toIrradiance), GraphBinding.Texture(6, toSharp),
@@ -396,19 +394,13 @@ public sealed class SdfSceneFeature : IRenderFeature
         GBuffer,
     }
 
-    private Variant Scene(Program program) => _usesMask ? Masked(program) : program switch
-    {
-        Program.Sky => _scene[_sceneVariant],
-        Program.Reflections => _sceneReflections[_sceneVariant],
-        Program.ProbesReflections => _sceneProbesReflections[_sceneVariant],
-        _ => _sceneGBuffer[_sceneVariant],
-    };
+    private Variant Scene(Program program) => _usesMask ? Masked(program) : Marching(program, _sceneVariant);
 
     private static void RecordScene(SdfSceneFeature self, ref PassRecording pass, int program) =>
         SdfContext.DrawFullscreen(ref pass, self.Scene((Program)program).Pipeline);
 
     private static void RecordAmbient(SdfSceneFeature self, ref PassRecording pass, int _) =>
-        SdfContext.DrawFullscreen(ref pass, self._ambient[self._variant].Pipeline);
+        SdfContext.DrawFullscreen(ref pass, self.Ambient(self._variant).Pipeline);
 
     private static void RecordFallback(SdfSceneFeature self, ref PassRecording pass, int _)
     {
@@ -427,8 +419,7 @@ public sealed class SdfSceneFeature : IRenderFeature
 
     public void Dispose()
     {
-        foreach (var variants in (Variant?[][])[_scene, _sceneReflections, _sceneProbesReflections, _sceneGBuffer,
-            _masked, _resolve, _ambient])
+        foreach (var variants in (Variant?[][])[_marching, _masked, _resolve, _ambient])
             foreach (var variant in variants)
                 if (variant is not null) _ctx.Renderer.DestroyPipeline(variant.Pipeline);
         foreach (var fallback in _fallback)

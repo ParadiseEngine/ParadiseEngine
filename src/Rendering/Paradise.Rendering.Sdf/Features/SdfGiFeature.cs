@@ -20,10 +20,9 @@ public sealed class SdfGiFeature : IRenderFeature
     private readonly SdfContext _ctx;
     // The probe trace three times, as SdfSceneData.ProgramVariant picks: for the list or
     // hierarchy, for the grid of a large scene ([1]), and for the grid of a scene with instances ([2]).
-    private readonly PipelineHandle[] _tracePipeline = new PipelineHandle[3];
+    private readonly (PipelineHandle Pipeline, BindGroupLayoutDesc Layout)?[] _trace = new (PipelineHandle, BindGroupLayoutDesc)?[3];
     private readonly PipelineHandle _blendPipeline;
     private readonly PipelineHandle _distancePipeline;
-    private readonly BindGroupLayoutDesc[] _traceLayout = new BindGroupLayoutDesc[3];
     private int _traceVariant;
     private readonly BindGroupLayoutDesc _blendLayout;
     private readonly BindGroupLayoutDesc _distanceLayout;
@@ -45,13 +44,8 @@ public sealed class SdfGiFeature : IRenderFeature
     {
         _ctx = ctx;
         var renderer = ctx.Renderer;
-        for (var grid = 0; grid < 3; grid++)
-        {
-            var trace = SdfContext.LoadProgram("Shaders.sdfProbeTrace" + SdfSceneData.ProgramSuffix(grid));
-            SdfUniformLayout.ValidateScene(trace, probes: true);
-            _traceLayout[grid] = SdfContext.FindGroup(trace, 0);
-            _tracePipeline[grid] = renderer.CreatePipeline(trace, SdfTargets.ProbeFormat, additionalColorFormats: s_rayDistanceFormat);
-        }
+        if (ctx.BuildsProgramsUpFront)
+            for (var variant = 0; variant < _trace.Length; variant++) Trace(variant);
         var blend = SdfContext.LoadProgram("Shaders.sdfProbeBlend");
         SdfUniformLayout.ValidateGi(blend);
         _blendLayout = SdfContext.FindGroup(blend, 0);
@@ -60,6 +54,17 @@ public sealed class SdfGiFeature : IRenderFeature
         SdfUniformLayout.ValidateGi(distances);
         _distanceLayout = SdfContext.FindGroup(distances, 0);
         _distancePipeline = renderer.CreatePipeline(distances, SdfTargets.ProbeFormat);
+    }
+
+    private (PipelineHandle Pipeline, BindGroupLayoutDesc Layout) Trace(int variant)
+    {
+        if (_trace[variant] is { } built) return built;
+        var program = SdfContext.LoadProgram("Shaders.sdfProbeTrace" + SdfSceneData.ProgramSuffix(variant));
+        SdfUniformLayout.ValidateScene(program, probes: true);
+        var trace = (_ctx.Renderer.CreatePipeline(program, SdfTargets.ProbeFormat, additionalColorFormats: s_rayDistanceFormat),
+            SdfContext.FindGroup(program, 0));
+        _trace[variant] = trace;
+        return trace;
     }
 
     public FeatureDefinition Definition => SdfFeatures.Gi;
@@ -159,10 +164,11 @@ public sealed class SdfGiFeature : IRenderFeature
         // Last frame's atlases are bound by view and declared as history: this frame has no pass
         // that writes them, and the bounce gain is zero until they hold something. Without
         // visibility no lookup reads distances, and the trace binds black in their place.
+        var traceLayout = Trace(_traceVariant).Layout;
         var trace = graph.AddRasterPass("Sdf.ProbeTrace", RenderPassEvent.GlobalIllumination)
             .Color(0, rayTexture, LoadOp.Clear, clear: black)
             .Color(1, rayDistances, LoadOp.Clear, clear: black)
-            .BindGroup(0, "SdfProbeTrace", _traceLayout[_traceVariant], SdfContext.Declared(_traceLayout[_traceVariant],
+            .BindGroup(0, "SdfProbeTrace", traceLayout, SdfContext.Declared(traceLayout,
             [
                 GraphBinding.Buffer(0, data.FrameBuffer, 0, SdfSceneData.FrameBytes),
                 GraphBinding.Buffer(1, data.ShapeBuffer, 0, data.ShapeBytes),
@@ -230,7 +236,7 @@ public sealed class SdfGiFeature : IRenderFeature
     private const float ClearanceForValidity = 0.05f;
 
     private static void RecordTrace(SdfGiFeature self, ref PassRecording pass, int _) =>
-        SdfContext.DrawFullscreen(ref pass, self._tracePipeline[self._traceVariant]);
+        SdfContext.DrawFullscreen(ref pass, self.Trace(self._traceVariant).Pipeline);
 
     private static void RecordBlend(SdfGiFeature self, ref PassRecording pass, int _) =>
         SdfContext.DrawFullscreen(ref pass, self._blendPipeline);
@@ -240,7 +246,8 @@ public sealed class SdfGiFeature : IRenderFeature
 
     public void Dispose()
     {
-        foreach (var trace in _tracePipeline) _ctx.Renderer.DestroyPipeline(trace);
+        foreach (var trace in _trace)
+            if (trace is { } built) _ctx.Renderer.DestroyPipeline(built.Pipeline);
         _ctx.Renderer.DestroyPipeline(_blendPipeline);
         _ctx.Renderer.DestroyPipeline(_distancePipeline);
     }
