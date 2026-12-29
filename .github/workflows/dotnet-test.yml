@@ -212,6 +212,22 @@ jobs:
         if: needs.changes.outputs.build == 'true'
         run: dotnet restore "$SOLUTION"
 
+      # The shaders the build compiles, by the content of everything they are compiled from, then by the projects built.
+      # The net11.0 build compiles them and net10.0 copies them (SlangShadersTargetFramework).
+      - name: Cache compiled shaders
+        if: needs.changes.outputs.build == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            src/Rendering/*/obj/Debug/net11.0/shaders
+            src/Rendering/*/obj/Debug/net11.0/surface
+          key: shaders-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/**/*.slang', 'src/*.targets', 'src/*.props', 'src/*.cs', 'src/Rendering/**/*.csproj', 'src/Rendering/**/*.targets', 'tools/slang/slang.manifest.json') }}-${{ hashFiles('ParadiseEngine.ci.slnx') }}
+          restore-keys: |
+            shaders-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/**/*.slang', 'src/*.targets', 'src/*.props', 'src/*.cs', 'src/Rendering/**/*.csproj', 'src/Rendering/**/*.targets', 'tools/slang/slang.manifest.json') }}-
+      - name: Date the cached shaders after their inputs
+        if: needs.changes.outputs.build == 'true'
+        run: bash .github/scripts/date-cached-shaders.sh
+
       - name: Build
         if: needs.changes.outputs.build == 'true'
         run: dotnet build "$SOLUTION" --no-restore -p:TreatWarningsAsErrors=true
@@ -367,9 +383,25 @@ jobs:
         run: bash .github/scripts/narrow-solution.sh
         env:
           UNAFFECTED: ${{ needs.changes.outputs.unaffected }}
+      - name: Restore dependencies
+        run: dotnet restore "$SOLUTION"
+      # The shaders the build compiles, by the content of everything they are compiled from, then by the projects built.
+      # The net11.0 build compiles them and net10.0 copies them (SlangShadersTargetFramework).
+      - name: Cache compiled shaders
+        uses: actions/cache@v4
+        with:
+          path: |
+            src/Rendering/*/obj/Debug/net11.0/shaders
+            src/Rendering/*/obj/Debug/net11.0/surface
+          key: shaders-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/**/*.slang', 'src/*.targets', 'src/*.props', 'src/*.cs', 'src/Rendering/**/*.csproj', 'src/Rendering/**/*.targets', 'tools/slang/slang.manifest.json') }}-${{ hashFiles('ParadiseEngine.ci.slnx') }}
+          restore-keys: |
+            shaders-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/**/*.slang', 'src/*.targets', 'src/*.props', 'src/*.cs', 'src/Rendering/**/*.csproj', 'src/Rendering/**/*.targets', 'tools/slang/slang.manifest.json') }}-
+      - name: Date the cached shaders after their inputs
+        run: bash .github/scripts/date-cached-shaders.sh
+
       - name: Build
         if: matrix.phase == 'cpu'
-        run: dotnet build "$SOLUTION" -p:TreatWarningsAsErrors=true
+        run: dotnet build "$SOLUTION" --no-restore -p:TreatWarningsAsErrors=true
       - name: Build GPU test projects
         if: matrix.phase == 'gpu'
         run: bash .github/scripts/run-tests.sh build-gpu
