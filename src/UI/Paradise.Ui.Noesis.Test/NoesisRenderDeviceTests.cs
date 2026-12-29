@@ -1,6 +1,6 @@
 using System;
 using System.Linq;
-using WebGpuSharp;
+using Paradise.WebGPU;
 using System.Globalization;
 
 namespace Paradise.Ui.Noesis.Test;
@@ -34,35 +34,7 @@ public class NoesisRenderDeviceTests
         s_noesisInitialized = true;
     }
 
-    private static Device? TryCreateDevice()
-    {
-        try
-        {
-            var instance = WebGPU.CreateInstance();
-            if (instance is null) return null;
-            var options = new RequestAdapterOptions
-            {
-                CompatibleSurface = null!,
-                PowerPreference = PowerPreference.HighPerformance,
-                FeatureLevel = FeatureLevel.Core,
-            };
-            var adapter = instance.RequestAdapterSync(in options, 10_000_000_000UL);
-            if (adapter is null) return null;
-            var desc = new DeviceDescriptor
-            {
-                Label = "Paradise.Ui.Noesis.Test",
-                UncapturedErrorCallback = static (type, message) =>
-                    Console.Error.WriteLine($"[NoesisTest][wgpu {type}] {message.ToString()}"),
-            };
-            var device = adapter.RequestDeviceSync(in desc, 10_000_000_000UL);
-            return device is null ? null : GpuRequirement.Accept(device, Paradise.Rendering.WebGPU.WebGpuRenderer.DescribeAdapter(device));
-        }
-        catch (DllNotFoundException ex)
-        {
-            GpuRequirement.Skip($"WebGPU native library not loadable on this host: {ex.Message}");
-            return null;
-        }
-    }
+    private static WebGpuTestDevice? TryCreateDevice() => WebGpuTestDevice.TryCreate("Paradise.Ui.Noesis.Test");
 
     [Test]
     public async Task catalog_matches_the_sdk_shader_tables()
@@ -90,13 +62,9 @@ public class NoesisRenderDeviceTests
     public async Task every_generated_wgsl_variant_passes_backend_validation()
     {
         EnsureNoesis(); // the device is a Noesis BaseComponent — native init must precede it
-        var device = TryCreateDevice();
-        if (device is null)
-        {
-            GpuRequirement.Skip("No WebGPU adapter available.");
-            return;
-        }
-        using var noesisDevice = new NoesisRenderDevice(device, WebGpuSharp.TextureFormat.RGBA8Unorm);
+        using var gpu = TryCreateDevice();
+        if (gpu is null) return;
+        using var noesisDevice = new NoesisRenderDevice(gpu.Device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
         var count = noesisDevice.PrewarmPipelines();
         // 52 supported variants x 2 states + 3 masking states. Dawn validates each pipeline
         // synchronously — an invalid WGSL port fails here, not at first draw.
@@ -108,13 +76,9 @@ public class NoesisRenderDeviceTests
     public async Task create_texture_reads_a_per_mip_pointer_array()
     {
         EnsureNoesis();
-        var device = TryCreateDevice();
-        if (device is null)
-        {
-            GpuRequirement.Skip("No WebGPU adapter available.");
-            return;
-        }
-        using var noesisDevice = new NoesisRenderDevice(device, WebGpuSharp.TextureFormat.RGBA8Unorm);
+        using var gpu = TryCreateDevice();
+        if (gpu is null) return;
+        using var noesisDevice = new NoesisRenderDevice(gpu.Device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
 
         // The native contract is `const void** data`: one pointer per mip level, NOT one
         // contiguous allocation (regression: treating it as pixels SIGBUSed on the first
@@ -134,7 +98,7 @@ public class NoesisRenderDeviceTests
                 "MipContract", 8, 8, 2, global::Noesis.TextureFormat.RGBA8, pinTable.AddrOfPinnedObject());
             await Assert.That(texture.Width).IsEqualTo(8u);
             await Assert.That(texture.HasMipMaps).IsTrue();
-            device.GetQueue()!.OnSubmittedWorkSync(5_000_000_000UL); // uploads flushed, no fault
+            gpu.WaitForSubmittedWork(); // uploads flushed, no fault
         }
         finally
         {
@@ -147,12 +111,8 @@ public class NoesisRenderDeviceTests
     [Test]
     public async Task xaml_with_masks_gradients_and_opacity_groups_renders()
     {
-        var device = TryCreateDevice();
-        if (device is null)
-        {
-            GpuRequirement.Skip("No WebGPU adapter available.");
-            return;
-        }
+        using var gpu = TryCreateDevice();
+        if (gpu is null) return;
         EnsureNoesis();
 
         const string xaml = """
@@ -199,75 +159,26 @@ public class NoesisRenderDeviceTests
         view.SetFlags(global::Noesis.RenderFlags.PPAA);
         view.SetSize(Width, Height);
 
-        using var noesisDevice = new NoesisRenderDevice(device, WebGpuSharp.TextureFormat.RGBA8Unorm);
+        using var noesisDevice = new NoesisRenderDevice(gpu.Device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
         view.Renderer.Init(noesisDevice);
 
-        var target = device.CreateTexture(new TextureDescriptor
-        {
-            Label = "NoesisTest.Target",
-            Size = new Extent3D(Width, Height, 1),
-            Format = WebGpuSharp.TextureFormat.RGBA8Unorm,
-            Usage = TextureUsage.RenderAttachment | TextureUsage.CopySrc,
-            MipLevelCount = 1,
-            SampleCount = 1,
-            Dimension = TextureDimension.D2,
-        })!;
-        var targetView = target.CreateView()!;
-        var queue = device.GetQueue()!;
+        using var target = gpu.CreateTarget("NoesisTest.Target", Width, Height, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
+        using var targetView = target.CreateView();
 
         view.Update(0.0);
         view.Renderer.UpdateRenderTree();
 
-        var encoder = device.CreateCommandEncoder()!;
-        // Scene stand-in: clear to opaque dark gray so LoadOp.Load compositing is observable.
-        var clearColors = new RenderPassColorAttachment[]
+        using (var encoder = gpu.Device.CreateCommandEncoder())
         {
-            new()
-            {
-                View = targetView,
-                LoadOp = LoadOp.Clear,
-                StoreOp = StoreOp.Store,
-                ClearValue = new WebGpuSharp.Color(0.2, 0.2, 0.2, 1.0),
-                DepthSlice = null,
-            },
-        };
-        var clearDesc = new RenderPassDescriptor { ColorAttachments = clearColors };
-        encoder.BeginRenderPass(in clearDesc).End();
-
-        noesisDevice.BeginFrame(encoder, targetView, Width, Height);
-        view.Renderer.RenderOffscreen();
-        view.Renderer.Render();
-        noesisDevice.EndFrame();
-
-        // Readback.
-        const uint bpp = 4;
-        var padded = (Width * bpp + 255u) & ~255u;
-        var readback = device.CreateBuffer(new BufferDescriptor
-        {
-            Label = "NoesisTest.Readback",
-            Size = (ulong)padded * Height,
-            Usage = BufferUsage.MapRead | BufferUsage.CopyDst,
-            MappedAtCreation = false,
-        })!;
-        var src = new TexelCopyTextureInfo { Texture = target, MipLevel = 0 };
-        var dst = new TexelCopyBufferInfo
-        {
-            Buffer = readback,
-            Layout = new TexelCopyBufferLayout { Offset = 0, BytesPerRow = padded, RowsPerImage = Height },
-        };
-        var extent = new Extent3D(Width, Height, 1);
-        encoder.CopyTextureToBuffer(in src, in dst, in extent);
-        queue.Submit(encoder.Finish()!);
-        queue.OnSubmittedWorkSync(5_000_000_000UL);
-
-        var pixels = new byte[Width * Height * 4];
-        readback.MapSync(MapMode.Read, 0, (nuint)((ulong)padded * Height), 5_000);
-        readback.GetConstMappedRange(0, (nuint)((ulong)padded * Height), (ReadOnlySpan<byte> mapped) =>
-        {
-            for (var y = 0; y < Height; y++)
-                mapped.Slice((int)(y * padded), Width * 4).CopyTo(pixels.AsSpan(y * Width * 4));
-        });
-        readback.Unmap();
+            // Scene stand-in: clear to opaque dark gray so LoadOp.Load compositing is observable.
+            WebGpuTestDevice.Clear(encoder, targetView, new Paradise.WebGPU.Color { R = 0.2, G = 0.2, B = 0.2, A = 1 });
+            noesisDevice.BeginFrame(encoder, targetView, Width, Height);
+            view.Renderer.RenderOffscreen();
+            view.Renderer.Render();
+            noesisDevice.EndFrame();
+            gpu.Submit(encoder);
+        }
+        var pixels = gpu.Read(target, Width, Height);
 
         (byte R, byte G, byte B) At(int x, int y)
         {
@@ -363,16 +274,12 @@ public class NoesisRenderDeviceTests
     [Test]
     public async Task a_dense_rectangle_field_plus_a_filled_path_renders_without_corrupting_the_frame()
     {
-        var device = TryCreateDevice();
-        if (device is null)
-        {
-            GpuRequirement.Skip("No WebGPU adapter available.");
-            return;
-        }
+        using var gpu = TryCreateDevice();
+        if (gpu is null) return;
         EnsureNoesis();
 
-        var (withPath, unalignedMaps, errorWithPath) = RenderSurface(device, includeFilledPath: true);
-        var (withoutPath, _, errorWithoutPath) = RenderSurface(device, includeFilledPath: false);
+        var (withPath, unalignedMaps, errorWithPath) = RenderSurface(gpu, includeFilledPath: true);
+        var (withoutPath, _, errorWithoutPath) = RenderSurface(gpu, includeFilledPath: false);
 
         // The frame really is the shape that used to break: an odd index count needing padding.
         await Assert.That(unalignedMaps).IsGreaterThan(0);
@@ -412,7 +319,22 @@ public class NoesisRenderDeviceTests
         await Assert.That((int)inside.R).IsLessThan(120);
     }
 
-    private static (byte[] Pixels, int UnalignedMaps, string? ValidationError) RenderSurface(Device device, bool includeFilledPath)
+    /// <summary>Everything a disposed render device created is released, the textures Noesis has not dropped yet
+    /// included, and so the WebGPU device goes (#634).</summary>
+    [Test]
+    public async Task a_disposed_render_device_leaves_no_dawn_object_alive()
+    {
+        EnsureNoesis();
+        await DawnObjects.AssertNoneLeft(() =>
+        {
+            using var gpu = TryCreateDevice();
+            if (gpu is null) return false;
+            RenderSurface(gpu, includeFilledPath: true);
+            return true;
+        }).ConfigureAwait(false);
+    }
+
+    private static (byte[] Pixels, int UnalignedMaps, string? ValidationError) RenderSurface(WebGpuTestDevice gpu, bool includeFilledPath)
     {
         var root = new DenseFieldSurface
         {
@@ -423,77 +345,30 @@ public class NoesisRenderDeviceTests
         var view = global::Noesis.GUI.CreateView(root);
         view.SetSize(Width, Height);
 
-        using var noesisDevice = new NoesisRenderDevice(device, WebGpuSharp.TextureFormat.RGBA8Unorm);
+        using var noesisDevice = new NoesisRenderDevice(gpu.Device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
         view.Renderer.Init(noesisDevice);
 
-        var target = device.CreateTexture(new TextureDescriptor
-        {
-            Label = "NoesisTest.DenseTarget",
-            Size = new Extent3D(Width, Height, 1),
-            Format = WebGpuSharp.TextureFormat.RGBA8Unorm,
-            Usage = TextureUsage.RenderAttachment | TextureUsage.CopySrc,
-            MipLevelCount = 1,
-            SampleCount = 1,
-            Dimension = TextureDimension.D2,
-        })!;
-        var targetView = target.CreateView()!;
-        var queue = device.GetQueue()!;
+        using var target = gpu.CreateTarget("NoesisTest.DenseTarget", Width, Height, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
+        using var targetView = target.CreateView();
 
-        device.PushErrorScope(ErrorFilter.Validation);
+        gpu.Device.PushErrorScope(ErrorFilter.Validation);
         view.Update(0.0);
         view.Renderer.UpdateRenderTree();
 
-        var encoder = device.CreateCommandEncoder()!;
-        var clearColors = new RenderPassColorAttachment[]
+        int unalignedMaps;
+        using (var encoder = gpu.Device.CreateCommandEncoder())
         {
-            new()
-            {
-                View = targetView,
-                LoadOp = LoadOp.Clear,
-                StoreOp = StoreOp.Store,
-                ClearValue = new WebGpuSharp.Color(0.0, 0.0, 0.0, 1.0),
-                DepthSlice = null,
-            },
-        };
-        var clearDesc = new RenderPassDescriptor { ColorAttachments = clearColors };
-        encoder.BeginRenderPass(in clearDesc).End();
-
-        noesisDevice.BeginFrame(encoder, targetView, Width, Height);
-        view.Renderer.RenderOffscreen();
-        view.Renderer.Render();
-        var unalignedMaps = noesisDevice.UnalignedMaps;
-        noesisDevice.EndFrame();
-
-        const uint bpp = 4;
-        var padded = (Width * bpp + 255u) & ~255u;
-        var readback = device.CreateBuffer(new BufferDescriptor
-        {
-            Label = "NoesisTest.DenseReadback",
-            Size = (ulong)padded * Height,
-            Usage = BufferUsage.MapRead | BufferUsage.CopyDst,
-            MappedAtCreation = false,
-        })!;
-        var src = new TexelCopyTextureInfo { Texture = target, MipLevel = 0 };
-        var dst = new TexelCopyBufferInfo
-        {
-            Buffer = readback,
-            Layout = new TexelCopyBufferLayout { Offset = 0, BytesPerRow = padded, RowsPerImage = Height },
-        };
-        var extent = new Extent3D(Width, Height, 1);
-        encoder.CopyTextureToBuffer(in src, in dst, in extent);
-        queue.Submit(encoder.Finish()!);
-        queue.OnSubmittedWorkSync(5_000_000_000UL);
-        var scope = device.PopErrorScopeSync(5_000_000_000UL);
-        var validationError = scope.errorType == ErrorType.NoError ? null : scope.message;
-
-        var pixels = new byte[Width * Height * 4];
-        readback.MapSync(MapMode.Read, 0, (nuint)((ulong)padded * Height), 5_000);
-        readback.GetConstMappedRange(0, (nuint)((ulong)padded * Height), (ReadOnlySpan<byte> mapped) =>
-        {
-            for (var y = 0; y < Height; y++)
-                mapped.Slice((int)(y * padded), Width * 4).CopyTo(pixels.AsSpan(y * Width * 4));
-        });
-        readback.Unmap();
+            WebGpuTestDevice.Clear(encoder, targetView, new Paradise.WebGPU.Color { A = 1 });
+            noesisDevice.BeginFrame(encoder, targetView, Width, Height);
+            view.Renderer.RenderOffscreen();
+            view.Renderer.Render();
+            unalignedMaps = noesisDevice.UnalignedMaps;
+            noesisDevice.EndFrame();
+            gpu.Submit(encoder);
+        }
+        var pixels = gpu.Read(target, Width, Height);
+        var (error, message) = gpu.PopErrorScope();
+        var validationError = error == ErrorType.NoError ? null : message;
 
         view.Renderer.Shutdown();
         return (pixels, unalignedMaps, validationError);

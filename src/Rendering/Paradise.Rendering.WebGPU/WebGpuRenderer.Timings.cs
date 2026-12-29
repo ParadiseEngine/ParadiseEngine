@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
 using Paradise.Rendering.WebGPU.Internal;
-using WgBuffer = WebGpuSharp.Buffer;
-using WgCommandEncoder = WebGpuSharp.CommandEncoder;
+using WgBuffer = Paradise.WebGPU.Buffer;
+using WgCommandEncoder = Paradise.WebGPU.CommandEncoder;
 
 namespace Paradise.Rendering.WebGPU;
 
@@ -58,7 +58,7 @@ public sealed partial class WebGpuRenderer
     }
 
 #if !PARADISE_PROFILING
-    private static WebGpuSharp.PassTimestampWrites? TimestampsFor(int passOrdinal) => null;
+    private static Paradise.WebGPU.PassTimestampWrites? TimestampsFor(int passOrdinal) => null;
 
     private static void ResolveTimings(WgCommandEncoder encoder, int timedPasses)
     {
@@ -77,13 +77,13 @@ public sealed partial class WebGpuRenderer
     // Created on first use.
     private const int MaxTimedPasses = 128;
     private const int TimingSlots = 8;
-    private WebGpuSharp.QuerySet? _timingQueries;
+    private Paradise.WebGPU.QuerySet? _timingQueries;
     private WgBuffer? _timingResolve;
     private readonly WgBuffer?[] _slotBuffers = new WgBuffer?[TimingSlots];
     private readonly ulong[] _slotFrames = new ulong[TimingSlots];
     private readonly int[] _slotPasses = new int[TimingSlots];
     private readonly List<int>[] _slotHostPasses = CreateSlotHostPasses();
-    private readonly WebGpuSharp.FutureWaitInfo[] _slotMaps = new WebGpuSharp.FutureWaitInfo[TimingSlots];
+    private readonly PendingMap[] _slotMaps = new PendingMap[TimingSlots];
     private readonly bool[] _slotMapping = new bool[TimingSlots];
     private readonly FramePassTimings?[] _slotResults = new FramePassTimings?[TimingSlots];
     private int _nextTimingSlot;
@@ -100,26 +100,27 @@ public sealed partial class WebGpuRenderer
         return slots;
     }
 
-    private WebGpuSharp.PassTimestampWrites? TimestampsFor(int passOrdinal)
+    private Paradise.WebGPU.PassTimestampWrites? TimestampsFor(int passOrdinal)
     {
         if (!PassTimingEnabled || !SupportsPassTiming || passOrdinal >= MaxTimedPasses) return null;
         if (_timingQueries is null)
         {
-            var queryDesc = new WebGpuSharp.QuerySetDescriptor { Label = "ParadisePassTimings", Type = WebGpuSharp.QueryType.Timestamp, Count = MaxTimedPasses * 2 };
-            _timingQueries = _device.Device.CreateQuerySet(in queryDesc)
-                ?? throw new InvalidOperationException("Timestamp query set creation returned null.");
-            _device.References.Hold(_timingQueries);
-            _timingResolve = _device.Device.CreateBuffer(new WebGpuSharp.BufferDescriptor
+            _timingQueries = _device.Device.CreateQuerySet(new Paradise.WebGPU.QuerySetDescriptor
             {
-                Label = "ParadisePassTimingsResolve",
+                Label = "ParadisePassTimings"u8,
+                Type = Paradise.WebGPU.QueryType.Timestamp,
+                Count = MaxTimedPasses * 2,
+            });
+            _timingResolve = _device.Device.CreateBuffer(new Paradise.WebGPU.BufferDescriptor
+            {
+                Label = "ParadisePassTimingsResolve"u8,
                 Size = MaxTimedPasses * 16,
-                Usage = WebGpuSharp.BufferUsage.QueryResolve | WebGpuSharp.BufferUsage.CopySrc,
-            }) ?? throw new InvalidOperationException("Timing resolve buffer creation returned null.");
-            _device.References.Hold(_timingResolve);
+                Usage = Paradise.WebGPU.BufferUsage.QueryResolve | Paradise.WebGPU.BufferUsage.CopySrc,
+            });
         }
-        return new WebGpuSharp.PassTimestampWrites
+        return new Paradise.WebGPU.PassTimestampWrites
         {
-            QuerySet = _timingQueries,
+            QuerySet = _timingQueries.Value,
             BeginningOfPassWriteIndex = (uint)(passOrdinal * 2),
             EndOfPassWriteIndex = (uint)(passOrdinal * 2 + 1),
         };
@@ -132,7 +133,7 @@ public sealed partial class WebGpuRenderer
     {
         _resolvedThisFrame = true;
         _resolvedSlot = -1;
-        if (timedPasses == 0 || _timingQueries is null) return;
+        if (timedPasses == 0 || _timingQueries is not { } queries || _timingResolve is not { } resolve) return;
         var slot = _nextTimingSlot;
         if (!TryRecycleTimingSlot(slot)) return;
         _slotFrames[slot] = 0;
@@ -140,8 +141,8 @@ public sealed partial class WebGpuRenderer
         _slotResults[slot] = null;
         _slotHostPasses[slot].Clear();
         _slotHostPasses[slot].AddRange(_hostTimingSlots);
-        encoder.ResolveQuerySet(_timingQueries, 0, (uint)(timedPasses * 2), _timingResolve!, 0);
-        encoder.CopyBufferToBuffer(_timingResolve!, 0, _slotBuffers[slot]!, 0, (ulong)(timedPasses * 16));
+        encoder.ResolveQuerySet(queries, 0, (uint)(timedPasses * 2), resolve, 0);
+        encoder.CopyBufferToBuffer(resolve, 0, _slotBuffers[slot]!.Value, 0, (ulong)(timedPasses * 16));
         _resolvedSlot = slot;
         _nextTimingSlot = (slot + 1) % TimingSlots;
     }
@@ -159,11 +160,11 @@ public sealed partial class WebGpuRenderer
     /// completed.</summary>
     private bool TryRecycleTimingSlot(int slot)
     {
-        var buffer = _slotBuffers[slot] ??= CreateTimingReadback();
+        var buffer = _slotBuffers[slot] ??= CreateReadbackBuffer("ParadisePassTimingsReadback"u8, MaxTimedPasses * 16);
         if (!_slotMapping[slot]) return true;
-        if (!ReadbackMapping.Poll(_device.Instance, ref _slotMaps[slot])) return false;
+        if (!ReadbackMapping.Poll(_device.Instance, _slotMaps[slot])) return false;
         _slotMapping[slot] = false;
-        if (buffer.GetMapState() != WebGpuSharp.BufferMapState.Unmapped) buffer.Unmap();
+        if (buffer.GetMapState() != Paradise.WebGPU.BufferMapState.Unmapped) buffer.Unmap();
         return true;
     }
 
@@ -172,7 +173,7 @@ public sealed partial class WebGpuRenderer
     private FramePassTimings? ReadTimingSlot(int slot, bool wait)
     {
         if (_slotResults[slot] is { } cached) return cached;
-        var buffer = _slotBuffers[slot]!;
+        var buffer = _slotBuffers[slot]!.Value;
         var count = _slotPasses[slot];
         var bytes = (nuint)(count * 16);
         if (!_slotMapping[slot])
@@ -182,55 +183,42 @@ public sealed partial class WebGpuRenderer
         }
         try
         {
-            if (wait) ReadbackMapping.Await(_device.Instance, buffer, ref _slotMaps[slot], ReadbackTimeout);
-            else if (!ReadbackMapping.Poll(_device.Instance, ref _slotMaps[slot])) return null;
+            if (wait) ReadbackMapping.Await(_device.Instance, buffer, _slotMaps[slot], ReadbackTimeout);
+            else if (!ReadbackMapping.Poll(_device.Instance, _slotMaps[slot])) return null;
             _slotMapping[slot] = false;
-            if (buffer.GetMapState() != WebGpuSharp.BufferMapState.Mapped)
+            if (buffer.GetMapState() != Paradise.WebGPU.BufferMapState.Mapped)
                 throw new InvalidOperationException("GPU readback mapping failed.");
             var passes = new double[count];
             var hostPasses = _slotHostPasses[slot];
-            buffer.GetConstMappedRange(0, bytes, (ReadOnlySpan<byte> mapped) =>
+            var mapped = buffer.GetConstMappedRange(0, bytes);
+            for (var i = 0; i < count; i++)
             {
-                for (var i = 0; i < count; i++)
-                {
-                    if (hostPasses.Contains(i)) continue;
-                    var begin = BitConverter.ToUInt64(mapped.Slice(i * 16, 8));
-                    var end = BitConverter.ToUInt64(mapped.Slice(i * 16 + 8, 8));
-                    passes[i] = end >= begin ? (end - begin) / 1_000_000.0 : 0.0;
-                }
-            });
+                if (hostPasses.Contains(i)) continue;
+                var begin = BitConverter.ToUInt64(mapped.Slice(i * 16, 8));
+                var end = BitConverter.ToUInt64(mapped.Slice(i * 16 + 8, 8));
+                passes[i] = end >= begin ? (end - begin) / 1_000_000.0 : 0.0;
+            }
             var result = new FramePassTimings(passes, Frame: null);
             _slotResults[slot] = result;
             return result;
         }
         finally
         {
-            if (!_slotMapping[slot] && buffer.GetMapState() != WebGpuSharp.BufferMapState.Unmapped)
+            if (!_slotMapping[slot] && buffer.GetMapState() != Paradise.WebGPU.BufferMapState.Unmapped)
                 buffer.Unmap();
         }
-    }
-
-    private WebGpuSharp.Buffer CreateTimingReadback()
-    {
-        var buffer = _device.Device.CreateBuffer(new WebGpuSharp.BufferDescriptor
-        {
-            Label = "ParadisePassTimingsReadback",
-            Size = MaxTimedPasses * 16,
-            Usage = WebGpuSharp.BufferUsage.MapRead | WebGpuSharp.BufferUsage.CopyDst,
-        }) ?? throw new InvalidOperationException("Timing readback buffer creation returned null.");
-        _device.References.Hold(buffer);
-        return buffer;
     }
 
     private void DisposeTimings()
     {
         for (var i = 0; i < _slotBuffers.Length; i++)
         {
-            _slotBuffers[i]?.Destroy();
+            if (_slotBuffers[i] is { } buffer) DestroyReadbackBuffer(buffer);
             _slotBuffers[i] = null;
         }
-        _timingResolve?.Destroy();
+        if (_timingResolve is { } resolve) DestroyReadbackBuffer(resolve);
         _timingQueries?.Destroy();
+        _timingQueries?.Dispose();
         _timingResolve = null;
         _timingQueries = null;
     }

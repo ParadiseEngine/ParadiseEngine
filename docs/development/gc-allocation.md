@@ -29,17 +29,14 @@ collection ran their finalizers.
 
 ## What changed
 
-**WebGPU backbuffer.** The backbuffer view travels as a raw `TextureViewHandle` the presentation target owns
-until `Present`. The offscreen target makes its view once with its texture. The surface target acquires
-the swapchain texture and creates its view raw, then releases both after presenting. This also drops the
-reference WebGPUSharp's `SurfaceTexture` marshalling added and never released. Render passes begin through
-WebGPUSharp's raw descriptor (`CommandEncoderHandle.BeginRenderPass(in RenderPassDescriptorFFI)`), the one
-its managed descriptor marshals to. Managed wrappers are made only for a capture or a native host pass on
-the backbuffer.
+**WebGPU backbuffer.** The presentation target owns the backbuffer view until `Present`. The offscreen target makes
+its view once with its texture. The surface target acquires the swapchain texture and creates its view, then
+releases both after presenting. Handles are structs and descriptors live on the stack, so a frame, with a capture or
+a native host pass or without, makes no managed object for them.
 
-**WebGPU frame pacing.** An offscreen target waits for the previous frame through
-`WebGPU_FFI.QueueOnSubmittedWorkDone` with a static `UnmanagedCallersOnly` callback and
-`InstanceWaitAny`, instead of `Queue.OnSubmittedWorkSync`, which allocates a closure and pins it per call.
+**WebGPU frame pacing.** An offscreen target waits for the previous frame through `wgpuQueueOnSubmittedWorkDone` with
+a static `UnmanagedCallersOnly` callback (`DawnInterop.OnSubmittedWorkDone`), instead of the binding's
+`Queue.OnSubmittedWorkDoneAsync`, which allocates a task per call.
 
 **`PbrSceneBuilder`.** Slots are structs in the dictionary. A key that disappears, or changes mesh, retires its
 instance at `End` to a free list for its mesh, and a new key with that mesh reuses it with every setting

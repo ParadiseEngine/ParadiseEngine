@@ -1,14 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
-using WebGpuSharp;
+using System.Text;
+using Paradise.WebGPU;
 
 namespace Paradise.Ui.ImGui;
 
 /// <summary>Renders ImGui snapshots as a WebGPU overlay on the render thread.</summary>
 /// <remarks>Apply ordered texture operations before Render; host textures use RegisterTexture and a
 /// separate ID range. The pipeline uses straight-alpha blending, orthographic projection,
-/// per-command scissors and LoadOp.Load.</remarks>
+/// per-command scissors and LoadOp.Load. It keeps a reference to the device until it is disposed, and what it creates
+/// keeps the device too: dispose it on the render thread, or the device stays for the life of the process.</remarks>
 public sealed class ImGuiWebGpuRenderer : IDisposable
 {
     /// <summary>Where host-owned texture ids start. ImGui numbers its own textures from a
@@ -25,7 +27,7 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
     private readonly Device _device;
     private readonly Queue _queue;
     private readonly RenderPipeline _pipeline;
-    private readonly WebGpuSharp.Buffer _uniformBuffer;
+    private readonly Paradise.WebGPU.Buffer _uniformBuffer;
     private readonly Sampler _sampler;
     private readonly BindGroupLayout _bindGroupLayout;
     private readonly Dictionary<ulong, BindGroup> _bindGroups = new();
@@ -34,39 +36,40 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
     /// free. Host textures in <see cref="_textures"/> are the host's to dispose.</summary>
     private readonly Dictionary<ulong, Texture> _ownedTextures = new();
     private readonly List<RetiredTexture> _retiring = new();
-    private WebGpuSharp.Buffer? _vertexBuffer;
-    private WebGpuSharp.Buffer? _indexBuffer;
+    private Paradise.WebGPU.Buffer _vertexBuffer;
+    private Paradise.WebGPU.Buffer _indexBuffer;
     private ulong _vertexCapacity;
     private ulong _indexCapacity;
     private bool _disposed;
 
     public ImGuiWebGpuRenderer(Device device, TextureFormat colorFormat)
     {
+        if (device == default) throw new ArgumentException("The device is a null handle.", nameof(device));
+        device.AddRef();
         _device = device;
-        _queue = device.GetQueue() ?? throw new InvalidOperationException("Device has no queue.");
+        _queue = device.GetQueue();
 
         _uniformBuffer = device.CreateBuffer(new BufferDescriptor
         {
-            Label = "ImGui.Uniforms",
+            Label = "ImGui.Uniforms"u8,
             Size = 64,
             Usage = BufferUsage.Uniform | BufferUsage.CopyDst,
-            MappedAtCreation = false,
-        }) ?? throw new InvalidOperationException("ImGui uniform buffer creation failed.");
+        });
 
         _sampler = device.CreateSampler(new SamplerDescriptor
         {
-            Label = "ImGui.Sampler",
+            Label = "ImGui.Sampler"u8,
             MinFilter = FilterMode.Linear,
             MagFilter = FilterMode.Linear,
             MipmapFilter = MipmapFilterMode.Nearest,
             AddressModeU = AddressMode.ClampToEdge,
             AddressModeV = AddressMode.ClampToEdge,
             AddressModeW = AddressMode.ClampToEdge,
-        }) ?? throw new InvalidOperationException("ImGui sampler creation failed.");
+        });
 
         _bindGroupLayout = device.CreateBindGroupLayout(new BindGroupLayoutDescriptor
         {
-            Label = "ImGui.BindGroupLayout",
+            Label = "ImGui.BindGroupLayout"u8,
             Entries =
             [
                 new BindGroupLayoutEntry
@@ -79,7 +82,7 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
                 {
                     Binding = 1,
                     Visibility = ShaderStage.Fragment,
-                    Texture = new TextureBindingLayout { SampleType = TextureSampleType.Float, ViewDimension = TextureViewDimension.D2, Multisampled = false },
+                    Texture = new TextureBindingLayout { SampleType = TextureSampleType.Float, ViewDimension = TextureViewDimension._2D },
                 },
                 new BindGroupLayoutEntry
                 {
@@ -88,15 +91,17 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
                     Sampler = new SamplerBindingLayout { Type = SamplerBindingType.Filtering },
                 },
             ],
-        }) ?? throw new InvalidOperationException("ImGui bind group layout creation failed.");
-        var pipelineLayout = device.CreatePipelineLayout(new PipelineLayoutDescriptor
+        });
+        // The pipeline keeps both once it is created.
+        using var pipelineLayout = device.CreatePipelineLayout(new PipelineLayoutDescriptor
         {
             BindGroupLayouts = [_bindGroupLayout],
-        }) ?? throw new InvalidOperationException("ImGui pipeline layout creation failed.");
-
-        var moduleDesc = new ShaderModuleWGSLDescriptor { Code = Wgsl };
-        var module = _device.CreateShaderModuleWGSL("ImGui", in moduleDesc)
-            ?? throw new InvalidOperationException("ImGui WGSL compile failed.");
+        });
+        using var module = device.CreateShaderModule(new ShaderModuleDescriptor
+        {
+            Label = "ImGui"u8,
+            ShaderSourceWGSL = new ShaderSourceWGSL { Code = Wgsl },
+        });
         var vertexLayout = new VertexBufferLayout
         {
             ArrayStride = ImGuiDrawSnapshot.VertexStride,
@@ -108,41 +113,34 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
                 new() { Format = VertexFormat.Unorm8x4, Offset = 16, ShaderLocation = 2 },
             },
         };
-        var colorTargets = new ColorTargetState[]
+        var colorTarget = new ColorTargetState
         {
-            new()
+            Format = colorFormat,
+            // ImGui emits straight (non-premultiplied) alpha.
+            Blend = new BlendState
             {
-                Format = colorFormat,
-                // ImGui emits straight (non-premultiplied) alpha.
-                Blend = new BlendState
-                {
-                    Color = new BlendComponent { Operation = BlendOperation.Add, SrcFactor = BlendFactor.SrcAlpha, DstFactor = BlendFactor.OneMinusSrcAlpha },
-                    Alpha = new BlendComponent { Operation = BlendOperation.Add, SrcFactor = BlendFactor.One, DstFactor = BlendFactor.OneMinusSrcAlpha },
-                },
-                WriteMask = ColorWriteMask.All,
+                Color = new BlendComponent { Operation = BlendOperation.Add, SrcFactor = BlendFactor.SrcAlpha, DstFactor = BlendFactor.OneMinusSrcAlpha },
+                Alpha = new BlendComponent { Operation = BlendOperation.Add, SrcFactor = BlendFactor.One, DstFactor = BlendFactor.OneMinusSrcAlpha },
             },
         };
-        var pipelineDesc = new RenderPipelineDescriptor
+        _pipeline = device.CreateRenderPipeline(new RenderPipelineDescriptor
         {
-            Label = "ImGui",
+            Label = "ImGui"u8,
             Layout = pipelineLayout,
             Vertex = new VertexState
             {
                 Module = module,
-                EntryPoint = "vs_main",
-                Buffers = new WebGpuManagedSpan<VertexBufferLayout>(new[] { vertexLayout }),
+                EntryPoint = "vs_main"u8,
+                Buffers = [vertexLayout],
             },
             Fragment = new FragmentState
             {
                 Module = module,
-                EntryPoint = "fs_main",
-                Targets = new WebGpuManagedSpan<ColorTargetState>(colorTargets),
+                EntryPoint = "fs_main"u8,
+                Targets = [colorTarget],
             },
             Primitive = new PrimitiveState { Topology = PrimitiveTopology.TriangleList },
-            Multisample = new MultisampleState { Count = 1, Mask = uint.MaxValue },
-        };
-        _pipeline = _device.CreateRenderPipelineSync(in pipelineDesc)
-            ?? throw new InvalidOperationException("ImGui pipeline creation failed.");
+        });
     }
 
     /// <summary>Applies texture operations in order and clears the list once they have been
@@ -189,7 +187,7 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
                 nameof(id), id, $"Host texture ids start at {FirstHostTextureId} — below that is ImGui's own id space.");
         }
         _textures[id] = view;
-        _bindGroups.Remove(id);
+        ReleaseBindGroup(id);
     }
 
     /// <summary>Removes a host texture registration and its cached bind group.</summary>
@@ -205,26 +203,49 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
                 nameof(id), id, $"Host texture ids start at {FirstHostTextureId}; an ImGui-owned texture is retired by its Destroy op.");
         }
         _textures.Remove(id);
-        _bindGroups.Remove(id);
+        ReleaseBindGroup(id);
     }
 
-    /// <summary>Releases owned textures and buffers, including delayed retirements.</summary>
-    /// <remarks>Idempotent; registered host textures remain host-owned. WebGPUSharp exposes
-    /// deterministic destruction only for textures and buffers; other handles use
-    /// finalizers.</remarks>
+    /// <summary>Releases everything it created, delayed retirements included, and its reference to the device.</summary>
+    /// <remarks>Idempotent, and called on the render thread; registered host textures remain host-owned.</remarks>
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        foreach (var texture in _ownedTextures.Values) texture.Destroy();
+        foreach (var bindGroup in _bindGroups.Values) bindGroup.Dispose();
+        _bindGroups.Clear();
+        foreach (var (id, texture) in _ownedTextures) Release(texture, _textures[id]);
         _ownedTextures.Clear();
-        foreach (var retired in _retiring) retired.Texture.Destroy();
+        foreach (var retired in _retiring) Release(retired.Texture, retired.View);
         _retiring.Clear();
         _textures.Clear();
-        _bindGroups.Clear();
-        _vertexBuffer?.Destroy();
-        _indexBuffer?.Destroy();
-        _uniformBuffer.Destroy();
+        Release(_vertexBuffer);
+        Release(_indexBuffer);
+        Release(_uniformBuffer);
+        _pipeline.Dispose();
+        _bindGroupLayout.Dispose();
+        _sampler.Dispose();
+        _queue.Dispose();
+        _device.Dispose();
+    }
+
+    private static void Release(Texture texture, TextureView view)
+    {
+        view.Dispose();
+        texture.Destroy();
+        texture.Dispose();
+    }
+
+    private static void Release(Paradise.WebGPU.Buffer buffer)
+    {
+        if (buffer == default) return;
+        buffer.Destroy();
+        buffer.Dispose();
+    }
+
+    private void ReleaseBindGroup(ulong textureId)
+    {
+        if (_bindGroups.Remove(textureId, out var bindGroup)) bindGroup.Dispose();
     }
 
     private void CreateTexture(in ImGuiTextureOp op)
@@ -233,17 +254,15 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
         RetireTexture(op.TextureId);
         var texture = _device.CreateTexture(new TextureDescriptor
         {
-            Label = $"ImGui.Texture{op.TextureId}",
-            Size = new Extent3D(op.Width, op.Height, 1),
+            Label = Encoding.UTF8.GetBytes($"ImGui.Texture{op.TextureId}"),
+            Size = new Extent3D { Width = op.Width, Height = op.Height },
             Format = TextureFormat.RGBA8Unorm,
             Usage = TextureUsage.TextureBinding | TextureUsage.CopyDst,
-            MipLevelCount = 1,
-            SampleCount = 1,
-            Dimension = TextureDimension.D2,
-        }) ?? throw new InvalidOperationException($"ImGui texture {op.TextureId} creation failed.");
+            Dimension = TextureDimension._2D,
+        });
         _ownedTextures[op.TextureId] = texture;
-        _textures[op.TextureId] = texture.CreateView()!;
-        _bindGroups.Remove(op.TextureId);
+        _textures[op.TextureId] = texture.CreateView();
+        ReleaseBindGroup(op.TextureId);
         Write(texture, op);
     }
 
@@ -265,16 +284,14 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
         var destination = new TexelCopyTextureInfo
         {
             Texture = texture,
-            MipLevel = 0,
-            Origin = new Origin3D(op.X, op.Y, 0),
+            Origin = new Origin3D { X = op.X, Y = op.Y },
         };
         var layout = new TexelCopyBufferLayout
         {
-            Offset = 0,
             BytesPerRow = op.Width * ImGuiTextureOp.BytesPerPixel,
             RowsPerImage = op.Height,
         };
-        _queue.WriteTexture(destination, op.Pixels.Span, layout, new Extent3D(op.Width, op.Height, 1));
+        _queue.WriteTexture(destination, op.Pixels.Span, layout, new Extent3D { Width = op.Width, Height = op.Height });
     }
 
     /// <summary>Retires a texture and its lookup entry after DestroyDelayFrames.</summary>
@@ -283,8 +300,7 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
     private void RetireTexture(ulong id)
     {
         if (!_ownedTextures.Remove(id, out var texture)) return;
-        _textures.TryGetValue(id, out var view);
-        _retiring.Add(new RetiredTexture(id, texture, view, DestroyDelayFrames));
+        _retiring.Add(new RetiredTexture(id, texture, _textures[id], DestroyDelayFrames));
     }
 
     private void AgeRetiredTextures()
@@ -300,19 +316,19 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
             // Only drop the lookup if it still names the texture being freed: CreateTexture
             // retires an id it is about to re-register, and that newer entry has to outlive its
             // predecessor's wait.
-            if (_textures.TryGetValue(retired.Id, out var current) && ReferenceEquals(current, retired.View))
+            if (_textures.TryGetValue(retired.Id, out var current) && current == retired.View)
             {
                 _textures.Remove(retired.Id);
-                _bindGroups.Remove(retired.Id);
+                ReleaseBindGroup(retired.Id);
             }
-            retired.Texture.Destroy();
+            Release(retired.Texture, retired.View);
             _retiring.RemoveAt(i);
         }
     }
 
     /// <param name="View">The view registered when the texture was retired, so aging can tell a
     /// stale entry from one a later Create put back under the same id.</param>
-    private readonly record struct RetiredTexture(ulong Id, Texture Texture, TextureView? View, int FramesLeft);
+    private readonly record struct RetiredTexture(ulong Id, Texture Texture, TextureView View, int FramesLeft);
 
     /// <summary>Record one snapshot into <paramref name="encoder"/>, compositing over
     /// <paramref name="target"/>. Render thread only.</summary>
@@ -324,20 +340,23 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
             return;
         }
 
-        EnsureBuffer(ref _vertexBuffer, ref _vertexCapacity, (ulong)snapshot.VertexBytes, BufferUsage.Vertex | BufferUsage.CopyDst, "ImGui.VB");
-        EnsureBuffer(ref _indexBuffer, ref _indexCapacity, (ulong)snapshot.IndexBytes, BufferUsage.Index | BufferUsage.CopyDst, "ImGui.IB");
-        _queue.WriteBuffer(_vertexBuffer!, 0, snapshot.Vertices.AsSpan(0, snapshot.VertexBytes));
-        _queue.WriteBuffer(_indexBuffer!, 0, snapshot.Indices.AsSpan(0, AlignIndexBytes(snapshot.IndexBytes)));
+        EnsureBuffer(ref _vertexBuffer, ref _vertexCapacity, (ulong)snapshot.VertexBytes, BufferUsage.Vertex | BufferUsage.CopyDst, "ImGui.VB"u8);
+        EnsureBuffer(ref _indexBuffer, ref _indexCapacity, (ulong)snapshot.IndexBytes, BufferUsage.Index | BufferUsage.CopyDst, "ImGui.IB"u8);
+        _queue.WriteBuffer<byte>(_vertexBuffer, 0, snapshot.Vertices.AsSpan(0, snapshot.VertexBytes));
+        _queue.WriteBuffer<byte>(_indexBuffer, 0, snapshot.Indices.AsSpan(0, AlignIndexBytes(snapshot.IndexBytes)));
         var projection = Orthographic(snapshot);
         _queue.WriteBuffer(_uniformBuffer, 0, new ReadOnlySpan<Matrix4x4>(in projection));
 
         // The descriptor takes a span, so the attachment stays on the stack rather than in an array per frame.
-        var color = new RenderPassColorAttachment { View = target, LoadOp = LoadOp.Load, StoreOp = StoreOp.Store, DepthSlice = null };
-        var passDesc = new RenderPassDescriptor { Label = "ImGui", ColorAttachments = new ReadOnlySpan<RenderPassColorAttachment>(in color) };
-        var pass = encoder.BeginRenderPass(in passDesc);
+        var color = new RenderPassColorAttachment { View = target, LoadOp = LoadOp.Load, StoreOp = StoreOp.Store };
+        using var pass = encoder.BeginRenderPass(new RenderPassDescriptor
+        {
+            Label = "ImGui"u8,
+            ColorAttachments = new ReadOnlySpan<RenderPassColorAttachment>(in color),
+        });
         pass.SetPipeline(_pipeline);
-        pass.SetVertexBuffer(0, _vertexBuffer!, 0, _vertexCapacity);
-        pass.SetIndexBuffer(_indexBuffer!, IndexFormat.Uint16, 0, _indexCapacity);
+        pass.SetVertexBuffer(0, _vertexBuffer, 0, _vertexCapacity);
+        pass.SetIndexBuffer(_indexBuffer, IndexFormat.Uint16, 0, _indexCapacity);
 
         var clipScale = snapshot.FramebufferScale;
         var clipOffset = snapshot.DisplayPosition;
@@ -378,19 +397,18 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
             (right + left) / (left - right), (top + bottom) / (bottom - top), 0.5f, 1f);
     }
 
-    private void EnsureBuffer(ref WebGpuSharp.Buffer? buffer, ref ulong capacity, ulong needed, BufferUsage usage, string label)
+    private void EnsureBuffer(ref Paradise.WebGPU.Buffer buffer, ref ulong capacity, ulong needed, BufferUsage usage, ReadOnlySpan<byte> label)
     {
         needed = (needed + 3ul) & ~3ul;
-        if (buffer is not null && capacity >= needed) return;
-        buffer?.Destroy();
+        if (buffer != default && capacity >= needed) return;
+        Release(buffer);
         capacity = Math.Max(64 * 1024, System.Numerics.BitOperations.RoundUpToPowerOf2(needed));
         buffer = _device.CreateBuffer(new BufferDescriptor
         {
             Label = label,
             Size = capacity,
             Usage = usage,
-            MappedAtCreation = false,
-        }) ?? throw new InvalidOperationException($"{label}: buffer creation failed.");
+        });
     }
 
     /// <summary>Gets a registered texture's bind group, or returns false to skip the
@@ -406,12 +424,12 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
         }
         if (!_textures.TryGetValue(textureId, out var view))
         {
-            bindGroup = null!;
+            bindGroup = default;
             return false;
         }
         bindGroup = _device.CreateBindGroup(new BindGroupDescriptor
         {
-            Label = "ImGui.BindGroup",
+            Label = "ImGui.BindGroup"u8,
             Layout = _bindGroupLayout,
             Entries =
             [
@@ -419,12 +437,12 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
                 new BindGroupEntry { Binding = 1, TextureView = view },
                 new BindGroupEntry { Binding = 2, Sampler = _sampler },
             ],
-        }) ?? throw new InvalidOperationException("ImGui bind group creation failed.");
+        });
         _bindGroups[textureId] = bindGroup;
         return true;
     }
 
-    private const string Wgsl = """
+    private static ReadOnlySpan<byte> Wgsl => """
         struct Uniforms { mvp: mat4x4<f32> }
         @group(0) @binding(0) var<uniform> u: Uniforms;
         @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -450,5 +468,5 @@ public sealed class ImGuiWebGpuRenderer : IDisposable
         @fragment fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
             return i.color * textureSample(tex, samp, i.uv);
         }
-        """;
+        """u8;
 }

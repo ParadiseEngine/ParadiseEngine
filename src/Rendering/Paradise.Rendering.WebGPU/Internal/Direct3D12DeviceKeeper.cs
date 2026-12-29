@@ -1,15 +1,11 @@
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using WebGpuSharp;
-using WebGpuSharp.FFI;
+using Paradise.WebGPU;
 
 namespace Paradise.Rendering.WebGPU.Internal;
 
 /// <summary>An instance that sets Direct3D 12 up before the process asks Dawn for any adapter, kept for the life of
 /// the process.</summary>
 /// <remarks>
-/// <para>A disposed renderer's instance is freed once its wrappers are (<see cref="NativeReferences"/>), and with it
-/// the devices its backends made. In a process that makes renderers on two threads that cost the Direct3D 12 device:
+/// <para>A disposed renderer's instance is freed with it, and so are the devices its backends made. In a process that makes renderers on two threads that cost the Direct3D 12 device:
 /// a new renderer's device creation failed with <c>DXGI_ERROR_DEVICE_REMOVED</c>, and <c>D3D12CreateDevice</c> went on
 /// failing for a while. On an RX 6900 XT, this backend's tests, two at a time, lost it in 4 or 5 of every 10 runs; in
 /// none of 10 with one test at a time, and in none of 8 before #612, when no instance was ever freed.</para>
@@ -25,13 +21,12 @@ namespace Paradise.Rendering.WebGPU.Internal;
 /// Dawn reports a device removed, the instance is released before the next adapter request and made again, since
 /// Direct3D 12 hands out a removed device for as long as anything holds it.</para>
 /// </remarks>
-internal static unsafe class Direct3D12DeviceKeeper
+internal static class Direct3D12DeviceKeeper
 {
     private const ulong TimeoutNs = 10_000_000_000UL;
     private static readonly Lock s_gate = new();
-    private static InstanceHandle s_instance;
-    private static AdapterHandle s_adapter;
-    private static AdapterHandle s_requested;
+    private static Instance s_instance;
+    private static Adapter s_adapter;
     private static bool s_unavailable;
     private static volatile bool s_removed;
 
@@ -40,7 +35,7 @@ internal static unsafe class Direct3D12DeviceKeeper
     {
         get
         {
-            lock (s_gate) return !InstanceHandle.IsNull(s_instance);
+            lock (s_gate) return s_instance != default;
         }
     }
 
@@ -59,28 +54,19 @@ internal static unsafe class Direct3D12DeviceKeeper
                 s_removed = false;
                 Release();
             }
-            if (s_unavailable || !InstanceHandle.IsNull(s_instance)) return;
-            var feature = InstanceFeatureName.TimedWaitAny;
-            var descriptor = new InstanceDescriptorFFI { RequiredFeatureCount = 1, RequiredFeatures = &feature };
-            var instance = WebGPU_FFI.CreateInstance(&descriptor);
-            if (InstanceHandle.IsNull(instance)) return;
-            s_requested = default;
-            var options = new RequestAdapterOptionsFFI { PowerPreference = PowerPreference.HighPerformance, BackendType = BackendType.D3D12 };
-            var future = WebGPU_FFI.InstanceRequestAdapter(instance, &options,
-                new RequestAdapterCallbackInfoFFI { Mode = CallbackMode.WaitAnyOnly, Callback = &OnAdapter });
-            var wait = new FutureWaitInfo { Future = future };
-            WebGPU_FFI.InstanceWaitAny(instance, 1, &wait, TimeoutNs);
-            if (AdapterHandle.IsNull(s_requested))
+            if (s_unavailable || s_instance != default) return;
+            var instance = DawnInstance.Create();
+            var requested = DawnAdapter.Request(instance, default, BackendType.D3D12, allowUnsafeApis: false, TimeoutNs);
+            if (!requested.TryGetValue(out var adapter))
             {
                 // Never had one: no Direct3D 12 here, and no reason to ask again. Had one: after a removal
                 // D3D12CreateDevice fails for a while, so the next request asks again.
                 s_unavailable = TimesTaken == 0;
-                WebGPU_FFI.InstanceRelease(instance);
+                instance.Dispose();
                 return;
             }
             s_instance = instance;
-            s_adapter = s_requested;
-            s_requested = default;
+            s_adapter = adapter;
             TimesTaken++;
         }
     }
@@ -95,18 +81,9 @@ internal static unsafe class Direct3D12DeviceKeeper
 
     private static void Release()
     {
-        if (InstanceHandle.IsNull(s_instance)) return;
-        WebGPU_FFI.AdapterRelease(s_adapter);
-        WebGPU_FFI.InstanceRelease(s_instance);
+        s_adapter.Dispose();
+        s_instance.Dispose();
         s_adapter = default;
         s_instance = default;
-    }
-
-    // WaitAnyOnly: Dawn calls it inside Keep's wait, under the lock.
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void OnAdapter(RequestAdapterStatus status, AdapterHandle adapter, StringViewFFI message, void* userdata1, void* userdata2)
-    {
-        if (status == RequestAdapterStatus.Success) s_requested = adapter;
-        else if (!AdapterHandle.IsNull(adapter)) WebGPU_FFI.AdapterRelease(adapter);
     }
 }

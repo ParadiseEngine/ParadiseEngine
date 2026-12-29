@@ -15,27 +15,28 @@ for `ReleasePrimitive`, `ReleaseMaterial` and `ReleaseMaterialProgram` ownership
 Storing an `IDisposable` object as an ECS managed component does not make ECS removal dispose it;
 the owning subsystem must release native resources explicitly before removing their references.
 
-On the WebGPU backend `Destroy*` and `Dispose` free GPU storage; the native objects themselves, and with the last
-of them the Dawn device, adapter and instance, are freed by WebGPUSharp's finalizers. Two things make that work
-(#612), and a third follows from it:
+The WebGPU backend's native handles (Paradise.WebGPU's) are plain values that no finalizer releases, so each native
+reference has one owner that releases it: a slot of `WebGpuDevice`, a cache entry, a `NativeResource` or the device
+itself. **A native object nobody releases keeps the renderer's whole Dawn device, adapter and instance**, with the
+Direct3D 11 and Vulkan devices Dawn made beside the one in use: about 140 MB, 48 threads and 2,300 handles for each
+renderer created and disposed on an RX 6900 XT (#612). `RendererReleaseTests` and `DeviceReleaseTests` fail on Dawn's
+D3D12 backend where one is missed. From that follow:
 
-- WebGPUSharp 0.5.8 wraps a new object with a second reference and its finalizer releases one, so an object made
-  through `Device.Create*`, `Texture.CreateView`, `Device.GetQueue` or the adapter request was never freed, and one
-  such object keeps its instance, whose backends hold a Direct3D 11 and a Vulkan device beside the one in use:
-  about 140 MB, 48 threads and 2,300 handles for every renderer created and disposed on an RX 6900 XT.
-  `WebGpuDevice` records each object it makes that way (`Internal/NativeReferences.cs`, `References.Hold`) and
-  releases the first reference when it is disposed. **A new call in the WebGPU backend that gets a wrapper from
-  WebGPUSharp holds it there**, or the renderer's instance outlives the process's use of it;
-  `RendererReleaseTests` and `DeviceReleaseTests` fail on Dawn's D3D12 backend where one is missed. The record
-  applies to the WebGPUSharp version it was verified on and to no other (`NativeReferences.VerifiedWebGpuSharp`,
-  which a test compares with the loaded assembly): read the new version's `FromHandle` methods before raising it.
-- The collector sees none of that memory, so `WebGpuDevice` reports what its adapter request and device added to
-  the process (`GC.AddMemoryPressure`, removed at disposal). Without it a host that allocates little between
-  renderers ran no collection: 24 bare renderers left 3,634 MB and 1,183 threads; with it, 40 stay between 542
-  and 591 MB.
-- A host that keeps a disposed renderer referenced keeps its instance, and so does one that makes objects on
-  `NativeDevice` through WebGPUSharp itself, which leaves the same reference behind (`Paradise.Ui.ImGui` and
-  `Paradise.Ui.Noesis` do; not addressed).
+- Release on the render thread. The release that frees an object runs Dawn's destructor there, and Dawn's device is not
+  thread-safe. Dawn keeps what recorded and submitted work still uses, so nothing waits for the GPU first.
+- `WebGpuRenderer.NativeDevice` and `NativeInstance` are borrowed: the renderer releases them when it is disposed. What
+  a host creates on the device is the host's to release (`Dispose` on the handle), passes, encoders and command buffers
+  included, and a host that keeps the device past the renderer takes a reference of its own (`AddRef`).
+- `ImGuiWebGpuRenderer`, `NoesisRenderDevice` and `NoesisOverlayRenderer` keep such a reference: dispose them, or the
+  device stays (#634). Noesis drops its textures from finalizers, so `NativeImages` hands them to the render thread,
+  which releases them at the next frame.
+- A pipeline holds its shader modules, cached or not, since it may be built after its shader was destroyed
+  (`WebGpuDevice.RetainShader`).
+- On Apple's platforms a surface presents inside an autorelease pool (`Internal/AutoreleasePool.cs`). Dawn autoreleases
+  a few objects for each presented frame, one of which holds the device, and a .NET thread drains no pool by itself.
+
+On macOS, `DawnObjects.AssertNoneLeft` (`src/Shared`) counts Dawn's live objects, so a test there fails for any one that is
+left; give a new native object's path one (`DeviceReleaseTests`, `SurfaceGpuTests` and the UI suites have them).
 
 Native and browser backends share the internal `RefCountedCache<TKey, TValue>` in
 `Paradise.Rendering`. Leases keep entries alive until the final release; `Clear` invalidates all
@@ -1159,8 +1160,8 @@ Preserve these contracts:
   rather than raster `pbrCore.slang`; inspect `obj/…/shaders/<name>.reflection.json` bind groups.
 - Layout entries must include compute visibility. Name-based overrides inherit the file default.
   Dawn can report a dropped dispatch asynchronously; verify a compute pass with a changed image.
-- Keep barriers in control flow FXC can prove uniform: Dawn's D3D12 backend still compiles through FXC on
-  win-arm64 and wherever DXC is turned off (see *Backends*).
+- Keep barriers in control flow FXC can prove uniform: Dawn's D3D12 backend still compiles through FXC
+  wherever DXC is turned off (see *Backends*).
   A loop that holds a barrier, and any loop nested in it, runs a count that is the same for every
   thread and tests a thread's index inside with `if`, not in its condition, `continue` or `break`
   (see `sdfScanShared` in `sdfGridBuild.slang`). FXC rejects anything else (X3663). Dawn reports that
@@ -1642,11 +1643,15 @@ Preserve these contracts:
   Driver (WARP). CI's Metal lane, run before a release, sets `hardware`; the lavapipe lane sets `1`, lavapipe being what it is meant to
   run on. The benchmarks print each backend's adapter and stop on a software one unless given
   `--software-adapter true`.
-- `WebGpuDevice` requests Dawn's device through the C API (`Internal/DawnDevice.cs`), not WebGPUSharp's
-  `RequestDeviceSync`: WebGPUSharp 0.5.8 casts its descriptor's error and device-lost callbacks to delegate
-  types they are not, so neither ever reached the logger. Uncaptured errors log as event 61 and a lost device
-  as 62, from Dawn's threads. Keep the request there when WebGPUSharp is updated, unless its callbacks are
-  fixed and its descriptor takes chained structs.
+- The backend binds Dawn through [Paradise.WebGPU](https://github.com/ParadiseEngine/Paradise.WebGPU), our own binding,
+  which `Paradise.WebGPU.Native` brings Dawn for; the two packages have one version, which is Dawn's release. The binding
+  maps neither Dawn's toggles nor its pipeline cache descriptor, so `Internal/DawnInterop.cs` declares the requests that
+  take them (`DawnAdapter`, `DawnDevice`) and the structs those need. `DawnInteropTests` compares the structs with the
+  binding's, so a new Dawn that changes one fails there; the two Dawn-only descriptors have no counterpart to compare
+  with, and `DeviceCallbackTests` and `MultiDrawIndirectTests` are what runs them. Once the binding maps them, drop the
+  file. Uncaptured errors log as event 61 and a lost device as 62, from Dawn's threads.
+- **To update Dawn**, set the new version of both packages in `src/Directory.Packages.props` and run the GPU suites on
+  Metal, Vulkan and D3D12. Dawn changes its API without notice; each release's notes list what changed.
 - `Internal/Direct3D12DeviceKeeper.cs` makes, before the process's first adapter request on any backend, one Dawn
   instance with a Direct3D 12 adapter and keeps it for the life of the process (Windows only). Since #612 a disposed
   renderer's instance is freed, and in a process that makes renderers on two threads that cost the Direct3D 12
@@ -1672,8 +1677,8 @@ Preserve these contracts:
   draws what it drew before and only when FXC runs changes. Dawn compiles on two worker threads, first come first
   served, and nothing handed to it can be reordered or cancelled; its second thread starts only when a task is posted
   while another waits, so the first three bound pipelines go to it at once. The render thread compiles a third,
-  synchronously, when its wait lasts while another bound pipeline waits for a lane. Requests are `WaitAnyOnly` and
-  completed in waits on the render thread, as `FrameFences` does, never on WebGPUSharp's event task: Dawn's device
+  synchronously, when its wait lasts while another bound pipeline waits for a lane. Requests are
+  completed in waits on the render thread, as `FrameFences` does: Dawn's device
   is not thread-safe without `implicit_device_synchronization`. A pipeline no stream binds is never built, so a
   feature turned on in play waits for its pipelines then, and disposal waits only for builds a stream started; one
   destroyed while Dawn builds it is dropped when Dawn ends it. A failed asynchronous build is created again
@@ -1681,19 +1686,13 @@ Preserve these contracts:
   through the `IWebGpuPipelineCache` as a synchronous build does, from its worker threads. On the RX 6900 XT with
   the cache off, the PBR benchmark's first frame came in 5.1 s instead of 14.8 s, 10.1 s instead of 15.1 s with every
   feature on, and the image did not change (`Paradise.Rendering.Pbr.Benchmarks/README.md`, #566).
-- On win-x64 Dawn's D3D12 backend compiles with DXC. WebGPUSharp's Dawn is built without it and has FXC alone, so
-  `third_party/dawn/win-x64` holds the same Dawn commit built with DXC and the patches in `tools/dawn/patches`, and
-  `Paradise.Rendering.WebGPU/buildTransitive/Paradise.Rendering.WebGPU.targets` puts it and `dxcompiler.dll` in the
-  place of WebGPUSharp's library, in this repository and in package consumers. An application that builds the engine
-  from source imports that file itself. `ParadiseDawnDxc=false` keeps WebGPUSharp's library, and
-  `WebGpuRendererOptions.UseDxc = false` picks FXC in the vendored one. Other platforms, win-arm64 included, run
-  WebGPUSharp's library as it is. On the RX 6900 XT the `Main` pass took 2–40% less GPU time than with FXC, most for
-  sheen, and a first frame with no pipeline cache came in 1.7–2.5 s instead of 6.2–11.9 s (#615).
-- The vendored library fits one WebGPUSharp version's bindings, so **updating WebGPUSharp means rebuilding it**: set
-  `tools/dawn/dawn.json` to the new version and its Dawn commit, drop the patches that commit has, run the *Dawn with
-  DXC* workflow, put its artifact in `third_party/dawn`, and set `ParadiseDawnWebGpuSharpVersion` in the targets.
-  `VendoredDawnTests` in `Paradise.Architecture.Test` fails until they agree. With another version the targets replace
-  nothing, and Dawn goes back to FXC.
+- On win-x64 Dawn's D3D12 backend compiles with DXC, Microsoft's `Microsoft.Direct3D.DXC`, which
+  `Paradise.WebGPU.Native`'s build files put beside `webgpu_dawn.dll` in the output of every project and package consumer;
+  `Direct3D12ShaderCompilerTests` checks that a device loads it. `WebGpuRendererOptions.UseDxc = false` picks FXC, whose
+  `d3dcompiler_47.dll` Dawn finds, like `vulkan-1.dll`, only because `DawnInstance` adds System32 to its search paths.
+  On the RX 6900 XT the `Main` pass took 2–40% less GPU time than with FXC, most for sheen, and a first frame with no
+  pipeline cache came in 1.7–2.5 s instead of 6.2–11.9 s (#615, measured on an earlier Dawn).
+- `Paradise.WebGPU.Native` has no win-arm64 library, so the WebGPU backend does not run there.
 - `WebGpuRendererOptions.SkipShaderOptimizations` (off by default) sets Dawn's `d3d_skip_shader_optimizations`
   device toggle: FXC compiles without optimizing, for development builds and shader hot reload (#557). The same cold
   start took 1.8 s instead of 5.1 s, for 4% more pass time with every feature on (18% in `Rtao.Trace`) and an image

@@ -8,13 +8,12 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # --- System packages -------------------------------------------------------
 # clang + zlib1g-dev : NativeAOT publish paths, including managed ECS smoke tests.
-# libc++1/libc++abi1 : runtime deps of the Dawn native lib (webgpu_dawn.so).
 # mesa-vulkan-drivers: Mesa's software Vulkan (lavapipe) so the WebGPU backend
 #                      and its tests run without a physical GPU.
 # vulkan loader/tools: Vulkan ICD loader + vulkaninfo for diagnostics.
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    clang zlib1g-dev libc++1 libc++abi1 \
+    clang zlib1g-dev \
     mesa-vulkan-drivers libvulkan1 vulkan-tools \
     curl ca-certificates git
 

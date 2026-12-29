@@ -340,7 +340,7 @@ public partial class ShaderReloadTests
 
     private static string Describe(IReadbackRenderer renderer) => renderer switch
     {
-        WebGpuRenderer webGpu when webGpu.NativeDevice.GetAdapterInfo(out var adapter) == WebGpuSharp.Status.Success =>
+        WebGpuRenderer webGpu when webGpu.NativeDevice.GetAdapterInfo(out var adapter) == Paradise.WebGPU.Status.Success =>
             $"Dawn ({adapter.BackendType}, {adapter.Device} {adapter.Description})",
         VulkanRenderer vulkan => $"Vulkan ({vulkan.DeviceName})",
         _ => renderer.GetType().Name,

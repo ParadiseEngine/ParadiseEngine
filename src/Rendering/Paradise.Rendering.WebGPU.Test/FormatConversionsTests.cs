@@ -1,6 +1,6 @@
 using System;
 using Paradise.Rendering.WebGPU.Internal;
-using WgTextureFormat = WebGpuSharp.TextureFormat;
+using WgTextureFormat = Paradise.WebGPU.TextureFormat;
 
 namespace Paradise.Rendering.WebGPU.Test;
 

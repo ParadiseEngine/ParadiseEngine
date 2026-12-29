@@ -17,7 +17,7 @@
     <PackageReference Include="Noesis.GUI" />
     <!-- XAML, textures and fonts come out of a mount the host chooses, not off a host path. -->
     <PackageReference Include="Zio" />
-    <PackageReference Include="WebGPUSharp" />
+    <PackageReference Include="Paradise.WebGPU" />
     <!-- NoesisViewCore implements the shared UI input contract. -->
     <ProjectReference Include="..\Paradise.Ui\Paradise.Ui.csproj" />
   </ItemGroup>

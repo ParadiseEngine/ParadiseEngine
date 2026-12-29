@@ -38,13 +38,6 @@ internal static class Report
         Line(text, $"| Frames per gen0 collection | {(window.Gen0 == 0 ? "none collected" : (window.Frames / (double)window.Gen0).ToString("F0", CultureInfo.InvariantCulture))} |");
         Line(text, $"| GC pause total | {window.Pause.TotalMilliseconds:F2} ms |");
         Line(text, $"| Working set: start / end / after forced GC | {Bytes(window.WorkingSetAtStart)} / {Bytes(window.WorkingSetAtEnd)} / {Bytes(window.WorkingSetAfterCollection)} |");
-        if (options.Backend == BenchmarkBackend.WebGpu)
-        {
-            var (start, end, after) = (window.HandlesAtStart, window.HandlesAtEnd, window.HandlesAfterCollection);
-            Line(text, $"| Live WebGPU handles: start / end / after forced GC | {start.Total} / {end.Total} / {after.Total} |");
-            Line(text, $"| … texture views | {start.TextureViews} / {end.TextureViews} / {after.TextureViews} |");
-            Line(text, $"| … textures | {start.Textures} / {end.Textures} / {after.Textures} |");
-        }
 
         Line(text, $"");
 

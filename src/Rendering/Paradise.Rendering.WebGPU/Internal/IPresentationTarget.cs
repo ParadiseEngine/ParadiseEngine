@@ -1,7 +1,6 @@
 using System;
-using WgTextureViewHandle = WebGpuSharp.FFI.TextureViewHandle;
-using WgTexture = WebGpuSharp.Texture;
-using WgTextureView = WebGpuSharp.TextureView;
+using WgTexture = Paradise.WebGPU.Texture;
+using WgTextureView = Paradise.WebGPU.TextureView;
 
 namespace Paradise.Rendering.WebGPU.Internal;
 
@@ -9,7 +8,7 @@ namespace Paradise.Rendering.WebGPU.Internal;
 /// <remarks>SurfaceTarget borrows a swapchain texture until Present; OffscreenTarget owns a
 /// persistent texture. Readable is available only for persistent targets. CurrentTexture supports
 /// capture between acquisition and presentation when the surface was configured for
-/// copying.</remarks>
+/// copying. Every texture and view a target hands out stays its own to release.</remarks>
 internal interface IPresentationTarget : IDisposable
 {
     /// <summary>The colour format a pipeline must target, or the backend rejects it at draw time.</summary>
@@ -25,14 +24,8 @@ internal interface IPresentationTarget : IDisposable
     /// <summary>The view to render into this frame, or false to SKIP the frame — a swapchain can
     /// report itself outdated (a resize landed, the display changed) and rebuild instead of
     /// yielding a texture, and drawing into a stale one is invalid.</summary>
-    /// <remarks>A raw handle the target keeps ownership of until <see cref="Present"/>, so a frame
-    /// creates no managed wrapper, and nothing waits on a finalizer to release it.</remarks>
-    bool TryAcquireView(out WgTextureViewHandle view);
-
-    /// <summary>A managed wrapper of the acquired view, for native host passes, which take one.</summary>
-    /// <remarks>A surface target makes it on first use in a frame; frames without a host pass on the
-    /// backbuffer allocate none.</remarks>
-    WgTextureView CurrentView { get; }
+    /// <remarks>Valid until <see cref="Present"/>.</remarks>
+    bool TryAcquireView(out WgTextureView view);
 
     /// <summary>Hand the frame back to whoever displays it. A target with no display does
     /// nothing — which is a no-op rather than an error, because "rendered but shown to nobody" is

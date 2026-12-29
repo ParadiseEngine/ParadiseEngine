@@ -3,70 +3,67 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Paradise.Rendering.Internal;
 
 using System;
-using WgInstance = WebGpuSharp.Instance;
-using WgAdapter = WebGpuSharp.Adapter;
-using WgDevice = WebGpuSharp.Device;
-using WgQueue = WebGpuSharp.Queue;
-using WgSurface = WebGpuSharp.Surface;
-using WgRequestAdapterOptions = WebGpuSharp.RequestAdapterOptions;
-using WgPowerPreference = WebGpuSharp.PowerPreference;
-using WgFeatureLevel = WebGpuSharp.FeatureLevel;
-using WgShaderModule = WebGpuSharp.ShaderModule;
-using WgShaderModuleWGSLDescriptor = WebGpuSharp.ShaderModuleWGSLDescriptor;
-using WgBuffer = WebGpuSharp.Buffer;
-using WgBufferDescriptor = WebGpuSharp.BufferDescriptor;
-using WgRenderPipeline = WebGpuSharp.RenderPipeline;
-using WgRenderPipelineDescriptor = WebGpuSharp.RenderPipelineDescriptor;
-using WgVertexState = WebGpuSharp.VertexState;
-using WgVertexBufferLayout = WebGpuSharp.VertexBufferLayout;
-using WgVertexAttribute = WebGpuSharp.VertexAttribute;
-using WgFragmentState = WebGpuSharp.FragmentState;
-using WgColorTargetState = WebGpuSharp.ColorTargetState;
-using WgPrimitiveState = WebGpuSharp.PrimitiveState;
-using WgMultisampleState = WebGpuSharp.MultisampleState;
-using WgTexture = WebGpuSharp.Texture;
-using WgTextureView = WebGpuSharp.TextureView;
-using WgTextureViewDescriptor = WebGpuSharp.TextureViewDescriptor;
-using WgTextureDescriptor = WebGpuSharp.TextureDescriptor;
-using WgExtent3D = WebGpuSharp.Extent3D;
-using WgSampler = WebGpuSharp.Sampler;
-using WgSamplerDescriptor = WebGpuSharp.SamplerDescriptor;
-using WgCompareFunction = WebGpuSharp.CompareFunction;
-using WgBindGroup = WebGpuSharp.BindGroup;
-using WgBindGroupDescriptor = WebGpuSharp.BindGroupDescriptor;
-using WgBindGroupEntry = WebGpuSharp.BindGroupEntry;
-using WgBindGroupLayout = WebGpuSharp.BindGroupLayout;
-using WgBindGroupLayoutDescriptor = WebGpuSharp.BindGroupLayoutDescriptor;
-using WgBindGroupLayoutEntry = WebGpuSharp.BindGroupLayoutEntry;
-using WgBufferBindingLayout = WebGpuSharp.BufferBindingLayout;
-using WgBufferBindingType = WebGpuSharp.BufferBindingType;
-using WgTextureBindingLayout = WebGpuSharp.TextureBindingLayout;
-using WgTextureSampleType = WebGpuSharp.TextureSampleType;
-using WgTextureViewDimension = WebGpuSharp.TextureViewDimension;
-using WgSamplerBindingLayout = WebGpuSharp.SamplerBindingLayout;
-using WgSamplerBindingType = WebGpuSharp.SamplerBindingType;
-using WgPipelineLayout = WebGpuSharp.PipelineLayout;
-using WgPipelineLayoutDescriptor = WebGpuSharp.PipelineLayoutDescriptor;
-using WgComputePipeline = WebGpuSharp.ComputePipeline;
-using WgComputePipelineDescriptor = WebGpuSharp.ComputePipelineDescriptor;
-using WgComputeState = WebGpuSharp.ComputeState;
-using WgStorageTextureBindingLayout = WebGpuSharp.StorageTextureBindingLayout;
-using WgStorageTextureAccess = WebGpuSharp.StorageTextureAccess;
-using WgDepthStencilState = WebGpuSharp.DepthStencilState;
-using WgOptionalBool = WebGpuSharp.OptionalBool;
-using WgBlendState = WebGpuSharp.BlendState;
-using WgBlendComponent = WebGpuSharp.BlendComponent;
-using WgBlendOperation = WebGpuSharp.BlendOperation;
-using WgBlendFactor = WebGpuSharp.BlendFactor;
-using WgFeatureName = WebGpuSharp.FeatureName;
-using WgShaderStage = WebGpuSharp.ShaderStage;
+using System.Text;
+using WgInstance = Paradise.WebGPU.Instance;
+using WgAdapter = Paradise.WebGPU.Adapter;
+using WgDevice = Paradise.WebGPU.Device;
+using WgQueue = Paradise.WebGPU.Queue;
+using WgSurface = Paradise.WebGPU.Surface;
+using WgShaderModule = Paradise.WebGPU.ShaderModule;
+using WgShaderModuleDescriptor = Paradise.WebGPU.ShaderModuleDescriptor;
+using WgShaderSourceWGSL = Paradise.WebGPU.ShaderSourceWGSL;
+using WgBuffer = Paradise.WebGPU.Buffer;
+using WgBufferDescriptor = Paradise.WebGPU.BufferDescriptor;
+using WgRenderPipeline = Paradise.WebGPU.RenderPipeline;
+using WgVertexBufferLayout = Paradise.WebGPU.VertexBufferLayout;
+using WgVertexAttribute = Paradise.WebGPU.VertexAttribute;
+using WgColorTargetState = Paradise.WebGPU.ColorTargetState;
+using WgPrimitiveState = Paradise.WebGPU.PrimitiveState;
+using WgTexture = Paradise.WebGPU.Texture;
+using WgTextureView = Paradise.WebGPU.TextureView;
+using WgTextureViewDescriptor = Paradise.WebGPU.TextureViewDescriptor;
+using WgTextureDescriptor = Paradise.WebGPU.TextureDescriptor;
+using WgExtent3D = Paradise.WebGPU.Extent3D;
+using WgSampler = Paradise.WebGPU.Sampler;
+using WgSamplerDescriptor = Paradise.WebGPU.SamplerDescriptor;
+using WgCompareFunction = Paradise.WebGPU.CompareFunction;
+using WgBindGroup = Paradise.WebGPU.BindGroup;
+using WgBindGroupDescriptor = Paradise.WebGPU.BindGroupDescriptor;
+using WgBindGroupEntry = Paradise.WebGPU.BindGroupEntry;
+using WgBindGroupLayout = Paradise.WebGPU.BindGroupLayout;
+using WgBindGroupLayoutDescriptor = Paradise.WebGPU.BindGroupLayoutDescriptor;
+using WgBindGroupLayoutEntry = Paradise.WebGPU.BindGroupLayoutEntry;
+using WgBufferBindingLayout = Paradise.WebGPU.BufferBindingLayout;
+using WgBufferBindingType = Paradise.WebGPU.BufferBindingType;
+using WgTextureBindingLayout = Paradise.WebGPU.TextureBindingLayout;
+using WgTextureSampleType = Paradise.WebGPU.TextureSampleType;
+using WgTextureViewDimension = Paradise.WebGPU.TextureViewDimension;
+using WgSamplerBindingLayout = Paradise.WebGPU.SamplerBindingLayout;
+using WgSamplerBindingType = Paradise.WebGPU.SamplerBindingType;
+using WgPipelineLayout = Paradise.WebGPU.PipelineLayout;
+using WgPipelineLayoutDescriptor = Paradise.WebGPU.PipelineLayoutDescriptor;
+using WgComputePipeline = Paradise.WebGPU.ComputePipeline;
+using WgStorageTextureBindingLayout = Paradise.WebGPU.StorageTextureBindingLayout;
+using WgStorageTextureAccess = Paradise.WebGPU.StorageTextureAccess;
+using WgDepthStencilState = Paradise.WebGPU.DepthStencilState;
+using WgOptionalBool = Paradise.WebGPU.OptionalBool;
+using WgBlendState = Paradise.WebGPU.BlendState;
+using WgBlendComponent = Paradise.WebGPU.BlendComponent;
+using WgBlendOperation = Paradise.WebGPU.BlendOperation;
+using WgBlendFactor = Paradise.WebGPU.BlendFactor;
+using WgFeatureName = Paradise.WebGPU.FeatureName;
+using WgShaderStage = Paradise.WebGPU.ShaderStage;
 
 namespace Paradise.Rendering.WebGPU.Internal;
 
 /// <summary>Owns the long-lived WebGPU instance/adapter/device/queue chain plus the slot tables
-/// that map <see cref="Paradise.Rendering"/> handles to native WebGPUSharp objects. Constructed
+/// that map <see cref="Paradise.Rendering"/> handles to native objects. Constructed
 /// once per <see cref="WebGpuRenderer"/>. Adapter selection takes an optional compatible
-/// <see cref="WgSurface"/> — pass <c>null</c> to drive the headless adapter path (no swapchain).</summary>
+/// <see cref="WgSurface"/> — pass none to drive the headless adapter path (no swapchain).</summary>
+/// <remarks>The binding's handles are plain values that nothing releases by itself, so every native reference has one
+/// owner: a slot, a cache entry, a <see cref="NativeResource{T}"/> or this device. A detached object is its caller's to
+/// release. Dawn keeps what recorded and submitted work still uses, so releasing needs no wait for the GPU, but it can
+/// run a destructor that uses the device, which is not thread-safe: release on the thread that owns the device.</remarks>
 internal sealed partial class WebGpuDevice : IDisposable
 {
     public WgInstance Instance { get; }
@@ -112,17 +109,17 @@ internal sealed partial class WebGpuDevice : IDisposable
     /// <summary>The adapter behind <paramref name="device"/>; of unknown type and no name where Dawn does not answer,
     /// which <see cref="GpuAdapterInfo.IsIdentified"/> tells from an adapter Dawn described.</summary>
     internal static GpuAdapterInfo Describe(WgDevice device) =>
-        device.GetAdapterInfo(out var info) == WebGpuSharp.Status.Success
+        device.GetAdapterInfo(out Paradise.WebGPU.AdapterInfo info) == Paradise.WebGPU.Status.Success
             ? Describe(info.BackendType, info.AdapterType, info.Device, info.Description)
             : s_unknownAdapter;
 
     /// <summary>What Dawn says of an adapter, in the backend's own terms.</summary>
-    internal static GpuAdapterInfo Describe(WebGpuSharp.BackendType backend, WebGpuSharp.AdapterType type, string? device, string? description) =>
+    internal static GpuAdapterInfo Describe(Paradise.WebGPU.BackendType backend, Paradise.WebGPU.AdapterType type, string? device, string? description) =>
         new($"Dawn on {backend}", device ?? "", description ?? "", type switch
         {
-            WebGpuSharp.AdapterType.DiscreteGPU => GpuAdapterType.Discrete,
-            WebGpuSharp.AdapterType.IntegratedGPU => GpuAdapterType.Integrated,
-            WebGpuSharp.AdapterType.CPU => GpuAdapterType.Cpu,
+            Paradise.WebGPU.AdapterType.DiscreteGPU => GpuAdapterType.Discrete,
+            Paradise.WebGPU.AdapterType.IntegratedGPU => GpuAdapterType.Integrated,
+            Paradise.WebGPU.AdapterType.CPU => GpuAdapterType.Cpu,
             _ => GpuAdapterType.Unknown,
         });
 
@@ -134,9 +131,9 @@ internal sealed partial class WebGpuDevice : IDisposable
     /// layouts stay stable across adapters).</summary>
     public uint UniformBufferOffsetAlignment { get; private set; } = 256;
 
-    private readonly RefCountedCache<string, WgBindGroupLayout> _bindGroupLayoutCache = new();
+    private readonly RefCountedCache<string, WgBindGroupLayout> _bindGroupLayoutCache = new(static layout => layout.Dispose());
     private readonly Dictionary<BindGroupHandle, RefCountedCache<string, WgBindGroupLayout>.Lease> _bindGroupLayouts = [];
-    private readonly RefCountedCache<ShaderModuleCacheKey, WgShaderModule> _shaderModuleCache = new();
+    private readonly RefCountedCache<ShaderModuleCacheKey, WgShaderModule> _shaderModuleCache = new(static module => module.Dispose());
     private readonly Dictionary<ShaderHandle, RefCountedCache<ShaderModuleCacheKey, WgShaderModule>.Lease> _shaderModuleLeases = [];
     private readonly Dictionary<ComputePipelineHandle, NativeResource<DeferredComputePipeline>> _computePipelineResources = [];
 
@@ -145,11 +142,7 @@ internal sealed partial class WebGpuDevice : IDisposable
     internal int ShaderCacheCount => _shaderModuleCache.Count;
     internal int BindGroupLayoutCacheCount => _bindGroupLayoutCache.Count;
 
-    /// <summary>The references this device's objects were created with, released when it is disposed.</summary>
-    public NativeReferences References { get; }
-
     private bool _disposed;
-    private long _memoryPressure;
 
     // Where Dawn's callbacks for this device find its logger and pipeline cache (DawnDevice).
     private readonly nint _callbackSink;
@@ -159,80 +152,60 @@ internal sealed partial class WebGpuDevice : IDisposable
     public (long Hits, long Misses) CacheLookups =>
         _sink is { } sink ? (Interlocked.Read(ref sink.CacheHits), Interlocked.Read(ref sink.CacheMisses)) : (0, 0);
 
-    private WebGpuDevice(WgInstance instance, WgAdapter adapter, WgDevice device, WgQueue queue, nint callbackSink,
-        NativeReferences references)
+    private WebGpuDevice(WgInstance instance, WgAdapter adapter, WgDevice device, WgQueue queue, nint callbackSink)
     {
         Instance = instance;
         Adapter = adapter;
         Device = device;
         Queue = queue;
         _callbackSink = callbackSink;
-        References = references;
     }
 
-    internal static WebGpuSharp.BackendType NativeBackend(WebGpuBackend backend) => backend switch
+    internal static Paradise.WebGPU.BackendType NativeBackend(WebGpuBackend backend) => backend switch
     {
-        WebGpuBackend.Default => WebGpuSharp.BackendType.Undefined,
-        WebGpuBackend.Vulkan => WebGpuSharp.BackendType.Vulkan,
-        WebGpuBackend.Direct3D12 => WebGpuSharp.BackendType.D3D12,
-        WebGpuBackend.Metal => WebGpuSharp.BackendType.Metal,
+        WebGpuBackend.Default => Paradise.WebGPU.BackendType.Undefined,
+        WebGpuBackend.Vulkan => Paradise.WebGPU.BackendType.Vulkan,
+        WebGpuBackend.Direct3D12 => Paradise.WebGPU.BackendType.D3D12,
+        WebGpuBackend.Metal => Paradise.WebGPU.BackendType.Metal,
         _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, "Unknown WebGPU backend."),
     };
 
     private const ulong AdapterTimeoutNs = 10_000_000_000UL; // 10s — generous for cold first-run on CI
 
-    /// <param name="references">Where the device records what it creates, with what its caller already made on the
-    /// instance (a window's surface); released here when no device could be created.</param>
-    public static WebGpuDevice Create(WgInstance instance, WgSurface? compatibleSurface, ILogger? logger = null,
-        WebGpuSharp.BackendType backendType = WebGpuSharp.BackendType.Undefined, bool allowUnsafeApis = false,
+    /// <summary>Requests an adapter and a device on <paramref name="instance"/>.</summary>
+    /// <remarks>The device releases the instance when it is disposed; where this throws, the caller still owns it.</remarks>
+    public static WebGpuDevice Create(WgInstance instance, WgSurface compatibleSurface, ILogger? logger = null,
+        Paradise.WebGPU.BackendType backendType = Paradise.WebGPU.BackendType.Undefined, bool allowUnsafeApis = false,
         IWebGpuPipelineCache? pipelineCache = null, bool skipShaderOptimizations = false, uint? maxSampledTextures = null,
-        bool? useDxc = null, NativeReferences? references = null)
+        bool? useDxc = null)
     {
-        references ??= new NativeReferences();
         Direct3D12DeviceKeeper.Keep();
+        var adapter = RequestAdapter(instance, compatibleSurface, backendType, allowUnsafeApis);
         try
         {
-            var before = Environment.WorkingSet;
-            var adapter = RequestAdapter(instance, compatibleSurface, backendType);
-            references.Hold(adapter);
-            var device = Create(instance, adapter, references, logger, allowUnsafeApis, pipelineCache, skipShaderOptimizations,
+            return Create(instance, adapter, logger, allowUnsafeApis, pipelineCache, skipShaderOptimizations,
                 maxSampledTextures, useDxc);
-            device.AddMemoryPressure(Environment.WorkingSet - before);
-            return device;
         }
         catch
         {
-            references.Release();
+            adapter.Dispose();
             throw;
         }
     }
 
-    private static WgAdapter RequestAdapter(WgInstance instance, WgSurface? compatibleSurface, WebGpuSharp.BackendType backendType)
+    private static WgAdapter RequestAdapter(WgInstance instance, WgSurface compatibleSurface, Paradise.WebGPU.BackendType backendType,
+        bool allowUnsafeApis)
     {
-        var options = new WgRequestAdapterOptions
-        {
-            CompatibleSurface = compatibleSurface!,
-            PowerPreference = WgPowerPreference.HighPerformance,
-            FeatureLevel = WgFeatureLevel.Core,
-            BackendType = backendType,
-        };
-        var unavailableMessage = backendType == WebGpuSharp.BackendType.Undefined
+        var requested = DawnAdapter.Request(instance, compatibleSurface, backendType, allowUnsafeApis, AdapterTimeoutNs);
+        if (requested.TryGetValue(out var adapter)) return adapter;
+        var unavailableMessage = backendType == Paradise.WebGPU.BackendType.Undefined
             ? "No WebGPU adapter available. On Linux without a GPU, install mesa-vulkan-drivers / libvulkan1 (lavapipe) for headless support."
             : $"No WebGPU adapter available for the requested {backendType} backend. No fallback was attempted.";
-        WgAdapter? adapter;
-        try
-        {
-            adapter = instance.RequestAdapterSync(in options, AdapterTimeoutNs);
-        }
-        catch (WebGpuSharp.WebGPUException exception)
-        {
-            throw new AdapterUnavailableException(unavailableMessage, exception);
-        }
-
-        return adapter ?? throw new AdapterUnavailableException(unavailableMessage);
+        throw new AdapterUnavailableException(unavailableMessage,
+            new InvalidOperationException($"Dawn's adapter request ended with {requested.Status}: {requested.Message}"));
     }
 
-    private static WebGpuDevice Create(WgInstance instance, WgAdapter adapter, NativeReferences references, ILogger? logger,
+    private static WebGpuDevice Create(WgInstance instance, WgAdapter adapter, ILogger? logger,
         bool allowUnsafeApis, IWebGpuPipelineCache? pipelineCache, bool skipShaderOptimizations, uint? maxSampledTextures,
         bool? useDxc)
     {
@@ -254,7 +227,7 @@ internal sealed partial class WebGpuDevice : IDisposable
         // instanced batches culled on the GPU need it to address their slice of the instance buffer.
         var supportsIndirectFirstInstance = adapter.HasFeature(WgFeatureName.IndirectFirstInstance);
         // Dawn offers multi-draw only behind allow_unsafe_apis, so the adapter lists it only on such an instance.
-        var supportsMultiDraw = allowUnsafeApis && adapter.HasFeature(DawnNative.MultiDrawIndirect);
+        var supportsMultiDraw = allowUnsafeApis && adapter.HasFeature(WgFeatureName.MultiDrawIndirect);
 
         var features = new System.Collections.Generic.List<WgFeatureName>(6);
         if (compression.HasFlag(TextureCompressionFormats.Bc)) features.Add(WgFeatureName.TextureCompressionBC);
@@ -262,19 +235,18 @@ internal sealed partial class WebGpuDevice : IDisposable
         if (compression.HasFlag(TextureCompressionFormats.Astc)) features.Add(WgFeatureName.TextureCompressionASTC);
         if (supportsTimestamps) features.Add(WgFeatureName.TimestampQuery);
         if (supportsIndirectFirstInstance) features.Add(WgFeatureName.IndirectFirstInstance);
-        if (supportsMultiDraw) features.Add(DawnNative.MultiDrawIndirect);
+        if (supportsMultiDraw) features.Add(WgFeatureName.MultiDrawIndirect);
 
         // Dawn may invoke the device's callbacks on foreign threads; the logger's sinks must be
         // thread-safe. Each device logs to its own, so each host routes device diagnostics itself.
         var sink = new DawnDevice.Sink(logger ?? NullLogger.Instance, pipelineCache);
+        var offeredTextures = adapter.GetLimits(out Paradise.WebGPU.Limits offered) == Paradise.WebGPU.Status.Success
+            ? offered.MaxSampledTexturesPerShaderStage : 0;
         var (device, sinkId) = DawnDevice.Request(instance, adapter, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(features), sink,
             AdapterTimeoutNs,
-            SampledTextureLimit(adapter.GetLimits()?.MaxSampledTexturesPerShaderStage ?? 0, maxSampledTextures), skipShaderOptimizations,
-            useDxc);
+            SampledTextureLimit(offeredTextures, maxSampledTextures), skipShaderOptimizations, useDxc);
 
-        var queue = device.GetQueue();
-        references.Hold(queue);
-        var result = new WebGpuDevice(instance, adapter, device, queue, sinkId, references)
+        var result = new WebGpuDevice(instance, adapter, device, device.GetQueue(), sinkId)
         {
             TextureCompression = compression,
             SupportsTimestampQuery = supportsTimestamps,
@@ -282,22 +254,11 @@ internal sealed partial class WebGpuDevice : IDisposable
             SupportsMultiDrawIndirect = supportsMultiDraw,
             _sink = sink,
         };
-        var limits = device.GetLimits();
+        device.GetLimits(out Paradise.WebGPU.Limits limits);
         result.UniformBufferOffsetAlignment = Math.Max(256, limits.MinUniformBufferOffsetAlignment);
         result.MaxSampledTexturesPerShaderStage = limits.MaxSampledTexturesPerShaderStage;
         result.AdapterInfo = Describe(device);
         return result;
-    }
-
-    /// <summary>Tells the collector what the adapter request and the device added to the process.</summary>
-    /// <remarks>Dawn frees it only once WebGPUSharp's finalizers have released the instance, the adapter, the device and
-    /// everything made on it, and the collector sees none of it: a host that allocates little between one renderer and
-    /// the next would run no collection and keep every disposed renderer's backends (#612).</remarks>
-    private void AddMemoryPressure(long bytes)
-    {
-        if (bytes <= 0) return;
-        _memoryPressure = bytes;
-        GC.AddMemoryPressure(bytes);
     }
 
     /// <summary>The limit to request: all the adapter offers, or <paramref name="requested"/> where that is less, and
@@ -307,15 +268,17 @@ internal sealed partial class WebGpuDevice : IDisposable
 
     /// <summary>Creates an uncached native shader module and a fresh public handle from raw WGSL.</summary>
     /// <remarks>Use <see cref="CreateShaderModule"/> for the content-keyed reflected-program path.</remarks>
-    public ShaderHandle CreateShader(string wgsl, string label)
+    public ShaderHandle CreateShader(ReadOnlySpan<byte> wgsl, string label)
     {
-        var wgslDesc = new WgShaderModuleWGSLDescriptor { Code = wgsl };
-        var module = Device.CreateShaderModuleWGSL(label, in wgslDesc)
-            ?? throw new InvalidOperationException("ShaderModule creation returned null.");
-        References.Hold(module);
-        var (index, generation) = Shaders.Add(module);
+        var (index, generation) = Shaders.Add(CompileShader(wgsl, label));
         return new ShaderHandle(index, generation);
     }
+
+    private WgShaderModule CompileShader(ReadOnlySpan<byte> wgsl, string label) => Device.CreateShaderModule(new WgShaderModuleDescriptor
+    {
+        Label = NativeText.Encode(label, stackalloc byte[NativeText.LabelBytes]),
+        ShaderSourceWGSL = new WgShaderSourceWGSL { Code = wgsl },
+    });
 
     public WgShaderModule ResolveShader(ShaderHandle h)
     {
@@ -324,12 +287,12 @@ internal sealed partial class WebGpuDevice : IDisposable
         return module;
     }
 
-    /// <summary>Invalidates a shader slot and releases its share of the native module cache.</summary>
-    public bool DetachShader(ShaderHandle h, out WgShaderModule native)
+    /// <summary>Invalidates a shader slot and releases its module and its share of the module cache.</summary>
+    public void DestroyShader(ShaderHandle h)
     {
-        if (!Shaders.Detach(h.Index, h.Generation, out native)) return false;
+        if (!Shaders.Detach(h.Index, h.Generation, out var native)) return;
+        native.Dispose();
         if (_shaderModuleLeases.Remove(h, out var lease)) lease.Dispose();
-        return true;
     }
 
     public bool TryResolveShader(ShaderHandle h, out WgShaderModule module) =>
@@ -339,15 +302,12 @@ internal sealed partial class WebGpuDevice : IDisposable
     {
         // The public renderer uploads through Queue.WriteBuffer and exposes no map/unmap API,
         // so buffers must not be left mapped at creation.
-        var bd = new WgBufferDescriptor
+        var buffer = Device.CreateBuffer(new WgBufferDescriptor
         {
-            Label = desc.Name ?? string.Empty,
+            Label = NativeText.Encode(desc.Name, stackalloc byte[NativeText.LabelBytes]),
             Size = desc.Size,
             Usage = FormatConversions.ToWgpu(desc.Usage),
-        };
-        var buffer = Device.CreateBuffer(ref bd)
-            ?? throw new InvalidOperationException("Buffer creation returned null.");
-        References.Hold(buffer);
+        });
         var (index, generation) = Buffers.Add(buffer);
         return new BufferHandle(index, generation);
     }
@@ -359,33 +319,31 @@ internal sealed partial class WebGpuDevice : IDisposable
         return buffer;
     }
 
-    /// <summary>Synchronously invalidate the slot and transfer the native buffer to the caller.</summary>
-    /// <remarks>The caller invokes native Destroy; WebGPU retains storage used by submitted work.
-    /// After detachment, ResolveBuffer throws StaleHandleException for the old handle.</remarks>
-    public bool DetachBuffer(BufferHandle h, out WgBuffer native) =>
-        Buffers.Detach(h.Index, h.Generation, out native);
+    /// <summary>Synchronously invalidates the slot, then destroys and releases the buffer.</summary>
+    /// <remarks>WebGPU retains storage used by submitted work. ResolveBuffer throws StaleHandleException
+    /// for the old handle.</remarks>
+    public void DestroyBuffer(BufferHandle h)
+    {
+        if (!Buffers.Detach(h.Index, h.Generation, out var native)) return;
+        native.Destroy();
+        native.Dispose();
+    }
 
     // -------- Textures / samplers / bind groups --------
 
     public TextureHandle CreateTexture(in TextureDesc desc)
     {
-        var td = new WgTextureDescriptor
+        var texture = Device.CreateTexture(new WgTextureDescriptor
         {
-            Label = desc.Name ?? string.Empty,
-            Size = new WgExtent3D(desc.Width, desc.Height, Math.Max(1, desc.DepthOrArrayLayers)),
+            Label = NativeText.Encode(desc.Name, stackalloc byte[NativeText.LabelBytes]),
+            Size = new WgExtent3D { Width = desc.Width, Height = desc.Height, DepthOrArrayLayers = Math.Max(1, desc.DepthOrArrayLayers) },
             MipLevelCount = Math.Max(1, desc.MipLevelCount),
             SampleCount = Math.Max(1, desc.SampleCount),
             Dimension = FormatConversions.ToWgpu(desc.Dimension),
             Format = FormatConversions.ToWgpu(desc.Format),
             Usage = FormatConversions.ToWgpu(desc.Usage),
-        };
-        var texture = Device.CreateTexture(in td)
-            ?? throw new InvalidOperationException("Texture creation returned null.");
-        References.Hold(texture);
-        var view = texture.CreateView()
-            ?? throw new InvalidOperationException("Texture view creation returned null.");
-        References.Hold(view);
-        var (index, generation) = Textures.Add(new TextureEntry(texture, view));
+        });
+        var (index, generation) = Textures.Add(new TextureEntry(texture, texture.CreateView()));
         return new TextureHandle(index, generation);
     }
 
@@ -399,18 +357,15 @@ internal sealed partial class WebGpuDevice : IDisposable
     public TextureViewHandle CreateTextureView(in TextureViewDesc desc)
     {
         var texture = ResolveTexture(desc.Texture).Texture;
-        var vd = new WgTextureViewDescriptor
+        var view = texture.CreateView(new WgTextureViewDescriptor
         {
-            Label = desc.Name ?? string.Empty,
+            Label = NativeText.Encode(desc.Name, stackalloc byte[NativeText.LabelBytes]),
             Dimension = FormatConversions.ToWgpu(desc.Dimension),
             BaseArrayLayer = desc.BaseArrayLayer,
             ArrayLayerCount = Math.Max(1, desc.ArrayLayerCount),
             BaseMipLevel = desc.BaseMipLevel,
             MipLevelCount = Math.Max(1, desc.MipLevelCount),
-        };
-        var view = texture.CreateView(in vd)
-            ?? throw new InvalidOperationException("Explicit texture view creation returned null.");
-        References.Hold(view);
+        });
         var (index, generation) = TextureViews.Add(view);
         return new TextureViewHandle(index, generation);
     }
@@ -422,17 +377,25 @@ internal sealed partial class WebGpuDevice : IDisposable
         return view;
     }
 
-    public bool DetachTextureView(TextureViewHandle h, out WgTextureView native) =>
-        TextureViews.Detach(h.Index, h.Generation, out native);
+    /// <summary>Invalidates the slot and releases the view, which has no destroy of its own.</summary>
+    public void DestroyTextureView(TextureViewHandle h)
+    {
+        if (TextureViews.Detach(h.Index, h.Generation, out var native)) native.Dispose();
+    }
 
-    public bool DetachTexture(TextureHandle h, out TextureEntry native) =>
-        Textures.Detach(h.Index, h.Generation, out native);
+    /// <inheritdoc cref="DestroyBuffer"/>
+    public void DestroyTexture(TextureHandle h)
+    {
+        if (!Textures.Detach(h.Index, h.Generation, out var native)) return;
+        native.Texture.Destroy();
+        native.Dispose();
+    }
 
     public SamplerHandle CreateSampler(in SamplerDesc desc)
     {
-        var sd = new WgSamplerDescriptor
+        var sampler = Device.CreateSampler(new WgSamplerDescriptor
         {
-            Label = desc.Name ?? string.Empty,
+            Label = NativeText.Encode(desc.Name, stackalloc byte[NativeText.LabelBytes]),
             AddressModeU = FormatConversions.ToWgpu(desc.AddressU),
             AddressModeV = FormatConversions.ToWgpu(desc.AddressV),
             AddressModeW = FormatConversions.ToWgpu(desc.AddressW),
@@ -443,10 +406,7 @@ internal sealed partial class WebGpuDevice : IDisposable
             // A non-Undefined compare turns this into a comparison sampler (sampler_comparison),
             // consumed by shadow-map textureSampleCompareLevel.
             Compare = desc.Compare is { } compare ? FormatConversions.ToWgpu(compare) : WgCompareFunction.Undefined,
-        };
-        var sampler = Device.CreateSampler(ref sd)
-            ?? throw new InvalidOperationException("Sampler creation returned null.");
-        References.Hold(sampler);
+        });
         var (index, generation) = Samplers.Add(sampler);
         return new SamplerHandle(index, generation);
     }
@@ -458,8 +418,11 @@ internal sealed partial class WebGpuDevice : IDisposable
         return sampler;
     }
 
-    public bool DetachSampler(SamplerHandle h, out WgSampler native) =>
-        Samplers.Detach(h.Index, h.Generation, out native);
+    /// <inheritdoc cref="DestroyTextureView"/>
+    public void DestroySampler(SamplerHandle h)
+    {
+        if (Samplers.Detach(h.Index, h.Generation, out var native)) native.Dispose();
+    }
 
     public BindGroupHandle CreateBindGroup(in BindGroupDesc desc)
     {
@@ -499,15 +462,12 @@ internal sealed partial class WebGpuDevice : IDisposable
         var layout = AcquireBindGroupLayout(desc.Layout);
         try
         {
-            var bd = new WgBindGroupDescriptor
+            var bindGroup = Device.CreateBindGroup(new WgBindGroupDescriptor
             {
-                Label = desc.Name ?? string.Empty,
+                Label = NativeText.Encode(desc.Name, stackalloc byte[NativeText.LabelBytes]),
                 Layout = layout.Value,
                 Entries = entries,
-            };
-            var bindGroup = Device.CreateBindGroup(bd)
-                ?? throw new InvalidOperationException("BindGroup creation returned null.");
-            References.Hold(bindGroup);
+            });
             var (index, generation) = BindGroups.Add(bindGroup);
             var handle = new BindGroupHandle(index, generation);
             _bindGroupLayouts.Add(handle, layout);
@@ -527,11 +487,12 @@ internal sealed partial class WebGpuDevice : IDisposable
         return group;
     }
 
-    public bool DetachBindGroup(BindGroupHandle h, out WgBindGroup native)
+    /// <summary>Invalidates the slot and releases the bind group and its share of its layout.</summary>
+    public void DestroyBindGroup(BindGroupHandle h)
     {
-        if (!BindGroups.Detach(h.Index, h.Generation, out native)) return false;
+        if (!BindGroups.Detach(h.Index, h.Generation, out var native)) return;
+        native.Dispose();
         if (_bindGroupLayouts.Remove(h, out var layout)) layout.Dispose();
-        return true;
     }
 
     /// <summary>Content-keyed native bind-group-layout lookup. Pipelines and bind groups built
@@ -543,118 +504,50 @@ internal sealed partial class WebGpuDevice : IDisposable
     private WgBindGroupLayout BuildBindGroupLayout(BindGroupLayoutDesc desc)
     {
         var entries = new WgBindGroupLayoutEntry[desc.Entries.Length];
-        for (var i = 0; i < desc.Entries.Length; i++)
-        {
-            var e = desc.Entries[i];
-            if (e.Count != 1)
-                throw new NotSupportedException($"Binding {e.Binding} is an array of {e.Count} resources; WebGPU binds one resource per entry.");
-            var entry = new WgBindGroupLayoutEntry
-            {
-                Binding = e.Binding,
-                Visibility = ToWgpuVisibility(e.Visibility),
-            };
-            switch (e.Type)
-            {
-                case BindingResourceType.UniformBuffer:
-                    entry.Buffer = new WgBufferBindingLayout
-                    {
-                        Type = WgBufferBindingType.Uniform,
-                        HasDynamicOffset = e.HasDynamicOffset,
-                        MinBindingSize = e.MinBufferSize,
-                    };
-                    break;
-                case BindingResourceType.StorageBuffer:
-                    entry.Buffer = new WgBufferBindingLayout
-                    {
-                        Type = WgBufferBindingType.Storage,
-                        HasDynamicOffset = e.HasDynamicOffset,
-                        MinBindingSize = e.MinBufferSize,
-                    };
-                    break;
-                case BindingResourceType.ReadonlyStorageBuffer:
-                    entry.Buffer = new WgBufferBindingLayout
-                    {
-                        Type = WgBufferBindingType.ReadOnlyStorage,
-                        HasDynamicOffset = e.HasDynamicOffset,
-                        MinBindingSize = e.MinBufferSize,
-                    };
-                    break;
-                case BindingResourceType.SampledTexture:
-                case BindingResourceType.SampledTextureArray:
-                    entry.Texture = new WgTextureBindingLayout
-                    {
-                        SampleType = WgTextureSampleType.Float,
-                        ViewDimension = e.Type == BindingResourceType.SampledTextureArray ? WgTextureViewDimension.D2Array : WgTextureViewDimension.D2,
-                        Multisampled = false,
-                    };
-                    break;
-                case BindingResourceType.SampledTexture3D:
-                    entry.Texture = new WgTextureBindingLayout
-                    {
-                        SampleType = WgTextureSampleType.Float,
-                        ViewDimension = WgTextureViewDimension.D3,
-                        Multisampled = false,
-                    };
-                    break;
-                case BindingResourceType.UnfilterableFloatTexture:
-                    entry.Texture = new WgTextureBindingLayout
-                    {
-                        SampleType = WgTextureSampleType.UnfilterableFloat,
-                        ViewDimension = WgTextureViewDimension.D2,
-                        Multisampled = false,
-                    };
-                    break;
-                case BindingResourceType.DepthTexture:
-                    // A depth texture read as texture_depth_2d (shadow maps). SampleType must be
-                    // Depth to pair with a comparison sampler.
-                    entry.Texture = new WgTextureBindingLayout
-                    {
-                        SampleType = WgTextureSampleType.Depth,
-                        ViewDimension = WgTextureViewDimension.D2,
-                        Multisampled = false,
-                    };
-                    break;
-                case BindingResourceType.DepthTextureArray:
-                    // A depth texture array read as texture_depth_2d_array (per-light shadow-map
-                    // array). Depth sample type + D2Array view; paired with a comparison sampler.
-                    entry.Texture = new WgTextureBindingLayout
-                    {
-                        SampleType = WgTextureSampleType.Depth,
-                        ViewDimension = WgTextureViewDimension.D2Array,
-                        Multisampled = false,
-                    };
-                    break;
-                case BindingResourceType.StorageTexture:
-                case BindingResourceType.StorageTexture3D:
-                    // WebGPU requires format + access in the LAYOUT for storage textures; the
-                    // loader guarantees a concrete format (it throws when [format] is missing).
-                    if (e.StorageFormat == TextureFormat.Undefined)
-                        throw new InvalidOperationException(
-                            $"StorageTexture binding {e.Binding} has no StorageFormat — the layout cannot be built.");
-                    entry.StorageTexture = new WgStorageTextureBindingLayout
-                    {
-                        Access = ToWgpuAccess(e.Access),
-                        Format = FormatConversions.ToWgpu(e.StorageFormat),
-                        ViewDimension = e.Type == BindingResourceType.StorageTexture3D
-                            ? WgTextureViewDimension.D3 : WgTextureViewDimension.D2,
-                    };
-                    break;
-                case BindingResourceType.Sampler:
-                    entry.Sampler = new WgSamplerBindingLayout { Type = WgSamplerBindingType.Filtering };
-                    break;
-                case BindingResourceType.ComparisonSampler:
-                    entry.Sampler = new WgSamplerBindingLayout { Type = WgSamplerBindingType.Comparison };
-                    break;
-                default:
-                    throw new NotSupportedException($"Binding resource type '{e.Type}' is not supported yet.");
-            }
-            entries[i] = entry;
-        }
+        for (var i = 0; i < entries.Length; i++) entries[i] = ToWgpu(desc.Entries[i]);
+        return Device.CreateBindGroupLayout(new WgBindGroupLayoutDescriptor { Entries = entries });
+    }
 
-        var native = Device.CreateBindGroupLayout(new WgBindGroupLayoutDescriptor { Entries = entries })
-            ?? throw new InvalidOperationException("BindGroupLayout creation returned null.");
-        References.Hold(native);
-        return native;
+    private static WgBindGroupLayoutEntry ToWgpu(in BindGroupLayoutEntryDesc e)
+    {
+        if (e.Count != 1)
+            throw new NotSupportedException($"Binding {e.Binding} is an array of {e.Count} resources; WebGPU binds one resource per entry.");
+        var entry = new WgBindGroupLayoutEntry { Binding = e.Binding, Visibility = ToWgpuVisibility(e.Visibility) };
+        return e.Type switch
+        {
+            BindingResourceType.UniformBuffer => entry with { Buffer = BufferLayout(e, WgBufferBindingType.Uniform) },
+            BindingResourceType.StorageBuffer => entry with { Buffer = BufferLayout(e, WgBufferBindingType.Storage) },
+            BindingResourceType.ReadonlyStorageBuffer => entry with { Buffer = BufferLayout(e, WgBufferBindingType.ReadOnlyStorage) },
+            BindingResourceType.SampledTexture => entry with { Texture = TextureLayout(WgTextureSampleType.Float, WgTextureViewDimension._2D) },
+            BindingResourceType.SampledTextureArray => entry with { Texture = TextureLayout(WgTextureSampleType.Float, WgTextureViewDimension._2DArray) },
+            BindingResourceType.SampledTexture3D => entry with { Texture = TextureLayout(WgTextureSampleType.Float, WgTextureViewDimension._3D) },
+            BindingResourceType.UnfilterableFloatTexture =>
+                entry with { Texture = TextureLayout(WgTextureSampleType.UnfilterableFloat, WgTextureViewDimension._2D) },
+            // Depth textures read as texture_depth_2d and texture_depth_2d_array (shadow maps): the sample type must be
+            // Depth to pair with a comparison sampler.
+            BindingResourceType.DepthTexture => entry with { Texture = TextureLayout(WgTextureSampleType.Depth, WgTextureViewDimension._2D) },
+            BindingResourceType.DepthTextureArray => entry with { Texture = TextureLayout(WgTextureSampleType.Depth, WgTextureViewDimension._2DArray) },
+            BindingResourceType.StorageTexture => entry with { StorageTexture = StorageTextureLayout(e, WgTextureViewDimension._2D) },
+            BindingResourceType.StorageTexture3D => entry with { StorageTexture = StorageTextureLayout(e, WgTextureViewDimension._3D) },
+            BindingResourceType.Sampler => entry with { Sampler = new WgSamplerBindingLayout { Type = WgSamplerBindingType.Filtering } },
+            BindingResourceType.ComparisonSampler => entry with { Sampler = new WgSamplerBindingLayout { Type = WgSamplerBindingType.Comparison } },
+            _ => throw new NotSupportedException($"Binding resource type '{e.Type}' is not supported yet."),
+        };
+    }
+
+    private static WgBufferBindingLayout BufferLayout(in BindGroupLayoutEntryDesc e, WgBufferBindingType type) =>
+        new() { Type = type, HasDynamicOffset = e.HasDynamicOffset, MinBindingSize = e.MinBufferSize };
+
+    private static WgTextureBindingLayout TextureLayout(WgTextureSampleType sampleType, WgTextureViewDimension dimension) =>
+        new() { SampleType = sampleType, ViewDimension = dimension };
+
+    private static WgStorageTextureBindingLayout StorageTextureLayout(in BindGroupLayoutEntryDesc e, WgTextureViewDimension dimension)
+    {
+        // WebGPU requires format + access in the LAYOUT for storage textures; the
+        // loader guarantees a concrete format (it throws when [format] is missing).
+        if (e.StorageFormat == TextureFormat.Undefined)
+            throw new InvalidOperationException($"StorageTexture binding {e.Binding} has no StorageFormat — the layout cannot be built.");
+        return new() { Access = ToWgpuAccess(e.Access), Format = FormatConversions.ToWgpu(e.StorageFormat), ViewDimension = dimension };
     }
 
     private static WgShaderStage ToWgpuVisibility(ShaderStage stage)
@@ -709,9 +602,7 @@ internal sealed partial class WebGpuDevice : IDisposable
                 dependencies.Add(lease);
                 layouts[i] = lease.Value;
             }
-            var native = Device.CreatePipelineLayout(new WgPipelineLayoutDescriptor { BindGroupLayouts = layouts })
-                ?? throw new InvalidOperationException("PipelineLayout creation returned null.");
-            References.Hold(native);
+            var native = Device.CreatePipelineLayout(new WgPipelineLayoutDescriptor { BindGroupLayouts = layouts });
             return new NativeResource<WgPipelineLayout>(native, dependencies);
         }
         catch
@@ -739,7 +630,7 @@ internal sealed partial class WebGpuDevice : IDisposable
                 layout = BuildPipelineLayout(explicitLayout);
                 dependencies.Add(layout);
             }
-            return new NativeResource<DeferredRenderPipeline>(BuildNativePipelineCore(desc, layout?.Native), dependencies);
+            return new NativeResource<DeferredRenderPipeline>(BuildNativePipelineCore(desc, layout?.Native ?? default), dependencies);
         }
         catch
         {
@@ -748,18 +639,23 @@ internal sealed partial class WebGpuDevice : IDisposable
         }
     }
 
+    /// <summary>Holds a shader's module for the pipeline built from it, and with it the module's place in the cache.</summary>
+    /// <remarks>A module of its own reference, cached or not: a pipeline may be built after its shader was destroyed, and
+    /// <see cref="PipelineCache"/> tells programs apart by the module's address, which Dawn reuses once it is freed.</remarks>
     private void RetainShader(ShaderHandle handle, List<IDisposable> dependencies)
     {
-        ResolveShader(handle);
+        var module = ResolveShader(handle);
+        module.AddRef();
+        dependencies.Add(module);
         if (_shaderModuleLeases.TryGetValue(handle, out var lease)) dependencies.Add(lease.Retain());
     }
 
-    private DeferredRenderPipeline BuildNativePipelineCore(in PipelineDesc desc, WgPipelineLayout? pipelineLayout)
+    private DeferredRenderPipeline BuildNativePipelineCore(in PipelineDesc desc, WgPipelineLayout pipelineLayout)
     {
         var vertex = ResolveShader(desc.VertexShader);
         // Depth-only pipelines (e.g. the shadow caster) carry no fragment shader → no color target.
         var hasFragment = desc.FragmentShader.IsValid;
-        var fragment = hasFragment ? ResolveShader(desc.FragmentShader) : default;
+        WgShaderModule? fragment = hasFragment ? ResolveShader(desc.FragmentShader) : null;
 
         var vertexLayouts = new WgVertexBufferLayout[desc.VertexLayouts.Length];
         var attributePool = new WgVertexAttribute[desc.VertexLayouts.Span.SumAttributes()];
@@ -785,7 +681,7 @@ internal sealed partial class WebGpuDevice : IDisposable
             {
                 ArrayStride = layout.Stride,
                 StepMode = FormatConversions.ToWgpu(layout.StepMode),
-                Attributes = new WebGpuSharp.WebGpuManagedSpan<WgVertexAttribute>(attributePool, attrStart, attrCount),
+                Attributes = attributePool.AsMemory(attrStart, attrCount),
             };
         }
 
@@ -833,30 +729,28 @@ internal sealed partial class WebGpuDevice : IDisposable
             {
                 Format = FormatConversions.ToWgpu(i == 0 ? desc.ColorFormat : additional[i - 1]),
                 Blend = blend,
-                WriteMask = WebGpuSharp.ColorWriteMask.All,
+                WriteMask = Paradise.WebGPU.ColorWriteMask.All,
             };
         }
 
-        var recipe = new RenderPipelineRecipe(
-            Device,
-            desc.Name ?? string.Empty,
-            pipelineLayout,
-            new WgVertexState
-            {
-                Module = vertex,
-                EntryPoint = string.IsNullOrEmpty(desc.VertexEntryPoint) ? "vs_main" : desc.VertexEntryPoint,
-                Buffers = new WebGpuSharp.WebGpuManagedSpan<WgVertexBufferLayout>(vertexLayouts),
-            },
-            new WgPrimitiveState
+        var recipe = new RenderPipelineRecipe
+        {
+            Device = Device,
+            Label = Encoding.UTF8.GetBytes(desc.Name ?? string.Empty),
+            Layout = pipelineLayout,
+            VertexModule = vertex,
+            VertexEntryPoint = Encoding.UTF8.GetBytes(string.IsNullOrEmpty(desc.VertexEntryPoint) ? "vs_main" : desc.VertexEntryPoint),
+            VertexBuffers = vertexLayouts,
+            Primitive = new WgPrimitiveState
             {
                 Topology = FormatConversions.ToWgpu(desc.Topology),
                 StripIndexFormat = desc.Topology == PrimitiveTopology.LineStrip || desc.Topology == PrimitiveTopology.TriangleStrip
                     ? FormatConversions.ToWgpu(desc.StripIndexFormat)
-                    : WebGpuSharp.IndexFormat.Undefined,
+                    : Paradise.WebGPU.IndexFormat.Undefined,
                 FrontFace = FormatConversions.ToWgpu(desc.FrontFace),
                 CullMode = FormatConversions.ToWgpu(desc.Cull),
             },
-            desc.DepthStencilFormat is { } depthFormat
+            DepthStencil = desc.DepthStencilFormat is { } depthFormat
                 ? new WgDepthStencilState
                 {
                     Format = FormatConversions.ToWgpu(depthFormat),
@@ -864,18 +758,13 @@ internal sealed partial class WebGpuDevice : IDisposable
                     DepthCompare = FormatConversions.ToWgpu(desc.DepthCompare),
                 }
                 : null,
-            new WgMultisampleState { Count = 1, Mask = uint.MaxValue },
             // Without a fragment stage the pipeline is depth-only, which WebGPU allows with a depth-stencil state.
-            hasFragment
-                ? new WgFragmentState
-                {
-                    Module = fragment!,
-                    EntryPoint = string.IsNullOrEmpty(desc.FragmentEntryPoint) ? "fs_main" : desc.FragmentEntryPoint,
-                    // A depth-only fragment stage (an alpha-tested caster) discards and writes no color.
-                    Targets = new WebGpuSharp.WebGpuManagedSpan<WgColorTargetState>(desc.WritesColor ? colorTargets : []),
-                }
-                : null);
-        return Defer(new DeferredRenderPipeline(recipe, References));
+            FragmentModule = fragment,
+            FragmentEntryPoint = Encoding.UTF8.GetBytes(string.IsNullOrEmpty(desc.FragmentEntryPoint) ? "fs_main" : desc.FragmentEntryPoint),
+            // A depth-only fragment stage (an alpha-tested caster) discards and writes no color.
+            ColorTargets = desc.WritesColor ? colorTargets : [],
+        };
+        return Defer(new DeferredRenderPipeline(recipe));
     }
 
     /// <summary>Maps a storage-texture access mode to the backend enum.</summary>
@@ -901,8 +790,9 @@ internal sealed partial class WebGpuDevice : IDisposable
                 pipelineLayout = BuildPipelineLayout(layout);
                 dependencies.Add(pipelineLayout);
             }
-            var recipe = new ComputePipelineRecipe(Device, string.Empty, pipelineLayout?.Native, ResolveShader(shader), entryPoint);
-            return new NativeResource<DeferredComputePipeline>(Defer(new DeferredComputePipeline(recipe, References)), dependencies);
+            var recipe = new ComputePipelineRecipe(Device, pipelineLayout?.Native ?? default, ResolveShader(shader),
+                Encoding.UTF8.GetBytes(entryPoint));
+            return new NativeResource<DeferredComputePipeline>(Defer(new DeferredComputePipeline(recipe)), dependencies);
         }
         catch
         {
@@ -927,14 +817,12 @@ internal sealed partial class WebGpuDevice : IDisposable
         return pipeline.Native ?? Resolve(pipeline);
     }
 
-    /// <summary>Invalidate the slot. Compute pipelines have no content cache, so detaching drops
-    /// the only managed reference — safe: WebGPU pipelines have no explicit destroy, and Dawn
-    /// refcounts in-flight GPU use.</summary>
-    public bool DetachComputePipeline(ComputePipelineHandle h)
+    /// <summary>Invalidates the slot and releases the pipeline: compute pipelines have no content cache, so it has no
+    /// other owner. Dawn keeps it for the work in flight.</summary>
+    public void DestroyComputePipeline(ComputePipelineHandle h)
     {
-        if (!ComputePipelines.Remove(h.Index, h.Generation)) return false;
+        if (!ComputePipelines.Remove(h.Index, h.Generation)) return;
         if (_computePipelineResources.Remove(h, out var resource)) resource.Dispose();
-        return true;
     }
 
     public PipelineHandle RegisterPipeline(DeferredRenderPipeline pipeline)
@@ -973,12 +861,12 @@ internal sealed partial class WebGpuDevice : IDisposable
         return pipeline;
     }
 
-    private TNative Resolve<TNative>(DeferredPipeline<TNative> pipeline) where TNative : class
+    private TNative Resolve<TNative>(DeferredPipeline<TNative> pipeline) where TNative : struct, IDisposable
     {
         // Without a builder every pipeline is built when it is created; one that is not was destroyed meanwhile.
         var builder = Builder ?? throw new InvalidOperationException("The pipeline was destroyed before it was built.");
         builder.Resolve(pipeline);
-        return pipeline.Native!;
+        return pipeline.Native!.Value;
     }
 
     /// <summary>Invalidates a pipeline slot; the renderer also releases its corresponding cache lease.</summary>
@@ -993,16 +881,10 @@ internal sealed partial class WebGpuDevice : IDisposable
     public ShaderHandle CreateShaderModule(in ShaderModuleDesc moduleDesc)
     {
         var key = new ShaderModuleCacheKey(moduleDesc.Wgsl, moduleDesc.EntryPoint, moduleDesc.Stage);
-        var lease = _shaderModuleCache.Acquire(key, () =>
-        {
-            var wgslDesc = new WgShaderModuleWGSLDescriptor { Code = key.Wgsl };
-            var module = Device.CreateShaderModuleWGSL(key.EntryPoint, in wgslDesc)
-                ?? throw new InvalidOperationException("ShaderModule creation returned null.");
-            References.Hold(module);
-            return module;
-        });
+        var lease = _shaderModuleCache.Acquire(key, () => CompileShader(Encoding.UTF8.GetBytes(key.Wgsl), key.EntryPoint));
         try
         {
+            lease.Value.AddRef();
             var (index, generation) = Shaders.Add(lease.Value);
             var handle = new ShaderHandle(index, generation);
             _shaderModuleLeases.Add(handle, lease);
@@ -1028,21 +910,28 @@ internal sealed partial class WebGpuDevice : IDisposable
         _shaderModuleLeases.Clear();
         Pipelines.Clear();
         ComputePipelines.Clear();
-        BindGroups.Clear();
-        Samplers.Clear();
-        TextureViews.Clear();
-        Textures.Clear();
-        Buffers.Clear();
-        Shaders.Clear();
+        ReleaseAll(BindGroups);
+        ReleaseAll(Samplers);
+        ReleaseAll(TextureViews);
+        ReleaseAll(Textures);
+        ReleaseAll(Buffers);
+        ReleaseAll(Shaders);
         _shaderModuleCache.Clear();
         _bindGroupLayoutCache.Clear();
-        // Destroy device-owned GPU resources even when a host retains NativeDevice. The safe
-        // wrapper still owns the native handle; releasing that borrowed handle would double-free it.
-        WebGpuSharp.Marshalling.WebGPUMarshal.GetHandle(Device).Destroy();
-        GC.KeepAlive(Device);
-        References.Release();
-        if (_memoryPressure > 0) GC.RemoveMemoryPressure(_memoryPressure);
+        // Frees the GPU storage of what a host made on NativeDevice and still holds, and waits for the builds in flight.
+        Device.Destroy();
+        Builder?.ReleaseAbandoned();
+        Queue.Dispose();
+        Device.Dispose();
+        Adapter.Dispose();
+        Instance.Dispose();
         DawnDevice.Release(_callbackSink);
+    }
+
+    private static void ReleaseAll<T>(SlotTable<T> table) where T : IDisposable
+    {
+        foreach (var native in table.Values()) native.Dispose();
+        table.Clear();
     }
 
     // These arrive from Dawn on a foreign thread. Their callers decode the UTF-8 message only
@@ -1050,20 +939,27 @@ internal sealed partial class WebGpuDevice : IDisposable
     // something here, and [LoggerMessage] can only guard the latter.
 
     [LoggerMessage(EventId = 61, Level = LogLevel.Error, Message = "{ErrorType}: {Text}")]
-    internal static partial void LogUncapturedError(ILogger logger, WebGpuSharp.ErrorType errorType, string text);
+    internal static partial void LogUncapturedError(ILogger logger, Paradise.WebGPU.ErrorType errorType, string text);
 
     /// <remarks>Critical, not Error: an uncaptured error is one bad call, a lost device is the end
     /// of rendering on this device.</remarks>
     [LoggerMessage(EventId = 62, Level = LogLevel.Critical, Message = "device lost ({Reason}): {Text}")]
-    internal static partial void LogDeviceLost(ILogger logger, WebGpuSharp.DeviceLostReason reason, string text);
+    internal static partial void LogDeviceLost(ILogger logger, Paradise.WebGPU.DeviceLostReason reason, string text);
 
     /// <remarks>Logged once a device: Dawn compiles what the cache could not give it.</remarks>
     [LoggerMessage(EventId = 63, Level = LogLevel.Warning, Message = "the pipeline cache failed; Dawn compiles without it")]
     internal static partial void LogPipelineCacheFailed(ILogger logger, Exception error);
 }
 
-/// <summary>Stores a native texture and its default full view.</summary>
-internal sealed record TextureEntry(WgTexture Texture, WgTextureView View);
+/// <summary>Owns a native texture and its default full view.</summary>
+internal readonly record struct TextureEntry(WgTexture Texture, WgTextureView View) : IDisposable
+{
+    public void Dispose()
+    {
+        View.Dispose();
+        Texture.Dispose();
+    }
+}
 
 internal static class VertexLayoutExtensions
 {

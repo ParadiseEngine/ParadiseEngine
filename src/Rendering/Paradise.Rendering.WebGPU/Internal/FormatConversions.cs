@@ -1,21 +1,21 @@
 using System;
-using WgVertexFormat = WebGpuSharp.VertexFormat;
-using WgPrimitiveTopology = WebGpuSharp.PrimitiveTopology;
-using WgIndexFormat = WebGpuSharp.IndexFormat;
-using WgVertexStepMode = WebGpuSharp.VertexStepMode;
-using WgBufferUsage = WebGpuSharp.BufferUsage;
-using WgTextureFormat = WebGpuSharp.TextureFormat;
-using WgTextureUsage = WebGpuSharp.TextureUsage;
-using WgTextureDimension = WebGpuSharp.TextureDimension;
-using WgAddressMode = WebGpuSharp.AddressMode;
-using WgFilterMode = WebGpuSharp.FilterMode;
-using WgMipmapFilterMode = WebGpuSharp.MipmapFilterMode;
-using WgCompareFunction = WebGpuSharp.CompareFunction;
-using WgTextureViewDimension = WebGpuSharp.TextureViewDimension;
+using WgVertexFormat = Paradise.WebGPU.VertexFormat;
+using WgPrimitiveTopology = Paradise.WebGPU.PrimitiveTopology;
+using WgIndexFormat = Paradise.WebGPU.IndexFormat;
+using WgVertexStepMode = Paradise.WebGPU.VertexStepMode;
+using WgBufferUsage = Paradise.WebGPU.BufferUsage;
+using WgTextureFormat = Paradise.WebGPU.TextureFormat;
+using WgTextureUsage = Paradise.WebGPU.TextureUsage;
+using WgTextureDimension = Paradise.WebGPU.TextureDimension;
+using WgAddressMode = Paradise.WebGPU.AddressMode;
+using WgFilterMode = Paradise.WebGPU.FilterMode;
+using WgMipmapFilterMode = Paradise.WebGPU.MipmapFilterMode;
+using WgCompareFunction = Paradise.WebGPU.CompareFunction;
+using WgTextureViewDimension = Paradise.WebGPU.TextureViewDimension;
 
 namespace Paradise.Rendering.WebGPU.Internal;
 
-/// <summary>Maps rendering enum values explicitly to and from WebGPUSharp enums.</summary>
+/// <summary>Maps rendering enum values explicitly to and from WebGPU's.</summary>
 /// <remarks>Numeric casts would depend on the libraries sharing enum values. Texture conversion
 /// from WebGPU supports only its explicitly listed subset of the forward mappings.</remarks>
 internal static class FormatConversions
@@ -43,18 +43,18 @@ internal static class FormatConversions
         _ => throw new NotSupportedException($"Vertex format '{f}' has no WebGPU mapping."),
     };
 
-    public static WebGpuSharp.FrontFace ToWgpu(FrontFace f) => f switch
+    public static Paradise.WebGPU.FrontFace ToWgpu(FrontFace f) => f switch
     {
-        FrontFace.CounterClockwise => WebGpuSharp.FrontFace.CCW,
-        FrontFace.Clockwise => WebGpuSharp.FrontFace.CW,
+        FrontFace.CounterClockwise => Paradise.WebGPU.FrontFace.CCW,
+        FrontFace.Clockwise => Paradise.WebGPU.FrontFace.CW,
         _ => throw new NotSupportedException($"Front face '{f}' has no WebGPU mapping."),
     };
 
-    public static WebGpuSharp.CullMode ToWgpu(CullMode c) => c switch
+    public static Paradise.WebGPU.CullMode ToWgpu(CullMode c) => c switch
     {
-        CullMode.None => WebGpuSharp.CullMode.None,
-        CullMode.Front => WebGpuSharp.CullMode.Front,
-        CullMode.Back => WebGpuSharp.CullMode.Back,
+        CullMode.None => Paradise.WebGPU.CullMode.None,
+        CullMode.Front => Paradise.WebGPU.CullMode.Front,
+        CullMode.Back => Paradise.WebGPU.CullMode.Back,
         _ => throw new NotSupportedException($"Cull mode '{c}' has no WebGPU mapping."),
     };
 
@@ -137,9 +137,9 @@ internal static class FormatConversions
 
     public static WgTextureDimension ToWgpu(TextureDimension d) => d switch
     {
-        TextureDimension.D1 => WgTextureDimension.D1,
-        TextureDimension.D2 => WgTextureDimension.D2,
-        TextureDimension.D3 => WgTextureDimension.D3,
+        TextureDimension.D1 => WgTextureDimension._1D,
+        TextureDimension.D2 => WgTextureDimension._2D,
+        TextureDimension.D3 => WgTextureDimension._3D,
         _ => throw new NotSupportedException($"Texture dimension '{d}' has no WebGPU mapping."),
     };
 
@@ -180,10 +180,10 @@ internal static class FormatConversions
 
     public static WgTextureViewDimension ToWgpu(TextureViewDimension d) => d switch
     {
-        TextureViewDimension.D2 => WgTextureViewDimension.D2,
-        TextureViewDimension.D2Array => WgTextureViewDimension.D2Array,
+        TextureViewDimension.D2 => WgTextureViewDimension._2D,
+        TextureViewDimension.D2Array => WgTextureViewDimension._2DArray,
         TextureViewDimension.Cube => WgTextureViewDimension.Cube,
-        TextureViewDimension.D3 => WgTextureViewDimension.D3,
+        TextureViewDimension.D3 => WgTextureViewDimension._3D,
         _ => throw new NotSupportedException($"Texture view dimension '{d}' has no WebGPU mapping."),
     };
 

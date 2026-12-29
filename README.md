@@ -52,7 +52,7 @@ All packages are published to NuGet from a single version tag — the libraries 
 | Package | NuGet | Description |
 | --- | --- | --- |
 | [Paradise.Rendering](src/Rendering/Paradise.Rendering) | [![NuGet](https://img.shields.io/nuget/v/Paradise.Rendering.svg)](https://www.nuget.org/packages/Paradise.Rendering) | Backend-agnostic rendering data contract: handles, descriptors, reflection records |
-| [Paradise.Rendering.WebGPU](src/Rendering/Paradise.Rendering.WebGPU) | [![NuGet](https://img.shields.io/nuget/v/Paradise.Rendering.WebGPU.svg)](https://www.nuget.org/packages/Paradise.Rendering.WebGPU) | WebGPU (Dawn) backend via WebGPUSharp |
+| [Paradise.Rendering.WebGPU](src/Rendering/Paradise.Rendering.WebGPU) | [![NuGet](https://img.shields.io/nuget/v/Paradise.Rendering.WebGPU.svg)](https://www.nuget.org/packages/Paradise.Rendering.WebGPU) | WebGPU (Dawn) backend via our own binding, Paradise.WebGPU |
 | [Paradise.Rendering.Vulkan](src/Rendering/Paradise.Rendering.Vulkan) | [![NuGet](https://img.shields.io/nuget/v/Paradise.Rendering.Vulkan.svg)](https://www.nuget.org/packages/Paradise.Rendering.Vulkan) | Native Vulkan 1.3 backend with ray queries and pipelines, mesh shaders, bindless, async compute, indirect count, timestamps, subgroups and 64-bit atomics where the device has them |
 | [Paradise.Rendering.Browser](src/Rendering/Paradise.Rendering.Browser) | [![NuGet](https://img.shields.io/nuget/v/Paradise.Rendering.Browser.svg)](https://www.nuget.org/packages/Paradise.Rendering.Browser) | WebAssembly WebGPU backend with a bundled JavaScript bridge |
 | [Paradise.Geometry](src/Foundation/Paradise.Geometry) | [![NuGet](https://img.shields.io/nuget/v/Paradise.Geometry.svg)](https://www.nuget.org/packages/Paradise.Geometry) | Wide quantized BVHs with CPU construction and reference traversal |
@@ -148,8 +148,6 @@ and shader/tool imports. NuGet package IDs and assembly names are unchanged.
 - `src/Slang.targets` — Slang → WGSL shader toolchain (downloads a pinned `slangc` per
   `tools/slang/slang.manifest.json`, compiles and embeds shaders at build time).
 - `src/Ktx.targets` — libktx native-library staging for platforms not covered by Ktx2.NET.
-- `third_party/dawn/` — Dawn built with DXC for win-x64, which `Paradise.Rendering.WebGPU` ships in
-  place of WebGPUSharp's; `tools/dawn/` holds its pinned commit, patches and build script.
 - `tools/slang/`, `tools/ktx/` — pinned external toolchains (manifest + bootstrap) for the
   Slang shader compiler and the `ktx create` CLI the texture step shells out to.
   `paradise tools doctor` reports both; `paradise tools install <ktx|slang>` fetches one.
@@ -182,9 +180,8 @@ failure instead, as CI does. `1` accepts any adapter, a software one included (l
 SwiftShader). `PARADISE_REQUIRE_GPU=hardware` also fails a GPU test that got a software adapter,
 naming it: use it for a run that is to verify something on a GPU, since Dawn and Vulkan hand out a
 software adapter without a word when the GPU or its driver is down. Every GPU run prints the
-adapter, driver and backend it used, as `GPU adapter: ...`. On Linux the Dawn library needs LLVM's C++ runtime (`libc++1`,
-`libc++abi1`, `libunwind-<llvm>`), and a machine without a GPU can use Mesa's lavapipe
-(`mesa-vulkan-drivers`, `libvulkan1`). CI also runs every Coyote runner and the CPU suite on Windows.
+adapter, driver and backend it used, as `GPU adapter: ...`. On Linux the Dawn library needs only glibc 2.28 and the
+Vulkan loader (`libvulkan1`), and a machine without a GPU can use Mesa's lavapipe (`mesa-vulkan-drivers`). CI also runs every Coyote runner and the CPU suite on Windows.
 The macOS lanes (the CPU suite, and the GPU suite on Metal) run only before a release, or when the .NET Test workflow is
 started by hand. NuGet publishing is gated on all of it.
 
@@ -436,7 +433,8 @@ reasoning behind each pin.
 | Library | License | Used for |
 | --- | --- | --- |
 | [Microsoft.CodeAnalysis.CSharp](https://www.nuget.org/packages/Microsoft.CodeAnalysis.CSharp) (Roslyn) | MIT | Source generators (ECS, BT, Authoring) and their tests |
-| [WebGPUSharp](https://www.nuget.org/packages/WebGPUSharp) | MIT | Dawn/WebGPU bindings for `Paradise.Rendering.WebGPU` |
+| [Paradise.WebGPU](https://github.com/ParadiseEngine/Paradise.WebGPU) | MIT | Our binding of WebGPU for `Paradise.Rendering.WebGPU`, `Paradise.Ui.ImGui` and `Paradise.Ui.Noesis`, a fork of Olve.WebGPU |
+| [Paradise.WebGPU.Native](https://www.nuget.org/packages/Paradise.WebGPU.Native) | MIT, BSD-3-Clause and Apache-2.0 | Dawn, the WebGPU implementation it binds; brings Microsoft's DXC (`Microsoft.Direct3D.DXC`) on Windows |
 | [Vortice.Vulkan](https://www.nuget.org/packages/Vortice.Vulkan) and [Vortice.VulkanMemoryAllocator](https://www.nuget.org/packages/Vortice.VulkanMemoryAllocator) | MIT | Vulkan and VMA bindings for `Paradise.Rendering.Vulkan` |
 | [Noesis.GUI](https://www.nuget.org/packages/Noesis.GUI) | Commercial (requires a NoesisGUI licence) | NoesisGUI (XAML) player-facing UI, `Paradise.Ui.Noesis` |
 | [Paradise.ImGui](https://www.nuget.org/packages/Paradise.ImGui) | MIT (Hexa.NET naming clause) | Dear ImGui binding for debug/dev tooling, `Paradise.Ui.ImGui`; our unofficial [fork](https://github.com/ParadiseEngine/Paradise.ImGui) of Hexa.NET.ImGui |
@@ -460,8 +458,6 @@ Not on NuGet, vendored/downloaded by the build itself:
 | Slang (`slangc`) | Apache-2.0 WITH LLVM-exception | Slang → WGSL and SPIR-V shader compilation, via `src/Slang.targets` |
 | libktx (`ktx` CLI) | Apache-2.0 | KTX2 texture creation, via `src/Ktx.targets` |
 | libktx (static wasm archive) | Apache-2.0 | Browser KTX2 transcoding, linked into `dotnet.native.wasm` from `third_party/ktx/browser-wasm` |
-| [Dawn](https://dawn.googlesource.com/dawn) (`webgpu_dawn.dll`, win-x64) | BSD-3-Clause | WebGPU implementation built with DXC, shipped in `Paradise.Rendering.WebGPU` from `third_party/dawn` |
-| [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler) (`dxcompiler.dll`, win-x64) | NCSA | D3D12 shader compilation in that Dawn |
 | Audiokinetic Wwise | Commercial (requires a Wwise licence) | Native audio engine behind `Paradise.Audio.Wwise` (requires a licensed local SDK) |
 
 ## Releasing

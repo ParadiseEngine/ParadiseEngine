@@ -331,8 +331,8 @@ public partial class LayeredMaterialTests
 
     private static bool IsMetal(IReadbackRenderer backend) => backend switch
     {
-        WebGpuRenderer webGpu => webGpu.NativeDevice.GetAdapterInfo(out var adapter) == WebGpuSharp.Status.Success
-            && adapter.BackendType == WebGpuSharp.BackendType.Metal,
+        WebGpuRenderer webGpu => webGpu.NativeDevice.GetAdapterInfo(out var adapter) == Paradise.WebGPU.Status.Success
+            && adapter.BackendType == Paradise.WebGPU.BackendType.Metal,
         // Through MoltenVK, which draws with Metal: not measured, and allowed what Dawn on Metal is.
         VulkanRenderer => OperatingSystem.IsMacOS(),
         _ => false,

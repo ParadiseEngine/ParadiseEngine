@@ -1,14 +1,14 @@
 using System;
-using WgSurface = WebGpuSharp.Surface;
-using WgTextureFormat = WebGpuSharp.TextureFormat;
-using WgTextureUsage = WebGpuSharp.TextureUsage;
-using WgSurfaceConfiguration = WebGpuSharp.SurfaceConfiguration;
-using WgCompositeAlphaMode = WebGpuSharp.CompositeAlphaMode;
-using WgPresentMode = WebGpuSharp.PresentMode;
+using WgSurface = Paradise.WebGPU.Surface;
+using WgTextureFormat = Paradise.WebGPU.TextureFormat;
+using WgTextureUsage = Paradise.WebGPU.TextureUsage;
+using WgSurfaceConfiguration = Paradise.WebGPU.SurfaceConfiguration;
+using WgCompositeAlphaMode = Paradise.WebGPU.CompositeAlphaMode;
+using WgPresentMode = Paradise.WebGPU.PresentMode;
 
 namespace Paradise.Rendering.WebGPU.Internal;
 
-/// <summary>Owns a configured WebGPU <see cref="WgSurface"/>: chosen swapchain format, current
+/// <summary>Owns a WebGPU <see cref="WgSurface"/> and its configuration: chosen swapchain format, current
 /// width/height, and reconfiguration on resize.</summary>
 internal sealed class SurfaceState : IDisposable
 {
@@ -39,8 +39,8 @@ internal sealed class SurfaceState : IDisposable
         Width = width == 0 ? 1 : width;
         Height = height == 0 ? 1 : height;
 
-        var caps = surface.GetCapabilities(device.Adapter)
-            ?? throw new InvalidOperationException("Surface.GetCapabilities returned null for the chosen adapter.");
+        if (surface.GetCapabilities(device.Adapter, out var caps) != Paradise.WebGPU.Status.Success)
+            throw new InvalidOperationException("The chosen adapter does not report the surface's capabilities.");
         var formats = caps.Formats;
         Format = formats.Length > 0 ? formats[0] : WgTextureFormat.BGRA8Unorm;
         // Asked for only if the surface says it can — requesting an unsupported usage fails
@@ -67,7 +67,7 @@ internal sealed class SurfaceState : IDisposable
 
     private void Configure()
     {
-        var config = new WgSurfaceConfiguration
+        _surface.Configure(new WgSurfaceConfiguration
         {
             Device = _device.Device,
             Format = Format,
@@ -80,8 +80,7 @@ internal sealed class SurfaceState : IDisposable
             PresentMode = WgPresentMode.Fifo,
             Width = Width,
             Height = Height,
-        };
-        _surface.Configure(in config);
+        });
     }
 
     public void Dispose()
@@ -89,5 +88,6 @@ internal sealed class SurfaceState : IDisposable
         if (_disposed) return;
         _disposed = true;
         _surface.Unconfigure();
+        _surface.Dispose();
     }
 }

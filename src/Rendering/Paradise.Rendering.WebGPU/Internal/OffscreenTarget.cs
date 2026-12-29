@@ -1,35 +1,29 @@
 using System;
-using WebGpuSharp.Marshalling;
-using WgTextureViewHandle = WebGpuSharp.FFI.TextureViewHandle;
-using WgExtent3D = WebGpuSharp.Extent3D;
-using WgTexture = WebGpuSharp.Texture;
-using WgTextureDescriptor = WebGpuSharp.TextureDescriptor;
-using WgTextureDimension = WebGpuSharp.TextureDimension;
-using WgTextureFormat = WebGpuSharp.TextureFormat;
-using WgTextureUsage = WebGpuSharp.TextureUsage;
-using WgTextureView = WebGpuSharp.TextureView;
+using WgDevice = Paradise.WebGPU.Device;
+using WgExtent3D = Paradise.WebGPU.Extent3D;
+using WgTexture = Paradise.WebGPU.Texture;
+using WgTextureDescriptor = Paradise.WebGPU.TextureDescriptor;
+using WgTextureDimension = Paradise.WebGPU.TextureDimension;
+using WgTextureFormat = Paradise.WebGPU.TextureFormat;
+using WgTextureUsage = Paradise.WebGPU.TextureUsage;
+using WgTextureView = Paradise.WebGPU.TextureView;
 
 namespace Paradise.Rendering.WebGPU.Internal;
 
 /// <summary>Owns a persistent offscreen target for rendering without a display.</summary>
-/// <remarks>CopySrc permits readback after a frame; the texture remains valid until resize or
-/// disposal. Its one view is a raw handle released with the texture, since WebGPUSharp's wrapper
-/// can only be freed by a finalizer; a wrapper is made only for a host pass that asks.</remarks>
+/// <remarks>CopySrc permits readback after a frame; the texture and its one view remain valid until
+/// resize or disposal.</remarks>
 internal sealed class OffscreenTarget : IPresentationTarget
 {
-    private readonly WebGpuDevice _device;
+    private readonly WgDevice _device;
     private WgTexture _texture;
-    private WgTextureViewHandle _view;
-    private WgTextureView? _viewWrapper;
+    private WgTextureView _view;
     private bool _disposed;
 
     public OffscreenTarget(WebGpuDevice device, uint width, uint height)
     {
-        _device = device;
-        Width = width == 0 ? 1 : width;
-        Height = height == 0 ? 1 : height;
-        _texture = Create(device, Width, Height);
-        _view = WebGPUMarshal.GetHandle(_texture).CreateView();
+        _device = device.Device;
+        Create(width == 0 ? 1 : width, height == 0 ? 1 : height);
     }
 
     public TextureFormat ColorFormat => TextureFormat.Bgra8Unorm;
@@ -58,23 +52,16 @@ internal sealed class OffscreenTarget : IPresentationTarget
             return;
         }
 
-        ReleaseView();
-        _texture.Destroy();
-        Width = width;
-        Height = height;
-        _texture = Create(_device, width, height);
-        _view = WebGPUMarshal.GetHandle(_texture).CreateView();
+        Release();
+        Create(width, height);
     }
 
     /// <summary>The persistent texture's one view, made with the texture.</summary>
-    public bool TryAcquireView(out WgTextureViewHandle view)
+    public bool TryAcquireView(out WgTextureView view)
     {
         view = _view;
         return true;
     }
-
-    /// <remarks>The wrapper takes its own reference, released by its finalizer.</remarks>
-    public WgTextureView CurrentView => _viewWrapper ??= _view.ToSafeHandle()!;
 
     /// <summary>Nothing to present to. The frame is finished and simply stays in the texture,
     /// which is where <c>ReadbackColor</c> finds it.</summary>
@@ -89,32 +76,31 @@ internal sealed class OffscreenTarget : IPresentationTarget
             return;
         }
         _disposed = true;
-        ReleaseView();
-        _texture.Destroy();
+        Release();
     }
 
-    private void ReleaseView()
+    private void Release()
     {
         _view.Dispose();
+        _texture.Destroy();
+        _texture.Dispose();
         _view = default;
-        _viewWrapper = null;
+        _texture = default;
     }
 
-    private static WgTexture Create(WebGpuDevice device, uint width, uint height)
+    private void Create(uint width, uint height)
     {
-        var desc = new WgTextureDescriptor
+        Width = width;
+        Height = height;
+        _texture = _device.CreateTexture(new WgTextureDescriptor
         {
-            Label = "ParadiseHeadlessTarget",
-            Size = new WgExtent3D(width, height, 1),
-            MipLevelCount = 1,
-            SampleCount = 1,
-            Dimension = WgTextureDimension.D2,
+            Label = "ParadiseHeadlessTarget"u8,
+            Size = new WgExtent3D { Width = width, Height = height },
+            Dimension = WgTextureDimension._2D,
             Format = WgTextureFormat.BGRA8Unorm,
             // CopySrc is the whole point: without it the finished frame cannot be copied out.
             Usage = WgTextureUsage.RenderAttachment | WgTextureUsage.CopySrc,
-        };
-        var texture = device.Device.CreateTexture(in desc);
-        device.References.Hold(texture);
-        return texture;
+        });
+        _view = _texture.CreateView();
     }
 }

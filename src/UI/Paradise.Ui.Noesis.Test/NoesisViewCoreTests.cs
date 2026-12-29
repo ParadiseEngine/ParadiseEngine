@@ -1,5 +1,5 @@
 using Paradise.Windowing;
-using WebGpuSharp;
+using Paradise.WebGPU;
 using Zio;
 using Zio.FileSystems;
 
@@ -39,35 +39,7 @@ public class NoesisViewCoreTests
         return content;
     }
 
-    private static Device? TryCreateDevice()
-    {
-        try
-        {
-            var instance = WebGPU.CreateInstance();
-            if (instance is null) return null;
-            var options = new RequestAdapterOptions
-            {
-                CompatibleSurface = null!,
-                PowerPreference = PowerPreference.HighPerformance,
-                FeatureLevel = FeatureLevel.Core,
-            };
-            var adapter = instance.RequestAdapterSync(in options, 10_000_000_000UL);
-            if (adapter is null) return null;
-            var desc = new DeviceDescriptor
-            {
-                Label = "Paradise.Ui.Noesis.Test",
-                UncapturedErrorCallback = static (type, message) =>
-                    Console.Error.WriteLine($"[NoesisHostTest][wgpu {type}] {message.ToString()}"),
-            };
-            var device = adapter.RequestDeviceSync(in desc, 10_000_000_000UL);
-            return device is null ? null : GpuRequirement.Accept(device, Paradise.Rendering.WebGPU.WebGpuRenderer.DescribeAdapter(device));
-        }
-        catch (DllNotFoundException ex)
-        {
-            GpuRequirement.Skip($"WebGPU native library not loadable on this host: {ex.Message}");
-            return null;
-        }
-    }
+    private static WebGpuTestDevice? TryCreateDevice() => WebGpuTestDevice.TryCreate("Paradise.Ui.Noesis.Test");
 
     [Test]
     public async Task sim_tick_creates_the_view_and_applies_the_data_context()
@@ -206,16 +178,12 @@ public class NoesisViewCoreTests
     }
 
     [Test]
-    [Arguments(WebGpuSharp.TextureFormat.RGBA8Unorm)]
-    [Arguments(WebGpuSharp.TextureFormat.BGRA8Unorm)]
-    public async Task frames_after_a_noesis_overlay_still_reach_the_target(WebGpuSharp.TextureFormat format)
+    [Arguments(Paradise.WebGPU.TextureFormat.RGBA8Unorm)]
+    [Arguments(Paradise.WebGPU.TextureFormat.BGRA8Unorm)]
+    public async Task frames_after_a_noesis_overlay_still_reach_the_target(Paradise.WebGPU.TextureFormat format)
     {
-        var device = TryCreateDevice();
-        if (device is null)
-        {
-            GpuRequirement.Skip("No WebGPU adapter available.");
-            return;
-        }
+        using var gpu = TryCreateDevice();
+        if (gpu is null) return;
 
         // Opacity group => RenderOffscreen records into an offscreen surface first — the same
         // path whose state must not affect the following scene frame.
@@ -230,7 +198,7 @@ public class NoesisViewCoreTests
             </Grid>
             """;
         var core = new NoesisViewCore(MountXaml(opacityXaml), XamlPath, 128, 128);
-        var overlay = new NoesisOverlayRenderer(core, device, format);
+        using var overlay = new NoesisOverlayRenderer(core, gpu.Device, format);
         try
         {
             core.Input.Tick(0.0);
@@ -241,38 +209,15 @@ public class NoesisViewCoreTests
             return;
         }
 
-        var target = device.CreateTexture(new TextureDescriptor
-        {
-            Label = "NoesisHostTest.FrozenTarget",
-            Size = new Extent3D(128, 128, 1),
-            Format = format,
-            Usage = TextureUsage.RenderAttachment | TextureUsage.CopySrc,
-            MipLevelCount = 1,
-            SampleCount = 1,
-            Dimension = TextureDimension.D2,
-        })!;
-        var targetView = target.CreateView()!;
-        var queue = device.GetQueue()!;
+        using var target = gpu.CreateTarget("NoesisHostTest.FrozenTarget", 128, 128, format);
+        using var targetView = target.CreateView();
 
         void SubmitFrame(double r, double g, double b, bool withOverlay)
         {
-            var encoder = device.CreateCommandEncoder()!;
-            var colors = new RenderPassColorAttachment[]
-            {
-                new()
-                {
-                    View = targetView,
-                    LoadOp = LoadOp.Clear,
-                    StoreOp = StoreOp.Store,
-                    ClearValue = new WebGpuSharp.Color(r, g, b, 1.0),
-                    DepthSlice = null,
-                },
-            };
-            var desc = new RenderPassDescriptor { ColorAttachments = colors };
-            encoder.BeginRenderPass(in desc).End();
+            using var encoder = gpu.Device.CreateCommandEncoder();
+            WebGpuTestDevice.Clear(encoder, targetView, new Paradise.WebGPU.Color { R = r, G = g, B = b, A = 1 });
             if (withOverlay) overlay.RecordOverlay(encoder, targetView);
-            queue.Submit(encoder.Finish()!);
-            queue.OnSubmittedWorkSync(5_000_000_000UL);
+            gpu.Submit(encoder);
         }
 
         // Reads (corner green, center green): byte 1 is G in both RGBA8 and BGRA8.
@@ -281,35 +226,9 @@ public class NoesisViewCoreTests
         // sharply from a pure red or pure green clear).
         (byte CornerG, byte CornerA, byte CenterG) ReadPixels()
         {
-            const uint padded = 512; // 128 * 4
-            var buffer = device.CreateBuffer(new BufferDescriptor
-            {
-                Label = "NoesisHostTest.FrozenReadback",
-                Size = padded * 128,
-                Usage = BufferUsage.MapRead | BufferUsage.CopyDst,
-                MappedAtCreation = false,
-            })!;
-            var enc = device.CreateCommandEncoder()!;
-            var src = new TexelCopyTextureInfo { Texture = target, MipLevel = 0 };
-            var dst = new TexelCopyBufferInfo
-            {
-                Buffer = buffer,
-                Layout = new TexelCopyBufferLayout { Offset = 0, BytesPerRow = padded, RowsPerImage = 128 },
-            };
-            var extent = new Extent3D(128, 128, 1);
-            enc.CopyTextureToBuffer(in src, in dst, in extent);
-            queue.Submit(enc.Finish()!);
-            queue.OnSubmittedWorkSync(5_000_000_000UL);
-            byte corner = 0, cornerA = 0, center = 0;
-            buffer.MapSync(MapMode.Read, 0, padded * 128, 5_000);
-            buffer.GetConstMappedRange(0, padded * 128, (ReadOnlySpan<byte> mapped) =>
-            {
-                corner = mapped[1];
-                cornerA = mapped[3]; // alpha: 255 when any opaque clear landed, 0 on a never-written texture
-                center = mapped[(int)(64 * padded + 64 * 4 + 1)];
-            });
-            buffer.Unmap();
-            return (corner, cornerA, center);
+            var pixels = gpu.Read(target, 128, 128);
+            // alpha: 255 when any opaque clear landed, 0 on a never-written texture
+            return (pixels[1], pixels[3], pixels[(64 * 128 + 64) * 4 + 1]);
         }
 
         // Frame one draws an overlay on red; frame two clears green. Check center content and
@@ -329,15 +248,11 @@ public class NoesisViewCoreTests
     }
 
     [Test]
-    [Arguments(WebGpuSharp.TextureFormat.BGRA8Unorm)]
-    public async Task concurrent_sim_ticks_do_not_freeze_the_target(WebGpuSharp.TextureFormat format)
+    [Arguments(Paradise.WebGPU.TextureFormat.BGRA8Unorm)]
+    public async Task concurrent_sim_ticks_do_not_freeze_the_target(Paradise.WebGPU.TextureFormat format)
     {
-        var device = TryCreateDevice();
-        if (device is null)
-        {
-            GpuRequirement.Skip("No WebGPU adapter available.");
-            return;
-        }
+        using var gpu = TryCreateDevice();
+        if (gpu is null) return;
 
         const string opacityXaml = """
             <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -350,7 +265,7 @@ public class NoesisViewCoreTests
             </Grid>
             """;
         var core = new NoesisViewCore(MountXaml(opacityXaml), XamlPath, 128, 128);
-        var overlay = new NoesisOverlayRenderer(core, device, format);
+        using var overlay = new NoesisOverlayRenderer(core, gpu.Device, format);
 
         // Sim thread: creates the view on its own thread (pinning its dispatcher there, like
         // the game's 60 Hz sim thread) and keeps updating it while the main thread renders.
@@ -376,69 +291,21 @@ public class NoesisViewCoreTests
         { IsBackground = true, Name = "test-sim" };
         sim.Start();
 
-        var target = device.CreateTexture(new TextureDescriptor
-        {
-            Label = "NoesisHostTest.ThreadTarget",
-            Size = new Extent3D(128, 128, 1),
-            Format = format,
-            Usage = TextureUsage.RenderAttachment | TextureUsage.CopySrc,
-            MipLevelCount = 1,
-            SampleCount = 1,
-            Dimension = TextureDimension.D2,
-        })!;
-        var targetView = target.CreateView()!;
-        var queue = device.GetQueue()!;
+        using var target = gpu.CreateTarget("NoesisHostTest.ThreadTarget", 128, 128, format);
+        using var targetView = target.CreateView();
 
         void SubmitFrame(double r, double g, double b, bool withOverlay)
         {
-            var encoder = device.CreateCommandEncoder()!;
-            var colors = new RenderPassColorAttachment[]
-            {
-                new()
-                {
-                    View = targetView,
-                    LoadOp = LoadOp.Clear,
-                    StoreOp = StoreOp.Store,
-                    ClearValue = new WebGpuSharp.Color(r, g, b, 1.0),
-                    DepthSlice = null,
-                },
-            };
-            var desc = new RenderPassDescriptor { ColorAttachments = colors };
-            encoder.BeginRenderPass(in desc).End();
+            using var encoder = gpu.Device.CreateCommandEncoder();
+            WebGpuTestDevice.Clear(encoder, targetView, new Paradise.WebGPU.Color { R = r, G = g, B = b, A = 1 });
             if (withOverlay) overlay.RecordOverlay(encoder, targetView);
-            queue.Submit(encoder.Finish()!);
+            gpu.Submit(encoder);
         }
 
         (byte CornerG, byte CenterG) ReadPixels()
         {
-            const uint padded = 512;
-            var buffer = device.CreateBuffer(new BufferDescriptor
-            {
-                Label = "NoesisHostTest.ThreadReadback",
-                Size = padded * 128,
-                Usage = BufferUsage.MapRead | BufferUsage.CopyDst,
-                MappedAtCreation = false,
-            })!;
-            var enc = device.CreateCommandEncoder()!;
-            var src = new TexelCopyTextureInfo { Texture = target, MipLevel = 0 };
-            var dst = new TexelCopyBufferInfo
-            {
-                Buffer = buffer,
-                Layout = new TexelCopyBufferLayout { Offset = 0, BytesPerRow = padded, RowsPerImage = 128 },
-            };
-            var extent = new Extent3D(128, 128, 1);
-            enc.CopyTextureToBuffer(in src, in dst, in extent);
-            queue.Submit(enc.Finish()!);
-            queue.OnSubmittedWorkSync(5_000_000_000UL);
-            byte corner = 0, center = 0;
-            buffer.MapSync(MapMode.Read, 0, padded * 128, 5_000);
-            buffer.GetConstMappedRange(0, padded * 128, (ReadOnlySpan<byte> mapped) =>
-            {
-                corner = mapped[1];
-                center = mapped[(int)(64 * padded + 64 * 4 + 1)];
-            });
-            buffer.Unmap();
-            return (corner, center);
+            var pixels = gpu.Read(target, 128, 128);
+            return (pixels[1], pixels[(64 * 128 + 64) * 4 + 1]);
         }
 
         // 120 red frames with the overlay while the sim thread updates concurrently (the
@@ -465,15 +332,11 @@ public class NoesisViewCoreTests
     [Test]
     public async Task overlay_renderer_records_the_ui_passes_into_a_frame()
     {
-        var device = TryCreateDevice();
-        if (device is null)
-        {
-            GpuRequirement.Skip("No WebGPU adapter available.");
-            return;
-        }
+        using var gpu = TryCreateDevice();
+        if (gpu is null) return;
 
         var core = new NoesisViewCore(MountXaml(), XamlPath, 256, 256);
-        var overlay = new NoesisOverlayRenderer(core, device, WebGpuSharp.TextureFormat.RGBA8Unorm);
+        using var overlay = new NoesisOverlayRenderer(core, gpu.Device, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
 
         try
         {
@@ -485,23 +348,15 @@ public class NoesisViewCoreTests
             return;
         }
 
-        var target = device.CreateTexture(new TextureDescriptor
-        {
-            Label = "NoesisHostTest.Target",
-            Size = new Extent3D(256, 256, 1),
-            Format = WebGpuSharp.TextureFormat.RGBA8Unorm,
-            Usage = TextureUsage.RenderAttachment,
-            MipLevelCount = 1,
-            SampleCount = 1,
-            Dimension = TextureDimension.D2,
-        })!;
-        var targetView = target.CreateView()!;
-        var queue = device.GetQueue()!;
+        using var target = gpu.CreateTarget("NoesisHostTest.Target", 256, 256, Paradise.WebGPU.TextureFormat.RGBA8Unorm);
+        using var targetView = target.CreateView();
 
-        var encoder = device.CreateCommandEncoder()!;
-        overlay.RecordOverlay(encoder, targetView);
-        queue.Submit(encoder.Finish()!);
-        queue.OnSubmittedWorkSync(5_000_000_000UL);
+        using (var encoder = gpu.Device.CreateCommandEncoder())
+        {
+            overlay.RecordOverlay(encoder, targetView);
+            gpu.Submit(encoder);
+        }
+        gpu.WaitForSubmittedWork();
 
         await Assert.That(overlay.Device).IsNotNull();
         await Assert.That(overlay.Device!.Unsupported).IsEmpty();

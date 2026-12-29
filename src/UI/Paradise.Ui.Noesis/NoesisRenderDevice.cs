@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using WebGpuSharp;
+using System.Text;
+using Paradise.WebGPU;
 
 namespace Paradise.Ui.Noesis;
 
@@ -9,14 +11,14 @@ namespace Paradise.Ui.Noesis;
 /// WebGPU.</summary>
 /// <remarks>Frame order: BeginFrame, RenderOffscreen, Render, EndFrame. Custom effects are skipped
 /// and recorded in Unsupported; dual-source blending uses SrcOver, offscreen MSAA uses 1x, and LCD text uses
-/// ordinary SDF with SubpixelRendering disabled.</remarks>
+/// ordinary SDF with SubpixelRendering disabled. It keeps a reference to the WebGPU device until it is disposed.</remarks>
 public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposable
 {
     private const uint VertexBufferBytes = 8 * 1024 * 1024;
     private const uint IndexBufferBytes = 2 * 1024 * 1024;
     private const uint UniformRingBytes = 1024 * 1024;
     private const uint UniformAlign = 256;
-    private const WebGpuSharp.TextureFormat StencilFormat = WebGpuSharp.TextureFormat.Stencil8;
+    private const Paradise.WebGPU.TextureFormat StencilFormat = Paradise.WebGPU.TextureFormat.Stencil8;
 
     public readonly HashSet<string> Unsupported = new();
 
@@ -28,14 +30,14 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
 
     private readonly Device _device;
     private readonly Queue _queue;
-    private readonly WebGpuSharp.TextureFormat _colorFormat;
+    private readonly Paradise.WebGPU.TextureFormat _colorFormat;
 
     // Sub-allocated per frame; grown (never wrapped) when a frame's cumulative demand exceeds
     // capacity — wrapping would silently overwrite uniform/vertex/index data that earlier
     // batches in this same not-yet-submitted frame are still bound to.
-    private WebGpuSharp.Buffer _vertexBuffer;
-    private WebGpuSharp.Buffer _indexBuffer;
-    private WebGpuSharp.Buffer _uniformBuffer;
+    private Paradise.WebGPU.Buffer _vertexBuffer;
+    private Paradise.WebGPU.Buffer _indexBuffer;
+    private Paradise.WebGPU.Buffer _uniformBuffer;
     private uint _vertexCapacity = VertexBufferBytes;
     private uint _indexCapacity = IndexBufferBytes;
     private uint _uniformCapacity = UniformRingBytes;
@@ -58,35 +60,50 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
     private readonly Dictionary<PipelineKey, RenderPipeline> _pipelines = new();
     private readonly Dictionary<BindKey, BindGroup> _bindGroups = new();
     private readonly Sampler[] _samplers = new Sampler[64];
+    private readonly NativeImages _images = new();
+    private readonly ConcurrentQueue<int> _retiredTextureIds = new();
+    private bool _disposed;
     private readonly NoesisTexture _dummyRgba;
     private readonly NoesisTexture _dummyR8;
 
     private CommandEncoder? _encoder;
     private RenderPassEncoder? _pass;
     private TextureView? _onscreenColor;
-    private WebGpuSharp.Texture? _onscreenStencil;
-    private TextureView? _onscreenStencilView;
+    private NativeImage? _onscreenStencil;
     private uint _targetWidth;
     private uint _targetHeight;
     private NoesisRenderTarget? _activeSurface;
     private byte _stencilRef = byte.MaxValue; // force first SetStencilReference
 
     private readonly record struct PipelineKey(int Shader, global::Noesis.BlendMode Blend, global::Noesis.StencilMode Stencil, bool ColorEnable);
-    private readonly record struct BindKey(int Pattern, int Ramps, int Image, int Glyphs, int Shadow, byte Sampler);
+    private readonly record struct BindKey(int Pattern, int Ramps, int Image, int Glyphs, int Shadow, byte Sampler)
+    {
+        public bool Holds(HashSet<int> textures) => textures.Contains(Pattern) || textures.Contains(Ramps)
+            || textures.Contains(Image) || textures.Contains(Glyphs) || textures.Contains(Shadow);
+    }
 
     private sealed class NoesisTexture : global::Noesis.Texture
     {
         private static int s_nextId;
+        private readonly NoesisRenderDevice _owner;
+        private readonly NativeImage _image;
 
-        public NoesisTexture(WebGpuSharp.Texture native, TextureView view, uint width, uint height, global::Noesis.TextureFormat format, bool hasMips)
+        public NoesisTexture(NoesisRenderDevice owner, NativeImage image, uint width, uint height, global::Noesis.TextureFormat format, bool hasMips)
         {
-            Native = native; View = view; W = width; H = height; Format = format; Mips = hasMips;
+            _owner = owner; _image = image; W = width; H = height; Format = format; Mips = hasMips;
             Id = ++s_nextId;
         }
 
+        // Noesis dropped its last reference.
+        ~NoesisTexture()
+        {
+            _owner._retiredTextureIds.Enqueue(Id);
+            _owner._images.Retire(_image);
+        }
+
         public int Id { get; }
-        public WebGpuSharp.Texture Native { get; }
-        public TextureView View { get; }
+        public Paradise.WebGPU.Texture Native => _image.Texture;
+        public TextureView View => _image.View;
         public uint W { get; }
         public uint H { get; }
         public global::Noesis.TextureFormat Format { get; }
@@ -100,21 +117,30 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
 
     private sealed class NoesisRenderTarget : global::Noesis.RenderTarget
     {
-        public NoesisRenderTarget(NoesisTexture color, WebGpuSharp.Texture stencil, TextureView stencilView)
+        public NoesisRenderTarget(NoesisTexture color, SharedStencil stencil)
         {
-            Color = color; Stencil = stencil; StencilView = stencilView;
+            Color = color; Stencil = stencil;
         }
 
         public NoesisTexture Color { get; }
-        public WebGpuSharp.Texture Stencil { get; }
-        public TextureView StencilView { get; }
+        public SharedStencil Stencil { get; }
         public override global::Noesis.Texture Texture => Color;
     }
 
-    public NoesisRenderDevice(Device device, WebGpuSharp.TextureFormat colorFormat)
+    /// <summary>The stencil a render target shares with its clones, retired once none of them is left.</summary>
+    private sealed class SharedStencil(NativeImages owner, NativeImage image)
     {
+        ~SharedStencil() => owner.Retire(image);
+
+        public TextureView View => image.View;
+    }
+
+    public NoesisRenderDevice(Device device, Paradise.WebGPU.TextureFormat colorFormat)
+    {
+        if (device == default) throw new ArgumentException("The device is a null handle.", nameof(device));
+        device.AddRef();
         _device = device;
-        _queue = device.GetQueue() ?? throw new InvalidOperationException("Device has no queue.");
+        _queue = device.GetQueue();
         _colorFormat = colorFormat;
 
         _vertexBuffer = CreateBuffer("global::Noesis.VB", VertexBufferBytes, BufferUsage.Vertex | BufferUsage.CopyDst);
@@ -126,7 +152,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
         // Superset layout shared by every pipeline; unused bindings get dummy resources.
         _bindGroupLayout = _device.CreateBindGroupLayout(new BindGroupLayoutDescriptor
         {
-            Label = "global::Noesis.BindGroupLayout",
+            Label = "global::Noesis.BindGroupLayout"u8,
             Entries =
             [
                 UniformEntry(0, ShaderStage.Vertex, 80),
@@ -140,11 +166,11 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
                     Sampler = new SamplerBindingLayout { Type = SamplerBindingType.Filtering },
                 },
             ],
-        }) ?? throw new InvalidOperationException("Noesis bind group layout creation failed.");
+        });
         _pipelineLayout = _device.CreatePipelineLayout(new PipelineLayoutDescriptor
         {
             BindGroupLayouts = [_bindGroupLayout],
-        }) ?? throw new InvalidOperationException("Noesis pipeline layout creation failed.");
+        });
 
         _dummyRgba = CreateNativeTexture("global::Noesis.DummyRgba", 1, 1, 1, global::Noesis.TextureFormat.RGBA8);
         _dummyR8 = CreateNativeTexture("global::Noesis.DummyR8", 1, 1, 1, global::Noesis.TextureFormat.R8);
@@ -159,13 +185,45 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
         {
             Binding = binding,
             Visibility = ShaderStage.Fragment,
-            Texture = new TextureBindingLayout { SampleType = TextureSampleType.Float, ViewDimension = TextureViewDimension.D2, Multisampled = false },
+            Texture = new TextureBindingLayout { SampleType = TextureSampleType.Float, ViewDimension = TextureViewDimension._2D },
         };
     }
 
-    private WebGpuSharp.Buffer CreateBuffer(string label, ulong size, BufferUsage usage) =>
-        _device.CreateBuffer(new BufferDescriptor { Label = label, Size = size, Usage = usage, MappedAtCreation = false })
-            ?? throw new InvalidOperationException($"{label}: buffer creation failed.");
+    private Paradise.WebGPU.Buffer CreateBuffer(string label, ulong size, BufferUsage usage) =>
+        _device.CreateBuffer(new BufferDescriptor { Label = Encoding.UTF8.GetBytes(label), Size = size, Usage = usage });
+
+    private NativeImage CreateStencil(string label, uint width, uint height) =>
+        _images.Add(_device.CreateTexture(new TextureDescriptor
+        {
+            Label = Encoding.UTF8.GetBytes(label),
+            Size = new Extent3D { Width = width, Height = height },
+            Format = StencilFormat,
+            Usage = TextureUsage.RenderAttachment,
+            Dimension = TextureDimension._2D,
+        }));
+
+    /// <summary>Releases the textures Noesis dropped since the last frame, and the bind groups that hold them.</summary>
+    private void ReleaseRetired()
+    {
+        if (!_retiredTextureIds.IsEmpty)
+        {
+            var retired = new HashSet<int>();
+            while (_retiredTextureIds.TryDequeue(out var id)) retired.Add(id);
+            foreach (var (key, bindGroup) in _bindGroups)
+            {
+                if (!key.Holds(retired)) continue;
+                bindGroup.Dispose();
+                _bindGroups.Remove(key);
+            }
+        }
+        _images.ReleaseRetired();
+    }
+
+    private void ReleaseBindGroups()
+    {
+        foreach (var bindGroup in _bindGroups.Values) bindGroup.Dispose();
+        _bindGroups.Clear();
+    }
 
     // ---- frame protocol ----
 
@@ -174,22 +232,17 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
     /// stencil. Must be called before <c>view.Renderer.RenderOffscreen()</c>.</summary>
     public void BeginFrame(CommandEncoder encoder, TextureView colorTarget, uint width, uint height)
     {
+        ReleaseRetired();
         _encoder = encoder;
         _onscreenColor = colorTarget;
         if (_onscreenStencil is null || _targetWidth != width || _targetHeight != height)
         {
-            _onscreenStencil?.Destroy();
-            _onscreenStencil = _device.CreateTexture(new TextureDescriptor
+            if (_onscreenStencil is { } outgrown)
             {
-                Label = "global::Noesis.OnscreenStencil",
-                Size = new Extent3D(width, height, 1),
-                Format = StencilFormat,
-                Usage = TextureUsage.RenderAttachment,
-                MipLevelCount = 1,
-                SampleCount = 1,
-                Dimension = TextureDimension.D2,
-            });
-            _onscreenStencilView = _onscreenStencil!.CreateView();
+                _images.Retire(outgrown);
+                _images.ReleaseRetired();
+            }
+            _onscreenStencil = CreateStencil("global::Noesis.OnscreenStencil", width, height);
         }
         _targetWidth = width;
         _targetHeight = height;
@@ -220,17 +273,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
     {
         if (sampleCount > 1) Unsupported.Add($"MSAA x{sampleCount} (rendered 1x)");
         var color = CreateNativeTexture($"{label}.Color", width, height, 1, global::Noesis.TextureFormat.RGBA8, renderTarget: true);
-        var stencil = _device.CreateTexture(new TextureDescriptor
-        {
-            Label = $"{label}.Stencil",
-            Size = new Extent3D(width, height, 1),
-            Format = StencilFormat,
-            Usage = TextureUsage.RenderAttachment,
-            MipLevelCount = 1,
-            SampleCount = 1,
-            Dimension = TextureDimension.D2,
-        })!;
-        return new NoesisRenderTarget(color, stencil, stencil.CreateView()!);
+        return new NoesisRenderTarget(color, new SharedStencil(_images, CreateStencil($"{label}.Stencil", width, height)));
     }
 
     public override global::Noesis.RenderTarget CloneRenderTarget(string label, global::Noesis.RenderTarget surface)
@@ -238,38 +281,30 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
         // Same size, fresh color, SHARED stencil (the reference devices share it too).
         var source = (NoesisRenderTarget)surface;
         var color = CreateNativeTexture($"{label}.Color", source.Color.W, source.Color.H, 1, global::Noesis.TextureFormat.RGBA8, renderTarget: true);
-        return new NoesisRenderTarget(color, source.Stencil, source.StencilView);
+        return new NoesisRenderTarget(color, source.Stencil);
     }
 
     public override void SetRenderTarget(global::Noesis.RenderTarget surface)
     {
         EndActivePass();
         _activeSurface = (NoesisRenderTarget)surface;
-        var target = _activeSurface;
-        var colors = new RenderPassColorAttachment[]
+        BeginPass("global::Noesis.Offscreen"u8, _activeSurface.Color.View, LoadOp.Clear, _activeSurface.Stencil.View);
+    }
+
+    private void BeginPass(ReadOnlySpan<byte> label, TextureView color, LoadOp load, TextureView stencil)
+    {
+        var attachment = new RenderPassColorAttachment { View = color, LoadOp = load, StoreOp = StoreOp.Store };
+        _pass = _encoder!.Value.BeginRenderPass(new RenderPassDescriptor
         {
-            new()
-            {
-                View = target.Color.View,
-                LoadOp = LoadOp.Clear,
-                StoreOp = StoreOp.Store,
-                ClearValue = new WebGpuSharp.Color(0, 0, 0, 0),
-                DepthSlice = null,
-            },
-        };
-        var passDesc = new RenderPassDescriptor
-        {
-            Label = "global::Noesis.Offscreen",
-            ColorAttachments = colors,
+            Label = label,
+            ColorAttachments = new ReadOnlySpan<RenderPassColorAttachment>(in attachment),
             DepthStencilAttachment = new RenderPassDepthStencilAttachment
             {
-                View = target.StencilView,
+                View = stencil,
                 StencilLoadOp = LoadOp.Clear,
                 StencilStoreOp = StoreOp.Discard,
-                StencilClearValue = 0,
             },
-        };
-        _pass = _encoder!.Value.BeginRenderPass(in passDesc);
+        });
         _stencilRef = byte.MaxValue;
     }
 
@@ -292,39 +327,19 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
 
     public override void BeginOnscreenRender()
     {
-        var colors = new RenderPassColorAttachment[]
-        {
-            new()
-            {
-                View = _onscreenColor ?? throw new InvalidOperationException("BeginFrame was not called."),
-                LoadOp = LoadOp.Load, // composite over the scene
-                StoreOp = StoreOp.Store,
-                DepthSlice = null,
-            },
-        };
-        var passDesc = new RenderPassDescriptor
-        {
-            Label = "global::Noesis.Onscreen",
-            ColorAttachments = colors,
-            DepthStencilAttachment = new RenderPassDepthStencilAttachment
-            {
-                View = _onscreenStencilView!,
-                StencilLoadOp = LoadOp.Clear,
-                StencilStoreOp = StoreOp.Discard,
-                StencilClearValue = 0,
-            },
-        };
-        _pass = _encoder!.Value.BeginRenderPass(in passDesc);
+        var target = _onscreenColor ?? throw new InvalidOperationException("BeginFrame was not called.");
+        // Loaded: the UI composites over the scene.
+        BeginPass("global::Noesis.Onscreen"u8, target, LoadOp.Load, _onscreenStencil!.View);
         _activeSurface = null;
-        _stencilRef = byte.MaxValue;
     }
 
     public override void EndOnscreenRender() => EndActivePass();
 
     private void EndActivePass()
     {
-        _pass?.End();
+        if (_pass is not { } pass) return;
         _pass = null;
+        using (pass) pass.End();
     }
 
     // ---- textures ----
@@ -363,27 +378,26 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
     {
         var native = _device.CreateTexture(new TextureDescriptor
         {
-            Label = label,
-            Size = new Extent3D(width, height, 1),
+            Label = Encoding.UTF8.GetBytes(label ?? string.Empty),
+            Size = new Extent3D { Width = width, Height = height },
             // Render targets must match the shared pipeline color format. Sampled textures retain
             // Noesis's RGBA8/R8 upload formats.
             Format = renderTarget
                 ? _colorFormat
-                : format == global::Noesis.TextureFormat.R8 ? WebGpuSharp.TextureFormat.R8Unorm : WebGpuSharp.TextureFormat.RGBA8Unorm,
+                : format == global::Noesis.TextureFormat.R8 ? Paradise.WebGPU.TextureFormat.R8Unorm : Paradise.WebGPU.TextureFormat.RGBA8Unorm,
             Usage = TextureUsage.TextureBinding | TextureUsage.CopyDst | (renderTarget ? TextureUsage.RenderAttachment : default),
             MipLevelCount = numLevels,
-            SampleCount = 1,
-            Dimension = TextureDimension.D2,
-        }) ?? throw new InvalidOperationException($"{label}: texture creation failed.");
-        return new NoesisTexture(native, native.CreateView()!, width, height, format, numLevels > 1);
+            Dimension = TextureDimension._2D,
+        });
+        return new NoesisTexture(this, _images.Add(native), width, height, format, numLevels > 1);
     }
 
     private unsafe void UploadLevel(NoesisTexture texture, uint level, uint x, uint y, uint width, uint height, IntPtr data)
     {
         var bpp = BytesPerPixel(texture.Format);
-        var destination = new TexelCopyTextureInfo { Texture = texture.Native, MipLevel = level, Origin = new Origin3D(x, y, 0) };
+        var destination = new TexelCopyTextureInfo { Texture = texture.Native, MipLevel = level, Origin = new Origin3D { X = x, Y = y } };
         var layout = new TexelCopyBufferLayout { Offset = 0, BytesPerRow = width * bpp, RowsPerImage = height };
-        var size = new Extent3D(width, height, 1);
+        var size = new Extent3D { Width = width, Height = height };
         _queue.WriteTexture(destination, new ReadOnlySpan<byte>((void*)data, (int)(width * height * bpp)), layout, size);
     }
 
@@ -409,7 +423,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
             var needed = Align4(_vertexBase + _mappedVertexBytes);
             if (needed > _vertexCapacity)
             {
-                _vertexBuffer = GrowBuffer("global::Noesis.VB", BufferUsage.Vertex | BufferUsage.CopyDst, needed, ref _vertexCapacity);
+                _vertexBuffer = GrowBuffer(_vertexBuffer, "global::Noesis.VB", BufferUsage.Vertex | BufferUsage.CopyDst, needed, ref _vertexCapacity);
                 _vertexBase = 0;
             }
             WriteAligned(_vertexBuffer, _vertexBase, _vertexScratch, _mappedVertexBytes);
@@ -432,7 +446,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
             var needed = Align4(_indexBase + _mappedIndexBytes);
             if (needed > _indexCapacity)
             {
-                _indexBuffer = GrowBuffer("global::Noesis.IB", BufferUsage.Index | BufferUsage.CopyDst, needed, ref _indexCapacity);
+                _indexBuffer = GrowBuffer(_indexBuffer, "global::Noesis.IB", BufferUsage.Index | BufferUsage.CopyDst, needed, ref _indexCapacity);
                 _indexBase = 0;
             }
             WriteAligned(_indexBuffer, _indexBase, _indexScratch, _mappedIndexBytes);
@@ -447,7 +461,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
     /// <remarks>WriteBuffer rejects unaligned lengths, including odd counts of 16-bit indices.
     /// Cursors and scratch allocations are already aligned, so padding occupies unused bytes within
     /// bounds.</remarks>
-    private void WriteAligned(WebGpuSharp.Buffer buffer, uint offset, byte[] scratch, uint bytes)
+    private void WriteAligned(Paradise.WebGPU.Buffer buffer, uint offset, byte[] scratch, uint bytes)
     {
         var padded = Align4(bytes);
         if (padded != bytes) _unalignedMaps++;
@@ -456,14 +470,15 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
             throw new InvalidOperationException(
                 $"Noesis mapped {bytes} bytes, more than the {scratch.Length}-byte staging buffer.");
         }
-        _queue.WriteBuffer(buffer, offset, scratch.AsSpan(0, (int)padded));
+        _queue.WriteBuffer<byte>(buffer, offset, scratch.AsSpan(0, (int)padded));
     }
 
     /// <summary>Allocate a fresh, larger buffer for the remainder of this (and future) frames.
-    /// The old buffer is not destroyed — commands already recorded against it this frame are
-    /// still unsubmitted and remain valid; it is simply dropped once no longer referenced.</summary>
-    private WebGpuSharp.Buffer GrowBuffer(string label, BufferUsage usage, uint needed, ref uint capacity)
+    /// The old buffer is released but not destroyed — commands already recorded against it this frame are
+    /// still unsubmitted and keep it until they have run.</summary>
+    private Paradise.WebGPU.Buffer GrowBuffer(Paradise.WebGPU.Buffer outgrown, string label, BufferUsage usage, uint needed, ref uint capacity)
     {
+        outgrown.Dispose();
         var next = capacity;
         while (next < needed) next *= 2;
         capacity = next;
@@ -499,7 +514,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
             _stencilRef = batch.StencilRef;
         }
         pass.SetVertexBuffer(0, _vertexBuffer, _vertexBase + batch.VertexOffset, _vertexCapacity - (_vertexBase + batch.VertexOffset));
-        pass.SetIndexBuffer(_indexBuffer, WebGpuSharp.IndexFormat.Uint16, _indexBase, _indexCapacity - _indexBase);
+        pass.SetIndexBuffer(_indexBuffer, Paradise.WebGPU.IndexFormat.Uint16, _indexBase, _indexCapacity - _indexBase);
         pass.DrawIndexed(batch.NumIndices, 1, batch.StartIndex, 0, 0);
     }
 
@@ -511,11 +526,11 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
         // since queue.WriteBuffer applies before the frame's single command buffer executes.
         if (_uniformCursor + slot > _uniformCapacity)
         {
-            _uniformBuffer = GrowBuffer("global::Noesis.Uniforms", BufferUsage.Uniform | BufferUsage.CopyDst, _uniformCursor + slot, ref _uniformCapacity);
+            _uniformBuffer = GrowBuffer(_uniformBuffer, "global::Noesis.Uniforms", BufferUsage.Uniform | BufferUsage.CopyDst, _uniformCursor + slot, ref _uniformCapacity);
             _uniformCursor = 0;
             // Existing bind groups embed the old (now orphaned) buffer object; drop them so
             // every subsequent GetBindGroup call rebinds against the new one.
-            _bindGroups.Clear();
+            ReleaseBindGroups();
         }
         var offset = _uniformCursor;
         _uniformCursor += slot;
@@ -530,7 +545,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
             // Vertex cbuffer1 (SDF st1 scale) lands after the 64-byte projection.
             new ReadOnlySpan<byte>((void*)second.Values, (int)Math.Min(second.NumWords * 4, slotBytes - 64)).CopyTo(scratch[64..]);
         }
-        _queue.WriteBuffer(_uniformBuffer, offset, scratch);
+        _queue.WriteBuffer<byte>(_uniformBuffer, offset, scratch);
         return offset;
     }
 
@@ -561,7 +576,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
 
         var bindGroup = _device.CreateBindGroup(new BindGroupDescriptor
         {
-            Label = "global::Noesis.BindGroup",
+            Label = "global::Noesis.BindGroup"u8,
             Layout = _bindGroupLayout,
             Entries =
             [
@@ -575,7 +590,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
                 new BindGroupEntry { Binding = 7, TextureView = shadow.View },
                 new BindGroupEntry { Binding = 8, Sampler = GetSampler(samplerByte) },
             ],
-        }) ?? throw new InvalidOperationException("Noesis bind group creation failed.");
+        });
         _bindGroups[key] = bindGroup;
         return bindGroup;
     }
@@ -585,7 +600,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
 
     private Sampler GetSampler(byte key)
     {
-        if (_samplers[key] is { } cached) return cached;
+        if (_samplers[key] is var cached && cached != default) return cached;
         var wrap = (global::Noesis.WrapMode)(key & 0b111);
         var minMag = (global::Noesis.MinMagFilter)((key >> 3) & 1);
         var mip = (global::Noesis.MipFilter)((key >> 4) & 0b11);
@@ -600,7 +615,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
         var filter = minMag == global::Noesis.MinMagFilter.Linear ? FilterMode.Linear : FilterMode.Nearest;
         var sampler = _device.CreateSampler(new SamplerDescriptor
         {
-            Label = "global::Noesis.Sampler",
+            Label = "global::Noesis.Sampler"u8,
             AddressModeU = u,
             AddressModeV = v,
             AddressModeW = AddressMode.ClampToEdge,
@@ -609,7 +624,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
             MipmapFilter = mip == global::Noesis.MipFilter.Linear
                 ? MipmapFilterMode.Linear
                 : MipmapFilterMode.Nearest,
-        }) ?? throw new InvalidOperationException("Noesis sampler creation failed.");
+        });
         _samplers[key] = sampler;
         return sampler;
     }
@@ -654,9 +669,12 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
         if (_pipelines.TryGetValue(key, out var cached)) return cached;
 
         var wgsl = NoesisShaderCatalog.GenerateWgsl(variant);
-        var moduleDesc = new ShaderModuleWGSLDescriptor { Code = wgsl };
-        var module = _device.CreateShaderModuleWGSL(variant.Name, in moduleDesc)
-            ?? throw new InvalidOperationException($"{variant.Name}: WGSL compile failed.");
+        // The pipeline keeps it once it is created.
+        using var module = _device.CreateShaderModule(new ShaderModuleDescriptor
+        {
+            Label = Encoding.UTF8.GetBytes(variant.Name),
+            ShaderSourceWGSL = new ShaderSourceWGSL { Code = Encoding.UTF8.GetBytes(wgsl) },
+        });
 
         // Interleaved attributes with SEQUENTIAL shader locations (must match GenerateWgsl).
         var attributes = new List<VertexAttribute>();
@@ -687,14 +705,11 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
             Attributes = attributes.ToArray(),
         };
 
-        var colorTargets = new ColorTargetState[]
+        var colorTarget = new ColorTargetState
         {
-            new()
-            {
-                Format = _colorFormat,
-                Blend = BlendFor(blend),
-                WriteMask = colorEnable ? ColorWriteMask.All : ColorWriteMask.None,
-            },
+            Format = _colorFormat,
+            Blend = BlendFor(blend),
+            WriteMask = colorEnable ? ColorWriteMask.All : ColorWriteMask.None,
         };
         var (compare, passOp, writeMask) = stencilMode switch
         {
@@ -705,24 +720,23 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
             _ => (CompareFunction.Always, StencilOperation.Keep, 0u), // Disabled(+ZTest)
         };
 
-        var pipelineDesc = new RenderPipelineDescriptor
+        var pipeline = _device.CreateRenderPipeline(new RenderPipelineDescriptor
         {
-            Label = variant.Name,
+            Label = Encoding.UTF8.GetBytes(variant.Name),
             Layout = _pipelineLayout,
             Vertex = new VertexState
             {
                 Module = module,
-                EntryPoint = "vs_main",
-                Buffers = new WebGpuManagedSpan<VertexBufferLayout>(new[] { vertexLayout }),
+                EntryPoint = "vs_main"u8,
+                Buffers = [vertexLayout],
             },
             Fragment = new FragmentState
             {
                 Module = module,
-                EntryPoint = "fs_main",
-                Targets = new WebGpuManagedSpan<ColorTargetState>(colorTargets),
+                EntryPoint = "fs_main"u8,
+                Targets = [colorTarget],
             },
             Primitive = new PrimitiveState { Topology = PrimitiveTopology.TriangleList },
-            Multisample = new MultisampleState { Count = 1, Mask = uint.MaxValue },
             DepthStencil = new DepthStencilState
             {
                 Format = StencilFormat,
@@ -733,9 +747,7 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
                 StencilReadMask = 0xFF,
                 StencilWriteMask = writeMask,
             },
-        };
-        var pipeline = _device.CreateRenderPipelineSync(in pipelineDesc)
-            ?? throw new InvalidOperationException($"{variant.Name}: pipeline creation failed.");
+        });
         _pipelines[key] = pipeline;
         return pipeline;
     }
@@ -755,12 +767,30 @@ public sealed class NoesisRenderDevice : global::Noesis.RenderDevice, IDisposabl
         Alpha = new BlendComponent { Operation = BlendOperation.Add, SrcFactor = BlendFactor.One, DstFactor = BlendFactor.OneMinusSrcAlpha },
     };
 
-    /// <summary>Frees pinned map buffers before disposing the Noesis base component.</summary>
-    /// <remarks>BaseComponent.Dispose is non-virtual; dispose through NoesisRenderDevice or
-    /// IDisposable. Disposing through a base-typed reference skips this method and leaks the pinned
-    /// arrays.</remarks>
+    /// <summary>Releases every native object and the pinned map buffers, then disposes the Noesis base component.</summary>
+    /// <remarks>On the render thread, after the view's renderer was shut down. BaseComponent.Dispose is non-virtual;
+    /// dispose through NoesisRenderDevice or IDisposable. Disposing through a base-typed reference skips this method and
+    /// leaks the pinned arrays and the WebGPU device.</remarks>
     public new void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        ReleaseBindGroups();
+        _images.ReleaseAll();
+        _onscreenStencil = null;
+        foreach (var pipeline in _pipelines.Values) pipeline.Dispose();
+        _pipelines.Clear();
+        foreach (var sampler in _samplers) sampler.Dispose();
+        Array.Clear(_samplers);
+        _pipelineLayout.Dispose();
+        _bindGroupLayout.Dispose();
+        foreach (var buffer in (ReadOnlySpan<Paradise.WebGPU.Buffer>)[_vertexBuffer, _indexBuffer, _uniformBuffer])
+        {
+            buffer.Destroy();
+            buffer.Dispose();
+        }
+        _queue.Dispose();
+        _device.Dispose();
         if (_vertexPin.IsAllocated) _vertexPin.Free();
         if (_indexPin.IsAllocated) _indexPin.Free();
         base.Dispose();

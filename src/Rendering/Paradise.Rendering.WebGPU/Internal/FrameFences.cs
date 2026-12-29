@@ -1,9 +1,4 @@
-using System;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using WebGpuSharp;
-using WebGpuSharp.FFI;
-using WebGpuSharp.Marshalling;
+using Paradise.WebGPU;
 
 namespace Paradise.Rendering.WebGPU.Internal;
 
@@ -13,12 +8,12 @@ namespace Paradise.Rendering.WebGPU.Internal;
 /// wait on this thread, and a future is retired by the wait that sees it complete. Observing completion polls with a
 /// zero timeout, as timestamp readback does (<c>docs/rendering/showcase-profiling.md</c>), since Dawn's timed waits held
 /// native handles on D3D12; only the pacing wait, which a headless renderer always made once a frame, is timed.</remarks>
-internal sealed unsafe class FrameFences(Queue queue, Instance instance)
+internal sealed class FrameFences(Queue queue, Instance instance)
 {
     // More than the most frames a headless target lets be in flight, so a frame's slot is reused only after the pacing
     // wait has seen it finish.
     private const int Capacity = 16;
-    private readonly FutureWaitInfo[] _futures = new FutureWaitInfo[Capacity];
+    private readonly Future[] _futures = new Future[Capacity];
     private readonly bool[] _retired = new bool[Capacity];
     private ulong _completed;
 
@@ -41,12 +36,7 @@ internal sealed unsafe class FrameFences(Queue queue, Instance instance)
         var slot = Slot(frame);
         if (frame > Capacity && !Poll(frame - Capacity, 0))
             throw new InvalidOperationException($"Frame {frame - Capacity} has not finished; at most {Capacity} frames can be tracked in flight.");
-        var future = WebGPU_FFI.QueueOnSubmittedWorkDone(WebGPUMarshal.GetHandle(queue), new QueueWorkDoneCallbackInfoFFI
-        {
-            Mode = CallbackMode.WaitAnyOnly,
-            Callback = &OnWorkDone,
-        });
-        _futures[slot] = new FutureWaitInfo { Future = future };
+        _futures[slot] = DawnInterop.OnSubmittedWorkDone(queue);
         _retired[slot] = false;
         Submitted = frame;
     }
@@ -72,26 +62,13 @@ internal sealed unsafe class FrameFences(Queue queue, Instance instance)
     {
         var slot = Slot(frame);
         if (_retired[slot]) return true;
-        t_status = default;
-        fixed (FutureWaitInfo* wait = &_futures[slot])
-        {
-            var status = WebGPU_FFI.InstanceWaitAny(WebGPUMarshal.GetHandle(instance), 1, wait, timeoutNs);
-            if (status is not (WaitStatus.Success or WaitStatus.TimedOut))
-                throw new InvalidOperationException($"Waiting for frame {frame} failed: {status}.");
-            if (!wait->Completed) return false;
-        }
+        DawnInterop.LastWorkDoneStatus = default;
+        if (!NativeWait.Poll(instance, _futures[slot], timeoutNs)) return false;
         _retired[slot] = true;
-        if (t_status != QueueWorkDoneStatus.Success)
-            throw new InvalidOperationException($"Frame {frame}'s work did not complete: {t_status}.");
+        if (DawnInterop.LastWorkDoneStatus != QueueWorkDoneStatus.Success)
+            throw new InvalidOperationException($"Frame {frame}'s work did not complete: {DawnInterop.LastWorkDoneStatus}.");
         return true;
     }
 
     private static int Slot(ulong frame) => (int)(frame % Capacity);
-
-    [ThreadStatic]
-    private static QueueWorkDoneStatus t_status;
-
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void OnWorkDone(QueueWorkDoneStatus status, StringViewFFI message, void* userdata1, void* userdata2) =>
-        t_status = status;
 }

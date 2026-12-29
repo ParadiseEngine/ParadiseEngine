@@ -1,4 +1,4 @@
-using System.Runtime.CompilerServices;
+using Paradise.Rendering.WebGPU.Internal;
 
 namespace Paradise.Rendering.WebGPU.Test;
 
@@ -13,7 +13,7 @@ public class PipelineResidencyTests
         var first = renderer.CreatePipeline(program, renderer.ColorFormat);
         var second = renderer.CreatePipeline(program, renderer.ColorFormat);
         var device = renderer.DeviceForTest;
-        await Assert.That(ReferenceEquals(device.ResolvePipeline(first), device.ResolvePipeline(second))).IsTrue();
+        await Assert.That(device.ResolvePipeline(first)).IsEqualTo(device.ResolvePipeline(second));
         await Assert.That(renderer.PipelineCacheCountForTest).IsEqualTo(1);
         await Assert.That(device.ShaderCacheCount).IsEqualTo(2);
         await Assert.That(device.BindGroupLayoutCacheCount).IsEqualTo(2);
@@ -24,7 +24,8 @@ public class PipelineResidencyTests
         await Assert.That(renderer.PipelineCacheCountForTest).IsEqualTo(1);
         await Assert.That(device.ShaderCacheCount).IsEqualTo(2);
         await Assert.That(() => device.ResolvePipeline(first)).Throws<StaleHandleException>();
-        await Assert.That(device.ResolvePipeline(second)).IsNotNull();
+        // The pipeline they shared, not released with the first handle.
+        await Assert.That(device.ResolvePipeline(second) != default).IsTrue();
         renderer.DestroyPipeline(second);
         await Assert.That(renderer.PipelineCacheCountForTest).IsEqualTo(0);
         await Assert.That(device.ShaderCacheCount).IsEqualTo(0);
@@ -79,7 +80,7 @@ public class PipelineResidencyTests
     }
 
     [Test]
-    public async Task unique_program_reloads_do_not_accumulate_cache_entries_or_native_wrappers()
+    public async Task unique_program_reloads_do_not_accumulate_cache_entries_or_native_pipelines()
     {
         using var renderer = Backend();
         if (renderer is null) return;
@@ -90,17 +91,13 @@ public class PipelineResidencyTests
             {
                 Modules = original.Modules.Select(module => module with { Wgsl = module.Wgsl + $"\n// reload {i}\n" }).ToArray(),
             };
-            var references = CreateAndRetire(renderer, program);
+            var pipeline = CreateAndRetire(renderer, program);
             await Assert.That(renderer.PipelineCacheCountForTest).IsEqualTo(0);
             await Assert.That(renderer.DeviceForTest.ShaderCacheCount).IsEqualTo(0);
             await Assert.That(renderer.DeviceForTest.BindGroupLayoutCacheCount).IsEqualTo(0);
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-            foreach (var reference in references)
-                await Assert.That(reference.IsAlive).IsFalse();
+            await Assert.That(pipeline.State).IsEqualTo(DeferredPipeline.Stage.Built);
+            await Assert.That(pipeline.Native).IsNull();
         }
-        GC.KeepAlive(renderer);
     }
 
     [Test]
@@ -128,24 +125,19 @@ public class PipelineResidencyTests
         await Assert.That(renderer.DeviceForTest.BindGroupLayoutCacheCount).IsEqualTo(0);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference[] CreateAndRetire(WebGpuRenderer renderer, ShaderProgramDesc program)
+    private static DeferredRenderPipeline CreateAndRetire(WebGpuRenderer renderer, ShaderProgramDesc program)
     {
         var vertex = program.Modules.First(static module => module.Stage == ShaderStage.Vertex);
         var fragment = program.Modules.First(static module => module.Stage == ShaderStage.Fragment);
         var vs = renderer.CreateShader(vertex);
         var fs = renderer.CreateShader(fragment);
         var pipeline = renderer.CreatePipeline(program, renderer.ColorFormat);
-        WeakReference[] references =
-        [
-            new(renderer.DeviceForTest.ResolveShader(vs)),
-            new(renderer.DeviceForTest.ResolveShader(fs)),
-            new(renderer.DeviceForTest.ResolvePipeline(pipeline)),
-        ];
+        renderer.DeviceForTest.ResolvePipeline(pipeline);
+        renderer.DeviceForTest.Pipelines.TryGet(pipeline.Index, pipeline.Generation, out var built);
         renderer.DestroyShader(vs);
         renderer.DestroyShader(fs);
         renderer.DestroyPipeline(pipeline);
-        return references;
+        return built;
     }
 
     private static ShaderProgramDesc Program(string name) =>

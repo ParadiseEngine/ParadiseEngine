@@ -5,7 +5,7 @@ using TUnit.Core;
 namespace Paradise.Rendering.WebGPU.Test;
 
 /// <summary>Smoke tests that exercise the headless adapter path. These hit live Dawn natives via
-/// WebGPUSharp; if WebGPU is not exercisable on this host the tests skip cleanly via
+/// Paradise.WebGPU; if WebGPU is not exercisable on this host the tests skip cleanly via
 /// <see cref="Skip.Test(string)"/> rather than failing. Two skip conditions:
 /// <list type="bullet">
 /// <item><see cref="AdapterUnavailableException"/> — Dawn loaded but returned no adapter (no
@@ -29,21 +29,19 @@ public class HeadlessSmokeTests
         frame.Graph.AddHostPass("native", RenderPassEvent.Overlay, new WebGpuHostPass((encoder, target) =>
         {
             calls++;
-            var descriptor = new WebGpuSharp.RenderPassDescriptor
+            using var pass = encoder.BeginRenderPass(new Paradise.WebGPU.RenderPassDescriptor
             {
-                ColorAttachments = new WebGpuSharp.RenderPassColorAttachment[]
-                {
-                    new()
+                ColorAttachments =
+                [
+                    new Paradise.WebGPU.RenderPassColorAttachment
                     {
                         View = target,
-                        LoadOp = WebGpuSharp.LoadOp.Clear,
-                        StoreOp = WebGpuSharp.StoreOp.Store,
-                        ClearValue = new WebGpuSharp.Color(0, 0, 1, 1),
-                        DepthSlice = null,
+                        LoadOp = Paradise.WebGPU.LoadOp.Clear,
+                        StoreOp = Paradise.WebGPU.StoreOp.Store,
+                        ClearValue = new Paradise.WebGPU.Color { B = 1, A = 1 },
                     },
-                },
-            };
-            var pass = encoder.BeginRenderPass(in descriptor);
+                ],
+            });
             pass.End();
         }), FrameGraph.Backbuffer);
         var stream = frame.Record();

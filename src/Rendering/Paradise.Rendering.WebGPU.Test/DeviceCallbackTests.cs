@@ -5,8 +5,6 @@ using Microsoft.Extensions.Logging;
 namespace Paradise.Rendering.WebGPU.Test;
 
 /// <summary>What Dawn reports through the device's callbacks, and what it keeps in a pipeline cache.</summary>
-/// <remarks>The device is requested through Dawn's C API (<c>DawnDevice</c>): WebGPUSharp 0.5.8's own
-/// request never delivered an uncaptured error or a lost device to its callbacks.</remarks>
 public class DeviceCallbackTests
 {
     [Test]
@@ -17,11 +15,11 @@ public class DeviceCallbackTests
         if (renderer is null) return;
 
         // A mappable-for-reading buffer may only be a copy destination besides.
-        renderer.NativeDevice.CreateBuffer(new WebGpuSharp.BufferDescriptor
+        using var refused = renderer.NativeDevice.CreateBuffer(new Paradise.WebGPU.BufferDescriptor
         {
-            Label = "UncapturedErrorProbe",
+            Label = "UncapturedErrorProbe"u8,
             Size = 16,
-            Usage = WebGpuSharp.BufferUsage.MapRead | WebGpuSharp.BufferUsage.Storage,
+            Usage = Paradise.WebGPU.BufferUsage.MapRead | Paradise.WebGPU.BufferUsage.Storage,
         });
 
         var started = Stopwatch.GetTimestamp();
@@ -62,12 +60,12 @@ public class DeviceCallbackTests
         using var renderer = TryCreateHeadlessOrSkip(new WebGpuRendererOptions { PipelineCache = new FailingCache() }, log);
         if (renderer is null) return;
 
-        renderer.NativeDevice.PushErrorScope(WebGpuSharp.ErrorFilter.Validation);
+        renderer.NativeDevice.PushErrorScope(Paradise.WebGPU.ErrorFilter.Validation);
         renderer.Build(renderer.CreateComputePipeline(program));
         renderer.Build(renderer.CreateComputePipeline(program));
-        var (type, message) = renderer.NativeDevice.PopErrorScopeSync(5_000_000_000UL);
+        var (type, message) = renderer.NativeInstance.PopErrorScope(renderer.NativeDevice);
 
-        await Assert.That(type).IsEqualTo(WebGpuSharp.ErrorType.NoError).Because(message ?? string.Empty);
+        await Assert.That(type).IsEqualTo(Paradise.WebGPU.ErrorType.NoError).Because(message);
         // Reported once a device, however often it fails.
         await Assert.That(log.Entries.Count(entry => entry.Id == 63)).IsEqualTo(1);
     }
@@ -121,11 +119,11 @@ public class DeviceCallbackTests
 
             var damaged = new CountingCache(new WebGpuDiskPipelineCache(directory));
             using var second = TryCreateHeadlessOrSkip(new WebGpuRendererOptions { PipelineCache = damaged });
-            second!.NativeDevice.PushErrorScope(WebGpuSharp.ErrorFilter.Validation);
+            second!.NativeDevice.PushErrorScope(Paradise.WebGPU.ErrorFilter.Validation);
             second.Build(second.CreateComputePipeline(program));
-            var (type, message) = second.NativeDevice.PopErrorScopeSync(5_000_000_000UL);
+            var (type, message) = second.NativeInstance.PopErrorScope(second.NativeDevice);
 
-            await Assert.That(type).IsEqualTo(WebGpuSharp.ErrorType.NoError).Because(message ?? string.Empty);
+            await Assert.That(type).IsEqualTo(Paradise.WebGPU.ErrorType.NoError).Because(message);
             await Assert.That(damaged.Hits).IsEqualTo(0);
             await Assert.That(damaged.Stores).IsGreaterThan(0);
         }
