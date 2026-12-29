@@ -348,6 +348,9 @@
     <ReportSlangDiagnostics Files="@(_SlangcRun-&gt;'%(Diagnostics)')" Severity="error" ExitCodes="@(_SlangcExitCode)"
                             Condition="'$(_SlangCopiesShaders)' != 'true'" />
     <WriteLinesToFile File="$(_SlangOutputDir)/%(_SlangcRun.Filename).wgsl" Lines="" Overwrite="true" Condition="'%(_SlangcRun.SpirvOnly)' == 'true'" />
+    <!-- slangc leaves a WGSL file whose text did not change as it was, older than the input that had it compiled:
+         every later build would compile the shader again. -->
+    <Touch Files="@(_SlangcRun-&gt;'$(_SlangOutputDir)/%(Filename).wgsl')" />
     <!-- Keeps the incremental Outputs satisfied when SPIR-V is off. -->
     <Touch Files="@(_SlangcRun-&gt;'$(_SlangOutputDir)/%(Filename).spv')" AlwaysCreate="true" Condition="'$(SlangEmitSpirv)' != 'true'" />
 

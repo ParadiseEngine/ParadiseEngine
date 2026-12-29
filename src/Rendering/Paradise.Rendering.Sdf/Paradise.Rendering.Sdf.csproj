@@ -19,6 +19,9 @@
     <IsAotCompatible>true</IsAotCompatible>
     <!-- A C# struct for each the shaders lay out in a buffer (ShaderStructsGenerator). -->
     <SlangShaderStructs>true</SlangShaderStructs>
+    <!-- CI tests Debug builds, and the GPU suite traces its reference images through SdfField: unoptimized, several
+         times as slow. Local Debug builds stay debuggable. -->
+    <Optimize Condition="'$(CI)' == 'true'">true</Optimize>
   </PropertyGroup>
 
   <Import Project="$(MSBuildThisFileDirectory)../../Slang.targets" />
