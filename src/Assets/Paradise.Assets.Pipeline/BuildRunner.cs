@@ -122,8 +122,9 @@ public sealed partial class BuildRunner
         var incremental = changedPaths is not null && scanned is not null
             && previous?.IsCurrent(_fileSystem, output, environment, profileName, target) == true;
         var selected = incremental ? previous!.Select(_fileSystem, sources, output, changedPaths!) : null;
+        var materials = incremental ? previous!.Materials : MaterialTextures.Scan(_fileSystem, sources);
         var index = selected is null
-            ? BuildIndex.Load(_fileSystem, output, profileName, target, environment)
+            ? BuildIndex.Load(_fileSystem, output, profileName, target, environment, materials)
             : previous!.Index.Continue(selected);
         var verifyPaths = selected?.SelectMany(relative => new[] { sources.Root / relative, SidecarMeta.PathFor(sources.Root / relative) }).ToHashSet();
         var findings = ProjectVerifier.Verify(
@@ -163,7 +164,7 @@ public sealed partial class BuildRunner
             .OrderBy(path => path.FullName, StringComparer.Ordinal)
             .ToList();
         var prepared = Workers is { } workers
-            ? ImportConcurrently(workers, buildable, sources, index, output, profile!, target, cache, projectManifest.Name)
+            ? ImportConcurrently(workers, buildable, sources, materials, index, output, profile!, target, cache, projectManifest.Name)
             : null;
         for (var done = 0; done < buildable.Count; done++)
         {
@@ -187,7 +188,7 @@ public sealed partial class BuildRunner
 
                 var produced = manifest.Assets.Count;
                 var before = errors.Count;
-                var (inputs, dependencies) = Offer(path, relative, profile!, target, cache, models, output, manifest, sources, errors);
+                var (inputs, dependencies) = Offer(path, relative, profile!, target, cache, models, output, manifest, sources, materials, errors);
                 var written = manifest.Assets[produced..];
                 Claim(owners, written, errors);
 
@@ -250,6 +251,7 @@ public sealed partial class BuildRunner
         var session = incremental ? previous! : new BuildSession
         {
             Index = index,
+            Materials = materials,
             Environment = environment,
             Profile = profileName,
             Target = target,
@@ -308,7 +310,7 @@ public sealed partial class BuildRunner
     /// <remarks>Reuse is decided first and in order because it updates the index; an import never writes a
     /// source, so deciding reuse before other assets import changes no decision.</remarks>
     private PreparedImport?[] ImportConcurrently(
-        JobWorkerPool workers, List<UPath> buildable, AssetIndex sources, BuildIndex index, UPath output,
+        JobWorkerPool workers, List<UPath> buildable, AssetIndex sources, MaterialTextures materials, BuildIndex index, UPath output,
         BuildProfile profile, ProjectOutputTarget target, ArtifactCache cache, string project)
     {
         var prepared = new PreparedImport?[buildable.Count];
@@ -343,7 +345,7 @@ public sealed partial class BuildRunner
             try
             {
                 // A private model cache: concurrent importers do not cook models, and the shared one holds a single entry.
-                var (inputs, dependencies) = Offer(buildable[i], relative, profile, target, cache, new CookedModelCache(), output, fragment, sources, errors);
+                var (inputs, dependencies) = Offer(buildable[i], relative, profile, target, cache, new CookedModelCache(), output, fragment, sources, materials, errors);
                 prepared[i] = new PreparedImport(fragment.Assets, errors, inputs, dependencies, Reused: false);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
@@ -384,6 +386,7 @@ public sealed partial class BuildRunner
         UPath output,
         BuildManifest manifest,
         AssetIndex sources,
+        MaterialTextures materials,
         List<string> errors)
     {
         using var observed = new ObservedSources(_fileSystem, sources);
@@ -395,6 +398,7 @@ public sealed partial class BuildRunner
             profile, target, written, cache, _encoder, _log)
         {
             CookedModels = models,
+            Materials = materials,
         };
 
         // The importer the sidecar names, not a search: recording it is what lets an author pick

@@ -30,7 +30,7 @@ public sealed class TextureImportSettings : IImportSettingsDomain
 {
     public const string Domain = "texture";
 
-    /// <summary>Absent means the filename-token default.</summary>
+    /// <summary>Absent means the preset the binding materials need, else the filename-token default.</summary>
     public const string PresetKey = "preset";
 
     public static TextureImportSettings Instance { get; } = new();
@@ -64,6 +64,16 @@ public sealed class TextureImportSettings : IImportSettingsDomain
 
     public TexturePreset? PresetOf(CanonicalTomlTable? settings)
         => settings?.Value(PresetKey) is { } value ? ParsePreset(value) : null;
+
+    /// <summary>The preset as a sidecar spells it.</summary>
+    internal static string Spell(TexturePreset preset) => preset switch
+    {
+        TexturePreset.Color => "color",
+        TexturePreset.ColorLinear => "color-linear",
+        TexturePreset.Normal => "normal",
+        TexturePreset.Data => "data",
+        _ => throw new ArgumentOutOfRangeException(nameof(preset), preset, null),
+    };
 
     private static TexturePreset? ParsePreset(object value) => value switch
     {

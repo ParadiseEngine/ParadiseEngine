@@ -95,6 +95,13 @@ internal sealed class ObservedSources : ComposeFileSystem
         if (!_records.ContainsKey(key)) _records[key] = BuildInput.Presence(key, exists);
     }
 
+    /// <summary>Records what the materials said of the texture at <paramref name="path"/>, beside the read of its bytes.</summary>
+    public void NoteMaterialUse(UPath path, TexturePreset? preset)
+    {
+        var key = BuildInput.KeyFor(_sources.Root, path);
+        _records[$"material-use:{key}"] = BuildInput.MaterialUse(key, preset);
+    }
+
     /// <summary>Records inputs another observer recorded, so a result read once in a build and reused depends on everything it was read from.</summary>
     public void Replay(IReadOnlyList<BuildInput> inputs)
     {

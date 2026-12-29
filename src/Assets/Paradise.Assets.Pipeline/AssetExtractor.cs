@@ -156,6 +156,8 @@ public static partial class AssetExtractor
         /// <summary>The current model's images the converted source embeds as the very bytes of a file it read, by image index: that file is the image, so it binds rather than extracts.</summary>
         private readonly Dictionary<int, string> _dependencyImages = [];
 
+        private readonly HashSet<UPath> _createdImages = [];
+
         public ExtractResult Execute()
         {
             if (!sourcePath.IsInDirectory(layout.Assets, recursive: true)) return Fail($"'{sourcePath}' is not under {layout.Assets}; extract works on assets only");
@@ -296,9 +298,11 @@ public static partial class AssetExtractor
                 return;
             }
 
+            var boundBefore = Bound(index, recorded.Materials);
             var materials = Materials(index, directories.Materials, stem, bytes, asset, recorded, images);
 
             index = rescan();
+            RecordPresets(index, images, boundBefore, Bound(index, materials));
             var extraction = new ModelExtraction(settings.Directory, mesh, skeleton, clips, materials, images) { Asset = _asset?.Guid };
             ReportUnresolved(index, extraction);
             if (Failed)
@@ -496,11 +500,49 @@ public static partial class AssetExtractor
 
                 var previous = recorded.Images.FirstOrDefault(i => i.Index == image.Index)?.Entry;
                 var path = Target(index, previous?.Reference, directory / $"{stem}_{image.Index}{image.SourceExtension}");
+                if (!fileSystem.FileExists(path)) _createdImages.Add(path);
                 var entry = Blob(index, path, image.Bytes, previous, "image");
                 images.RemoveAll(i => i.Index == image.Index);
                 if (entry is not null) images.Add(new ModelExtraction.NamedEntry(image.Index, ImageSlot(image.Index), entry));
             }
         }
+
+        /// <summary>Records what each extracted image holds, as the model's materials bind it, in the image's sidecar.</summary>
+        /// <remarks>
+        /// Written for an image this run created, and changed only where the sidecar still says what the
+        /// materials needed before this run: that is this method's own answer, which a re-export that moved
+        /// the image to another slot made stale. Any other preset is the author's.
+        /// </remarks>
+        private void RecordPresets(AssetIndex index, IReadOnlyList<ModelExtraction.NamedEntry> images, MaterialTextures before, MaterialTextures after)
+        {
+            foreach (var image in images)
+            {
+                var path = PathOf(index, image);
+                if (index.IdentityOf(path) is not { } texture || after.PresetOf(texture) is not { } wanted) continue;
+                if (AssetSidecar.TryLoad(fileSystem, path, chain) is not { Importer: { } importer } sidecar
+                    || !importer.SettingsDomains.Contains(TextureImportSettings.Instance)) continue;
+
+                var settings = sidecar.Setting(TextureImportSettings.Domain);
+                var current = TextureImportSettings.Instance.PresetOf(settings);
+                var ours = settings is null ? _createdImages.Contains(path) : current is not null && current == before.PresetOf(texture);
+                if (!ours || current == wanted) continue;
+
+                sidecar.Meta.SetSetting(TextureImportSettings.Domain, new CanonicalTomlTable { { TextureImportSettings.PresetKey, TextureImportSettings.Spell(wanted) } });
+                sidecar.Meta.Save(fileSystem, sidecar.Path);
+                if (current is { } stale)
+                {
+                    _written.Add(new ExtractedFile(
+                        index.Relative(sidecar.Path),
+                        $"updated: preset '{TextureImportSettings.Spell(stale)}' is '{TextureImportSettings.Spell(wanted)}' now, as the source's materials bind the image"));
+                }
+            }
+        }
+
+        private MaterialTextures Bound(AssetIndex index, IReadOnlyList<ModelExtraction.NamedEntry> materials)
+            => MaterialTextures.Read(fileSystem, materials.Select(material => PathOf(index, material)));
+
+        private static UPath PathOf(AssetIndex index, ModelExtraction.NamedEntry named)
+            => Target(index, named.Entry.Reference, index.Root / named.Entry.Reference.Path);
 
         private static string ImageSlot(int imageIndex) => $"images[{imageIndex}]";
 

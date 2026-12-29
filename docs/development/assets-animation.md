@@ -196,9 +196,29 @@ It also records the returned cooked path as a runtime dependency for selective p
 another asset's built path needs that asset shipped. The overload taking a relative cooked path
 declares direct runtime paths or companion outputs for custom importers. Reading a source and `Resolve`
 record cook inputs only: do not use them to declare a shipped dependency. These runtime edges
-apply to every output of an import and persist in build index version 5. Prefab instances are
+apply to every output of an import and persist in build index version 6. Prefab instances are
 resolved before references are recorded, so an inlined child needs no separate shipped prefab.
 See [asset packs](../asset-packs.md) for root selection and release manifest semantics.
+
+### Texture presets
+
+A texture's preset (`color`, `color-linear`, `data` or `normal`) comes from, in order:
+
+1. `[texture] preset` in its sidecar.
+2. The `.material` slots that bind it (`MaterialTextures`). Bound to several, it takes the most
+   specific: normal, then data, then colour.
+3. The words of its file name (`TextureEncodePolicy.PresetFromImageName`).
+
+The second depends on files the texture does not name, so its build index entry records the answer
+as a `MaterialUse` input: adding, editing or deleting a material re-encodes exactly the textures
+whose preset that changes. A new texture slot needs its preset in `MaterialTextures`.
+
+`extract` records the preset of each image it creates, and updates it when a re-export binds the image
+to another slot. It leaves alone a preset the author changed and an image that has none. The recorded
+preset outranks the material, so after binding an extracted image to another slot by hand in the
+`.material`, change the preset in the image's sidecar too, or delete it to follow the material.
+`verify` refuses a texture in a normal slot whose sidecar sets any other preset: the runtime reads a
+normal map's Y from alpha, where only `normal` puts it.
 
 ### Texture encode time
 

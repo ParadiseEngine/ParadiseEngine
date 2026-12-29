@@ -17,8 +17,8 @@ namespace Paradise.Assets.Pipeline;
 public sealed class BuildIndex
 {
     /// <summary>The index format version. A bump invalidates every entry.</summary>
-    /// <remarks>5: records runtime dependencies separately from cook inputs for selective packing.</remarks>
-    public const int CurrentVersion = 5;
+    /// <remarks>6: records the preset a texture took from the materials that bind it.</remarks>
+    public const int CurrentVersion = 6;
 
     /// <summary>The index's file name inside a build tree.</summary>
     public const string FileName = ".build-index.json";
@@ -44,9 +44,12 @@ public sealed class BuildIndex
 
     internal IReadOnlyDictionary<string, BuildIndexEntry> Entries => _next;
 
+    /// <summary>What the materials bind now, compared with each recorded <see cref="BuildInputKind.MaterialUse"/>; without it no such entry is reused.</summary>
+    internal MaterialTextures? Materials { get; init; }
+
     internal BuildIndex Continue(IReadOnlySet<string> selected)
     {
-        var next = new BuildIndex(_next, _profile, _target, _environment);
+        var next = new BuildIndex(_next, _profile, _target, _environment) { Materials = Materials };
         foreach (var (source, entry) in _next)
         {
             if (!selected.Contains(source)) next._next.Add(source, entry);
@@ -61,6 +64,9 @@ public sealed class BuildIndex
     /// <summary>Reads the index for a tree, or an empty one when it cannot be trusted; a null profile is keyed as <c>""</c>, which no declared profile can be.</summary>
     /// <param name="environment">Everything an output depends on that no importer reads from disk; the index is dropped when it differs.</param>
     public static BuildIndex Load(IFileSystem fileSystem, UPath output, string? profile, ProjectOutputTarget target, string environment)
+        => Load(fileSystem, output, profile, target, environment, materials: null);
+
+    internal static BuildIndex Load(IFileSystem fileSystem, UPath output, string? profile, ProjectOutputTarget target, string environment, MaterialTextures? materials)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(environment);
@@ -81,7 +87,7 @@ public sealed class BuildIndex
                     && document.Target == targetName
                     && document.Environment == environment)
                 {
-                    return new BuildIndex(document.Entries, profile, targetName, environment);
+                    return new BuildIndex(document.Entries, profile, targetName, environment) { Materials = materials };
                 }
             }
         }
@@ -89,7 +95,7 @@ public sealed class BuildIndex
         {
         }
 
-        return new BuildIndex([], profile, targetName, environment);
+        return new BuildIndex([], profile, targetName, environment) { Materials = materials };
     }
 
     /// <summary>Whether everything <paramref name="relative"/>'s importer read in the build this index came from reads the same now.</summary>
@@ -135,7 +141,8 @@ public sealed class BuildIndex
             refreshed = new List<BuildInput>(entry.Inputs.Count);
             foreach (var input in entry.Inputs)
             {
-                if (Unchanged(fileSystem, sources, input) is not { } current)
+                var checkedInput = input.Kind == BuildInputKind.MaterialUse ? MaterialUseUnchanged(sources, input) : Unchanged(fileSystem, sources, input);
+                if (checkedInput is not { } current)
                 {
                     refreshed = null;
                     break;
@@ -185,6 +192,12 @@ public sealed class BuildIndex
         {
             // Must not fail a build whose output is already complete.
         }
+    }
+
+    private BuildInput? MaterialUseUnchanged(AssetIndex sources, BuildInput input)
+    {
+        if (Materials is null || sources.IdentityOf(BuildInput.PathOf(sources.Root, input.Path)) is not { } texture) return null;
+        return Materials.PresetOf(texture) == input.Preset ? input : null;
     }
 
     /// <summary>The input as it should be recorded now, or null when the importer would see something different.</summary>
@@ -257,6 +270,9 @@ public enum BuildInputKind
 
     /// <summary>Only whether the file existed was asked.</summary>
     Presence,
+
+    /// <summary>The preset the materials binding the texture at the path need was asked, which no one file answers.</summary>
+    MaterialUse,
 }
 
 /// <summary>One file an importer consulted, with what it saw.</summary>
@@ -280,6 +296,14 @@ public sealed class BuildInput
 
     [JsonPropertyName("sha256")]
     public string? Sha256 { get; set; }
+
+    /// <summary>For <see cref="BuildInputKind.MaterialUse"/>; absent when no material bound the texture.</summary>
+    [JsonPropertyName("preset")]
+    [JsonConverter(typeof(JsonStringEnumConverter<TexturePreset>))]
+    public TexturePreset? Preset { get; set; }
+
+    internal static BuildInput MaterialUse(string key, TexturePreset? preset)
+        => new() { Path = key, Kind = BuildInputKind.MaterialUse, Preset = preset };
 
     public static BuildInput Presence(string key, bool exists)
         => new() { Path = key, Kind = BuildInputKind.Presence, Exists = exists };

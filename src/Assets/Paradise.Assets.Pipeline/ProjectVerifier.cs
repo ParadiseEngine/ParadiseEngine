@@ -123,7 +123,7 @@ public static class ProjectVerifier
                     break;
 
                 case AssetClass.Material:
-                    VerifyMaterial(fileSystem, path, findings);
+                    VerifyMaterial(fileSystem, sources, path, findings);
                     break;
 
                 case AssetClass.MeshReference when settled?.Invoke(path) != true:
@@ -477,15 +477,38 @@ public static class ProjectVerifier
         }
     }
 
-    private static void VerifyMaterial(IFileSystem fileSystem, UPath path, List<VerifyFinding> findings)
+    private static void VerifyMaterial(IFileSystem fileSystem, AssetIndex sources, UPath path, List<VerifyFinding> findings)
     {
+        CanonicalTomlTable material;
         try
         {
-            MaterialDocument.Load(fileSystem, path);
+            material = MaterialDocument.Load(fileSystem, path);
         }
         catch (FormatException failure)
         {
             findings.Add(new VerifyFinding(VerifySeverity.Error, path, failure.Message));
+            return;
+        }
+
+        VerifyNormalMaps(fileSystem, sources, path, material, findings);
+    }
+
+    /// <summary>A texture in a normal slot must not have its sidecar set another preset.</summary>
+    /// <remarks>The runtime reads a normal map's Y from alpha, where only the normal preset puts it: any other one, linear or not, lights the surface wrongly with no other symptom.</remarks>
+    private static void VerifyNormalMaps(IFileSystem fileSystem, AssetIndex sources, UPath path, CanonicalTomlTable material, List<VerifyFinding> findings)
+    {
+        foreach (var (key, reference) in MaterialDocument.References(material))
+        {
+            if (MaterialTextures.PresetOfSlot(key) != TexturePreset.Normal) continue;
+            var texture = sources.Resolve(reference);
+            if (!texture.Found) continue;
+
+            var settings = ReadableSidecar(fileSystem, texture.Asset)?.Setting(TextureImportSettings.Domain);
+            if (TextureImportSettings.Instance.PresetOf(settings) is not { } preset || preset == TexturePreset.Normal) continue;
+
+            findings.Add(new VerifyFinding(
+                VerifySeverity.Error, path,
+                $"in {key}, binds '{texture.Path}' as a normal map, but '{SidecarMeta.PathFor(texture.Asset)}' sets {TextureImportSettings.PresetKey} = \"{TextureImportSettings.Spell(preset)}\" in [{TextureImportSettings.Domain}]; set it to \"{TextureImportSettings.Spell(TexturePreset.Normal)}\", or delete the line so the build takes it from the material"));
         }
     }
 

@@ -67,6 +67,12 @@ public sealed class TextureImporter : IAssetImporter
     // is where to pin the answer.
     private static TexturePreset DefaultPresetFor(ImportContext context)
     {
+        if (context.MaterialPreset() is { } bound)
+        {
+            ImporterLog.PresetFromMaterial(context.Log, context.Source, bound);
+            return bound;
+        }
+
         var preset = KtxTextureEncoder.FromKtxPreset(
             TextureEncodePolicy.PresetFromImageName(Path.GetFileNameWithoutExtension(context.Asset.GetName())));
         ImporterLog.PresetInferred(context.Log, context.Source, preset);
@@ -1202,4 +1208,7 @@ internal static partial class ImporterLog
 
     [LoggerMessage(EventId = 33, Level = LogLevel.Warning, Message = "clip: {Source} is bound to a shared skeleton by joint name — {Note}")]
     public static partial void ClipBoundWithRestJoints(ILogger logger, string source, string note);
+
+    [LoggerMessage(EventId = 34, Level = LogLevel.Information, Message = "texture: {Source} has no preset in its sidecar; {Preset} taken from the material slots that bind it")]
+    public static partial void PresetFromMaterial(ILogger logger, string source, TexturePreset preset);
 }
