@@ -68,6 +68,8 @@ public sealed class SceneColorCaptureFeature : IRenderFeature, IEngineProgramUse
         ViewChanged?.Invoke();
     }
 
+    void IEngineProgramUser.WarmUp() => EnsurePipeline();
+
     private void EnsurePipeline()
     {
         if (_pipeline.IsValid) return;

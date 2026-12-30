@@ -57,6 +57,13 @@ public sealed partial class SceneFeature
         depthCompare: CompareFunction.Always,
         fragmentEntryPoint: "skyFragment");
 
+    private void EnsureSkyPipeline()
+    {
+        if (!_skyPipeline.IsValid) _skyPipeline = CreateSkyPipeline(_ctx.Shaders.Load(SkyProgram));
+    }
+
+    void IEngineProgramUser.WarmUp() => EnsureSkyPipeline();
+
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
         if (name == SkyProgram && _skyPipeline.IsValid) EnginePrograms.Swap(_ctx.Renderer, ref _skyPipeline, CreateSkyPipeline(program));
@@ -116,7 +123,7 @@ public sealed partial class SceneFeature
     private void RecordSky(ref PassRecording pass)
     {
         if (!_ctx.Scene.HasSkyBackground) return;
-        if (!_skyPipeline.IsValid) _skyPipeline = CreateSkyPipeline(_ctx.Shaders.Load(SkyProgram));
+        EnsureSkyPipeline();
         pass.Encoder.SetPipeline(_skyPipeline);
         pass.Encoder.SetBindGroup(0, _skyGroup);
         pass.Encoder.Draw(new DrawCommand(3, 1, 0, 0));

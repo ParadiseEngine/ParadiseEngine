@@ -861,6 +861,8 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         return pipeline;
     }
 
+    void IEngineProgramUser.WarmUp() => RigidPipeline();
+
     private PipelineHandle RigidPipeline()
     {
         if (!_pipeline.IsValid) _pipeline = CreatePipeline(_program);

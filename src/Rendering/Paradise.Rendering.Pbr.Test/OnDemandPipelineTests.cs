@@ -138,11 +138,20 @@ public class OnDemandPipelineTests
     [Test]
     public async Task every_feature_warms_up_and_releases_what_it_created()
     {
-        var backend = new ResourceTrackingRenderer();
+        string[] fixedPrograms =
+        [
+            "Shaders.sky", "Shaders.shadow", "Shaders.depthNormalPrepass", "Shaders.composite", "Shaders.presentation", "Shaders.lightCull", "Shaders.blit",
+            "Shaders.occlusionDepth", "Shaders.occlusionCull", "Shaders.occluderDepth", "Shaders.instanceCompact", "Shaders.gpuCull",
+            "Shaders.gpuDepthPyramid", "Shaders.motionVectors", "Shaders.ssr", "Shaders.rtao", "Shaders.probeTrace", "Shaders.probeBlend",
+            "Shaders.probeUpdate", "Shaders.probeCarry", "Shaders.probeDebug", "Shaders.fog", "Shaders.fogScatter", "Shaders.fogAccumulate",
+            "Shaders.fogApply", "Shaders.taa", "Shaders.exposure", "Shaders.bloom", "Shaders.fxaa",
+        ];
+        var backend = new ResourceTrackingRenderer { SupportsIndirectFirstInstance = true };
         using (var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16))
         {
             foreach (var feature in pbr.Pipeline.Features) pbr.WarmUp(feature.Definition.Id);
             await Assert.That(s_postEffects.Except(FragmentEntries(backend))).IsEmpty();
+            await Assert.That(fixedPrograms.Except(Programs(backend))).IsEmpty();
             pbr.RenderFrame(Scene(pbr));
         }
         await Assert.That(backend.ResourceCount).IsEqualTo(0);

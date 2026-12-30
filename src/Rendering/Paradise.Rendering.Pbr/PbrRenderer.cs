@@ -422,8 +422,8 @@ public sealed partial class PbrRenderer : IDisposable
     /// on in play costs that frame their build, or in a browser holds the picture until they are ready. An effect may
     /// also need others' passes: warm up <see cref="PbrFeatures.Composite"/> and <see cref="PbrFeatures.Presentation"/>
     /// with the first display effect (color grading to FXAA), <see cref="PbrFeatures.Prepass"/> with one that reads depth and
-    /// <see cref="PbrFeatures.MotionVectors"/> with one that reads motion. Pipelines that follow the scene's geometry and materials are
-    /// not covered. Dawn builds a pipeline when a frame first binds it unless
+    /// <see cref="PbrFeatures.MotionVectors"/> with one that reads motion. Pipelines that follow the scene's geometry and materials (skinned,
+    /// cut-out, mirrored or GPU-driven draws, say) are not covered. Dawn builds a pipeline when a frame first binds it unless
     /// <c>WebGpuRendererOptions.ParallelPipelineCreation</c> is off, so there this only loads the programs.</remarks>
     /// <param name="feature">A feature of <see cref="Pipeline"/>, on or off, such as <c>PbrFeatures.Bloom.Id</c>; nothing
     /// happens for one that is not there or has nothing to create ahead.</param>
