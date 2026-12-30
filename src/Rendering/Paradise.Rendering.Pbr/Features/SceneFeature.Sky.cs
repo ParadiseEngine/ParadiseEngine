@@ -40,7 +40,6 @@ public sealed partial class SceneFeature
         // the sRGB decision lives in the composite.
         var skyProgram = _ctx.Shaders.Load(SkyProgram);
         ShaderStruct.VerifyUniform<SkyUniformsGpu>(skyProgram, "sky");
-        _skyPipeline = CreateSkyPipeline(skyProgram);
         var skyUniformDesc = new BufferDesc("PbrSkyUniforms", (ulong)Unsafe.SizeOf<SkyUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst);
         _skyUniformBuffer = renderer.CreateBuffer(in skyUniformDesc);
         _skyGroup = renderer.CreateBindGroup(new BindGroupDesc("PbrSkyGroup", ShaderPrograms.FindGroup(skyProgram, 0), new[]
@@ -60,7 +59,7 @@ public sealed partial class SceneFeature
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name == SkyProgram) EnginePrograms.Swap(_ctx.Renderer, ref _skyPipeline, CreateSkyPipeline(program));
+        if (name == SkyProgram && _skyPipeline.IsValid) EnginePrograms.Swap(_ctx.Renderer, ref _skyPipeline, CreateSkyPipeline(program));
     }
 
     private void CreateLuts()
@@ -117,6 +116,7 @@ public sealed partial class SceneFeature
     private void RecordSky(ref PassRecording pass)
     {
         if (!_ctx.Scene.HasSkyBackground) return;
+        if (!_skyPipeline.IsValid) _skyPipeline = CreateSkyPipeline(_ctx.Shaders.Load(SkyProgram));
         pass.Encoder.SetPipeline(_skyPipeline);
         pass.Encoder.SetBindGroup(0, _skyGroup);
         pass.Encoder.Draw(new DrawCommand(3, 1, 0, 0));
@@ -286,7 +286,7 @@ public sealed partial class SceneFeature
     private void DisposeSky()
     {
         var renderer = _ctx.Renderer;
-        renderer.DestroyPipeline(_skyPipeline);
+        if (_skyPipeline.IsValid) renderer.DestroyPipeline(_skyPipeline);
         renderer.DestroyBindGroup(_skyGroup);
         renderer.DestroyBuffer(_skyUniformBuffer);
     }

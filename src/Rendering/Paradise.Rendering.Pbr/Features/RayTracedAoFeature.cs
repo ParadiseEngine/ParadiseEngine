@@ -24,7 +24,9 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
     private readonly BindGroupLayoutDesc? _rayQueryTraceGroup;
     private bool _usesRayQueries;
     private readonly BufferHandle _uniformBuffer;
+    // Which noise the frame's rays take; a dropped frame used none.
     private uint _frame;
+    private bool _traced;
     private uint _targetWidth;
     private uint _targetHeight;
     private float _scale = 1f;
@@ -35,14 +37,12 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
         var program = ctx.Shaders.Load(Program);
         TraceScene.ValidateLayout(program);
         ShaderStruct.VerifyUniform<RtaoUniformsGpu>(program, "rtao");
-        _pipeline = ctx.Renderer.CreateComputePipeline(program);
         _group0 = ShaderPrograms.FindGroup(program, 0);
         _traceGroup = ShaderPrograms.FindGroup(program, 1);
         if (ctx.Renderer.SupportsRayQuery)
         {
             var rayQuery = ctx.Shaders.Load(RayQueryProgram);
             ShaderStruct.VerifyUniform<RtaoUniformsGpu>(rayQuery, "rtao");
-            _rayQueryPipeline = ctx.Renderer.CreateComputePipeline(rayQuery);
             _rayQueryGroup0 = ShaderPrograms.FindGroup(rayQuery, 0);
             _rayQueryTraceGroup = ShaderPrograms.FindGroup(rayQuery, 1);
         }
@@ -70,6 +70,7 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
 
     public void Setup(in FrameContext frame)
     {
+        _traced = false;
         var settings = _ctx.Scene.RayTracedAo;
         if (!settings.Enabled) return;
         if (!frame.Blackboard.TryGet(PbrResults.PrepassNormal, out var normal)
@@ -79,7 +80,7 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
         EnsureTarget(settings.ResolutionScale);
         var uniforms = new RtaoUniformsGpu
         {
-            Params = new Vector4(Math.Clamp(settings.RaysPerPixel, 1, 64), MathF.Max(settings.MaxDistance, 1e-3f), _frame++, settings.NormalBias),
+            Params = new Vector4(Math.Clamp(settings.RaysPerPixel, 1, 64), MathF.Max(settings.MaxDistance, 1e-3f), _frame, settings.NormalBias),
             // xy: the AO target's size (the dispatch), zw: the pre-pass's size it reads from.
             Screen = new Vector4(_targetWidth, _targetHeight, _ctx.Width, _ctx.Height),
             InvViewProj = Matrix4x4.Invert(_ctx.ViewProjection, out var inv) ? inv : Matrix4x4.Identity,
@@ -87,7 +88,8 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
         _ctx.Renderer.UpdateBuffer<RtaoUniformsGpu>(_uniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
 
         var output = frame.Graph.Texture(PbrTargets.RayTracedAo);
-        _usesRayQueries = _rayQueryPipeline.IsValid && _ctx.Trace.HasHardwareScene;
+        _usesRayQueries = _rayQueryGroup0 is not null && _ctx.Trace.HasHardwareScene;
+        EnsurePipeline(_usesRayQueries);
         frame.Graph.AddComputePass("Rtao.Trace", RenderPassEvent.AfterPrepass)
             .BindGroup(0, "PbrRtaoGroup", _usesRayQueries ? _rayQueryGroup0! : _group0,
             [
@@ -100,7 +102,22 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
                 _usesRayQueries ? _ctx.Trace.HardwareBindings() : _ctx.Trace.Bindings())
             .Record(this, Record);
         frame.Blackboard.Publish(PbrResults.RayTracedAo, output);
+        _traced = true;
     }
+
+    public void EndFrame(bool submitted)
+    {
+        if (_traced && submitted) _frame++;
+    }
+
+    private void EnsurePipeline(bool rayQueries)
+    {
+        ref var pipeline = ref (rayQueries ? ref _rayQueryPipeline : ref _pipeline);
+        if (!pipeline.IsValid)
+            pipeline = _ctx.Renderer.CreateComputePipeline(_ctx.Shaders.Load(rayQueries ? RayQueryProgram : Program));
+    }
+
+    void IEngineProgramUser.WarmUp() => EnsurePipeline(rayQueries: _rayQueryGroup0 is not null);
 
     private static void Record(RayTracedAoFeature self, ref PassRecording pass, int _)
     {
@@ -113,7 +130,7 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
         var renderer = _ctx.Renderer;
-        if (name == Program)
+        if (name == Program && _pipeline.IsValid)
             EnginePrograms.Swap(renderer, ref _pipeline, renderer.CreateComputePipeline(program));
         else if (name == RayQueryProgram && _rayQueryPipeline.IsValid)
             EnginePrograms.Swap(renderer, ref _rayQueryPipeline, renderer.CreateComputePipeline(program));
@@ -121,7 +138,7 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
 
     public void Dispose()
     {
-        _ctx.Renderer.DestroyComputePipeline(_pipeline);
+        if (_pipeline.IsValid) _ctx.Renderer.DestroyComputePipeline(_pipeline);
         if (_rayQueryPipeline.IsValid) _ctx.Renderer.DestroyComputePipeline(_rayQueryPipeline);
         _ctx.Renderer.DestroyBuffer(_uniformBuffer);
     }

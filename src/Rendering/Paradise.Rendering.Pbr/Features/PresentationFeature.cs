@@ -17,8 +17,14 @@ public sealed class PresentationFeature : IRenderFeature, IEngineProgramUser
         _ctx = ctx;
         var program = ctx.Shaders.Load(Program);
         _layout = ShaderPrograms.FindGroup(program, 0);
-        _pipeline = CreatePipeline(program);
     }
+
+    private void EnsurePipeline()
+    {
+        if (!_pipeline.IsValid) _pipeline = CreatePipeline(_ctx.Shaders.Load(Program));
+    }
+
+    void IEngineProgramUser.WarmUp() => EnsurePipeline();
 
     private PipelineHandle CreatePipeline(ShaderProgramDesc program)
     {
@@ -29,7 +35,7 @@ public sealed class PresentationFeature : IRenderFeature, IEngineProgramUser
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name == Program) EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, CreatePipeline(program));
+        if (name == Program && _pipeline.IsValid) EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, CreatePipeline(program));
     }
 
     public FeatureDefinition Definition => PbrFeatures.Presentation;
@@ -39,6 +45,7 @@ public sealed class PresentationFeature : IRenderFeature, IEngineProgramUser
     public void Setup(in FrameContext frame)
     {
         if (!frame.Blackboard.TryGet(PbrResults.DisplayColor, out var color)) return;
+        EnsurePipeline();
         frame.Graph.AddRasterPass("Presentation", RenderPassEvent.AfterComposite, 50)
             .Color(0, FrameGraph.Backbuffer, LoadOp.Clear, clear: new ColorRgba(0f, 0f, 0f, 1f))
             .BindGroup(0, "PbrPresentation", _layout,
@@ -52,5 +59,8 @@ public sealed class PresentationFeature : IRenderFeature, IEngineProgramUser
     private static void Record(PresentationFeature self, ref PassRecording pass, int _) =>
         Fullscreen.Record(ref pass, self._pipeline);
 
-    public void Dispose() => _ctx.Renderer.DestroyPipeline(_pipeline);
+    public void Dispose()
+    {
+        if (_pipeline.IsValid) _ctx.Renderer.DestroyPipeline(_pipeline);
+    }
 }

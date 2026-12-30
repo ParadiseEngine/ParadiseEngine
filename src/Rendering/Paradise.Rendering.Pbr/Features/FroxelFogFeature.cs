@@ -170,6 +170,8 @@ public sealed class FroxelFogFeature : IRenderFeature, IEngineProgramUser
             .Record(this, RecordApply);
     }
 
+    void IEngineProgramUser.WarmUp() => EnsureResources();
+
     private void EnsureResources()
     {
         if (_applyPipeline.IsValid) return;

@@ -75,6 +75,8 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
     private ProbeVolumeGpu _volume;
     private const int RotationSeed = 1234;
     private Random _random = new(RotationSeed);
+    // The rotation of the frame being set up, kept until a frame that traced with it is submitted.
+    private Vector4? _rotation;
     // Bind group entries the passes refill every frame; BindGroup copies them.
     private GraphBinding[] _carryProbeBindings = [];
     private GraphBinding[] _traceProbeBindings = [];
@@ -97,10 +99,6 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
         _updateProgram = ctx.Shaders.Load(UpdateProgram);
         _carryProgram = ctx.Shaders.Load(CarryProgram);
         ValidateLayout(_traceProgram);
-        CreatePipelines(TraceProgram, _traceProgram);
-        CreatePipelines(BlendProgram, _blendProgram);
-        CreatePipelines(UpdateProgram, _updateProgram);
-        CreatePipelines(CarryProgram, _carryProgram);
 
         VolumeBuffer = renderer.CreateBuffer(new BufferDesc(
             "PbrProbeVolume", (ulong)Unsafe.SizeOf<ProbeVolumeGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
@@ -189,6 +187,7 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
             return;
         }
 
+        EnsurePipelines();
         EnsureVolume(fit, gi);
         fit = _fitted!;
         // Probes traced, relocated and classified while meshes were joining: their state must not outlive the
@@ -307,7 +306,7 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
 
     /// <summary>Flips to the atlases and states this frame wrote only if the GPU ran it.</summary>
     /// <remarks>A dropped frame wrote neither: the next frame reads the same atlases, carries the same
-    /// window, and the scheduler offers again the probes this frame took.</remarks>
+    /// window, traces the same ray directions, and the scheduler offers again the probes this frame took.</remarks>
     public void EndFrame(bool submitted)
     {
         if (!_advancePending) return;
@@ -320,6 +319,7 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
         (_carryProbeIndices, _nextCarryProbeIndices) = (_nextCarryProbeIndices, _carryProbeIndices);
         _carryCount = _nextCarryCount;
         _current = 1 - _current;
+        _rotation = null;
         _framesSinceReset++;
     }
 
@@ -521,6 +521,7 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
         _framesSinceReset = 0;
         _current = 0;
         _random = new Random(RotationSeed);
+        _rotation = null;
         StartsOverForTest++;
     }
 
@@ -581,7 +582,7 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
             Atlas = new Vector4(IrradianceTexels, VisibilityTexels, 1f / irradianceWidth, 1f / irradianceHeight),
             Atlas2 = new Vector4(1f / visibilityWidth, 1f / visibilityHeight, MathF.Max(gi.NormalBias, 0f), MathF.Max(gi.ViewBias, 0f)),
             Params = new Vector4(MathF.Max(gi.Intensity, 0f), rays, WarmUpHysteresis(gi.Hysteresis), 0f),
-            Rotation = RandomRotation(),
+            Rotation = _rotation ??= RandomRotation(),
             Window = new Int4 { Y = windowCount },
             Scroll = new Int4 { X = _grid.Scroll.X, Y = _grid.Scroll.Y, Z = _grid.Scroll.Z },
         };
@@ -705,37 +706,33 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
         }
     }
 
-    private void DestroyPipelines(string name)
+    /// <summary>Builds every pass's pipelines together, the carry's a frame before it first runs.</summary>
+    private void EnsurePipelines()
     {
-        var renderer = _ctx.Renderer;
-        switch (name)
-        {
-            case TraceProgram:
-                renderer.DestroyComputePipeline(_tracePipeline);
-                break;
-            case BlendProgram:
-                renderer.DestroyComputePipeline(_blendIrradiancePipeline);
-                renderer.DestroyComputePipeline(_blendVisibilityPipeline);
-                break;
-            case UpdateProgram:
-                renderer.DestroyComputePipeline(_updatePipeline);
-                break;
-            case CarryProgram:
-                renderer.DestroyComputePipeline(_carryIrradiancePipeline);
-                renderer.DestroyComputePipeline(_carryVisibilityPipeline);
-                break;
-        }
+        // The last one built: a build that threw part of the way starts over.
+        if (_carryVisibilityPipeline.IsValid) return;
+        foreach (var name in (ReadOnlySpan<string>)[TraceProgram, BlendProgram, UpdateProgram, CarryProgram])
+            CreatePipelines(name, _ctx.Shaders.Load(name));
+    }
+
+    void IEngineProgramUser.WarmUp() => EnsurePipelines();
+
+    private void DestroyPipelines()
+    {
+        foreach (var pipeline in (ReadOnlySpan<ComputePipelineHandle>)[_tracePipeline, _blendIrradiancePipeline, _blendVisibilityPipeline,
+            _updatePipeline, _carryIrradiancePipeline, _carryVisibilityPipeline])
+            if (pipeline.IsValid) _ctx.Renderer.DestroyComputePipeline(pipeline);
     }
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        CreatePipelines(name, program);
+        if (_carryVisibilityPipeline.IsValid) CreatePipelines(name, program);
     }
 
     public void Dispose()
     {
         var renderer = _ctx.Renderer;
-        foreach (var name in (ReadOnlySpan<string>)[TraceProgram, BlendProgram, UpdateProgram, CarryProgram]) DestroyPipelines(name);
+        DestroyPipelines();
         if (_carryBuffer.IsValid) renderer.DestroyBuffer(_carryBuffer);
         renderer.DestroyBuffer(VolumeBuffer);
         renderer.DestroyBuffer(_lightTreeBuffer);

@@ -109,7 +109,6 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         // declares only location 0).
         _program = ShaderPrograms.WithDynamicDrawRing(ctx.Shaders.Load(Program));
         ShaderStruct.VerifyUniform<ShadowDrawUniformsGpu>(_program, "draw");
-        _pipeline = CreatePipeline(_program);
 
         _drawUniforms = new DrawRingPages(renderer, "PbrShadowDrawRing", ShaderPrograms.FindGroup(_program, 0),
             (uint)Unsafe.SizeOf<ShadowDrawUniformsGpu>());
@@ -575,7 +574,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
             var surface = _ctx.Materials.SurfaceDepthProgram(primitive.MaterialId);
             var pipeline = surface != 0 ? _ctx.Programs.GetSurfaceShadow(surface, instanced: false, skinned, cutout)
                 : cutout ? CutoutPipeline(instanced: false, skinned)
-                : skinned ? SkinnedPipeline() : _pipeline;
+                : skinned ? SkinnedPipeline() : RigidPipeline();
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
@@ -862,6 +861,12 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         return pipeline;
     }
 
+    private PipelineHandle RigidPipeline()
+    {
+        if (!_pipeline.IsValid) _pipeline = CreatePipeline(_program);
+        return _pipeline;
+    }
+
     private PipelineHandle SkinnedPipeline()
     {
         if (_skinnedPipeline.IsValid) return _skinnedPipeline;
@@ -962,7 +967,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         {
             case Program:
                 var laidOut = ShaderPrograms.WithDynamicDrawRing(program);
-                EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, CreatePipeline(laidOut));
+                if (_pipeline.IsValid) EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, CreatePipeline(laidOut));
                 _program = laidOut;
                 Destroy(ref _skinnedPipeline);
                 break;

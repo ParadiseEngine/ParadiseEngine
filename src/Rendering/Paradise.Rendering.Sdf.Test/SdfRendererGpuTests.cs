@@ -582,6 +582,52 @@ public class SdfRendererGpuTests
         AssertBuiltOnItsGrid(backend, moving, scene, drawn);
     }
 
+    /// <summary>The grid is built once for a still scene, so a dropped frame that recorded the build leaves it to the next:
+    /// the first frame of a scene, one that patches a grid, and one after a patch that never ran.</summary>
+    [Test]
+    public async Task a_dropped_frame_leaves_its_grid_build_to_the_next()
+    {
+        using var backend = TestFrame.Backend(Size);
+        if (backend is null) return;
+        var scene = SdfGridTests.Mixed(out var side);
+        scene.Camera = TestFrame.Perspective(new Vector3(0f, 8f, side * 0.6f), Vector3.Zero, far: 200f);
+        scene.Lights.Add(new SdfLight { Direction = new Vector3(0.5f, 0.9f, 0.35f), Intensity = 2f });
+        var dropping = new Pbr.Test.Baseline.RecordingRenderer(backend);
+        using var renderer = TestFrame.Renderer(dropping, new FeatureSwitches(), Size, Size);
+        var build = renderer.SceneData.GpuBuild;
+        build.AlwaysKeepsLists = true;
+        var walker = Enumerable.Range(0, scene.Instances.Count).First(k => scene.Instances[k].Transform.Translation.Length() < side * 0.3f);
+        void Drop()
+        {
+            dropping.SubmissionsToDrop = 1;
+            renderer.RenderFrame(scene);
+        }
+        void Move() => scene.Instances[walker] = scene.Instances[walker] with
+        {
+            Transform = scene.Instances[walker].Transform * Matrix4x4.CreateTranslation(0.6f, 0f, 0.3f),
+        };
+
+        Drop();
+        await Assert.That(renderer.LastFrameSubmitted).IsFalse();
+        await Assert.That(build.Pending).IsTrue();
+        var drawn = TestFrame.Render(backend, renderer, scene);
+        await Assert.That(renderer.LastFrameSubmitted).IsTrue();
+        await Assert.That(build.Pending).IsFalse();
+        AssertBuiltOnItsGrid(backend, renderer, scene, drawn);
+
+        Move();
+        TestFrame.Render(backend, renderer, scene);
+        Move();
+        Drop();
+        await Assert.That(build.LastUpdate).IsEqualTo(SdfGridUpdate.Patched);
+        AssertBuiltOnItsGrid(backend, renderer, scene, TestFrame.Render(backend, renderer, scene));
+
+        Move();
+        Drop();
+        Move();
+        AssertBuiltOnItsGrid(backend, renderer, scene, TestFrame.Render(backend, renderer, scene));
+    }
+
     [Test]
     public async Task a_walk_builds_the_grid_where_it_leaves_the_box_and_patches_margins_that_change()
     {
