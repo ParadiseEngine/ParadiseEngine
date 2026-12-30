@@ -52,17 +52,15 @@ internal static unsafe partial class MeshoptNative
     public static partial VertexCacheStatistics AnalyzeVertexCache(uint* indices, nuint indexCount, nuint vertexCount, uint cacheSize, uint warpSize, uint primitiveGroupSize);
 
     /// <summary>The library shipped with the pipeline, or a <see cref="DllNotFoundException"/>: never one the system has, whose version and rounding the build's reuse key would not know.</summary>
-    /// <remarks>A source build has it under <c>runtimes/</c>, which its <c>deps.json</c> does not name. A package consumer has it there too, beside the assembly, or where its <c>deps.json</c> says.</remarks>
+    /// <remarks>A source build has it under <c>runtimes/</c>, which its <c>deps.json</c> does not name. A package consumer has it there too, beside the application once published for one host, or where its <c>deps.json</c> says, which the host lists in <c>NATIVE_DLL_SEARCH_DIRECTORIES</c>. Only files found there are loaded: a load by name would go on to the system's directories.</remarks>
     private static nint Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath)
     {
         if (name != Library) return 0;
         var file = OperatingSystem.IsWindows() ? "meshoptimizer.dll" : OperatingSystem.IsMacOS() ? "libmeshoptimizer.dylib" : "libmeshoptimizer.so";
-        var path = Path.Combine(AppContext.BaseDirectory, "runtimes", Host, "native", file);
-        if (File.Exists(path)) return NativeLibrary.Load(path);
-        // This search path alone leaves the system's directories out (.NET 10 and later).
-        return NativeLibrary.TryLoad(Library, assembly, DllImportSearchPath.AssemblyDirectory, out var library)
-            ? library
-            : throw new DllNotFoundException($"no {file} was shipped for it");
+        var listed = (AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") as string)?.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries) ?? [];
+        string[] directories = [Path.Combine(AppContext.BaseDirectory, "runtimes", Host, "native"), AppContext.BaseDirectory, .. listed];
+        var path = directories.Select(directory => Path.Combine(directory, file)).FirstOrDefault(File.Exists);
+        return path is null ? throw new DllNotFoundException($"no {file} was shipped for it") : NativeLibrary.Load(path);
     }
 }
 
