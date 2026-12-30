@@ -82,7 +82,7 @@ public class PassMatrixBaselineTests
             foreach (var testCase in Matrix())
             {
                 cases++;
-                var recorder = new RecordingRenderer(backend);
+                var recorder = new RecordingRenderer(backend) { HideMergedDraws = true };
 
                 // A renderer per case, not one reused across the matrix. Several of its resources
                 // are persistent (the atlas allocations, the draw ring), so a shared instance would
@@ -192,6 +192,31 @@ public class PassMatrixBaselineTests
         await Assert.That(drift.ToString()).IsEmpty();
     }
 
+    /// <summary>Where the backend merges indirect draws and so has geometry pooled, every case is byte for byte the frame
+    /// drawn from buffers of the primitives' own.</summary>
+    [Test]
+    public async Task pooled_geometry_renders_every_case_as_geometry_in_its_own_buffers_does()
+    {
+        var backend = TryCreateHeadlessOrSkip();
+        if (backend is null) return;
+        var drift = new StringBuilder();
+        using (backend)
+        {
+            if (!backend.MergesIndirectDraws)
+            {
+                Skip.Test("The backend does not merge indirect draws, so without multi-draw it pools no geometry.");
+                return;
+            }
+            foreach (var testCase in Matrix())
+            {
+                var expected = RenderCase(new RecordingRenderer(backend) { HideMergedDraws = true }, backend, testCase);
+                var actual = RenderCase(backend, testCase);
+                if (!actual.AsSpan().SequenceEqual(expected)) drift.Append("  ").Append(testCase.Name).Append('\n');
+            }
+        }
+        await Assert.That(drift.ToString()).IsEmpty();
+    }
+
     private static WebGpuRenderer? TryCreateDawn(WebGpuBackend backend)
     {
         try
@@ -204,10 +229,13 @@ public class PassMatrixBaselineTests
         }
     }
 
-    private static byte[] RenderCase(IReadbackRenderer backend, Case testCase, PbrSurfaceShader? surface = null)
+    private static byte[] RenderCase(IReadbackRenderer backend, Case testCase, PbrSurfaceShader? surface = null) =>
+        RenderCase(backend, backend, testCase, surface);
+
+    private static byte[] RenderCase(IRenderer renderer, IReadbackRenderer backend, Case testCase, PbrSurfaceShader? surface = null)
     {
         var switches = new FeatureSwitches();
-        using var pbr = new PbrRenderer(backend, switches, Size, Size);
+        using var pbr = new PbrRenderer(renderer, switches, Size, Size);
         switches.Set(PbrFeatures.SceneColorCapture.Id, testCase.Capture);
         var scene = BuildScene(pbr, testCase, surface is null ? 0 : pbr.RegisterSurfaceShader(surface));
         for (var i = 0; i < 4; i++) pbr.RenderFrame(scene);

@@ -114,7 +114,8 @@ var renderer = WebGpuRenderer.Create(surface, new WebGpuRendererOptions { AllowU
 ```
 
 It is off by default, and Metal never offers multi-draw; without it each group draws with its own
-indirect call and the image is the same. An instance is eligible
+indirect call and the image is the same. Dawn on Direct3D 12 joins such calls itself where nothing comes between them
+(`IRenderer.MergesIndirectDraws`), so there the renderer shares pages without multi-draw as well. An instance is eligible
 when every level of its mesh is rigid, static, bounded and drawn by an opaque, non-cutout program
 that supports instancing; skinned, dynamic, blended and alpha-tested instances keep the CPU path in
 the same frame. The path needs instancing and `IRenderer.SupportsIndirectFirstInstance`, and the
@@ -171,8 +172,8 @@ var mainRuns = report.Runs(PbrGeometryPass.Main);              // runs, and the 
   instance count is the GPU's.
 - **Runs.** `GpuDrivenFrameData.DrawGroups` counts each run it forms per pass and view, and what ended
   it, by the test that ends it: a pipeline change (program or facing), else a material change (main pass
-  only), else a buffer change. Without multi-draw no geometry is pooled, so nearly every group is a
-  buffer break of its own; with it, a break is a page boundary.
+  only), else a buffer change. Where geometry is pooled, with multi-draw or on a backend that merges
+  indirect draws, that is a page boundary; elsewhere nearly every group is a buffer break of its own.
 
 ### Depth priming
 

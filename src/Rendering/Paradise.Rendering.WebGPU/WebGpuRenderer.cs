@@ -414,6 +414,13 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     public bool SupportsMultiDrawIndirect => _device.SupportsMultiDrawIndirect;
 
     /// <inheritdoc/>
+    public bool MergesIndirectDraws => _device.MergesIndirectDraws;
+
+    /// <inheritdoc/>
+    public int MaxIndirectCallsPerPass =>
+        WebGpuDevice.IndirectCallLimit(_device.MergesIndirectDraws, _device.SupportsMultiDrawIndirect);
+
+    /// <inheritdoc/>
     public uint MaxSampledTexturesPerShaderStage => _device.MaxSampledTexturesPerShaderStage;
 
     /// <summary>Required stride alignment for dynamic uniform-buffer offsets (≥ 256).</summary>

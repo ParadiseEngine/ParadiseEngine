@@ -164,23 +164,40 @@ shadows.ViewBudget = 1024;
 - **A frame's first plan** places every tile: 7 ms for 682 point lights in an 8192 atlas on that machine, once.
   After it the same lights keep their tiles and a plan takes 0.04 ms.
 
-GPU-driven casters meet two limits of their own before the budget, and the frame's `ViewLimit` is the lowest of the
-three. They list what each view keeps in one buffer with room for every instance at every level in every view,
+GPU-driven casters meet limits of their own before the budget, and the frame's `ViewLimit` is the lowest of all. They
+list what each view keeps in one buffer with room for every instance at every level in every view,
 which must fit a storage binding of 128 MiB: 894 views of 12,500 instances with three levels, 223 views of 50,000.
 And they reset one indirect record per view and group in a single dispatch, which holds 4,194,240 of them: 2,097
-views of 2,000 groups. A frame that asks for more views has as many as fit, the least important lights go without a
-shadow, and the warning names the cause. Each view also costs one indirect call per group every frame, since a
-view they reach is never kept: 382 views of the benchmark's 600 groups are 229,582 calls, 3.9 ms of the CPU's
-recording on that machine against 0.6 ms with the sun alone, before a backend encodes them. On an RX 6900 XT the
-Vulkan backend submits those calls in about 25 ms, and Dawn on D3D12 in 17 seconds; with multi-draw they are 10,314
-calls, a millisecond or two on Vulkan and a tenth of a second on Dawn. So a GPU-driven scene wants few shadowed
-local lights, and multi-draw. One limit is not held: Dawn loses the device where one pass holds some 175,000
-multi-draw calls or more, which takes a scene whose views each draw hundreds of runs (the benchmark's 4,000 meshes
-under 60 shadowed point lights). Where the main pass reads materials from their records (#604), the views, the
-frame's limit and the calls without multi-draw stay as they are: the shadow casters draw one program whatever the
-materials, and the records' indices cover the camera's views. The multi-draw calls of a view can drop, though:
-groups read from records are ordered by their buffers, not by material, so a shadow run breaks less often (132
-calls to 28 in the benchmark's 400 materials on 400 meshes, `docs/development/rendering.md`).
+views of 2,000 groups. The third is what one pass may draw, below. A frame that asks for more views has as many as fit,
+the least important lights go without a shadow, and the warning names the cause.
+
+### The draws of GPU-driven casters (#632, #627)
+
+Each view records an indirect draw for every group, or a multi-draw for every run of groups that share their buffers,
+and does so every frame, since a view GPU-driven casters reach is never kept. 382 views of the benchmark's 600 groups
+are 229,582 draws. What they cost is the native calls they become:
+
+- **A shadow view's records lie by the buffers they bind**, not in the main pass's order, whose materials would end a run:
+  one program draws every caster (`GpuScene.ShadowOrder`). The benchmark's 27 runs a view are 4. Material records (#604)
+  change neither the runs nor the views.
+- **Dawn on Direct3D 12 joins consecutive indirect draws** into one `ExecuteIndirect`, but only where no command comes
+  between them. The renderer therefore pools rigid geometry there without multi-draw too
+  (`IRenderer.MergesIndirectDraws`), so a run binds its buffers once. AMD's driver spends time in every
+  `ExecuteIndirect` that grows with the calls recorded before it: 229,582 of them took 18 to 28 seconds to submit on
+  an RX 6900 XT, and the 1,528 they are now take 0.06 to 0.1.
+- **A pass holds 524,288 draws at most** (`GpuShadowCasters.MaxDraws`), a multi-draw counting once: 873 views of 600
+  groups, 45 of 11,449. Each costs the CPU a fraction of a microsecond whether or not it draws anything, and 4 million
+  ended in an `OutOfMemoryException`.
+- **And as many native calls as the backend allows** (`IRenderer.MaxIndirectCallsPerPass`): 16,384 on Dawn's Direct3D
+  12, for that driver's time, and 65,536 multi-draws elsewhere on Dawn. Dawn validates a pass's multi-draws into one
+  storage binding, 28 bytes a record at most with each multi-draw's aligned to 256, and loses the device where they
+  pass its `maxStorageBufferBindingSize`, 128 MiB by default. That was some 175,000 multi-draws of 24 records. The
+  Vulkan backend has no such limit.
+
+So a scene of thousands of meshes under many shadowed lights reaches a limit, and loses its least important shadows,
+where it lost the device: the benchmark's 4,000 meshes under 60 shadowed point lights have 268 of 364 views with
+multi-draw and 40 without. Multi-draw is still the faster on Dawn's Direct3D 12 (27 against 82 ms of `Submit` at 382
+views), and a host still has to ask for it.
 
 ## Kept local views (#523)
 
@@ -271,6 +288,8 @@ sub-texel stabilization, allocation pressure, atomic rejection, priority, reuse,
 changes no frame within it, that warm frames of 1,020 views allocate nothing, and, on a GPU, frames of 390 and
 1,020 views on the CPU path and GPU-driven, where a light whose views lie past 384 draws its shadow as it does
 alone.
+`GpuShadowCallTests` covers the order of GPU-driven casters' records, the draws of a run reaching a merging backend
+with nothing between them, and the lights a pass's limit on calls leaves out.
 `ShadowRenderingTests` uses the real WebGPU backend for cascade shadow images at multiple camera
 depths, byte-identical atlas relocation/isolation, atlas resize and downscaling, directional/point/spot
 emitter-size response, blocker-distance contact hardening,

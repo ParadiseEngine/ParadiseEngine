@@ -40,16 +40,32 @@ internal sealed class GpuShadowCasters : IDisposable
     /// each, 64 a workgroup, and WebGPU's default <c>maxComputeWorkgroupsPerDimension</c> of workgroups.</summary>
     internal const long MaxRecords = 65535L * 64;
 
-    /// <summary>The most views the cull serves: their visible lists, each with room for every instance at every level,
-    /// fit one storage binding, and their records one dispatch. A frame that asks for more leaves its least important
-    /// lights without a shadow.</summary>
-    public static int MaxViews(in GpuDrivenFrameData gpu)
+    /// <summary>The most draws the atlas pass records, a multi-draw counting once.</summary>
+    /// <remarks>Each costs the CPU half a microsecond or so on Dawn, whether or not it draws anything, and memory:
+    /// millions of them ended in an <see cref="OutOfMemoryException"/> (#632).</remarks>
+    internal const long MaxDraws = 1L << 19;
+
+    public static int MaxViews(in GpuDrivenFrameData gpu) => MaxViews(gpu, out _);
+
+    /// <summary>The most views the casters serve: their visible lists, each with room for every instance at every level,
+    /// fit one storage binding, their records one dispatch, and their draws one pass. A frame that asks for more leaves
+    /// its least important lights without a shadow.</summary>
+    /// <param name="holds">What allows no more, as the log names it.</param>
+    public static int MaxViews(in GpuDrivenFrameData gpu, out string holds)
     {
+        holds = ListsAndRecords;
         if (!gpu.Active) return int.MaxValue;
-        var lists = MaxVisibleBytes / (sizeof(uint) * Math.Max(1L, gpu.VisibleCapacity));
-        var records = MaxRecords / Math.Max(1L, gpu.GroupCount);
-        return (int)Math.Clamp(Math.Min(lists, records), 1, int.MaxValue);
+        var groups = Math.Max(1L, gpu.GroupCount);
+        var runs = Math.Max(1L, gpu.ShadowRuns);
+        var stored = Math.Min(MaxVisibleBytes / (sizeof(uint) * Math.Max(1L, gpu.VisibleCapacity)), MaxRecords / groups);
+        var draws = MaxDraws / (gpu.MultiDraw ? runs : groups);
+        if (gpu.MaxCallsPerPass > 0) draws = Math.Min(draws, gpu.MaxCallsPerPass / (gpu.MultiDraw || gpu.MergedDraws ? runs : groups));
+        if (draws < stored) holds = Draws;
+        return (int)Math.Clamp(Math.Min(stored, draws), 1, int.MaxValue);
     }
+
+    private const string ListsAndRecords = "what the GPU-driven casters' lists and records hold";
+    private const string Draws = "the indirect draws one pass of GPU-driven casters may hold";
 
     /// <summary>The indirect records, one per view and group.</summary>
     public BufferHandle ArgumentBuffer => _arguments.Buffer;
@@ -128,7 +144,7 @@ internal sealed class GpuShadowCasters : IDisposable
         if (!_gpu.Active) return 0;
         ref var encoder = ref pass.Encoder;
         encoder.SetBindGroup(0, pass.BindGroup(0), dynamicOffset: (uint)view * _ctx.DrawStride);
-        return _gpu.DrawGroups(ref encoder, _arguments.Buffer, view, new CasterPipeline(_pipeline));
+        return _gpu.DrawShadowGroups(ref encoder, _arguments.Buffer, view, new CasterPipeline(_pipeline));
     }
 
     private readonly struct CasterPipeline(PipelineHandle pipeline) : IGpuGroupPipelines

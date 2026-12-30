@@ -183,7 +183,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
     }
 
     /// <summary>The views the last frame planned could have at most: <see cref="ViewBudget"/>, or fewer where the
-    /// GPU-driven casters' lists and records hold fewer.</summary>
+    /// GPU-driven casters' lists, records and draws hold fewer.</summary>
     public int ViewLimit { get; private set; } = DefaultViewBudget;
 
     /// <summary>Lights that cast shadows (<see cref="PbrLight.CastsShadows"/>) and had no view in the last frame planned:
@@ -335,7 +335,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
             requests.Add(new ShadowAtlasRequest(i, count, resolution, light.ShadowPriority,
                 Shares: ShareAtlas && light.Type != PbrLightType.Directional));
         }
-        var gpuViews = GpuShadowCasters.MaxViews(_gpu);
+        var gpuViews = GpuShadowCasters.MaxViews(_gpu, out var gpuLimit);
         ViewLimit = Math.Min(_viewBudget, gpuViews);
         _atlas.Allocate(_atlasSize, CollectionsMarshal.AsSpan(requests), ViewLimit);
         LightsPastViewLimit = _atlas.PastViewLimit;
@@ -381,7 +381,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         // Logged when a frame first leaves any out, as the lights past PbrRenderer.LightBudget are.
         if (LightsWithoutShadow > 0 && withoutShadowBefore == 0)
             LogLightsWithoutShadow(_ctx.Log, requests.Count, LightsWithoutShadow, LightsPastViewLimit, ViewLimit,
-                gpuViews < _viewBudget ? "what the GPU-driven casters' lists and records hold" : "ShadowFeature.ViewBudget",
+                gpuViews < _viewBudget ? gpuLimit : "ShadowFeature.ViewBudget",
                 LightsWithoutShadow - LightsPastViewLimit, _atlasSize, FrameUniformsGpu.MaxShadowViews);
     }
 

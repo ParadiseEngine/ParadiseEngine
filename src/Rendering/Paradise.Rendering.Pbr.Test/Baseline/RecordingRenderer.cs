@@ -81,6 +81,13 @@ internal sealed class RecordingRenderer : IRenderer
     public uint MaxSampledTexturesPerShaderStage => _inner.MaxSampledTexturesPerShaderStage;
     public bool SupportsIndirectFirstInstance => !HideIndirectFirstInstance && _inner.SupportsIndirectFirstInstance;
     public bool SupportsMultiDrawIndirect => _inner.SupportsMultiDrawIndirect;
+    public bool MergesIndirectDraws => !HideMergedDraws && _inner.MergesIndirectDraws;
+
+    /// <summary>Keeps every primitive in buffers of its own where the backend would have them pooled, so that a stream is
+    /// the same on every backend and tells primitives apart by their buffers.</summary>
+    public bool HideMergedDraws { get; init; }
+
+    public int MaxIndirectCallsPerPass => _inner.MaxIndirectCallsPerPass;
 
     public void Resize(uint width, uint height) => _inner.Resize(width, height);
 

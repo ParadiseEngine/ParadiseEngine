@@ -200,6 +200,10 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
             lodStates, _scene.LodStateBytes, _scene.Tables, _scene.DrawOrder, groups, _scene.SlotCount, visibleCapacity, _scene.Frame,
             worldMin, worldMax, occlusion, _ctx.Renderer.SupportsMultiDrawIndirect)
         {
+            ShadowGroups = _scene.ShadowOrder,
+            ShadowRuns = _scene.ShadowRuns,
+            MergedDraws = _ctx.Renderer.MergesIndirectDraws,
+            MaxCallsPerPass = _ctx.Renderer.MaxIndirectCallsPerPass,
             Counted = counted
                 ? new GpuDrawCounts(_countedArguments.Buffer, _drawCounts.Buffer, _groupSegments, _segmentStarts, _compactCounts.Segments)
                 : default,

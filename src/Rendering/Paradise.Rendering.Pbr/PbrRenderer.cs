@@ -44,8 +44,8 @@ public sealed partial class PbrRenderer : IDisposable
     private readonly ArrayBufferWriter<RenderCommand> _commandWriter = new(256);
     private readonly HashSet<PbrGeometryOwnership> _geometry = [];
     private readonly object _geometryOwner = new();
-    // Multi-draw draws many primitives per call only from shared buffers, so rigid geometry is pooled
-    // when the backend can multi-draw and keeps buffers of its own otherwise.
+    // One native call draws many primitives only from shared buffers, so rigid geometry is pooled when the
+    // backend can multi-draw or merges indirect draws, and keeps buffers of its own otherwise.
     private readonly GeometryPool? _pool;
     // Variants a program's materials wanted and could not have, reported once each.
     private readonly HashSet<(int ProgramId, PbrMaterialVariant Variant)> _variantUnavailableReported = [];
@@ -85,7 +85,7 @@ public sealed partial class PbrRenderer : IDisposable
         var shaders = new EnginePrograms();
         _programs = new MaterialPrograms(renderer, shaders);
         _ctx = new PbrContext(renderer, _log, _programs, shaders, width, height);
-        if (renderer.SupportsMultiDrawIndirect) _pool = new GeometryPool(renderer, FloatsPerVertex);
+        if (renderer.SupportsMultiDrawIndirect || renderer.MergesIndirectDraws) _pool = new GeometryPool(renderer, FloatsPerVertex);
         _graph = new FrameGraph(_ctx.Targets, _ctx.BindGroups, _log);
         Materials = new MaterialResourceCache(renderer, _programs.BuiltIn, maxAnisotropy, _ctx.Targets)
         {

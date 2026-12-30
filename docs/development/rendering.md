@@ -917,6 +917,15 @@ Preserve these contracts:
   (`WebGpuRendererOptions.AllowUnsafeApis`, off by default, a host's explicit choice), and never
   on Metal; `GpuMultiDrawTests` compares it pixel for pixel with the plain path and skips where it is
   absent.
+- Dawn's Direct3D 12 backend records consecutive `DrawIndexedIndirect` commands with adjacent records as one
+  `ExecuteIndirect` (`IndirectDrawBatcher` in its `CommandBufferD3D12.cpp`), without any optional feature;
+  `IRenderer.MergesIndirectDraws` says so, and geometry is pooled there too. **Any command between two draws of a run
+  ends the call**, and on AMD's driver an `ExecuteIndirect` takes longer the more were recorded before it (#632: 92% of
+  a 382-view frame's samples were inside it), so record nothing between them. No test sees whether Dawn still joins
+  them: after a Dawn update, run the benchmark's 382-view command (its README, #632).
+- A shadow view's records are in `GpuScene.ShadowOrder`, by buffers, not in the order of the group tables: one program
+  draws every caster, so materials need not end a run. `gpuShadowCull.slang` finds a group's record through
+  `shadowRecord`, packed after the groups; `GpuDrawGroup.Index` stays its place in the tables.
 - `Paradise.Rendering.Pbr.Benchmarks` is the stress scene (up to 50,000 instances of 200 meshes with
   three levels each); its README has the measurements. The GPU-driven path's renderer CPU time stays
   at a few milliseconds as instances grow, while the CPU path's grows with them. Every group costs an
@@ -1252,7 +1261,8 @@ Preserve these contracts:
   whole, and counts the lights it leaves out for it (`PastViewLimit`); `ShadowFeature` counts them
   (`LightsWithoutShadow`, `LightsPastViewLimit`) and logs them when a frame first leaves any out. The limit is
   `ShadowFeature.ViewLimit`: the budget, or what `GpuShadowCasters.MaxViews` allows where GPU-driven casters'
-  visible lists (one storage binding) or indirect records (one dispatch of `resetArguments`) hold fewer. Per-view
+  visible lists (one storage binding), indirect records (one dispatch of `resetArguments`) or draws (`MaxDraws` recorded,
+  `IRenderer.MaxIndirectCallsPerPass` native calls; #632, #627) hold fewer. Per-view
   tables (`ShadowFeature._redraw`, the view cache's pending, candidate and group tables) start at 64 and double
   when a frame plans more. A new per-view table or buffer follows the frame's views the same way, never the
   budget: `ShadowViewBudgetTests` holds that a budget reserves nothing, changes no frame within it, and that

@@ -159,7 +159,8 @@ public readonly record struct PbrContentCounts(int Instances, int Primitives, lo
 /// <param name="PipelineBreaks">Boundaries where the pipeline changes: a program or facing (cull mode and winding).
 /// Groups a pass does not draw, such as non-occluders in depth priming, form runs of their own that are not drawn.</param>
 /// <param name="BufferBreaks">Boundaries where only the vertex or index buffer changes: another page of the geometry
-/// pool, or, on a backend without multi-draw, which does not pool geometry, another primitive.</param>
+/// pool, or another primitive on a backend that neither multi-draws nor merges indirect draws, where geometry is not
+/// pooled.</param>
 public readonly record struct PbrRunCounts(int Views, int Runs, int MaterialBreaks, int PipelineBreaks, int BufferBreaks)
 {
     public int Breaks => MaterialBreaks + PipelineBreaks + BufferBreaks;

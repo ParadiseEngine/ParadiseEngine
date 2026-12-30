@@ -377,10 +377,12 @@ public class GpuDrivenTests
     /// <summary>Checks one view's lists against the CPU reference: in the groups of the level <paramref name="level"/>
     /// picks, every instance <paramref name="viewProjection"/>'s frustum surely keeps, and none it surely drops.</summary>
     internal static async Task AssertViewLists(GpuScene store, uint[] arguments, uint[] lists, int view,
-        PbrInstance[] items, Matrix4x4 viewProjection, Func<PbrInstance, int> level)
+        PbrInstance[] items, Matrix4x4 viewProjection, Func<PbrInstance, int> level, bool shadow = false)
     {
-        foreach (var group in store.DrawOrder.ToArray())
+        var order = (shadow ? store.ShadowOrder : store.DrawOrder).ToArray();
+        for (var place = 0; place < order.Length; place++)
         {
+            var group = order[place];
             uint[] Expected(float margin) => items
                 .Where(item => item.Model.GetDeterminant() < 0f == group.Facing.Mirrored)
                 .Where(item => Inside(item, viewProjection, margin))
@@ -388,7 +390,7 @@ public class GpuDrivenTests
                 .Select(item => (uint)store.SlotOf(item)).Order().ToArray();
             var sure = Expected(-FrustumMargin);
             var possible = Expected(FrustumMargin);
-            var record = (view * store.GroupCount + group.Index) * 5;
+            var record = (view * store.GroupCount + place) * 5;
             await Assert.That(arguments[record]).IsEqualTo(group.Primitive.IndexCount);
             await Assert.That(arguments[record + 1]).IsBetween((uint)sure.Length, (uint)possible.Length);
             var listed = lists.AsSpan((int)arguments[record + 4], (int)arguments[record + 1]).ToArray();
@@ -396,6 +398,19 @@ public class GpuDrivenTests
             await Assert.That(sure.Except(listed)).IsEmpty();
             await Assert.That(listed.Except(possible)).IsEmpty();
         }
+    }
+
+    /// <summary>Reads back every shadow view's records and lists and checks them as <see cref="AssertViewLists"/> does.</summary>
+    internal static async Task AssertShadowLists(IReadbackRenderer backend, ShadowFeature shadows, GpuScene store, PbrInstance[] items,
+        Func<PbrInstance, int> level)
+    {
+        var views = shadows.Views.ToArray();
+        var arguments = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(shadows.GpuArgumentBuffer, 0,
+            (ulong)(views.Length * store.GroupCount) * OcclusionCullingFeature.IndirectStride)).ToArray();
+        var lists = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(shadows.GpuVisibleBuffer, 0,
+            (ulong)(views.Length * store.VisibleCapacity) * sizeof(uint))).ToArray();
+        for (var view = 0; view < views.Length; view++)
+            await AssertViewLists(store, arguments, lists, view, items, views[view].Vp, level, shadow: true).ConfigureAwait(false);
     }
 
     [Test]
@@ -427,16 +442,7 @@ public class GpuDrivenTests
 
         var views = shadows.Views.ToArray();
         await Assert.That(views.Length).IsEqualTo(shadows.CascadeCount);
-        var shadowArguments = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(shadows.GpuArgumentBuffer, 0,
-            (ulong)(views.Length * store.GroupCount) * OcclusionCullingFeature.IndirectStride)).ToArray();
-        var shadowLists = MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(shadows.GpuVisibleBuffer, 0,
-            (ulong)(views.Length * store.VisibleCapacity) * sizeof(uint))).ToArray();
-        for (var view = 0; view < views.Length; view++)
-        {
-            var viewProjection = views[view].Vp;
-            await AssertViewLists(store, shadowArguments, shadowLists, view, items,
-                viewProjection, item => levels[item].Shadow).ConfigureAwait(false);
-        }
+        await AssertShadowLists(backend, shadows, store, items, item => levels[item].Shadow).ConfigureAwait(false);
         // The camera culls a caster the shadow maps still draw.
         await Assert.That(items.Any(item => !Inside(item, camera) && views.Any(view => Inside(item, view.Vp)))).IsTrue();
     }

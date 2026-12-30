@@ -1200,7 +1200,8 @@ Runs of GPU-driven groups, per view, and what broke them:
   off the path, and blending what keeps the most calls.
 - **Multi-draw runs break at buffer pages more than at materials.** The main pass's 27 runs end 19 times at
   a page of the geometry pool and 7 times at one of the eight materials; facing never breaks them in this
-  scene. Without multi-draw nothing is pooled, so every primitive is a run of its own.
+  scene. Without multi-draw nothing was pooled, so every primitive was a run of its own; Dawn on D3D12 pools
+  since #632.
 - Counted on a host without a GPU, at the commit that added the report: the GPU-driven rows on Dawn over
   lavapipe (the Vulkan backend's multi-draw-count rows give the same counts), the CPU rows with the same scene recorded by a renderer that draws nothing, since lavapipe
   crashes there on the 50,000-instance CPU path (at `main` too). At 500 instances the two give the same
@@ -1789,15 +1790,60 @@ row. CPU path, ms:
 - **At 382 views nothing moves on a GPU either**, `main` at fa3bb01 against a92c683, four alternating runs a side:
   `Shadow.Atlas` 0.786 / 0.760 and `Main` 1.049 / 0.89 on both sides, within a timer step on D3D12 and 0.01 ms on
   Vulkan, kept, moving and redrawn, and the images are `main`'s bit for bit.
-- **GPU-driven wants multi-draw.** 766 views are 460,366 indirect calls a frame: the Vulkan backend submits them in
-  48 ms (`Shadow.Atlas` 16.6 ms), and with multi-draw 20,682 calls in 2.7 ms (11.6 ms). Dawn on D3D12 takes 17 s a
-  frame for 382 views without multi-draw, on `main` as here, and 0.1 to 0.4 s with it.
-- **Dawn loses the device where one pass holds too many multi-draw calls** (`Too many multiDrawIndexedIndirect calls to
-  validate`): between 174,704 and 177,632 of them, on `main` as here. The stock scene's 27 runs a view stay under it
-  at 4,096 views; `--meshes 4000` with 60 shadowed lights passes it. Nothing limits the views for it.
+- **GPU-driven wanted multi-draw** until #632 (below). 766 views are 460,366 indirect calls a frame: the Vulkan backend
+  submits them in 48 ms (`Shadow.Atlas` 16.6 ms), and with multi-draw 20,682 calls in 2.7 ms (11.6 ms). Dawn on D3D12
+  took 17 s a frame for 382 views without multi-draw, on `main` as here, and 0.1 to 0.4 s with it.
+- **Dawn lost the device where one pass held too many multi-draw calls** (`Too many multiDrawIndexedIndirect calls to
+  validate`): between 174,704 and 177,632 of them, on `main` as here. A pass's calls are bounded since #627 (below).
 - **The records' dispatch** (above 4,194,240 records): `main` at 382 views and `--meshes 4000` (some 11,450 groups) is
   refused every frame on D3D12 (`Dispatch workgroup count X (68337) exceeds max compute workgroups per dimension`);
   a92c683 draws `364 views of at most 366`.
+
+### The indirect calls of GPU-driven shadow views (#632, #627)
+
+Dawn on D3D12 took seconds to submit many shadow views without multi-draw, and lost the device with it where one pass
+held some 175,000 multi-draws. The commands, with 16, 33 or 63 lights for 100, 202 or 382 views, then #627's:
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --only "GPU-driven" --point-lights 63 --shadowed-lights 63 --share-shadow-atlas true --passes true --backend dawn-d3d12 --frames 2 --warmup 1
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --meshes 4000 --only "GPU-driven, multi-draw" --point-lights 60 --shadowed-lights 60 --share-shadow-atlas true --passes true --backend dawn-d3d12 --frames 2 --warmup 1
+```
+
+On the RX 6900 XT, native Windows, 2026-12-30, `main` at 7fc55e5 against the change, four alternating runs a side on an
+otherwise idle machine, medians with their ranges, ms (2 frames after 1; Vulkan 30 after 5; the sun alone and the CPU
+path 120 after 30):
+
+```
+Dawn (D3D12) adapter: Dawn on D3D12, AMD Radeon RX 6900 XT, driver D3D12 driver version 32.0.21045.35002, Discrete, hardware
+Vulkan adapter: Vulkan, AMD Radeon RX 6900 XT, driver AMD proprietary driver, 26.12.1 (AMD proprietary shader compiler), Discrete, hardware
+```
+
+| Backend, path | Views | `Submit`, `main` | `Submit`, change | `Shadow.Atlas`, `main` → change | Shadow calls, `main` → change |
+|---|---:|---:|---:|---:|---:|
+| Dawn (D3D12), GPU-driven | 100 | 1,580 (1,314-1,744) | 44 (33-59) | 26.7 → 9.8 | 60,100, joined to 400 |
+| Dawn (D3D12), GPU-driven | 202 | 6,333 (4,379-6,941) | 66 (53-76) | 51.8 → 18.7 | 121,402, joined to 808 |
+| Dawn (D3D12), GPU-driven | 382 | 26,662 (18,331-27,582) | 82 (62-103) | 95.9 → 33.8 | 229,582, joined to 1,528 |
+| Dawn (D3D12), GPU-driven, multi-draw | 382 | 143 (100-180) | 27 (25-37) | 36.7 → 33.9 | 10,314 → 1,528 |
+| Dawn (D3D12), GPU-driven, the sun alone | 4 | 8.62 (7.85-10.18) | 1.49 (1.03-1.62) | 1.90 → 0.79 | 2,404, joined to 16 |
+| Dawn (D3D12), CPU path, the sun alone | 4 | 19.6 (11.6-22.2) | 17.0 (12.8-21.0) | 0.79 → 0.79 | 1,231 |
+| Vulkan, GPU-driven | 382 | 28.4 (26.6-43.3) | 26.7 (21.0-43.9) | 8.54 → 8.54 | 229,582 |
+| Vulkan, GPU-driven, multi-draw | 382 | 1.69 (1.49-2.55) | 0.68 (0.45-0.83) | 6.11 → 6.03 | 10,314 → 1,528 |
+| Dawn (D3D12), #627's, multi-draw | 364, now 268 | device lost, 4 of 4 | 281 (226-317) | – → 769 | 177,632 → 16,348 |
+
+The "joined" counts are the runs, which Dawn's source makes one `ExecuteIndirect` each; they were not counted in Dawn.
+
+- **Where the time went.** The render thread's native stack, sampled every 5 ms through the 382-view command's four
+  configurations: 92% of the samples were in `amdxc64.dll` under `ID3D12GraphicsCommandList::ExecuteIndirect`, 91% in
+  one function of it, and 1.7% in Dawn's own code. At 100 views that function had 53%. So it is not Dawn's validation,
+  as #632 supposed: the driver's time in a call grows with the calls before it. With multi-draw it does too: 174,704
+  multi-draws (358 views, `main`'s order of the records, one run) took 10.5 s to submit.
+- **#627's limit follows the device**, in Dawn's `IndirectDrawValidationEncoder.cpp` at the pinned v20261225.195847: a
+  pass's multi-draws, each `maxDrawCount` records of 28 bytes aligned to 256, may not pass
+  `maxStorageBufferBindingSize`, 128 MiB unless a device asks for more. 24 records are 768 bytes, so 174,762 fit.
+- **#627's scene is slow still**, some 1.1 s a frame, 0.77 s of it the GPU reading 3 million records, nearly all empty.
+  Without multi-draw it ended in an `OutOfMemoryException` on `main`, 4.2 million recorded draws; now it has 40 of its 364
+  views and submits in 98 ms (one run of 3 frames).
+- **The image is `main`'s**, no channel of any pixel different, in every row but #627's.
 
 ### The diffuse loses what the reflection takes (#593)
 
