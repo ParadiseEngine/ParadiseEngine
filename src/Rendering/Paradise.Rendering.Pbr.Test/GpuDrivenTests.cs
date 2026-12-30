@@ -326,14 +326,15 @@ public class GpuDrivenTests
         MemoryMarshal.Cast<byte, uint>(backend.ReadbackBuffer(store.LodStateBuffer, 0, (ulong)store.SlotCount * sizeof(uint))).ToArray();
 
     /// <summary>The levels the CPU path's selection picks for <paramref name="instances"/> in the scene's current frame.</summary>
-    internal static Dictionary<PbrInstance, LodLevels> ReferenceLevels(LodSelection selection, PbrScene scene, IEnumerable<PbrInstance> instances)
+    internal static Dictionary<PbrInstance, LodLevels> ReferenceLevels(LodSelection selection, PbrScene scene, IEnumerable<PbrInstance> instances,
+        float viewHeight = Size)
     {
         selection.Begin(scene);
         var viewProjection = PbrMath.ViewProjection(scene.Camera.View, PbrMath.ReverseDepth(scene.Camera.Projection));
         var levels = new Dictionary<PbrInstance, LodLevels>(ReferenceEqualityComparer.Instance);
         foreach (var instance in instances)
             levels[instance] = instance.Mesh.Lods.Length == 0 ? default
-                : selection.Select(instance, scene.Lod, viewProjection, scene.Camera.Projection.M22);
+                : selection.Select(instance, scene.Lod, viewProjection, scene.Camera.Projection.M22, viewHeight);
         return levels;
     }
 

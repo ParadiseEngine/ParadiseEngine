@@ -19,6 +19,8 @@ struct GpuCullUniforms
     uint visibleCapacity; // visible slots per view
     GpuTableOffsets tables;
     float4 lod;           // x: PbrLod.Bias, y: PbrLod.ShadowBias, z: hysteresis, w: the projection's Y scale
+    // x: LodSelection.PixelScale, y: LodSelection.DepthPerUnit, z: PbrLod.MaxErrorPixels, w: unused
+    float4 lodError;
     uint frustumCulling;
     uint forcedLevel;     // PbrLod.ForcedLevel, or NoForcedLevel
     uint occlusion;
@@ -68,17 +70,31 @@ void resetArguments(uint3 id : SV_DispatchThreadID)
     arguments[record + 4].store(view * cull.visibleCapacity + group.visibleOffset);
 }
 
+float largestScale(float4x4 model)
+{
+    float3 x = float3(model[0][0], model[1][0], model[2][0]);
+    float3 y = float3(model[0][1], model[1][1], model[2][1]);
+    float3 z = float3(model[0][2], model[1][2], model[2][2]);
+    return sqrt(max(dot(x, x), max(dot(y, y), dot(z, z))));
+}
+
 // LodSelection.ScreenSize: level 0's projected diameter over the view height.
 float screenSize(GpuMesh mesh, float4x4 model)
 {
     float3 center = mul(model, float4(mesh.lodSphere.xyz, 1.0)).xyz;
-    float3 x = float3(model[0][0], model[1][0], model[2][0]);
-    float3 y = float3(model[0][1], model[1][1], model[2][1]);
-    float3 z = float3(model[0][2], model[1][2], model[2][2]);
-    float scale = sqrt(max(dot(x, x), max(dot(y, y), dot(z, z))));
     float w = mul(cull.viewProj, float4(center, 1.0)).w;
     if (!(w > 1e-6)) return UnboundedSize;
-    return mesh.lodSphere.w * scale * abs(cull.lod.w) / w;
+    return mesh.lodSphere.w * largestScale(model) * abs(cull.lod.w) / w;
+}
+
+// LodSelection.PixelsPerUnit: the most pixels a length of one, in the mesh's units, covers in its sphere.
+float pixelsPerUnit(GpuMesh mesh, float4x4 model)
+{
+    float3 center = mul(model, float4(mesh.lodSphere.xyz, 1.0)).xyz;
+    float scale = largestScale(model);
+    float nearest = mul(cull.viewProj, float4(center, 1.0)).w - mesh.lodSphere.w * scale * cull.lodError.y;
+    if (!(nearest > 1e-6)) return UnboundedSize;
+    return scale * cull.lodError.x / nearest;
 }
 
 // LodSelection.Level: leaves previous only once size is past a threshold by the hysteresis band.
@@ -86,9 +102,31 @@ uint lodLevel(GpuMesh mesh, float size, uint previous, float hysteresis)
 {
     uint coarsest = mesh.levelCount - 1;
     uint level = min(previous, coarsest);
-    while (level < coarsest && size < gpuLevel(mesh.firstLevel + level + 1).screenSize * (1.0 - hysteresis)) level++;
-    while (level > 0 && size >= gpuLevel(mesh.firstLevel + level).screenSize * (1.0 + hysteresis)) level--;
+    while (level < coarsest && size < gpuLevel(mesh.firstLevel + level + 1).threshold * (1.0 - hysteresis)) level++;
+    while (level > 0 && size >= gpuLevel(mesh.firstLevel + level).threshold * (1.0 + hysteresis)) level--;
     return level;
+}
+
+// LodSelection.LevelByError: the coarsest level whose error covers at most PbrLod.MaxErrorPixels.
+uint lodLevelByError(GpuMesh mesh, float unitPixels, uint previous, float hysteresis)
+{
+    uint coarsest = mesh.levelCount - 1;
+    uint level = min(previous, coarsest);
+    float most = cull.lodError.z;
+    while (level < coarsest && gpuLevel(mesh.firstLevel + level + 1).threshold * unitPixels <= most * (1.0 - hysteresis)) level++;
+    while (level > 0 && gpuLevel(mesh.firstLevel + level).threshold * unitPixels > most * (1.0 + hysteresis)) level--;
+    return level;
+}
+
+uint selectLevelsByError(uint previous, GpuInstance instance, GpuMesh mesh, float4x4 model)
+{
+    float unitPixels = pixelsPerUnit(mesh, model);
+    if (unitPixels >= UnboundedSize) return gpuLodState(0, 0);
+    unitPixels *= cull.lod.x * instance.lodBias;
+    bool remembered = previous != GpuLodUnset;
+    float hysteresis = remembered ? cull.lod.z : 0.0;
+    return gpuLodState(lodLevelByError(mesh, unitPixels, remembered ? gpuLodCamera(previous) : 0, hysteresis),
+        lodLevelByError(mesh, unitPixels * cull.lod.y, remembered ? gpuLodShadow(previous) : 0, hysteresis));
 }
 
 uint selectLevels(uint slot, GpuInstance instance, GpuMesh mesh, float4x4 model)
@@ -98,6 +136,7 @@ uint selectLevels(uint slot, GpuInstance instance, GpuMesh mesh, float4x4 model)
         uint forced = min(cull.forcedLevel, mesh.levelCount - 1);
         return gpuLodState(forced, forced);
     }
+    if ((mesh.flags & GpuMeshLevelsByError) != 0) return selectLevelsByError(lodStates[slot], instance, mesh, model);
     float size = screenSize(mesh, model) * cull.lod.x * instance.lodBias;
     float shadowSize = size * cull.lod.y;
     float hysteresis = cull.lod.z;

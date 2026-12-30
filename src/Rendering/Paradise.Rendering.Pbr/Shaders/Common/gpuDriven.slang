@@ -42,13 +42,16 @@ struct GpuTableOffsets
     uint groups;
 };
 
+// GpuMesh.flags: the levels are chosen by their geometric errors, not by screen sizes.
+static const uint GpuMeshLevelsByError = 1;
+
 // boundsMin and boundsMax enclose every level, so one test culls whichever level is drawn.
 struct GpuMesh
 {
     uint firstLevel;
     uint levelCount;
+    uint flags;
     uint padding0;
-    uint padding1;
     float4 boundsMin;
     float4 boundsMax;
     float4 lodSphere; // level 0's bounds as center and half diagonal: what every level's projected size is measured by
@@ -60,7 +63,7 @@ struct GpuLevel
     uint firstGroup;
     uint mirroredFirstGroup;
     uint groupCount;
-    float screenSize;
+    float threshold; // PbrMeshLod.ScreenSize, or its GeometricError with GpuMeshLevelsByError; never read for level 0
 };
 
 // One primitive in one winding, drawn with one indexed-indirect call per view.

@@ -12,8 +12,8 @@ GpuMesh gpuMesh(uint index)
     GpuMesh mesh;
     mesh.firstLevel = head.x;
     mesh.levelCount = head.y;
-    mesh.padding0 = head.z;
-    mesh.padding1 = head.w;
+    mesh.flags = head.z;
+    mesh.padding0 = head.w;
     mesh.boundsMin = asfloat(tables[at + 1]);
     mesh.boundsMax = asfloat(tables[at + 2]);
     mesh.lodSphere = asfloat(tables[at + 3]);
@@ -27,7 +27,7 @@ GpuLevel gpuLevel(uint index)
     level.firstGroup = words.x;
     level.mirroredFirstGroup = words.y;
     level.groupCount = words.z;
-    level.screenSize = asfloat(words.w);
+    level.threshold = asfloat(words.w);
     return level;
 }
 

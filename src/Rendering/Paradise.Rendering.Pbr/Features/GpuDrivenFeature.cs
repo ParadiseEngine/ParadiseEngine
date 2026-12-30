@@ -11,7 +11,7 @@ namespace Paradise.Rendering.Pbr;
 /// <remarks>Active when <see cref="PbrVisibility.GpuDriven"/> asks for it, instancing is on and the
 /// backend honours a non-zero indirect first instance. Instances whose every level is rigid, static,
 /// bounded and drawn by an instanced opaque program leave the CPU draw lists; the rest keep the CPU
-/// path in the same frame. A compute pass selects each instance's levels of detail by projected size,
+/// path in the same frame. A compute pass selects each instance's levels of detail by projected size or error,
 /// as <see cref="PbrLod"/> describes and the CPU path's selection does, with the hysteresis state kept
 /// per slot, and lists each instance the camera's frustum keeps in the groups of its level;
 /// <see cref="ShadowFeature"/> culls the same store for each shadow view at the shadow level.
@@ -129,6 +129,8 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
             VisibleCapacity = (uint)visibleCapacity,
             Tables = _scene.Tables.Offsets,
             Lod = LodParameters(_ctx.Scene.Lod, _ctx.Scene.Camera.Projection.M22),
+            LodError = new Vector4(LodSelection.PixelScale(_ctx.Scene.Camera.Projection.M22, _ctx.Height),
+                LodSelection.DepthPerUnit(_ctx.ViewProjection), LodSelection.Finite(_ctx.Scene.Lod.MaxErrorPixels), 0f),
             FrustumCulling = frame.Blackboard.TryGet(VisibilityFrameData.Key, out _) ? 1u : 0u,
             ForcedLevel = _ctx.Scene.Lod.ForcedLevel >= 0 ? (uint)_ctx.Scene.Lod.ForcedLevel : uint.MaxValue,
             Occlusion = occlusion ? 1u : 0u,

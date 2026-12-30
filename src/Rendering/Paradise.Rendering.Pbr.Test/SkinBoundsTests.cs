@@ -178,10 +178,10 @@ public class SkinBoundsTests
         var palettes = Enumerable.Range(0, 64 * 16).Select(i => Matrix4x4.CreateRotationZ(i * 0.01f)).ToArray();
         var frame = new PbrFrameData();
         var view = Matrix4x4.Identity;
-        frame.Extract(scene, pbr.Materials, view, view, palettes, instancingEnabled: true);
+        frame.Extract(scene, pbr.Materials, view, view, palettes, instancingEnabled: true, viewHeight: 16);
 
         var before = GC.GetAllocatedBytesForCurrentThread();
-        frame.Extract(scene, pbr.Materials, view, view, palettes, instancingEnabled: true);
+        frame.Extract(scene, pbr.Materials, view, view, palettes, instancingEnabled: true, viewHeight: 16);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         await Assert.That(allocated).IsEqualTo(0L);
         await Assert.That(frame.Opaque.Count).IsEqualTo(64);

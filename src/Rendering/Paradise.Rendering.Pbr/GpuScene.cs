@@ -10,8 +10,8 @@ internal struct GpuMeshGpu
 {
     public uint FirstLevel;
     public uint LevelCount;
+    public uint Flags;
     private readonly uint _padding0;
-    private readonly uint _padding1;
     public Vector4 BoundsMin;
     public Vector4 BoundsMax;
     public Vector4 LodSphere;
@@ -24,7 +24,7 @@ internal struct GpuLevelGpu
     public uint FirstGroup;
     public uint MirroredFirstGroup;
     public uint GroupCount;
-    public float ScreenSize;
+    public float Threshold;
 }
 
 /// <summary>Mirror of gpuDriven.slang <c>GpuGroup</c>, one uint4 of the packed tables.</summary>
@@ -83,6 +83,9 @@ internal sealed class GpuScene : IDisposable
 {
     public const uint Live = 1;
     public const uint Mirrored = 2;
+
+    /// <summary>gpuDriven.slang's <c>GpuMeshLevelsByError</c>.</summary>
+    public const uint LevelsByError = 1;
 
     /// <summary>The coarsest level a GPU-driven mesh may have, as the 8 bits of a slot's level state hold it.</summary>
     public const int MaxLevel = 254;
@@ -650,10 +653,12 @@ internal sealed class GpuScene : IDisposable
     {
         var mesh = entry.Mesh;
         var levelCount = mesh.Lods.Length + 1;
+        var byError = LodSelection.ByError(mesh);
         _meshRecords[index] = new GpuMeshGpu
         {
             FirstLevel = (uint)_levels.Count,
             LevelCount = (uint)levelCount,
+            Flags = byError ? LevelsByError : 0u,
             BoundsMin = new Vector4(entry.Min, 0f),
             BoundsMax = new Vector4(entry.Max, 0f),
             LodSphere = entry.LodSphere,
@@ -668,7 +673,8 @@ internal sealed class GpuScene : IDisposable
                 FirstGroup = (uint)(entry.Unmirrored > 0 ? unmirrored : mirrored),
                 MirroredFirstGroup = (uint)mirrored,
                 GroupCount = (uint)primitives.Length,
-                ScreenSize = level == 0 ? float.PositiveInfinity : mesh.Lods[level - 1].ScreenSize,
+                Threshold = byError ? level == 0 ? 0f : mesh.Lods[level - 1].GeometricError!.Value
+                    : level == 0 ? float.PositiveInfinity : mesh.Lods[level - 1].ScreenSize,
             });
         }
         if (entry.Unmirrored > 0) AddCapacity(mesh, mirrored: false, entry.Unmirrored);

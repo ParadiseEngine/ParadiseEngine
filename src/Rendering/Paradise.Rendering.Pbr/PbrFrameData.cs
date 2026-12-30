@@ -66,10 +66,11 @@ internal sealed class PbrFrameData
         draw.Primitive.Skinned && CollectionsMarshal.AsSpan(Objects)[draw.ObjectIndex].Highlight.Y >= 0;
 
     /// <param name="jointPalettes">The whole joint palette, as the frame uploads it, which poses the skinned draws' boxes.</param>
+    /// <param name="viewHeight">The render height in pixels, which projected errors are measured on.</param>
     /// <param name="gpuPath"><see cref="PbrPathReason.None"/> where the scene asks for the GPU-driven path and the
     /// backend can draw it, or why not: <see cref="PbrPathReason.PathOff"/> or <see cref="PbrPathReason.NoIndirectFirstInstance"/>.</param>
     public void Extract(PbrScene scene, MaterialResourceCache materials, in Matrix4x4 view, in Matrix4x4 viewProjection,
-        ReadOnlySpan<Matrix4x4> jointPalettes, bool instancingEnabled, PbrPathReason gpuPath = PbrPathReason.PathOff,
+        ReadOnlySpan<Matrix4x4> jointPalettes, bool instancingEnabled, float viewHeight, PbrPathReason gpuPath = PbrPathReason.PathOff,
         bool gpuOcclusion = false)
     {
         Instancing = scene.Instancing;
@@ -126,7 +127,7 @@ internal sealed class PbrFrameData
             var depth = Vector3.Transform(instance.Model.Translation, view).Z;
             var mirrored = instance.Model.GetDeterminant() < 0f;
             var levels = mesh.Lods.Length == 0 ? default
-                : _lods.Select(instance, scene.Lod, viewProjection, projectionScaleY);
+                : _lods.Select(instance, scene.Lod, viewProjection, projectionScaleY, viewHeight);
             if (!instance.ShadowsOnly)
             {
                 foreach (var primitive in mesh.Level(levels.Camera))

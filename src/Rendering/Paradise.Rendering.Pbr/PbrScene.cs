@@ -277,7 +277,9 @@ public sealed record PbrMesh(PbrPrimitive[] Primitives)
 {
     /// <summary>Coarser levels of detail, finest first, that replace <see cref="Primitives"/> as an instance shrinks on screen.</summary>
     /// <remarks>Level 0 is <see cref="Primitives"/>, whose bounds measure the projected size for every
-    /// level; <see cref="PbrMeshLod.ScreenSize"/> must decrease from level to level. An instance keeps
+    /// level. The levels are chosen one of two ways, the same for all of a mesh's: by
+    /// <see cref="PbrMeshLod.GeometricError"/>, which must not decrease from level to level, or by
+    /// <see cref="PbrMeshLod.ScreenSize"/>, which must decrease. An instance keeps
     /// its identity across levels, so motion vectors and temporal history continue through a switch.
     /// Probe GI traces level 0 or the instance's <see cref="PbrInstance.GiMesh"/>; ray-traced AO traces
     /// the level the camera draws.</remarks>
@@ -291,8 +293,22 @@ public sealed record PbrMesh(PbrPrimitive[] Primitives)
 /// <param name="Primitives">Drawn instead of the mesh's primitives while this level is selected, each
 /// with its own material. Empty draws nothing, which culls an instance beyond its last level.</param>
 /// <param name="ScreenSize">The projected diameter of the mesh's bounds, as a fraction of the view's
-/// height, below which this level takes over from the finer one.</param>
-public sealed record PbrMeshLod(PbrPrimitive[] Primitives, float ScreenSize);
+/// height, below which this level takes over from the finer one. Not read where the level has a
+/// <see cref="GeometricError"/>.</param>
+public sealed record PbrMeshLod(PbrPrimitive[] Primitives, float ScreenSize)
+{
+    /// <summary>The largest distance of this level's surface from level 0's, in the mesh's own units; null for a level
+    /// chosen by <see cref="ScreenSize"/>.</summary>
+    /// <remarks>What a mesh simplifier reports, made absolute: before the instance's transform, measured against level 0
+    /// and not the level before. With it an instance draws the coarsest level whose error projects to at most
+    /// <see cref="PbrLod.MaxErrorPixels"/>, so the choice follows distance, scale, field of view and render height with no
+    /// threshold to author. Finite, not negative, and not below the finer level's. A mesh gives every level an error or none.</remarks>
+    public float? GeometricError { get; init; }
+
+    /// <summary>A level chosen by its <see cref="GeometricError"/>.</summary>
+    public static PbrMeshLod ByError(PbrPrimitive[] primitives, float geometricError) =>
+        new(primitives, 0f) { GeometricError = geometricError };
+}
 
 /// <summary>One rendered instance of an uploaded mesh.</summary>
 public sealed class PbrInstance
@@ -325,13 +341,20 @@ public sealed class PbrInstance
 }
 
 /// <summary>How instances choose among their mesh's <see cref="PbrMesh.Lods"/>.</summary>
-/// <remarks>Selection runs by the projected size of level 0's bounds, once for the camera and once for
+/// <remarks>Selection runs by the projected size of level 0's bounds, or by the projected error of each level where the
+/// mesh's levels carry one (<see cref="PbrMeshLod.GeometricError"/>), once for the camera and once for
 /// shadow casters: on the CPU at frame extraction, or on the GPU in the cull pass for instances the
 /// GPU-driven path draws (<see cref="PbrVisibility.GpuDriven"/>), with the same rules. Each instance
 /// remembers its levels between frames so it changes level only after crossing a threshold by the
 /// hysteresis band.</remarks>
 public sealed class PbrLod
 {
+    /// <summary>The most pixels a level's <see cref="PbrMeshLod.GeometricError"/> may cover on screen for the level to be drawn.</summary>
+    /// <remarks>The error is projected at the nearest depth of level 0's bounding sphere, on the frame's render height, and
+    /// multiplied by the biases as a projected size is. An instance whose sphere reaches the camera draws level 0. Meshes
+    /// without errors do not read it. A value that is not finite counts as 1.</remarks>
+    public float MaxErrorPixels = 1f;
+
     /// <summary>Multiplies every instance's projected size; below one picks coarser levels sooner.</summary>
     public float Bias = 1f;
 
@@ -340,7 +363,7 @@ public sealed class PbrLod
     /// the shadow level only by shadow maps.</remarks>
     public float ShadowBias = 0.5f;
 
-    /// <summary>The fraction of a threshold by which the projected size must pass it before the level changes.</summary>
+    /// <summary>The fraction of a threshold by which the projected size, or error, must pass it before the level changes.</summary>
     public float Hysteresis = 0.1f;
 
     /// <summary>The level every instance draws, clamped to each mesh's coarsest; −1 selects by projected size.</summary>
