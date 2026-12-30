@@ -1630,8 +1630,8 @@ Preserve these contracts:
   `VulkanNativeHandles.ApiVersion` is below 1.3; `PARADISE_VULKAN_1_2=1` runs the 1.2 path on any device.
 - `ValidationLog` logs the loader's and the layers' errors as errors (event 71), and only validation errors raise
   `VulkanValidationException`. One loader error is a warning (72): a manifest it cannot open whose path is registered
-  as a layer's (`LayerManifests`), which an uninstalled Steam leaves behind. The loader reports a missing driver
-  manifest in the same words, so match no loader error by its text or type alone.
+  as a layer's in Windows' registry (`LayerManifests`), such as Steam's overlay: the loader skips it. It reports a
+  driver's manifest in the same words, so match no loader error by its text or type alone.
 - Shaders compile once to WGSL and SPIR-V with one reflection; an entry point that needs an optional
   feature goes in a file of its own, marked `SpirvOnly="true"` in the project, since a module declares the
   capabilities of all its entry points. Never rely on Slang's SPIR-V instance or vertex index semantics:

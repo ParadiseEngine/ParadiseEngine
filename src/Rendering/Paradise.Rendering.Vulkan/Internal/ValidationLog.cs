@@ -11,8 +11,8 @@ namespace Paradise.Rendering.Vulkan.Internal;
 /// <summary>Receives the validation layer's and the loader's messages on whatever thread the driver reports from.</summary>
 /// <remarks>Errors are queued for the render thread, which raises them as <see cref="VulkanValidationException"/>;
 /// everything is also logged, at the severity it was reported with but for a layer manifest the loader could not open,
-/// which is a warning (<see cref="LayerManifests"/>). The callback is static and finds this object through a GC handle passed as user
-/// data, so no delegate is pinned for the device's lifetime.</remarks>
+/// which is a warning (<see cref="LayerManifests"/>). The callback is static and finds this object through a GC handle
+/// passed as user data, so no delegate is pinned for the device's lifetime.</remarks>
 internal sealed unsafe partial class ValidationLog
 {
     private readonly ILogger _logger;

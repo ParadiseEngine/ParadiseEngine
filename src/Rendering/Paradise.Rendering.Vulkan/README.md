@@ -49,7 +49,7 @@ fallback paths and how the shared test backend matches Dawn's defaults.
 | `PresentMode`, `FramesInFlight`, `AllowCapture` | Swapchain present mode (falling back to FIFO), frames recorded ahead, and whether frames can be captured. |
 
 The Vulkan loader's own errors, such as a driver that fails to load, go to the `ILogger` as errors with or without
-validation. A registered layer whose manifest is gone, as an uninstalled program leaves on Windows, is a warning: the
+validation. On Windows, a registered layer whose manifest cannot be opened (Steam's overlay, say) is a warning: the
 loader skips it.
 
 ## How it matches WebGPU
