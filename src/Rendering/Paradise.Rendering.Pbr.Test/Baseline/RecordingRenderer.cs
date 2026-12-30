@@ -81,6 +81,8 @@ internal sealed class RecordingRenderer : IRenderer
     public uint MaxSampledTexturesPerShaderStage => _inner.MaxSampledTexturesPerShaderStage;
     public bool SupportsIndirectFirstInstance => !HideIndirectFirstInstance && _inner.SupportsIndirectFirstInstance;
     public bool SupportsMultiDrawIndirect => _inner.SupportsMultiDrawIndirect;
+    public bool MergesIndirectDraws => _inner.MergesIndirectDraws;
+    public int MaxIndirectCallsPerPass => _inner.MaxIndirectCallsPerPass;
 
     public void Resize(uint width, uint height) => _inner.Resize(width, height);
 

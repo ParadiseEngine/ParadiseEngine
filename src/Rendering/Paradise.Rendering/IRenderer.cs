@@ -50,6 +50,17 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// absent on Metal; a backend without it keeps the default and never receives the command.</remarks>
     bool SupportsMultiDrawIndirect => false;
 
+    /// <summary>True when the backend turns consecutive <see cref="RenderCommandKind.DrawIndexedIndirect"/> commands whose
+    /// records lie end to end into one native call, as long as no other command comes between them.</summary>
+    /// <remarks>Dawn on Direct3D 12, without any optional feature. Worth sharing vertex and index buffers for: a draw
+    /// that binds its own is a native call of its own.</remarks>
+    bool MergesIndirectDraws => false;
+
+    /// <summary>The most native indirect draw calls one pass should hold: past it the backend loses the device, or takes
+    /// longer than a frame may. A multi-draw counts once, as do the draws <see cref="MergesIndirectDraws"/> joins.</summary>
+    /// <remarks>Dawn has such a limit; a backend that says nothing has none.</remarks>
+    int MaxIndirectCallsPerPass => int.MaxValue;
+
     /// <summary>True when the backend executes <see cref="RenderCommandKind.MultiDrawIndexedIndirectCount"/>, whose
     /// draw count a GPU pass writes.</summary>
     /// <remarks>Vulkan's <c>drawIndirectCount</c>; WebGPU has no equivalent.</remarks>

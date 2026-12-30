@@ -62,6 +62,18 @@ internal readonly record struct GpuDrivenFrameData(
     /// <summary>Where the backend draws with indirect counts: the records and counts the camera's views draw from.</summary>
     public GpuDrawCounts Counted { get; init; }
 
+    /// <summary>The groups in the order of a shadow view's records, <see cref="GpuScene.ShadowOrder"/>.</summary>
+    public ReadOnlyMemory<GpuDrawGroup> ShadowGroups { get; init; }
+
+    /// <summary>The runs a shadow view draws <see cref="ShadowGroups"/> in.</summary>
+    public int ShadowRuns { get; init; }
+
+    /// <summary>The backend's <see cref="IRenderer.MergesIndirectDraws"/>.</summary>
+    public bool MergedDraws { get; init; }
+
+    /// <summary>The backend's <see cref="IRenderer.MaxIndirectCallsPerPass"/>; zero says none.</summary>
+    public int MaxCallsPerPass { get; init; }
+
     /// <summary>Where <see cref="DrawGroups{TPipelines}(ref RenderCommandEncoder, int, TPipelines, MaterialResourceCache?)"/>
     /// counts the runs it forms, for <see cref="PbrPathReport"/>.</summary>
     public GpuRunStatistics? Runs { get; init; }
@@ -81,7 +93,14 @@ internal readonly record struct GpuDrivenFrameData(
     /// <see cref="DrawGroups{TPipelines}(ref RenderCommandEncoder, BufferHandle, int, TPipelines, MaterialResourceCache?)"/>.</summary>
     public int DrawGroups<TPipelines>(ref RenderCommandEncoder encoder, int view, TPipelines pipelines, MaterialResourceCache? materials = null)
         where TPipelines : struct, IGpuGroupPipelines =>
-        DrawGroups(ref encoder, ArgumentBuffer, view, pipelines, materials, Counted);
+        DrawGroups(ref encoder, Groups.Span, ArgumentBuffer, view, pipelines, materials, Counted);
+
+    /// <summary>Draws every group of shadow view <paramref name="view"/> from the indirect records in
+    /// <paramref name="arguments"/>, which hold a view's groups in the order of <see cref="ShadowGroups"/>.</summary>
+    /// <returns>The calls issued.</returns>
+    public int DrawShadowGroups<TPipelines>(ref RenderCommandEncoder encoder, BufferHandle arguments, int view, TPipelines pipelines)
+        where TPipelines : struct, IGpuGroupPipelines =>
+        DrawGroups(ref encoder, ShadowGroups.Span, arguments, view, pipelines, null, default);
 
     /// <summary>Draws every group of <paramref name="view"/> from the indirect records in <paramref name="arguments"/>,
     /// laid out like <see cref="ArgumentBuffer"/>, with the pipeline <paramref name="pipelines"/> chooses for each.</summary>
@@ -94,13 +113,12 @@ internal readonly record struct GpuDrivenFrameData(
     public int DrawGroups<TPipelines>(ref RenderCommandEncoder encoder, BufferHandle arguments, int view, TPipelines pipelines,
         MaterialResourceCache? materials = null)
         where TPipelines : struct, IGpuGroupPipelines =>
-        DrawGroups(ref encoder, arguments, view, pipelines, materials, default);
+        DrawGroups(ref encoder, Groups.Span, arguments, view, pipelines, materials, default);
 
-    private int DrawGroups<TPipelines>(ref RenderCommandEncoder encoder, BufferHandle arguments, int view, TPipelines pipelines,
-        MaterialResourceCache? materials, in GpuDrawCounts counts)
+    private int DrawGroups<TPipelines>(ref RenderCommandEncoder encoder, ReadOnlySpan<GpuDrawGroup> groups, BufferHandle arguments, int view,
+        TPipelines pipelines, MaterialResourceCache? materials, in GpuDrawCounts counts)
         where TPipelines : struct, IGpuGroupPipelines
     {
-        var groups = Groups.Span;
         var activePipeline = default(PipelineHandle);
         var boundMaterial = int.MinValue;
         var calls = 0;

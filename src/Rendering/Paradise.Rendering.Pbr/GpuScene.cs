@@ -134,6 +134,8 @@ internal sealed class GpuScene : IDisposable
     private readonly List<GpuDrawGroup> _groups = [];
     private readonly List<int> _capacities = [];
     private GpuDrawGroup[] _drawOrder = [];
+    private GpuDrawGroup[] _shadowOrder = [];
+    private uint[] _shadowRecords = [];
     private GpuMeshGpu[] _meshRecords = [];
     private readonly List<GpuLevelGpu> _levels = [];
     private readonly List<uint> _levelGroups = [];
@@ -171,6 +173,15 @@ internal sealed class GpuScene : IDisposable
 
     /// <summary>The groups in the order passes draw them: by program, winding and material.</summary>
     public ReadOnlyMemory<GpuDrawGroup> DrawOrder => _drawOrder.AsMemory(0, _groups.Count);
+
+    /// <summary>The groups in the order of each shadow view's records: by the buffers they bind, or in
+    /// <see cref="DrawOrder"/> where that takes no more runs.</summary>
+    /// <remarks>One program draws every shadow caster, so only a change of buffers ends a run, and in draw order the
+    /// materials of each pool page would. <see cref="GpuDrawGroup.Index"/> stays the group's place in the tables.</remarks>
+    public ReadOnlyMemory<GpuDrawGroup> ShadowOrder => _shadowOrder.AsMemory(0, _groups.Count);
+
+    /// <summary>The runs of groups that share buffers in <see cref="ShadowOrder"/>, which each shadow view draws.</summary>
+    public int ShadowRuns { get; private set; }
 
     /// <summary>Instance slots uploaded by the last <see cref="Sync"/>.</summary>
     public int UploadedSlots { get; private set; }
@@ -485,6 +496,8 @@ internal sealed class GpuScene : IDisposable
         {
             _groupRecords = new GpuGroupGpu[DrawBufferCapacity.Grow(_groupRecords.Length, _groups.Count)];
             _drawOrder = new GpuDrawGroup[_groupRecords.Length];
+            _shadowOrder = new GpuDrawGroup[_groupRecords.Length];
+            _shadowRecords = new uint[_groupRecords.Length];
         }
         for (var m = 0; m < _meshCount; m++)
         {
@@ -520,7 +533,33 @@ internal sealed class GpuScene : IDisposable
         for (var i = 0; i < levelGroups.Length; i++) levelGroups[i] = (uint)_remap[levelGroups[i]];
         VisibleCapacity = offset;
         if (UsesRecords) FillVisibleRecords();
+        OrderShadowGroups();
         PackTables();
+    }
+
+    private void OrderShadowGroups()
+    {
+        var order = _shadowOrder.AsSpan(0, _groups.Count);
+        _drawOrder.AsSpan(0, order.Length).CopyTo(order);
+        ShadowRuns = BufferRuns(order);
+        order.Sort(static (x, y) =>
+        {
+            var byBuffer = x.VertexBuffer.Index.CompareTo(y.VertexBuffer.Index);
+            if (byBuffer == 0) byBuffer = x.IndexBuffer.Index.CompareTo(y.IndexBuffer.Index);
+            return byBuffer != 0 ? byBuffer : x.Index.CompareTo(y.Index);
+        });
+        var runs = BufferRuns(order);
+        if (runs < ShadowRuns) ShadowRuns = runs;
+        else _drawOrder.AsSpan(0, order.Length).CopyTo(order);
+        for (var record = 0; record < order.Length; record++) _shadowRecords[order[record].Index] = (uint)record;
+    }
+
+    private static int BufferRuns(ReadOnlySpan<GpuDrawGroup> groups)
+    {
+        var runs = 0;
+        for (var i = 0; i < groups.Length; i++)
+            if (i == 0 || groups[i].VertexBuffer != groups[i - 1].VertexBuffer || groups[i].IndexBuffer != groups[i - 1].IndexBuffer) runs++;
+        return runs;
     }
 
     /// <summary>Decides, now that the groups are known, whether those whose materials have a record read it, and counts
@@ -579,14 +618,16 @@ internal sealed class GpuScene : IDisposable
         }
     }
 
-    /// <summary>Writes the meshes, levels, level groups and groups into one buffer of uint4s.</summary>
+    /// <summary>Writes the meshes, levels, level groups, groups and each group's place in <see cref="ShadowOrder"/>
+    /// into one buffer of uint4s.</summary>
     private void PackTables()
     {
         var meshes = Math.Max(1, _meshCount) * Unsafe.SizeOf<GpuMeshGpu>() / sizeof(uint);
         var levels = _levels.Count * Unsafe.SizeOf<GpuLevelGpu>() / sizeof(uint);
         var levelGroups = (_levelGroups.Count + 3) & ~3;
         var groups = _groups.Count * Unsafe.SizeOf<GpuGroupGpu>() / sizeof(uint);
-        var words = meshes + levels + levelGroups + groups;
+        var shadowRecords = (_groups.Count + 3) & ~3;
+        var words = meshes + levels + levelGroups + groups + shadowRecords;
         if (_tableWords.Length < words) _tableWords = new uint[DrawBufferCapacity.Grow(_tableWords.Length, words)];
         var table = _tableWords.AsSpan(0, words);
         table.Clear();
@@ -594,6 +635,7 @@ internal sealed class GpuScene : IDisposable
         CollectionsMarshal.AsSpan(_levels).CopyTo(MemoryMarshal.Cast<uint, GpuLevelGpu>(table.Slice(meshes, levels)));
         CollectionsMarshal.AsSpan(_levelGroups).CopyTo(table.Slice(meshes + levels, levelGroups));
         _groupRecords.AsSpan(0, _groups.Count).CopyTo(MemoryMarshal.Cast<uint, GpuGroupGpu>(table.Slice(meshes + levels + levelGroups, groups)));
+        _shadowRecords.AsSpan(0, _groups.Count).CopyTo(table.Slice(meshes + levels + levelGroups + groups, shadowRecords));
         _tableOffsets = new GpuTableOffsetsGpu
         {
             Meshes = 0,

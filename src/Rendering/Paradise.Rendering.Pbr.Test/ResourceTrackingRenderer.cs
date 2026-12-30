@@ -35,6 +35,10 @@ internal sealed class ResourceTrackingRenderer : IRenderer
     /// <summary>True where a test plans GPU-driven frames, whose commands this renderer records and never runs.</summary>
     public bool SupportsIndirectFirstInstance { get; init; }
 
+    public bool SupportsMultiDrawIndirect { get; init; }
+    public bool MergesIndirectDraws { get; init; }
+    public int MaxIndirectCallsPerPass { get; init; } = int.MaxValue;
+
     /// <summary>True where a test plans frames whose main pass reads materials from their records, as a backend with
     /// bindless tables draws them.</summary>
     public bool SupportsBindless { get; init; }

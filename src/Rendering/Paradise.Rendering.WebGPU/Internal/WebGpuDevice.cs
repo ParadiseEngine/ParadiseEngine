@@ -101,6 +101,10 @@ internal sealed partial class WebGpuDevice : IDisposable
     /// <summary>True when the adapter granted Dawn's multi-draw indirect, requested only on an instance created with <c>allow_unsafe_apis</c>.</summary>
     public bool SupportsMultiDrawIndirect { get; private set; }
 
+    /// <summary>True on Direct3D 12, where Dawn records consecutive indirect draws with adjacent records as one
+    /// <c>ExecuteIndirect</c> (<c>IndirectDrawBatcher</c> in its <c>CommandBufferD3D12.cpp</c>).</summary>
+    public bool MergesIndirectDraws { get; private set; }
+
     /// <summary>The adapter Dawn chose, as it describes it; read once, when the device is created.</summary>
     public GpuAdapterInfo AdapterInfo { get; private set; } = s_unknownAdapter;
 
@@ -258,8 +262,23 @@ internal sealed partial class WebGpuDevice : IDisposable
         result.UniformBufferOffsetAlignment = Math.Max(256, limits.MinUniformBufferOffsetAlignment);
         result.MaxSampledTexturesPerShaderStage = limits.MaxSampledTexturesPerShaderStage;
         result.AdapterInfo = Describe(device);
+        result.MergesIndirectDraws = adapter.GetInfo(out Paradise.WebGPU.AdapterInfo info) == Paradise.WebGPU.Status.Success
+            && info.BackendType == Paradise.WebGPU.BackendType.D3D12;
         return result;
     }
+
+    /// <summary>The indirect calls a pass may hold on Direct3D 12: AMD's driver spends time in each <c>ExecuteIndirect</c>
+    /// that grows with the calls recorded before it (#632), some 0.2 s for this many and 10 s for 175,000.</summary>
+    internal const int MaxDirect3D12IndirectCalls = 16_384;
+
+    /// <summary>The multi-draws a pass may hold wherever Dawn validates them (#627).</summary>
+    /// <remarks>Dawn copies a pass's records, 28 bytes each at most, to one storage binding, each multi-draw's aligned to
+    /// 256, and loses the device where they pass <c>maxStorageBufferBindingSize</c>, whose default of 128 MiB the device
+    /// is created with. This many multi-draws' alignment fits beside the 4,194,240 records one dispatch can write.</remarks>
+    internal const int MaxValidatedMultiDraws = 65_536;
+
+    internal static int IndirectCallLimit(bool direct3D12, bool multiDraw) =>
+        direct3D12 ? MaxDirect3D12IndirectCalls : multiDraw ? MaxValidatedMultiDraws : int.MaxValue;
 
     /// <summary>The limit to request: all the adapter offers, or <paramref name="requested"/> where that is less, and
     /// never below the default every device grants.</summary>
