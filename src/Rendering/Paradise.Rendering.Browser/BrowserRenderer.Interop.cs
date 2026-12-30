@@ -116,8 +116,11 @@ public sealed partial class BrowserRenderer
     private static partial void DestroyComputePipelineJs(int index);
 
     [JSImport("submitFrame", ModuleName)]
-    private static partial void SubmitFrameJs(
-        [JSMarshalAs<JSType.MemoryView>] ArraySegment<byte> frame, int passCount, int opCount);
+    private static partial bool SubmitFrameJs(
+        [JSMarshalAs<JSType.MemoryView>] ArraySegment<byte> frame, int passCount, int opCount, bool isFrame, bool mayHold);
+
+    [JSImport("frameDrawn", ModuleName)]
+    private static partial Task FrameDrawnJs();
 
     // Explicit WebGPU wire names avoid depending on enum ToString spellings.
 

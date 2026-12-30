@@ -245,8 +245,8 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     void Submit(in RenderCommandStream stream);
 
     /// <summary>Submits as <see cref="Submit"/> does, and says whether the frame went out.</summary>
-    /// <remarks>False when the color target could not be acquired (a lost or outdated surface), so
-    /// none of the stream ran. A caller that keeps state across frames commits it only on true:
+    /// <remarks>False when the color target could not be acquired (a lost or outdated surface), or in a
+    /// browser while a pipeline the stream binds is still being built, so none of the stream ran. A caller that keeps state across frames commits it only on true:
     /// history a dropped frame would have written was never written. The default submits and
     /// answers true, for backends whose presentation cannot be skipped.</remarks>
     bool TrySubmit(in RenderCommandStream stream)

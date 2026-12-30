@@ -18,6 +18,7 @@ const G = {
     samplers: [],
     bindGroups: [],
     bindGroupLayouts: [],
+    // Entries of buildPipeline, not GPU pipelines: a slot is taken before its pipeline is built.
     pipelines: [],
     pipelineLayouts: [],
     // Separate table from render pipelines: setPipeline is type-checked per pass kind, and the
@@ -28,6 +29,9 @@ const G = {
     // Canonical layout JSON -> { key, layout, users }, shared by live groups and pipelines.
     layoutCache: new Map(),
     lastError: '',
+    // Whether the last frame rendered went to the GPU, and who waits for the next one that does (frameDrawn).
+    frameSubmitted: false,
+    frameWaiters: [],
     // One session per page: set from the first line of init until dispose, so a second init
     // cannot overwrite the live device and tables, even while the first is still awaiting.
     sessionActive: false,
@@ -212,12 +216,15 @@ export function dispose() {
         G.computePipelineLayouts, G.modules]) table.length = 0;
     G.layoutCache.clear();
     G.lastError = '';
+    G.frameSubmitted = false;
+    const waiters = G.frameWaiters.splice(0);
     G.adapterInfo = '';
     G.textureCompression = 0;
     G.indirectFirstInstance = false;
     G.maxSampledTextures = DEFAULT_MAX_SAMPLED_TEXTURES;
     G.sessionActive = false;
     G.generation++;
+    for (const waiter of waiters) waiter.reject(new Error('The WebGPU session was disposed before a frame was drawn.'));
     try { if (context) context.unconfigure(); }
     finally { if (device) device.destroy(); }
 }
@@ -357,6 +364,41 @@ export function destroyBindGroup(index) {
 
 // ---- pipelines ----
 
+// Browsers build a pipeline from the synchronous calls one after another, and those from the asynchronous
+// ones in parallel. The entry holds the pipeline once it is built; until then buildNow() builds it at once.
+// A build that ends late writes only to its own entry, so a slot given away again, or a new session's, is
+// never touched.
+function buildPipeline(createAsync, create) {
+    const device = G.device;
+    const entry = { pipeline: null, error: null, buildNow: null };
+    const settle = (pipeline) => {
+        entry.pipeline = pipeline;
+        entry.buildNow = null;
+    };
+    entry.buildNow = () => settle(create(device));
+    createAsync(device).then(
+        (pipeline) => { if (!entry.pipeline) settle(pipeline); },
+        () => {
+            // A rejection reaches nobody else. Creating the pipeline again synchronously reports the same
+            // failure as an uncaptured error, and leaves an invalid pipeline to bind, as before.
+            if (entry.pipeline || G.device !== device) return;
+            try {
+                entry.buildNow();
+            } catch (error) {
+                entry.error = error;
+                entry.buildNow = null;
+                if (!G.lastError) G.lastError = error.message;
+                console.error('[paradise-webgpu] pipeline creation failed:', error.message);
+            }
+        });
+    return entry;
+}
+
+function builtPipeline(entry) {
+    if (entry.error) throw entry.error;
+    return entry.pipeline;
+}
+
 export function createPipeline(slot, descJson) {
     const d = JSON.parse(descJson);
     const resources = acquirePipelineLayout(d.groups);
@@ -401,7 +443,9 @@ export function createPipeline(slot, descJson) {
                 depthCompare: d.depth.compare,
             };
         }
-        put(G.pipelines, slot, G.device.createRenderPipeline(desc));
+        put(G.pipelines, slot, buildPipeline(
+            (device) => device.createRenderPipelineAsync(desc),
+            (device) => device.createRenderPipeline(desc)));
         put(G.pipelineLayouts, slot, resources.dependencies);
     } catch (error) {
         releaseLayouts(resources.dependencies);
@@ -433,11 +477,14 @@ export function createComputePipeline(slot, descJson) {
     const d = JSON.parse(descJson);
     const resources = acquirePipelineLayout(d.groups);
     try {
-        put(G.computePipelines, slot, G.device.createComputePipeline({
+        const desc = {
             label: d.label,
             layout: resources.layout,
             compute: { module: G.modules[d.cs], entryPoint: d.csEntry },
-        }));
+        };
+        put(G.computePipelines, slot, buildPipeline(
+            (device) => device.createComputePipelineAsync(desc),
+            (device) => device.createComputePipeline(desc)));
         put(G.computePipelineLayouts, slot, resources.dependencies);
     } catch (error) {
         releaseLayouts(resources.dependencies);
@@ -465,10 +512,49 @@ const COLOR_STRIDE = 28;
 const LOAD_OPS = ['load', 'clear'];
 const STORE_OPS = ['store', 'discard'];
 
-export function submitFrame(frame, passCount, opCount) {
+const OP_SET_PIPELINE = 2;
+const OP_SET_COMPUTE_PIPELINE = 11;
+
+// Whether every pipeline the frame binds is built. One that is not is built at once unless the frame may be held.
+function pipelinesReady(dv, opBase, opCount, mayHold) {
+    for (let i = 0; i < opCount; i++) {
+        const o = opBase + i * OP_STRIDE;
+        const op = dv.getUint8(o);
+        if (op !== OP_SET_PIPELINE && op !== OP_SET_COMPUTE_PIPELINE) continue;
+        const entry = (op === OP_SET_PIPELINE ? G.pipelines : G.computePipelines)[dv.getUint32(o + 4, true)];
+        if (!entry.buildNow) continue;
+        if (mayHold) return false;
+        entry.buildNow();
+    }
+    return true;
+}
+
+// Resolves once the GPU has finished the last frame rendered; where that one was held, or none was rendered
+// yet, the next frame that is submitted.
+export function frameDrawn() {
+    if (G.frameSubmitted) return G.device.queue.onSubmittedWorkDone();
+    return new Promise((resolve, reject) => G.frameWaiters.push({ resolve, reject }));
+}
+
+function frameWentOut() {
+    G.frameSubmitted = true;
+    if (G.frameWaiters.length === 0) return;
+    const waiters = G.frameWaiters.splice(0);
+    G.device.queue.onSubmittedWorkDone().then(
+        () => { for (const waiter of waiters) waiter.resolve(); },
+        (error) => { for (const waiter of waiters) waiter.reject(error); });
+}
+
+// Returns false, having run nothing, when mayHold is set and a pipeline the frame binds is still being built.
+// isFrame tells a frame from offscreen work, which frameDrawn does not wait for.
+export function submitFrame(frame, passCount, opCount, isFrame, mayHold) {
     const bytes = toBytes(frame);
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const opBase = passCount * PASS_STRIDE;
+    if (!pipelinesReady(dv, opBase, opCount, mayHold)) {
+        if (isFrame) G.frameSubmitted = false;
+        return false;
+    }
 
     const encoder = G.device.createCommandEncoder();
     let backbuffer = null;
@@ -515,8 +601,8 @@ export function submitFrame(frame, passCount, opCount) {
                 pass.end();
                 pass = null;
                 break;
-            case 2: // SetPipeline
-                pass.setPipeline(G.pipelines[dv.getUint32(o + 4, true)]);
+            case OP_SET_PIPELINE:
+                pass.setPipeline(builtPipeline(G.pipelines[dv.getUint32(o + 4, true)]));
                 break;
             case 3: // SetVertexBuffer
                 pass.setVertexBuffer(
@@ -562,8 +648,8 @@ export function submitFrame(frame, passCount, opCount) {
                 pass.end();
                 pass = null;
                 break;
-            case 11: // SetComputePipeline
-                pass.setPipeline(G.computePipelines[dv.getUint32(o + 4, true)]);
+            case OP_SET_COMPUTE_PIPELINE:
+                pass.setPipeline(builtPipeline(G.computePipelines[dv.getUint32(o + 4, true)]));
                 break;
             case 12: // Dispatch
                 pass.dispatchWorkgroups(
@@ -598,4 +684,6 @@ export function submitFrame(frame, passCount, opCount) {
     }
 
     G.device.queue.submit([encoder.finish()]);
+    if (isFrame) frameWentOut();
+    return true;
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Runtime.Versioning;
+using System.Threading.Tasks;
 
 namespace Paradise.Rendering.Browser;
 
@@ -17,22 +18,42 @@ public sealed partial class BrowserRenderer
     private byte[] _frameBuffer = new byte[OpStride * 256];
 
     /// <summary>Encode and submit one frame's worth of passes and commands.</summary>
+    /// <remarks>The frame always goes out: a pipeline it binds that the browser is still building is built again
+    /// synchronously. A caller that can render the frame again uses <see cref="TrySubmit"/>, which costs no second build.</remarks>
     /// <exception cref="InvalidOperationException">The stream is malformed: nested or unclosed
     /// passes, commands issued outside a pass, an out-of-range pass index, or a pipeline whose
     /// depth state does not match the active pass.</exception>
     /// <exception cref="StaleHandleException">A command references a destroyed resource.</exception>
-    public void Submit(in RenderCommandStream stream) => SubmitCore(in stream, allowBackbuffer: true);
+    public void Submit(in RenderCommandStream stream) => SubmitCore(in stream, isFrame: true, mayHold: false);
+
+    /// <summary>Submits as <see cref="Submit"/> does, unless a pipeline the frame binds is still being built: then
+    /// nothing of it runs and the answer is false.</summary>
+    /// <remarks>Pipelines build in parallel while the canvas keeps its last picture; render the frame again on the next
+    /// animation frame until it goes out.</remarks>
+    /// <inheritdoc cref="Submit" path="/exception"/>
+    public bool TrySubmit(in RenderCommandStream stream) => SubmitCore(in stream, isFrame: true, mayHold: true);
 
     /// <summary>Offscreen-only submit. The JS side would happily take it unchanged (its
     /// getCurrentTexture is lazy and per-frame), but the backbuffer check runs anyway: both backends
     /// share <see cref="RenderCommandStreamValidator"/>, so a stream that works in the browser cannot
     /// die on desktop.</summary>
-    public void SubmitOffscreen(in RenderCommandStream stream) => SubmitCore(in stream, allowBackbuffer: false);
+    public void SubmitOffscreen(in RenderCommandStream stream) => SubmitCore(in stream, isFrame: false, mayHold: false);
 
-    private void SubmitCore(in RenderCommandStream stream, bool allowBackbuffer)
+    /// <summary>Completes once the GPU has finished the last frame rendered, so that its picture is on the canvas.</summary>
+    /// <remarks>Where <see cref="TrySubmit"/> held that frame back, or none was rendered yet, it completes with the next
+    /// frame that goes out: keep rendering while awaiting it. Offscreen submissions do not count as frames.</remarks>
+    /// <exception cref="System.Runtime.InteropServices.JavaScript.JSException">The renderer was disposed before a frame
+    /// went out.</exception>
+    public Task WaitForFrameDrawnAsync()
     {
         ThrowIfDisposed();
-        RenderCommandStreamValidator.Validate(in stream, allowBackbuffer, _pipelineHasDepth);
+        return FrameDrawnJs();
+    }
+
+    private bool SubmitCore(in RenderCommandStream stream, bool isFrame, bool mayHold)
+    {
+        ThrowIfDisposed();
+        RenderCommandStreamValidator.Validate(in stream, allowBackbuffer: isFrame, _pipelineHasDepth);
 
         var passes = stream.Passes.Span;
         var commands = stream.Commands.Span;
@@ -175,7 +196,7 @@ public sealed partial class BrowserRenderer
             }
         }
 
-        SubmitFrameJs(new ArraySegment<byte>(_frameBuffer, 0, required), passes.Length, commands.Length);
+        return SubmitFrameJs(new ArraySegment<byte>(_frameBuffer, 0, required), passes.Length, commands.Length, isFrame, mayHold);
     }
 
     /// <remarks>The record: the color count, the depth attachment from byte 4, then one
