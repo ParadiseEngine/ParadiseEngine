@@ -120,7 +120,7 @@ jobs:
         run: bash .github/scripts/pack-all.sh "0.0.0-ci.${{ github.run_number }}" artifacts/nuget
       - name: Verify the staged packages as a consumer sees them
         run: python3 .github/scripts/verify_staged_packages.py artifacts/nuget "0.0.0-ci.${{ github.run_number }}"
-      # Node 25 is the first whose V8 takes standard exception instructions, which .NET 11 emits, without a flag.
+      # Node 24 and older run a module that mixes exception instructions; Node 26 refuses it, as browsers do.
       - uses: actions/setup-node@v4
         if: needs.changes.outputs.ktx == 'true'
         with:
@@ -133,8 +133,15 @@ jobs:
         run: |
           dotnet publish tools/ktx-browser-smoke/KtxBrowserSmoke.csproj -c Release -o artifacts/ktx-wasm-tools \
             -p:KtxSmokePackages=true -p:KtxSmokeFeed="$PWD/artifacts/nuget" -p:KtxSmokeVersion="0.0.0-ci.${{ github.run_number }}"
-          node tools/ktx-browser-smoke/run-wasm-tools.mjs artifacts/ktx-wasm-tools | tee artifacts/ktx-wasm-tools.log
+          node tools/ktx-browser-smoke/run.mjs artifacts/ktx-wasm-tools | tee artifacts/ktx-wasm-tools.log
           grep -q KTX-BROWSER-OK artifacts/ktx-wasm-tools.log
+      - name: TEMPORARY wrong archive, wasm-tools
+        run: |
+          rm -rf tools/ktx-browser-smoke/{bin,obj}
+          dotnet publish tools/ktx-browser-smoke/KtxBrowserSmoke.csproj -c Release -o artifacts/ktx-wrong \
+            -p:KtxSmokePackages=true -p:KtxSmokeFeed="$PWD/artifacts/nuget" -p:KtxSmokeVersion="0.0.0-ci.${{ github.run_number }}" \
+            -p:ParadiseKtxBrowserWasmArchive="$PWD/third_party/ktx/browser-wasm/ktx.a"
+          if node tools/ktx-browser-smoke/run.mjs artifacts/ktx-wrong; then echo "WRONG ARCHIVE PASSED"; exit 1; else echo "WRONG ARCHIVE REFUSED"; fi
 
   # The shader toolchain's own checks. They need no build of the solution, so they run beside it.
   slang:
@@ -338,7 +345,7 @@ jobs:
           global-json-file: global.json
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '26'
       - name: Cache Emscripten
         id: emsdk-cache
         uses: actions/cache@v4
@@ -367,8 +374,15 @@ jobs:
         run: |
           export EMSDK="$HOME/emsdk"
           dotnet publish tools/ktx-browser-smoke/KtxBrowserSmoke.csproj -c Release -p:KtxSmokeLlvm=true -o artifacts/ktx-llvm
-          node artifacts/ktx-llvm/KtxBrowserSmoke.js | tee artifacts/ktx-llvm.log
+          node tools/ktx-browser-smoke/run.mjs artifacts/ktx-llvm | tee artifacts/ktx-llvm.log
           grep -q KTX-BROWSER-OK artifacts/ktx-llvm.log
+      - name: TEMPORARY wrong archive, NativeAOT-LLVM
+        run: |
+          export EMSDK="$HOME/emsdk"
+          rm -rf tools/ktx-browser-smoke/{bin,obj}
+          dotnet publish tools/ktx-browser-smoke/KtxBrowserSmoke.csproj -c Release -p:KtxSmokeLlvm=true -o artifacts/ktx-wrong \
+            -p:ParadiseKtxBrowserWasmArchive="$PWD/third_party/ktx/browser-wasm-standard-eh/ktx.a"
+          if node tools/ktx-browser-smoke/run.mjs artifacts/ktx-wrong; then echo "WRONG ARCHIVE PASSED"; exit 1; else echo "WRONG ARCHIVE REFUSED"; fi
 
   # The Win32 and Cocoa paths (surfaces, watch trays, path handling) only run on their platforms.
   # Both lanes build everything and run the CPU suite. macOS runners expose Metal, so a third lane

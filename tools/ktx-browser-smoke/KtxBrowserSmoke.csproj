@@ -2,10 +2,11 @@
   <!-- Links libktx into a browser app as an engine user does, and transcodes a texture with it in Node (#641):
 
          default               net11.0 on the wasm-tools workload (Microsoft.NET.Sdk.WebAssembly);
-                               run-wasm-tools.mjs runs what it publishes, in Node 25 or newer.
                                KtxSmokeFramework=net10.0 does the same on wasm-tools-net10.
          KtxSmokeLlvm=true     net10.0 through NativeAOT-LLVM, which needs EMSDK and a linux-x64 or
-                               win-x64 host; run the published KtxBrowserSmoke.js.
+                               win-x64 host.
+
+       run.mjs runs what either publishes, in Node 26.
 
        KtxSmokePackages=true takes Paradise.Assets.Textures at KtxSmokeVersion from the feed in
        KtxSmokeFeed, so NuGet imports the package's own targets; otherwise the app builds the engine
