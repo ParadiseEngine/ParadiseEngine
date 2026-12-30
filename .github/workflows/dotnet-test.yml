@@ -40,6 +40,7 @@ jobs:
       coyote: ${{ steps.select.outputs.coyote }}
       slang: ${{ steps.select.outputs.slang }}
       aot: ${{ steps.select.outputs.aot }}
+      ktx: ${{ steps.select.outputs.ktx }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,7 +99,10 @@ jobs:
   # What publishing packs, checked on every change rather than first at release: every packable
   # project packs, and a consumer of the staged libraries at exactly that version restores and
   # builds with no Paradise dependency taken from anywhere but the staging feed (#298).
+  # When a change reaches Paradise.Assets.Textures, a net11.0 browser app links libktx from the staged
+  # package and transcodes a texture: publishing gives no warning of an archive no browser loads (#641).
   packages:
+    needs: changes
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -116,6 +120,21 @@ jobs:
         run: bash .github/scripts/pack-all.sh "0.0.0-ci.${{ github.run_number }}" artifacts/nuget
       - name: Verify the staged packages as a consumer sees them
         run: python3 .github/scripts/verify_staged_packages.py artifacts/nuget "0.0.0-ci.${{ github.run_number }}"
+      # Node 22 and 24 run a module that mixes exception instructions; Node 26 refuses it, as browsers do.
+      - uses: actions/setup-node@v4
+        if: needs.changes.outputs.ktx == 'true'
+        with:
+          node-version: '26'
+      - name: Install the wasm-tools workload
+        if: needs.changes.outputs.ktx == 'true'
+        run: dotnet workload install wasm-tools --skip-manifest-update
+      - name: Publish and run the libktx smoke on browser-wasm (net11.0, wasm-tools, staged package)
+        if: needs.changes.outputs.ktx == 'true'
+        run: |
+          dotnet publish tools/ktx-browser-smoke/KtxBrowserSmoke.csproj -c Release -o artifacts/ktx-wasm-tools \
+            -p:KtxSmokePackages=true -p:KtxSmokeFeed="$PWD/artifacts/nuget" -p:KtxSmokeVersion="0.0.0-ci.${{ github.run_number }}"
+          node tools/ktx-browser-smoke/run.mjs artifacts/ktx-wasm-tools | tee artifacts/ktx-wasm-tools.log
+          grep -q KTX-BROWSER-OK artifacts/ktx-wasm-tools.log
 
   # The shader toolchain's own checks. They need no build of the solution, so they run beside it.
   slang:
@@ -304,9 +323,10 @@ jobs:
   # Browser apps compile with NativeAOT-LLVM (dotnet/runtimelab), which exists for .NET 10 only, so
   # they run the engine's net10.0 builds (src/Directory.Build.props). This publishes the managed ECS
   # smoke for browser-wasm with it and runs it in Node, so those builds are executed, not just compiled.
+  # The libktx smoke does the same for the static archive these apps link, here from a source checkout.
   nativeaot-llvm:
     needs: changes
-    if: needs.changes.outputs.aot == 'true'
+    if: needs.changes.outputs.aot == 'true' || needs.changes.outputs.ktx == 'true'
     runs-on: ubuntu-24.04
     env:
       # The Emscripten release NativeAOT-LLVM is tested with (runtimelab install-emscripten.ps1).
@@ -318,7 +338,7 @@ jobs:
           global-json-file: global.json
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '26'
       - name: Cache Emscripten
         id: emsdk-cache
         uses: actions/cache@v4
@@ -332,6 +352,7 @@ jobs:
           ~/emsdk/emsdk install "$EMSCRIPTEN_VERSION"
           ~/emsdk/emsdk activate "$EMSCRIPTEN_VERSION"
       - name: Publish and run the managed ECS smoke on browser-wasm
+        if: needs.changes.outputs.aot == 'true'
         run: |
           export EMSDK="$HOME/emsdk"
           for tags in true false; do
@@ -341,6 +362,13 @@ jobs:
             node "$out/ManagedAotSmoke.js" | tee "$out.log"
             grep -q MANAGED-AOT-OK "$out.log"
           done
+      - name: Publish and run the libktx smoke on browser-wasm (net10.0, NativeAOT-LLVM, source)
+        if: needs.changes.outputs.ktx == 'true'
+        run: |
+          export EMSDK="$HOME/emsdk"
+          dotnet publish tools/ktx-browser-smoke/KtxBrowserSmoke.csproj -c Release -p:KtxSmokeLlvm=true -o artifacts/ktx-llvm
+          node tools/ktx-browser-smoke/run.mjs artifacts/ktx-llvm | tee artifacts/ktx-llvm.log
+          grep -q KTX-BROWSER-OK artifacts/ktx-llvm.log
 
   # The Win32 and Cocoa paths (surfaces, watch trays, path handling) only run on their platforms.
   # Both lanes build everything and run the CPU suite. macOS runners expose Metal, so a third lane

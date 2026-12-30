@@ -7,18 +7,38 @@
     binding for NativeAOT-LLVM. The archive is ktx.a because the browser-wasm pinvoke table is
     keyed by the native file name, which must match Ktx2.NET's [DllImport("ktx")].
 
+    There are two archives, because browsers refuse a module that mixes legacy and standard
+    WebAssembly exception instructions, and the linker does not warn of one (#641). The linking
+    toolchain decides which kind an app has:
+
+    - NativeAOT-LLVM (it alone sets IlcLlvmTarget) emits legacy ones, whatever the app's target
+      framework, and links with the Emscripten in EMSDK, whatever workload is installed.
+    - Otherwise the workload's Emscripten pack links, and sets EmscriptenVersion. The 3.1.56 pack of
+      net10.0 apps knows legacy ones only; with the 6.0.2 pack of net11.0 apps (which calls itself
+      6.0.3) the workload passes WASM_LEGACY_EXCEPTIONS=0. The version, not the target framework, tells them apart: the net11.0
+      previews up to 5 still linked with 3.1.56.
+
+    ParadiseKtxBrowserWasmArchive replaces the choice with an archive of the app's own. The choice is
+    made in the items' conditions, which MSBuild evaluates after every property: a project that imports
+    this file in its body does so before the SDK's targets set the two properties.
+
     NuGet imports this into package consumers only. NativeLibrary items do not flow through a
     ProjectReference, so a browser app that builds the engine from source must import this file
-    itself; the fallback below then finds the archive in third_party/ktx, where a source
-    checkout keeps it (the package keeps it beside this file).
+    itself; the directory below is then third_party/ktx, where a source checkout keeps the
+    archives (the package keeps them beside this file).
   -->
   <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
-    <ParadiseKtxBrowserWasmArchive Condition="'$(ParadiseKtxBrowserWasmArchive)' == '' and Exists('$(MSBuildThisFileDirectory)browser-wasm/ktx.a')">$(MSBuildThisFileDirectory)browser-wasm/ktx.a</ParadiseKtxBrowserWasmArchive>
-    <ParadiseKtxBrowserWasmArchive Condition="'$(ParadiseKtxBrowserWasmArchive)' == ''">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../../../../third_party/ktx/browser-wasm/ktx.a'))</ParadiseKtxBrowserWasmArchive>
+    <_ParadiseKtxArchives>$(MSBuildThisFileDirectory)</_ParadiseKtxArchives>
+    <_ParadiseKtxArchives Condition="!Exists('$(MSBuildThisFileDirectory)browser-wasm/ktx.a')">$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)../../../../third_party/ktx'))</_ParadiseKtxArchives>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
-    <NativeLibrary Include="$(ParadiseKtxBrowserWasmArchive)" />
+    <_ParadiseKtxArchive Include="$(ParadiseKtxBrowserWasmArchive)" />
+    <_ParadiseKtxArchive Include="$(_ParadiseKtxArchives)browser-wasm-standard-eh/ktx.a"
+                         Condition="'$(ParadiseKtxBrowserWasmArchive)' == '' and '$(IlcLlvmTarget)' == '' and '$(EmscriptenVersion)' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(EmscriptenVersion)', '6.0'))" />
+    <_ParadiseKtxArchive Include="$(_ParadiseKtxArchives)browser-wasm/ktx.a"
+                         Condition="'@(_ParadiseKtxArchive)' == ''" />
+    <NativeLibrary Include="@(_ParadiseKtxArchive)" />
     <DirectPInvoke Include="ktx" />
   </ItemGroup>
 

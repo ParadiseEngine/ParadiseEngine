@@ -20,6 +20,7 @@ Results go to $GITHUB_OUTPUT (when set) and to the job summary:
     coyote      affected Coyote runner directories, as a JSON array
     slang       true when the Slang bootstrap checks (tools/slang/*.py) must run
     aot         true when the managed ECS NativeAOT smoke test must run
+    ktx         true when the browser libktx smoke tests must run
 """
 
 import argparse
@@ -76,6 +77,7 @@ SLANG_INPUTS = ["tools/slang/*", "src/Slang.targets", "src/Slang.Diagnostics.tar
                 "src/SlangShaderManifest.targets", "src/SlangWgslPatch.cs",
                 "src/Rendering/Paradise.Rendering.Pbr/Shaders/Common/*"]
 AOT_SMOKE = "tools/ecs-managed-aot/ManagedAotSmoke.csproj"
+KTX_SMOKE = "tools/ktx-browser-smoke/KtxBrowserSmoke.csproj"
 
 THIS_FILE_DIRECTORY = "$(MSBuildThisFileDirectory)"
 PROJECT_DIRECTORY = "$(MSBuildProjectDirectory)"
@@ -259,6 +261,7 @@ def main():
     coyote = [projects[path].directory for path in selected if projects[path].name.endswith(".CoyoteTest")]
     slang = full or any(matches(path, SLANG_INPUTS) for path in changes)
     aot = AOT_SMOKE in affected
+    ktx = KTX_SMOKE in affected
 
     outputs = {
         "full": str(full).lower(),
@@ -268,6 +271,7 @@ def main():
         "coyote": json.dumps(coyote),
         "slang": str(slang).lower(),
         "aot": str(aot).lower(),
+        "ktx": str(ktx).lower(),
     }
 
     lines = ["## Test selection", ""]
@@ -282,7 +286,8 @@ def main():
     lines += ["", f"**Test projects ({len(tests)}):** " + (", ".join(f"`{projects[p].name}`" for p in tests) or "none"),
               f"**Coyote runners ({len(coyote)}):** " + (", ".join(f"`{posixpath.basename(d)}`" for d in coyote) or "none"),
               f"**Slang bootstrap checks:** {'yes' if slang else 'no'}",
-              f"**Managed ECS NativeAOT smoke:** {'yes' if aot else 'no'}"]
+              f"**Managed ECS NativeAOT smoke:** {'yes' if aot else 'no'}",
+              f"**Browser libktx smoke:** {'yes' if ktx else 'no'}"]
     summary = "\n".join(lines) + "\n"
     print(summary)
 

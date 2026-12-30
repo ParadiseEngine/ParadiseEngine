@@ -40,8 +40,9 @@
   </ItemGroup>
 
   <!-- Browser-wasm links libktx statically through buildTransitive/Paradise.Assets.Textures.targets,
-       which NuGet imports into every consumer. third_party/ktx/build-browser-wasm.sh rebuilds the
-       archive. -->
+       which NuGet imports into every consumer and which chooses between the two archives by the
+       exception instructions the app's toolchain emits. third_party/ktx/build-browser-wasm.sh
+       rebuilds them. -->
   <ItemGroup>
     <None Include="buildTransitive\Paradise.Assets.Textures.targets"
           Pack="true"
@@ -49,6 +50,10 @@
     <None Include="..\..\..\third_party\ktx\browser-wasm\ktx.a"
           Pack="true"
           PackagePath="buildTransitive/browser-wasm"
+          Visible="false" />
+    <None Include="..\..\..\third_party\ktx\browser-wasm-standard-eh\ktx.a"
+          Pack="true"
+          PackagePath="buildTransitive/browser-wasm-standard-eh"
           Visible="false" />
   </ItemGroup>
 
