@@ -140,7 +140,7 @@ public class OnDemandPipelineTests
     {
         string[] fixedPrograms =
         [
-            "Shaders.sky", "Shaders.shadow", "Shaders.depthNormalPrepass", "Shaders.composite", "Shaders.presentation", "Shaders.lightCull", "Shaders.blit",
+            "Shaders.sky", "Shaders.shadow", "Shaders.shadowClear", "Shaders.depthNormalPrepass", "Shaders.composite", "Shaders.presentation", "Shaders.lightCull", "Shaders.blit",
             "Shaders.occlusionDepth", "Shaders.occlusionCull", "Shaders.occluderDepth", "Shaders.instanceCompact", "Shaders.gpuCull",
             "Shaders.gpuDepthPyramid", "Shaders.motionVectors", "Shaders.ssr", "Shaders.rtao", "Shaders.probeTrace", "Shaders.probeBlend",
             "Shaders.probeUpdate", "Shaders.probeCarry", "Shaders.probeDebug", "Shaders.fog", "Shaders.fogScatter", "Shaders.fogAccumulate",

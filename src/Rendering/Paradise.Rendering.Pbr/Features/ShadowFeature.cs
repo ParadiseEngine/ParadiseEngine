@@ -527,12 +527,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
     /// keeps the triangle inside the tile wherever a rasterizer's guard band reaches.</remarks>
     private void ClearTile(ref RenderCommandEncoder encoder, ShadowAtlasTile tile)
     {
-        if (!_clearPipeline.IsValid)
-        {
-            var program = _ctx.Shaders.Load(ClearProgram);
-            _clearPipeline = _ctx.Renderer.CreateDepthOnlyPipeline(program, TextureFormat.Depth32Float,
-                ReadOnlyMemory<VertexBufferLayoutDesc>.Empty, CompareFunction.Always);
-        }
+        EnsureClearPipeline();
         encoder.SetViewport(tile.X, tile.Y, tile.Size, tile.Size, 1f, 1f);
         encoder.SetScissorRect(tile.X, tile.Y, tile.Size, tile.Size);
         encoder.SetPipeline(_clearPipeline);
@@ -861,7 +856,18 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         return pipeline;
     }
 
-    void IEngineProgramUser.WarmUp() => RigidPipeline();
+    private void EnsureClearPipeline()
+    {
+        if (!_clearPipeline.IsValid)
+            _clearPipeline = _ctx.Renderer.CreateDepthOnlyPipeline(_ctx.Shaders.Load(ClearProgram), TextureFormat.Depth32Float,
+                ReadOnlyMemory<VertexBufferLayoutDesc>.Empty, CompareFunction.Always);
+    }
+
+    void IEngineProgramUser.WarmUp()
+    {
+        RigidPipeline();
+        EnsureClearPipeline();
+    }
 
     private PipelineHandle RigidPipeline()
     {
