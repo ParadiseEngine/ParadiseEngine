@@ -168,6 +168,20 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>Small objects, 5 to 20 cm across, scattered over the whole field.</summary>
     public int Debris { get; init; }
 
+    /// <summary><c>--levels</c>: levels of detail each of the field's meshes has, level 0 included, 1 to
+    /// <see cref="StressScene.MaxLevels"/>.</summary>
+    public int Levels { get; init; } = StressScene.DefaultLevels;
+
+    /// <summary><c>--lod-error</c>: the field's levels carry their geometric errors and are chosen by them, against this many
+    /// pixels (<c>PbrLod.MaxErrorPixels</c>, #646); null for their authored screen sizes. 0 draws level 0 everywhere.</summary>
+    public float? LodError { get; init; }
+
+    /// <summary><c>--min-pixels</c>: <c>PbrVisibility.MinScreenPixels</c> (#646).</summary>
+    public float MinPixels { get; init; }
+
+    /// <summary><c>--min-texels</c>: <c>PbrVisibility.MinShadowTexels</c> (#646).</summary>
+    public float MinTexels { get; init; }
+
     /// <summary>Materials the field's meshes take in turn: with as many as <c>--meshes</c>, every mesh has its own (#604).</summary>
     public int Materials { get; init; } = StressScene.DefaultMaterials;
 
@@ -275,6 +289,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (ShareShadowAtlas) parts.Add("shadow atlas shared");
         if (ShadowViews != ShadowFeature.DefaultViewBudget) parts.Add($"up to {ShadowViews} shadow views");
         if (ShadowAtlas != 4096) parts.Add($"shadow atlas of {ShadowAtlas}");
+        if (Levels != StressScene.DefaultLevels) parts.Add($"{Levels} levels a mesh");
+        if (LodError is { } pixels) parts.Add(FormattableString.Invariant($"levels by error, at most {pixels} px"));
+        if (MinPixels > 0) parts.Add(FormattableString.Invariant($"instances under {MinPixels} px left out"));
+        if (MinTexels > 0) parts.Add(FormattableString.Invariant($"casters under {MinTexels} texels left out"));
         if (TraceGeometryAtLoad) parts.Add("trace geometry built at load");
         return parts.Count == 0 ? "one shadowed sun, nothing else" : "one shadowed sun, " + string.Join(", ", parts);
     }
@@ -325,6 +343,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--skinned-off-view" => options with { SkinnedOffView = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--transparent" => options with { Transparent = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--debris" => options with { Debris = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--levels" => options with { Levels = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--lod-error" => options with { LodError = float.Parse(value, CultureInfo.InvariantCulture) },
+                "--min-pixels" => options with { MinPixels = float.Parse(value, CultureInfo.InvariantCulture) },
+                "--min-texels" => options with { MinTexels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--materials" => options with { Materials = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--material-records" => options with
                 {
@@ -389,6 +411,8 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
             throw new ArgumentException($"Unknown CPU phase '{series[4..]}' in --series; use cpu. and one of {string.Join(", ", CpuPhases.Names)}.");
         if (options.ShadowedLights > options.PointLights)
             throw new ArgumentException("--shadowed-lights counts among --point-lights, so it cannot exceed them.");
+        if (options.Levels is < 1 or > StressScene.MaxLevels)
+            throw new ArgumentException($"--levels is 1 to {StressScene.MaxLevels}.");
         if (options.Materials < 1)
             throw new ArgumentException("--materials is how many materials the field's meshes take in turn, at least 1.");
         if (options.SkinnedOffView is < 0 or > 100)

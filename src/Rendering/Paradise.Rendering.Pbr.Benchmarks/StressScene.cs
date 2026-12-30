@@ -14,6 +14,13 @@ internal static class StressScene
     public const int DefaultMaterials = 8;
 
     public const float CharacterHeight = 1.8f;
+
+    /// <summary>The levels of detail each of the field's meshes has unless <c>--levels</c> says otherwise.</summary>
+    public const int DefaultLevels = 3;
+    public const int MaxLevels = 6;
+    // Each level's rings, and the authored screen size below which it takes over from the finer one.
+    private static readonly int[] s_rings = [32, 16, 7, 5, 4, 3];
+    private static readonly float[] s_screenSizes = [float.PositiveInfinity, 0.08f, 0.025f, 0.012f, 0.006f, 0.003f];
     // The ground is a unit cube scaled to half a metre high and lowered a metre.
     private const float GroundTop = -0.75f;
     private static readonly Vector3 s_eye = new(0, 14, 160);
@@ -27,11 +34,18 @@ internal static class StressScene
         {
             var shape = new Vector4(2 + m % 5, 1 + m % 4, (float)random.NextDouble() * 6f, 0.1f + (float)random.NextDouble() * 0.25f);
             var material = materials[m % materials.Length];
-            PbrPrimitive Level(int rings) { var (v, ix) = Sphere(rings, rings * 2, shape); return pbr.UploadPrimitive(v, ix, material); }
-            meshes[m] = new PbrMesh([Level(32)])
+            var spheres = s_rings.Take(options.Levels).Select(rings => Sphere(rings, rings * 2, shape)).ToArray();
+            var levels = spheres.Select(sphere => pbr.UploadPrimitive(sphere.Vertices, sphere.Indices, material)).ToArray();
+            var lods = new PbrMeshLod[levels.Length - 1];
+            var error = 0f;
+            for (var level = 1; level < levels.Length; level++)
             {
-                Lods = [new PbrMeshLod([Level(16)], 0.08f), new PbrMeshLod([Level(7)], 0.025f)],
-            };
+                if (options.LodError is not null) error = MathF.Max(error, GeometricError(spheres[0].Vertices, spheres[level].Vertices, s_rings[level]));
+                lods[level - 1] = options.LodError is null
+                    ? new PbrMeshLod([levels[level]], s_screenSizes[level])
+                    : PbrMeshLod.ByError([levels[level]], error);
+            }
+            meshes[m] = new PbrMesh([levels[0]]) { Lods = lods };
         }
         var (cubeVertices, cubeIndices) = Procedural.UnitCube();
         var ground = new PbrMesh([pbr.UploadPrimitive(cubeVertices, cubeIndices, materials[0])]);
@@ -457,6 +471,9 @@ internal static class StressScene
     {
         var with = options.With;
         scene.Visibility.DepthPrimingEnabled = options.DepthPriming;
+        scene.Lod.MaxErrorPixels = options.LodError ?? scene.Lod.MaxErrorPixels;
+        scene.Visibility.MinScreenPixels = options.MinPixels;
+        scene.Visibility.MinShadowTexels = options.MinTexels;
         scene.Visibility.MaterialRecords = options.MaterialRecords;
         scene.Visibility.MaterialRecordThreshold = options.MaterialRecordThreshold;
         var shadows = pbr.Pipeline.Find<ShadowFeature>()!;
@@ -512,6 +529,32 @@ internal static class StressScene
             jointsWeights[v * 8 + 5] = blend;
         }
         return (vertices, jointsWeights, indices);
+    }
+
+    /// <summary>The largest distance of a coarser sphere of <paramref name="rings"/> rings from level 0's vertices, each taken to
+    /// the point of the coarser surface at its own angles: no less than to the nearest.</summary>
+    internal static float GeometricError(float[] fine, float[] coarse, int rings)
+    {
+        var fineRings = s_rings[0];
+        var error = 0f;
+        for (var r = 0; r <= fineRings; r++)
+            for (var s = 0; s <= fineRings * 2; s++)
+            {
+                var row = r * rings / (float)fineRings;
+                var column = s * rings / (float)fineRings;
+                var top = Math.Min((int)row, rings - 1);
+                var left = Math.Min((int)column, rings * 2 - 1);
+                var (down, right) = (row - top, column - left);
+                Vector3 At(int ring, int segment) => Position(coarse, ring * (rings * 2 + 1) + segment);
+                // The quad's two triangles meet on the diagonal between its lower left and upper right corners.
+                var point = down + right <= 1f
+                    ? At(top, left) * (1f - down - right) + At(top, left + 1) * right + At(top + 1, left) * down
+                    : At(top + 1, left + 1) * (down + right - 1f) + At(top, left + 1) * (1f - down) + At(top + 1, left) * (1f - right);
+                error = MathF.Max(error, Vector3.Distance(point, Position(fine, r * (fineRings * 2 + 1) + s)));
+            }
+        return error;
+
+        static Vector3 Position(float[] vertices, int vertex) => new(vertices[vertex * 12], vertices[vertex * 12 + 1], vertices[vertex * 12 + 2]);
     }
 
     /// <summary>A sphere of <paramref name="rings"/> by <paramref name="segments"/> quads with its radius rippled by

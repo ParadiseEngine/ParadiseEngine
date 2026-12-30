@@ -9,7 +9,7 @@ namespace Paradise.Rendering.Pbr.Benchmarks;
 /// changes where runs break.</remarks>
 internal static class PathReport
 {
-    private static (PbrPathReport Report, double ReadMs)? s_pending;
+    private static (PbrPathReport Report, double ReadMs, PbrCullCounts? OnGpu)? s_pending;
 
     /// <summary>Keeps the last frame's report for <see cref="PrintPending"/>, if the options ask for it, and how long the
     /// first read took: the draws are counted then.</summary>
@@ -18,15 +18,18 @@ internal static class PathReport
         if (!options.Report) return;
         var started = Stopwatch.GetTimestamp();
         var report = pbr.LastPathReport;
-        s_pending = (report, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        var readMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        s_pending = (report, readMs, pbr.TryReadGpuCulled(out var onGpu) ? onGpu : null);
     }
 
     public static void PrintPending()
     {
         if (s_pending is not { } pending) return;
         s_pending = null;
-        var (report, readMs) = pending;
+        var (report, readMs, onGpu) = pending;
         foreach (var line in Lines(report, readMs)) Console.WriteLine($"  {line}");
+        Console.WriteLine($"  Draws culled on the CPU: {Culled(report.Culled)}.");
+        if (onGpu is { } counts) Console.WriteLine($"  Draws culled on the GPU: {Culled(counts)}.");
     }
 
     public static IEnumerable<string> Lines(PbrPathReport report, double readMs)
@@ -82,6 +85,11 @@ internal static class PathReport
             yield return line.ToString().TrimEnd(';') + ".";
         }
     }
+
+    private static string Culled(PbrCullCounts counts) => string.Join("; ", Enum.GetValues<PbrCullView>().Select(view =>
+        $"{view} {string.Join(", ", Enum.GetValues<PbrCullReason>()
+            .Where(reason => reason != PbrCullReason.Occlusion || view == PbrCullView.Camera)
+            .Select(reason => Invariant($"{counts[view, reason]} {reason}")))}"));
 
     private static string Invariant(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
 }
