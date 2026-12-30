@@ -200,6 +200,20 @@ public class MeshOptimizationBuildTests
     }
 
     [Test]
+    public async Task verify_warns_of_the_setting_beside_the_model_where_nothing_reads_it()
+    {
+        using var fileSystem = Project();
+        Set(fileSystem, "props.glb", Optimize);
+        Set(fileSystem, "props.mesh", Optimize);
+
+        var finding = ProjectVerifier.Verify(fileSystem, s_layout).Single(found => found.Message.Contains("[mesh]", StringComparison.Ordinal));
+
+        await Assert.That(finding.Severity).IsEqualTo(VerifySeverity.Warning);
+        await Assert.That(finding.Path.GetName()).IsEqualTo("props.glb.meta");
+        await Assert.That(finding.Message).Contains(".mesh or .skinnedmesh document");
+    }
+
+    [Test]
     public async Task the_setting_survives_a_re_extraction_of_the_model()
     {
         using var fileSystem = ProjectVerifierTests.CreateProject();

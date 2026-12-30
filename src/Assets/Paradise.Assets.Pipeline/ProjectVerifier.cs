@@ -259,6 +259,13 @@ public static class ProjectVerifier
             {
                 findings.Add(new VerifyFinding(VerifySeverity.Error, path, problem));
             }
+            else if (name == MeshImportSettings.Domain && sidecar.Importer is { } importer && !importer.SettingsDomains.Contains(domain))
+            {
+                // Easily written beside the model, where [glb] optimize goes, and then nothing would say it does nothing.
+                findings.Add(new VerifyFinding(
+                    VerifySeverity.Warning, path,
+                    $"carries [{name}] settings its importer '{importer.Name}' does not read; they belong in the sidecar of the model's {MeshReferenceDocument.MeshSuffix} or {MeshReferenceDocument.SkinnedMeshSuffix} document"));
+            }
         }
     }
 

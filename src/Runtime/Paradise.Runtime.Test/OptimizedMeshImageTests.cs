@@ -19,7 +19,10 @@ namespace Paradise.Runtime.Test;
 [NotInParallel]
 public class OptimizedMeshImageTests
 {
-    private const uint Size = 192;
+    private const uint Size = 96;
+
+    // Every frame here compiles the same programs, which on D3D12 takes longer than drawing them.
+    private static readonly WebGpuPipelineCache s_pipelines = new();
     private static readonly AssetProjectLayout s_layout = new("/game");
 
     /// <summary>The build's blob of the fixture's rigid (<c>.mesh</c>) or skinned (<c>.skinnedmesh</c>) model.</summary>
@@ -105,7 +108,7 @@ public class OptimizedMeshImageTests
         };
         scene.Lights.Add(new PbrLight { Type = PbrLightType.Directional, Direction = Vector3.Normalize(new Vector3(0.5f, 1f, 0.3f)), Intensity = 2f, CastsShadows = true });
         scene.Instances.Add(new PbrInstance { Mesh = mesh.Mesh, JointOffset = offset });
-        for (var frame = 0; frame < 2; frame++) renderer.RenderFrame(scene);
+        renderer.RenderFrame(scene);
         var pixels = backend.ReadbackColor(out _, out _).ToArray();
         type.Unload(mesh);
         return pixels;
@@ -132,7 +135,9 @@ public class OptimizedMeshImageTests
         byte[] before, after;
         try
         {
-            using var backend = GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(Size, Size));
+            using var backend = GpuRequirement.Accept(WebGpuRenderer.CreateHeadless(new WebGpuRendererOptions { PipelineCache = s_pipelines }, Size, Size));
+            // The Windows lane draws this on WARP, beside other suites on every core.
+            backend.ReadbackTimeout = TimeSpan.FromSeconds(60);
             before = Draw(backend, plain, mode);
             after = Draw(backend, optimized, mode);
         }

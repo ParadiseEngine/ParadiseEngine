@@ -51,13 +51,18 @@ internal static unsafe partial class MeshoptNative
     [LibraryImport(Library, EntryPoint = "meshopt_analyzeVertexCache")]
     public static partial VertexCacheStatistics AnalyzeVertexCache(uint* indices, nuint indexCount, nuint vertexCount, uint cacheSize, uint warpSize, uint primitiveGroupSize);
 
-    /// <summary>A source build's copy under <c>runtimes/</c>, which its <c>deps.json</c> does not name; otherwise zero, and .NET looks where packages put native assets.</summary>
+    /// <summary>The library shipped with the pipeline, or a <see cref="DllNotFoundException"/>: never one the system has, whose version and rounding the build's reuse key would not know.</summary>
+    /// <remarks>A source build has it under <c>runtimes/</c>, which its <c>deps.json</c> does not name. A package consumer has it there too, beside the assembly, or where its <c>deps.json</c> says.</remarks>
     private static nint Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath)
     {
         if (name != Library) return 0;
         var file = OperatingSystem.IsWindows() ? "meshoptimizer.dll" : OperatingSystem.IsMacOS() ? "libmeshoptimizer.dylib" : "libmeshoptimizer.so";
         var path = Path.Combine(AppContext.BaseDirectory, "runtimes", Host, "native", file);
-        return File.Exists(path) && NativeLibrary.TryLoad(path, out var library) ? library : 0;
+        if (File.Exists(path)) return NativeLibrary.Load(path);
+        // This search path alone leaves the system's directories out (.NET 10 and later).
+        return NativeLibrary.TryLoad(Library, assembly, DllImportSearchPath.AssemblyDirectory, out var library)
+            ? library
+            : throw new DllNotFoundException($"no {file} was shipped for it");
     }
 }
 

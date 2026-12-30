@@ -239,7 +239,8 @@ optimize = true
 | `vertex_fetch` | `true` | Orders vertices by first use |
 | `overdraw` | absent | A ratio from 1.0 to 3.0: also moves runs of triangles to shade fewer hidden pixels, using the vertex cache at most about that much worse (1.05 is 5%). Needs `vertex_cache` |
 
-`verify` and the build refuse an unknown key, a value of the wrong kind and a combination that would do nothing.
+`verify` and the build refuse an unknown key, a value of the wrong kind and a combination that would do nothing, and
+`verify` warns of `[mesh]` in a sidecar whose importer does not read it, such as the model's.
 `MeshOptimization` runs after the cook (and a shared skeleton's rebinding) and before the blob is written.
 
 - **What is kept.** Each draw is optimized alone, so its triangles, their winding and first corner, its material slot,
