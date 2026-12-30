@@ -161,7 +161,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
                 GraphBinding.Buffer(7, pyramid.Buffer, 0, pyramid.Bytes),
             ])
             .Record(this, RecordCull);
-        var counted = _ctx.Renderer.SupportsMultiDrawIndirectCount && _ctx.Renderer.SupportsMultiDrawIndirect;
+        var counted = CountsDraws;
         var drawArguments = arguments;
         GraphBuffer drawCounts = default;
         if (counted)
@@ -236,15 +236,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
     /// pass's draw runs are whole segments.</remarks>
     private void PrepareCounting(int views, int groups)
     {
-        if (!_compact.IsValid)
-        {
-            var program = _ctx.Shaders.Load(CompactProgram);
-            ShaderStruct.VerifyUniform<GpuCompactUniformsGpu>(program, "compact");
-            _compactGroup = ShaderPrograms.FindGroup(program, 0);
-            _compact = _ctx.Renderer.CreateComputePipeline(program, "compactArguments");
-            _compactUniforms = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuCountUniforms",
-                (ulong)Unsafe.SizeOf<GpuCompactUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
-        }
+        EnsureCompactPipeline();
         var order = _scene.DrawOrder.Span;
         if (_groupSegments.Length < groups) _groupSegments = new int[DrawBufferCapacity.Grow(_groupSegments.Length, groups)];
         if (_segmentStarts.Length < groups + 1) _segmentStarts = new int[DrawBufferCapacity.Grow(_segmentStarts.Length, groups + 1)];
@@ -323,6 +315,26 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
         encoder.Dispatch(new DispatchCommand((cull.Groups * cull.Views + 63) / 64, 1, 1));
         encoder.SetComputePipeline(self._cullCamera);
         encoder.Dispatch(new DispatchCommand((cull.Slots + 63) / 64, 1, 1));
+    }
+
+    private bool CountsDraws => _ctx.Renderer.SupportsMultiDrawIndirectCount && _ctx.Renderer.SupportsMultiDrawIndirect;
+
+    private void EnsureCompactPipeline()
+    {
+        if (_compact.IsValid) return;
+        var program = _ctx.Shaders.Load(CompactProgram);
+        ShaderStruct.VerifyUniform<GpuCompactUniformsGpu>(program, "compact");
+        _compactGroup = ShaderPrograms.FindGroup(program, 0);
+        _compact = _ctx.Renderer.CreateComputePipeline(program, "compactArguments");
+        _compactUniforms = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrGpuCountUniforms",
+            (ulong)Unsafe.SizeOf<GpuCompactUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+    }
+
+    void IEngineProgramUser.WarmUp()
+    {
+        if (!_ctx.Renderer.SupportsIndirectFirstInstance) return;
+        EnsurePipelines();
+        if (CountsDraws) EnsureCompactPipeline();
     }
 
     private void EnsurePipelines()

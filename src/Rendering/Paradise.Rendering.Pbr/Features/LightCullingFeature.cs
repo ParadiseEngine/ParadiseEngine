@@ -74,7 +74,6 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
         ShaderStruct.VerifyUniform<LightCullUniformsGpu>(program, "cull");
         ShaderStruct.VerifyStorage<CullLightGpu>(program, "cullLights");
         ShaderStruct.VerifyStorage<CullBoxGpu>(program, "cullBoxes");
-        _pipeline = ctx.Renderer.CreateComputePipeline(program);
         _group0 = ShaderPrograms.FindGroup(program, 0);
         _uniformBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
             "PbrLightCullUniforms", (ulong)Unsafe.SizeOf<LightCullUniformsGpu>(),
@@ -409,6 +408,7 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
 
     private static void Record(LightCullingFeature self, ref PassRecording pass, int froxels)
     {
+        self.EnsurePipeline();
         pass.Encoder.SetComputePipeline(self._pipeline);
         pass.SetBindGroup(0);
         pass.Encoder.Dispatch(new DispatchCommand(((uint)froxels + CullWorkgroup - 1) / CullWorkgroup, 1, 1));
@@ -422,15 +422,22 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
         Message = "The froxel sets of a {Width}x{Height} frame of {Decals} decals and {FogVolumes} fog volumes could take {Bytes} bytes with the lights', past the {Limit} a storage binding holds; frames like it test every decal and fog volume everywhere until they fit.")]
     private static partial void LogBoxSetsTooLarge(ILogger logger, uint width, uint height, int decals, int fogVolumes, long bytes, long limit);
 
+    private void EnsurePipeline()
+    {
+        if (!_pipeline.IsValid) _pipeline = _ctx.Renderer.CreateComputePipeline(_ctx.Shaders.Load(Program));
+    }
+
+    void IEngineProgramUser.WarmUp() => EnsurePipeline();
+
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name == Program) EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, _ctx.Renderer.CreateComputePipeline(program));
+        if (name == Program && _pipeline.IsValid) EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, _ctx.Renderer.CreateComputePipeline(program));
     }
 
     public void Dispose()
     {
         var renderer = _ctx.Renderer;
-        renderer.DestroyComputePipeline(_pipeline);
+        if (_pipeline.IsValid) renderer.DestroyComputePipeline(_pipeline);
         renderer.DestroyBuffer(_uniformBuffer);
         renderer.DestroyBuffer(_lightBuffer);
         renderer.DestroyBuffer(_boxBuffer);

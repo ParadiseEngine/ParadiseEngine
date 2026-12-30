@@ -187,6 +187,8 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         return pipeline;
     }
 
+    void IEngineProgramUser.WarmUp() => EnsureResources();
+
     private void EnsureResources()
     {
         if (_program is not null) return;

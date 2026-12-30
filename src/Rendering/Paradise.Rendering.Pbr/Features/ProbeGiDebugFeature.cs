@@ -33,14 +33,7 @@ public sealed class ProbeGiDebugFeature : IRenderFeature, IEngineProgramUser
         if (!frame.Blackboard.TryGet(ProbeFrameData.Key, out var probes) || probes.ProbeCount == 0
             || !frame.Blackboard.TryGet(PbrResults.GiIrradiance, out var irradiance)
             || !frame.Blackboard.TryGet(PbrResults.GiVisibility, out var visibility)) return;
-        if (!_debugPipeline.IsValid)
-        {
-            _debugProgram = _ctx.Shaders.Load(Program);
-            ShaderStruct.VerifyUniform<ProbeDebugUniformsGpu>(_debugProgram, "debug");
-            _debugPipeline = CreatePipeline(_debugProgram);
-            _debugUniformBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc(
-                "PbrProbeDebug", (ulong)Unsafe.SizeOf<ProbeDebugUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
-        }
+        EnsureResources();
 
         Matrix4x4.Invert(_ctx.View, out var camera);
         var radius = Math.Clamp(ProbeRadius, 0.001f, 10f);
@@ -61,6 +54,18 @@ public sealed class ProbeGiDebugFeature : IRenderFeature, IEngineProgramUser
                 ProbeBindings.Write(ref _debugProbeBindings, _debugProgram!, irradiance, visibility, probes))
             .Record(this, RecordDebug, probes.ProbeCount);
     }
+
+    private void EnsureResources()
+    {
+        if (_debugPipeline.IsValid) return;
+        _debugProgram = _ctx.Shaders.Load(Program);
+        ShaderStruct.VerifyUniform<ProbeDebugUniformsGpu>(_debugProgram, "debug");
+        _debugPipeline = CreatePipeline(_debugProgram);
+        _debugUniformBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc(
+            "PbrProbeDebug", (ulong)Unsafe.SizeOf<ProbeDebugUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+    }
+
+    void IEngineProgramUser.WarmUp() => EnsureResources();
 
     private static void RecordDebug(ProbeGiDebugFeature self, ref PassRecording pass, int count)
     {

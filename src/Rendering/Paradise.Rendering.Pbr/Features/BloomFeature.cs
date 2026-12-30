@@ -32,15 +32,21 @@ public sealed class BloomFeature : IRenderFeature, IEngineProgramUser
     {
         _ctx = ctx;
         var renderer = ctx.Renderer;
-        // Pipelines built once; they share one bind-group layout: source texture + sampler + params.
+        // Every pass shares one bind-group layout: source texture + sampler + params.
         var program = ctx.Shaders.Load(Program);
         ShaderStruct.VerifyUniform<BloomParamsGpu>(program, "bloom");
         _groupLayout = ShaderPrograms.FindGroup(program, 0);
         _uniformBuffer = renderer.CreateBuffer(new BufferDesc(
             "PbrBloomUniforms", (ulong)Unsafe.SizeOf<BloomParamsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
-        CreatePipelines(program);
         EnsureChain();
     }
+
+    private void EnsurePipelines()
+    {
+        if (!_upPipeline.IsValid) CreatePipelines(_ctx.Shaders.Load(Program));
+    }
+
+    void IEngineProgramUser.WarmUp() => EnsurePipelines();
 
     private void CreatePipelines(ShaderProgramDesc program)
     {
@@ -56,14 +62,14 @@ public sealed class BloomFeature : IRenderFeature, IEngineProgramUser
     private void DestroyPipelines()
     {
         var renderer = _ctx.Renderer;
-        renderer.DestroyPipeline(_brightPipeline);
-        renderer.DestroyPipeline(_downPipeline);
-        renderer.DestroyPipeline(_upPipeline);
+        if (_brightPipeline.IsValid) renderer.DestroyPipeline(_brightPipeline);
+        if (_downPipeline.IsValid) renderer.DestroyPipeline(_downPipeline);
+        if (_upPipeline.IsValid) renderer.DestroyPipeline(_upPipeline);
     }
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name == Program) CreatePipelines(program);
+        if (name == Program && _upPipeline.IsValid) CreatePipelines(program);
     }
 
     public FeatureDefinition Definition => PbrFeatures.Bloom;
@@ -135,9 +141,24 @@ public sealed class BloomFeature : IRenderFeature, IEngineProgramUser
             GraphBinding.Buffer(2, _uniformBuffer, 0, (ulong)Unsafe.SizeOf<BloomParamsGpu>()),
         ]);
 
-    private static void RecordBright(BloomFeature self, ref PassRecording pass, int _) => Fullscreen.Record(ref pass, self._brightPipeline);
-    private static void RecordDown(BloomFeature self, ref PassRecording pass, int _) => Fullscreen.Record(ref pass, self._downPipeline);
-    private static void RecordUp(BloomFeature self, ref PassRecording pass, int _) => Fullscreen.Record(ref pass, self._upPipeline);
+    // The chain is declared in every frame and recorded only where something reads it, so its pipelines are built here.
+    private static void RecordBright(BloomFeature self, ref PassRecording pass, int _)
+    {
+        self.EnsurePipelines();
+        Fullscreen.Record(ref pass, self._brightPipeline);
+    }
+
+    private static void RecordDown(BloomFeature self, ref PassRecording pass, int _)
+    {
+        self.EnsurePipelines();
+        Fullscreen.Record(ref pass, self._downPipeline);
+    }
+
+    private static void RecordUp(BloomFeature self, ref PassRecording pass, int _)
+    {
+        self.EnsurePipelines();
+        Fullscreen.Record(ref pass, self._upPipeline);
+    }
 
     public void Dispose()
     {

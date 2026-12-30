@@ -202,6 +202,11 @@ public sealed partial class PbrRenderer : IDisposable
     /// without profiling.</remarks>
     public bool CpuTimingEnabled { get; set; } = true;
 
+    /// <summary>Whether the last <see cref="RenderFrame"/> went to the GPU; false before the first.</summary>
+    /// <remarks>False where the backend dropped it (<see cref="IRenderer.TrySubmit"/>): on a lost or outdated surface, or in
+    /// a browser while its pipelines are being built. A host that renders only on demand renders again until it is true.</remarks>
+    public bool LastFrameSubmitted { get; private set; }
+
     /// <summary>The passes the last frame submitted, in the order a backend times them.</summary>
     public IReadOnlyList<string> LastPassNames => _graph.LivePassNames;
 
@@ -409,6 +414,25 @@ public sealed partial class PbrRenderer : IDisposable
         _programs.ProgramReplaced(name, program);
         foreach (var feature in Pipeline.Features)
             if (feature is IEngineProgramUser user) user.ProgramReplaced(name, program);
+    }
+
+    /// <summary>Creates the pipelines of <paramref name="feature"/>'s own passes now, those not created yet, for an effect
+    /// the host is about to turn on.</summary>
+    /// <remarks>Call between frames. A feature creates its pipelines in the first frame that draws with them, so turning one
+    /// on in play costs that frame their build, or in a browser holds the picture until they are ready. An effect may
+    /// also need others' passes: warm up <see cref="PbrFeatures.Composite"/> and <see cref="PbrFeatures.Presentation"/>
+    /// with the first display effect (color grading to FXAA), <see cref="PbrFeatures.Prepass"/> with one that reads depth and
+    /// <see cref="PbrFeatures.MotionVectors"/> with one that reads motion. Pipelines that follow the scene's geometry and materials (skinned,
+    /// cut-out, mirrored or GPU-driven draws, say) are not covered. Dawn builds a pipeline when a frame first binds it unless
+    /// <c>WebGpuRendererOptions.ParallelPipelineCreation</c> is off, so there this only loads the programs.</remarks>
+    /// <param name="feature">A feature of <see cref="Pipeline"/>, on or off, such as <c>PbrFeatures.Bloom.Id</c>; nothing
+    /// happens for one that is not there or has nothing to create ahead.</param>
+    public void WarmUp(FeatureId feature)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_rendering) throw new InvalidOperationException("Warm up features between frames.");
+        foreach (var candidate in Pipeline.Features)
+            if (candidate.Definition.Id == feature && candidate is IEngineProgramUser user) user.WarmUp();
     }
 
     internal ShaderProgramDesc EngineProgramForTest(string name) => _ctx.Shaders.Load(name);
@@ -720,6 +744,7 @@ public sealed partial class PbrRenderer : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_rendering) throw new InvalidOperationException("A render frame is already active.");
         _rendering = true;
+        LastFrameSubmitted = false;
         var submitted = false;
         var pipelines = _renderer.PipelineCreations?.Mark() ?? default;
         try
@@ -740,6 +765,7 @@ public sealed partial class PbrRenderer : IDisposable
                 }
             }
         }
+        LastFrameSubmitted = submitted;
         ReportFramePipelines(pipelines, submitted);
     }
 

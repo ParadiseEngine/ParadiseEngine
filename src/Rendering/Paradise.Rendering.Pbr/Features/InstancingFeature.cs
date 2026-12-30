@@ -294,15 +294,20 @@ public sealed class InstancingFeature : IRenderFeature, IEngineProgramUser
         pass.Encoder.Dispatch(new DispatchCommand((uint)(self._compactDraws + 63) / 64, 1, 1));
     }
 
+    private void EnsureCompactPipeline()
+    {
+        if (_compactPipeline.IsValid) return;
+        var program = _ctx.Shaders.Load(CompactProgram);
+        ShaderStruct.VerifyUniform<InstanceCompactUniformsGpu>(program, "compact");
+        _compactGroup = ShaderPrograms.FindGroup(program, 0);
+        _compactPipeline = _ctx.Renderer.CreateComputePipeline(program);
+    }
+
+    void IEngineProgramUser.WarmUp() => EnsureCompactPipeline();
+
     private void EnsureCulledResources()
     {
-        if (!_compactPipeline.IsValid)
-        {
-            var program = _ctx.Shaders.Load(CompactProgram);
-            ShaderStruct.VerifyUniform<InstanceCompactUniformsGpu>(program, "compact");
-            _compactGroup = ShaderPrograms.FindGroup(program, 0);
-            _compactPipeline = _ctx.Renderer.CreateComputePipeline(program);
-        }
+        EnsureCompactPipeline();
         if (!_compactUniforms.IsValid)
             _compactUniforms = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrInstanceCompactUniforms",
                 (ulong)Unsafe.SizeOf<InstanceCompactUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));

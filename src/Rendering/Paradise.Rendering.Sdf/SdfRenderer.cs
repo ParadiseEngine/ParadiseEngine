@@ -86,6 +86,11 @@ public sealed class SdfRenderer : IDisposable
     /// <summary>The engine's feature configuration, as this renderer reads it every frame.</summary>
     public FeatureSwitches Switches => Pipeline.Switches;
 
+    /// <summary>Whether the last <see cref="RenderFrame"/> went to the GPU; false before the first.</summary>
+    /// <remarks>False where the backend dropped it (<see cref="IRenderer.TrySubmit"/>): on a lost or outdated surface, or in
+    /// a browser while its pipelines are being built. A host that renders only on demand renders again until it is true.</remarks>
+    public bool LastFrameSubmitted { get; private set; }
+
     /// <summary>The passes the last frame submitted, in the order a backend times them.</summary>
     public IReadOnlyList<string> LastPassNames => _graph.LivePassNames;
 
@@ -129,6 +134,8 @@ public sealed class SdfRenderer : IDisposable
         }
         finally
         {
+            LastFrameSubmitted = submitted;
+            _ctx.SceneData.EndFrame(submitted);
             try { Pipeline.EndFrame(submitted); }
             finally { _rendering = false; }
         }

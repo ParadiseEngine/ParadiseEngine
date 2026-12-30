@@ -36,14 +36,10 @@ public sealed class OcclusionCullingFeature : IRenderFeature, IEngineProgramUser
         _ctx = ctx;
         _depthProgram = ShaderPrograms.WithDynamicDrawRing(ctx.Shaders.Load(DepthProgram));
         UniformLayoutValidator.ValidateDraw(_depthProgram);
-        _depthPipelines[PipelineVariants.FacingIndex(default)] = ctx.Renderer.CreateDepthOnlyPipeline(_depthProgram, TextureFormat.Depth32Float, _depthProgram.VertexBuffers,
-            PbrTargets.NearerDepth);
         var reduce = ctx.Shaders.Load(ReduceProgram);
-        _reducePipeline = ctx.Renderer.CreateComputePipeline(reduce);
         _reduceGroup = ShaderPrograms.FindGroup(reduce, 0);
         var cull = ctx.Shaders.Load(CullProgram);
         ValidateLayout(reduce, cull);
-        _cullPipeline = ctx.Renderer.CreateComputePipeline(cull);
         _cullGroup = ShaderPrograms.FindGroup(cull, 0);
         _uniforms = ctx.Renderer.CreateBuffer(new BufferDesc(
             "PbrOcclusionUniforms", (ulong)Unsafe.SizeOf<OcclusionUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
@@ -133,6 +129,7 @@ public sealed class OcclusionCullingFeature : IRenderFeature, IEngineProgramUser
         Active = _ctx.Scene.Visibility.OcclusionEnabled && _ctx.Opaque.Count > 0 && !_ctx.Frame.GpuDriven;
         DrawCount = Active ? _ctx.Opaque.Count : 0;
         if (!Active) return;
+        EnsurePipelines();
         EnsureDrawCapacity(DrawCount);
         var objects = CollectionsMarshal.AsSpan(_ctx.Frame.Objects);
         for (var i = 0; i < DrawCount; i++)
@@ -215,6 +212,19 @@ public sealed class OcclusionCullingFeature : IRenderFeature, IEngineProgramUser
         pass.Encoder.Dispatch(new DispatchCommand((uint)(self.DrawCount + 63) / 64, 1, 1));
     }
 
+    private void EnsurePipelines()
+    {
+        var renderer = _ctx.Renderer;
+        if (!_reducePipeline.IsValid) _reducePipeline = renderer.CreateComputePipeline(_ctx.Shaders.Load(ReduceProgram));
+        if (!_cullPipeline.IsValid) _cullPipeline = renderer.CreateComputePipeline(_ctx.Shaders.Load(CullProgram));
+    }
+
+    void IEngineProgramUser.WarmUp()
+    {
+        EnsurePipelines();
+        DepthPipeline(default);
+    }
+
     private PipelineHandle DepthPipeline(Facing facing)
     {
         facing = facing.DepthOnly;
@@ -234,10 +244,10 @@ public sealed class OcclusionCullingFeature : IRenderFeature, IEngineProgramUser
                 _depthProgram = ShaderPrograms.WithDynamicDrawRing(program);
                 DestroyDepthPipelines();
                 break;
-            case ReduceProgram:
+            case ReduceProgram when _reducePipeline.IsValid:
                 EnginePrograms.Swap(renderer, ref _reducePipeline, renderer.CreateComputePipeline(program));
                 break;
-            case CullProgram:
+            case CullProgram when _cullPipeline.IsValid:
                 EnginePrograms.Swap(renderer, ref _cullPipeline, renderer.CreateComputePipeline(program));
                 break;
         }
@@ -255,8 +265,8 @@ public sealed class OcclusionCullingFeature : IRenderFeature, IEngineProgramUser
     public void Dispose()
     {
         DestroyDepthPipelines();
-        _ctx.Renderer.DestroyComputePipeline(_reducePipeline);
-        _ctx.Renderer.DestroyComputePipeline(_cullPipeline);
+        if (_reducePipeline.IsValid) _ctx.Renderer.DestroyComputePipeline(_reducePipeline);
+        if (_cullPipeline.IsValid) _ctx.Renderer.DestroyComputePipeline(_cullPipeline);
         _ctx.Renderer.DestroyBuffer(_uniforms);
         _ctx.Renderer.DestroyBuffer(_boundsBuffer);
         _ctx.Renderer.DestroyBuffer(IndirectBuffer);
