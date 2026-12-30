@@ -63,11 +63,14 @@ public class GpuShadowCallTests
         return scene;
     }
 
+    /// <param name="baseline">Without the backend's multi-draw, where each group is an indirect draw of its own.</param>
     [Test]
-    public async Task shadow_records_lie_by_buffers_and_draw_what_the_cpu_path_draws()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task shadow_records_lie_by_buffers_and_draw_what_the_cpu_path_draws(bool baseline)
     {
         IReadbackRenderer backend;
-        try { backend = TestBackend.CreateHeadless(Size, Size); }
+        try { backend = baseline ? TestBackend.CreateHeadlessBaseline(Size, Size) : TestBackend.CreateHeadless(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");
