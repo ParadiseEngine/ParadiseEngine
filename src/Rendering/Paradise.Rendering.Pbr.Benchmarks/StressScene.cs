@@ -56,7 +56,7 @@ internal static class StressScene
         };
         scene.Lights.Add(new PbrLight
         {
-            Type = PbrLightType.Directional, Direction = Vector3.Normalize(new Vector3(0.4f, 1f, 0.3f)),
+            Type = PbrLightType.Directional, Direction = SunDirection(options),
             Intensity = 3f, CastsShadows = true, SoftShadows = (options.With & SceneFeatures.SoftShadows) != 0,
         });
         scene.Instances.Add(new PbrInstance { Mesh = ground, Model = Matrix4x4.CreateScale(420f, 0.5f, 420f) * Matrix4x4.CreateTranslation(0, -1f, 0) });
@@ -87,6 +87,13 @@ internal static class StressScene
         ApplyFeatures(pbr, scene, options);
         if (options.TraceGeometryAtLoad) pbr.BuildTraceGeometry();
         return new StressSceneContent(scene, characters, GeometryBytes(scene));
+    }
+
+    private static Vector3 SunDirection(Options options)
+    {
+        if (options.SunElevation is not { } degrees) return Vector3.Normalize(new Vector3(0.4f, 1f, 0.3f));
+        var (up, along) = MathF.SinCos(degrees * (MathF.PI / 180f));
+        return new Vector3(0.8f * along, up, 0.6f * along);
     }
 
     /// <summary>The scene's camera, 14 m above the field's edge and looking down its length.</summary>

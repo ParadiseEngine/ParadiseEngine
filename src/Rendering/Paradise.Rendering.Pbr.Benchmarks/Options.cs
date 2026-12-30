@@ -179,6 +179,10 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary><c>--min-pixels</c>: <c>PbrVisibility.MinScreenPixels</c> (#646).</summary>
     public float MinPixels { get; init; }
 
+    /// <summary><c>--sun-elevation</c>: the sun's height over the horizon in degrees, at which small casters throw long shadows
+    /// when it is low; null for the scene's own, 63.</summary>
+    public float? SunElevation { get; init; }
+
     /// <summary><c>--min-texels</c>: <c>PbrVisibility.MinShadowTexels</c> (#646).</summary>
     public float MinTexels { get; init; }
 
@@ -291,6 +295,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (ShadowAtlas != 4096) parts.Add($"shadow atlas of {ShadowAtlas}");
         if (Levels != StressScene.DefaultLevels) parts.Add($"{Levels} levels a mesh");
         if (LodError is { } pixels) parts.Add(FormattableString.Invariant($"levels by error, at most {pixels} px"));
+        if (SunElevation is { } degrees) parts.Add(FormattableString.Invariant($"sun {degrees} degrees high"));
         if (MinPixels > 0) parts.Add(FormattableString.Invariant($"instances under {MinPixels} px left out"));
         if (MinTexels > 0) parts.Add(FormattableString.Invariant($"casters under {MinTexels} texels left out"));
         if (TraceGeometryAtLoad) parts.Add("trace geometry built at load");
@@ -345,6 +350,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--debris" => options with { Debris = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--levels" => options with { Levels = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--lod-error" => options with { LodError = float.Parse(value, CultureInfo.InvariantCulture) },
+                "--sun-elevation" => options with { SunElevation = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--min-pixels" => options with { MinPixels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--min-texels" => options with { MinTexels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--materials" => options with { Materials = int.Parse(value, CultureInfo.InvariantCulture) },

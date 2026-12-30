@@ -138,7 +138,7 @@ internal sealed class ObjectSizes
 /// <summary>What each shadow view culled for its size when it was last drawn: one bit an object on the CPU path, and the row
 /// of bits the GPU-driven casters keep a view's slots in.</summary>
 /// <remarks>A view keeps its row, by light and face, for as long as frames plan it, whatever its place among the frame's views and
-/// its light's among the scene's. An object outside a view has a clear bit, so one that enters is judged as if it had been drawn.</remarks>
+/// its light's among the scene's. An object outside a view keeps the bit it had, or a clear one, as if it had been drawn.</remarks>
 internal sealed class ShadowSizeMemory
 {
     private readonly record struct ViewKey(PbrLight Light, int Face)
@@ -245,8 +245,8 @@ internal sealed class ShadowSizeMemory
         Array.Copy(_drawing, row.Bits, words);
     }
 
-    /// <summary>Starts drawing a view's casters: what <see cref="Set"/> marks replaces its bits at <see cref="EndView"/>.</summary>
-    public void BeginView(int objects) => Array.Clear(_drawing, 0, (objects + 63) / 64);
+    /// <summary>Starts drawing a view's casters: what <see cref="Set"/> decides replaces their bits at <see cref="EndView"/>.</summary>
+    public void BeginView(int view, int objects) => Array.Copy(_rows[_viewRows[view]].Bits, _drawing, (objects + 63) / 64);
 
     /// <summary>What the view decided of an object when it was last drawn; null before a submitted frame drew it.</summary>
     public bool? Was(int view, int index)
@@ -255,7 +255,12 @@ internal sealed class ShadowSizeMemory
         return row.Drawn ? (row.Bits[index / 64] >> (index % 64) & 1) != 0 : null;
     }
 
-    public void Set(int index) => _drawing[index / 64] |= 1UL << (index % 64);
+    public void Set(int index, bool small)
+    {
+        var bit = 1UL << (index % 64);
+        if (small) _drawing[index / 64] |= bit;
+        else _drawing[index / 64] &= ~bit;
+    }
 
     public void EndView(int view, int objects) => Array.Copy(_drawing, _rows[_viewRows[view]].Bits, (objects + 63) / 64);
 

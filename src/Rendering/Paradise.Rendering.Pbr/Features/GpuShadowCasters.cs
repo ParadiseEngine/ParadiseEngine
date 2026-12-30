@@ -25,6 +25,9 @@ internal sealed class GpuShadowCasters : IDisposable
     private BindGroupLayoutDesc? _cullGroup;
     private ComputePipelineHandle _reset;
     private ComputePipelineHandle _cull;
+    // The program that also culls by size or counts, built when a frame first asks for either.
+    private ComputePipelineHandle _cullBySize;
+    private bool _bySize;
     private BufferHandle _cullUniforms;
     private ShadowCullUniformsGpu _counts;
     private GrowableBuffer _viewProjections;
@@ -122,6 +125,8 @@ internal sealed class GpuShadowCasters : IDisposable
 
     private const string CasterProgram = "Shaders.shadowGpu";
     private const string CullProgram = "Shaders.gpuShadowCull";
+    private const string CullEntryPoint = "cullShadowViews";
+    private const string CullBySizeEntryPoint = "cullShadowViewsBySize";
 
     private PipelineHandle CreateCasterPipeline(ShaderProgramDesc program) => _ctx.Renderer.CreateDepthOnlyPipeline(program,
         TextureFormat.Depth32Float, ShaderPrograms.PositionOnlyLayout(_ctx.Programs.MeshStride));
@@ -130,7 +135,8 @@ internal sealed class GpuShadowCasters : IDisposable
     {
         var renderer = _ctx.Renderer;
         EnginePrograms.Swap(renderer, ref _reset, renderer.CreateComputePipeline(program, "resetArguments"));
-        EnginePrograms.Swap(renderer, ref _cull, renderer.CreateComputePipeline(program, "cullShadowViews"));
+        EnginePrograms.Swap(renderer, ref _cull, renderer.CreateComputePipeline(program, CullEntryPoint));
+        if (_cullBySize.IsValid) EnginePrograms.Swap(renderer, ref _cullBySize, renderer.CreateComputePipeline(program, CullBySizeEntryPoint));
     }
 
     /// <summary>Rebuilds the pipelines built so far from a replaced program; those not built yet load it when first needed.</summary>
@@ -206,6 +212,9 @@ internal sealed class GpuShadowCasters : IDisposable
         }
         var count = views.Count;
         var renderer = _ctx.Renderer;
+        _bySize = size.Active || _gpu.CountCulled;
+        if (_bySize && !_cullBySize.IsValid)
+            _cullBySize = renderer.CreateComputePipeline(_ctx.Shaders.Load(CullProgram), CullBySizeEntryPoint);
         PrepareSmall(size, memory);
         _counts = new ShadowCullUniformsGpu
         {
@@ -269,7 +278,7 @@ internal sealed class GpuShadowCasters : IDisposable
         var counts = self._counts;
         encoder.SetComputePipeline(self._reset);
         encoder.Dispatch(new DispatchCommand((counts.Groups * counts.Views + 63) / 64, 1, 1));
-        encoder.SetComputePipeline(self._cull);
+        encoder.SetComputePipeline(self._bySize ? self._cullBySize : self._cull);
         encoder.Dispatch(new DispatchCommand((counts.Slots + 63) / 64, counts.Views, 1));
     }
 
@@ -280,6 +289,7 @@ internal sealed class GpuShadowCasters : IDisposable
         if (_views.IsValid) renderer.DestroyBuffer(_views);
         if (_reset.IsValid) renderer.DestroyComputePipeline(_reset);
         if (_cull.IsValid) renderer.DestroyComputePipeline(_cull);
+        if (_cullBySize.IsValid) renderer.DestroyComputePipeline(_cullBySize);
         if (_cullUniforms.IsValid) renderer.DestroyBuffer(_cullUniforms);
         _viewProjections.Dispose(renderer);
         _arguments.Dispose(renderer);

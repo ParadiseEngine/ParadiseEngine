@@ -763,7 +763,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         if (!_size.Active) return;
         _sizeVp = _views[view].Vp;
         _sizeScale = TexelScale(_views[view]);
-        _sizeMemory.BeginView(_ctx.Frame.Sizes.Count);
+        _sizeMemory.BeginView(view, _ctx.Frame.Sizes.Count);
     }
 
     /// <summary>Whether a caster inside the view being recorded is too small on it. Every draw of an object is decided alike.</summary>
@@ -772,10 +772,10 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         if (!_size.Active) return false;
         var sizes = _ctx.Frame.Sizes;
         ref readonly var sphere = ref sizes.Sphere(draw.ObjectIndex);
-        if (!sphere.Shadow) return false;
         var was = sizes.Previous(draw.ObjectIndex) >= 0 ? _sizeMemory.Was(_sizeView, draw.ObjectIndex) : null;
-        if (!_size.Culls(sphere.Diameter(_sizeVp, _sizeScale), was)) return false;
-        _sizeMemory.Set(draw.ObjectIndex);
+        var small = sphere.Shadow && _size.Culls(sphere.Diameter(_sizeVp, _sizeScale), was);
+        _sizeMemory.Set(draw.ObjectIndex, small);
+        if (!small) return false;
         SmallDrawCount++;
         _culled.Add(CullViewOf(_views[_sizeView]), PbrCullReason.Size, 1);
         return true;

@@ -68,9 +68,11 @@ public class SizeCullingTests
 
         Frame(instances, [View(0, 0), View(1, 0), View(1, 3)]);
         await Assert.That(memory.Was(1, 5)).IsNull();
-        memory.BeginView(130);
-        memory.Set(5);
-        memory.Set(129);
+        memory.BeginView(1, 130);
+        memory.Set(5, true);
+        memory.Set(7, true);
+        memory.Set(7, false);
+        memory.Set(129, true);
         memory.EndView(1, 130);
         memory.EndFrame(submitted: false);
         await Assert.That(memory.Was(1, 5)).IsNull();
@@ -88,6 +90,11 @@ public class SizeCullingTests
         await Assert.That(memory.Was(0, 5) is false).IsTrue();
         await Assert.That(memory.Was(1, 4)).IsNull();
         await Assert.That(memory.Was(2, 4) is false).IsTrue();
+        // An object the view does not decide of keeps what it had.
+        memory.BeginView(0, 129);
+        memory.Set(4, false);
+        memory.EndView(0, 129);
+        await Assert.That(memory.Was(0, 4) is false && memory.Was(0, 128) is true).IsTrue();
         memory.EndFrame(submitted: true);
 
         // A view that misses a frame starts over, and so does an instance.
@@ -254,10 +261,15 @@ public class SizeCullingTests
             bool Decide(PbrInstance instance, int key, float diameter, float minimum, bool inside)
             {
                 if (minimum == 0f) return false;
-                var culled = false;
-                if (inside && instance.CullWhenSmall)
+                bool? was = reference.TryGetValue((instance, key), out var before) ? before : null;
+                if (!inside)
                 {
-                    bool? was = reference.TryGetValue((instance, key), out var before) ? before : null;
+                    decided[(instance, key)] = was ?? false;
+                    return false;
+                }
+                var culled = false;
+                if (instance.CullWhenSmall)
+                {
                     var edge = minimum * (was is not { } last ? 1f : last ? 1f + hysteresis : 1f - hysteresis);
                     // So close that float rounding, which the GPU does otherwise, may decide it.
                     if (MathF.Abs(diameter - edge) <= edge * 2e-5f)
@@ -309,10 +321,11 @@ public class SizeCullingTests
                     if (step.Texels > 0f)
                     {
                         var because = $"{step.Name}: instance {i}, {diameter} texels in face {view.Face} of light {view.LightIndex}";
-                        await Assert.That(cpu.Shadows.SizeMemory.Was(v, i)).IsEqualTo(expected).Because(because);
+                        var remembered = decided[(instance, key)];
+                        await Assert.That(cpu.Shadows.SizeMemory.Was(v, i)).IsEqualTo(remembered).Because(because);
                         var slot = store.SlotOf(gpu.Scene.Instances[i]);
                         var word = bits[gpu.Shadows.SizeMemory.RowOf(v) * words + slot / 32];
-                        await Assert.That((word >> (slot % 32) & 1) != 0).IsEqualTo(expected).Because(because);
+                        await Assert.That((word >> (slot % 32) & 1) != 0).IsEqualTo(remembered).Because(because);
                     }
                     if (expected) smallInShadow++;
                     if (inside && !expected) left++;
@@ -440,8 +453,8 @@ public class SizeCullingTests
             memory.Plan(views, lights, sizes);
             for (var v = 0; v < views.Count; v++)
             {
-                memory.BeginView(sizes.Count);
-                for (var i = 0; i < sizes.Count; i++) if (memory.Was(v, i) is not true) memory.Set(i);
+                memory.BeginView(v, sizes.Count);
+                for (var i = 0; i < sizes.Count; i++) memory.Set(i, memory.Was(v, i) is not true);
                 memory.EndView(v, sizes.Count);
             }
             memory.EndFrame(submitted: true);
