@@ -81,7 +81,8 @@ The pass draws only the CPU-path draws the camera's frustum keeps (#544): it rea
 `VisibilityFrameData`, as the prepass does, and leaves out the opaque and blended draws
 `FrustumCullingFeature` rejected, per draw and in batches alike. A culled draw is left out
 before batching, so a run of one geometry goes on past it. The GPU-driven groups already draw
-the frustum's visible list.
+the frustum's visible list. What the camera leaves out [for its size](README.md#culling-by-size) is left out here too, and its
+history goes on, so it returns with valid motion.
 
 Nothing a consumer reads changes:
 

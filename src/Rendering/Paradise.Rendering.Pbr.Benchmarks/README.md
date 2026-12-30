@@ -46,13 +46,18 @@ Options:
 | `--skinned-off-view` | The percentage of `--skinned` that stands out of the camera's view, spread evenly through the grid: in turn 15–55 m behind the camera and 150–190 m beside the field (#541) | `0` |
 | `--transparent` | Alpha-blended spheres 30–130 m ahead of the camera | `0` |
 | `--debris` | Objects 5–20 cm across over the whole field, most of them a few pixels or less on screen | `0` |
+| `--levels` | Levels of detail each of the field's meshes has, level 0 included, 1 to 6 | `3` |
+| `--lod-error` | The field's levels carry their geometric errors and are chosen by them, against this many pixels (`PbrLod.MaxErrorPixels`, [below](#levels-by-error-and-culling-by-size-646)); `0` draws level 0 everywhere | their authored screen sizes |
+| `--min-pixels` | `PbrVisibility.MinScreenPixels`: the camera leaves out instances smaller than this | `0` |
+| `--min-texels` | `PbrVisibility.MinShadowTexels`: each shadow view leaves out casters smaller than this many of its texels | `0` |
+| `--sun-elevation` | The sun's height over the horizon, in degrees | the scene's own, 63 |
 | `--materials` | Materials the field's meshes take in turn; with as many as `--meshes`, every mesh has its own ([below](#many-materials-on-the-gpu-driven-path-604)) | `8` |
 | `--material-records` | `PbrVisibility.MaterialRecords`: `auto` reads the GPU-driven path's materials from records where the groups hold at least `--material-record-threshold` of them, `on` always, `off` binds a group for each (`true` and `false` are `on` and `off`) | `auto` |
 | `--material-record-threshold` | `PbrVisibility.MaterialRecordThreshold`: the distinct materials from which `auto` reads records | `64` |
 | `--gi-probes-per-frame` | `PbrGi.ProbesPerFrame` with `--with gi`; `0` traces the whole volume every frame | `0` |
 | `--features` | Engine switches for the run, as `FeatureOverrides.Parse` reads them, such as `-rendering.depthNormalPrepass` | none |
 | `--passes` | `true` prints, under the table, each pass's median GPU ms and each CPU phase's median ms for every row | `false` |
-| `--report` | `true` prints, under each row, `PbrRenderer.LastPathReport` of its last frame: what stays off the GPU-driven path and why, each pass's calls by path and the pipelines it binds, and the runs and their breaks ([below](#what-stays-off-the-gpu-driven-path-in-mixed-524)) | `false` |
+| `--report` | `true` prints, under each row, `PbrRenderer.LastPathReport` of its last frame: what stays off the GPU-driven path and why, each pass's calls by path and the pipelines it binds, the runs and their breaks, and the draws culled by view and reason, which the GPU counts for such a run alone ([below](#what-stays-off-the-gpu-driven-path-in-mixed-524)) | `false` |
 | `--series` | A pass name (`Main`), or a CPU phase as `cpu.Compile`, whose time is printed for every measured frame under its row | none |
 | `--repeat` | Measures each row this many times, each with a renderer of its own | `1` |
 | `--out` | Saves each row's last frame there as `.png` and `.raw` | none |
@@ -1865,6 +1870,80 @@ the same machine; every run is within 12% of its median but the 382-view `Submit
 
 The scene of 4,000 meshes takes D3D12 longer because it draws more: 268 of the 364 shadow views it asks for instead of
 40, over 3 million records the GPU reads. Vulkan draws all 364. The CPU path's images are the same with it and without.
+
+### Levels by error and culling by size (#646)
+
+12,500 instances of 200 meshes and 25,000 pieces of debris 5 to 20 cm across, 1280x720, with SSAO and motion vectors, so that
+every pass that draws geometry runs. RX 6900 XT, native Windows, 2026-12-30, medians of four runs that alternate with the other
+settings', forwards and backwards by turns; 40 frames after 60 on the CPU path and 100 after 400 GPU-driven. The machine was
+otherwise idle (median load 5%).
+
+`Dawn (D3D12) adapter: Dawn on D3D12, AMD Radeon RX 6900 XT, driver D3D12 driver version 32.0.21045.35002, Discrete, hardware`
+`Vulkan adapter: Vulkan, AMD Radeon RX 6900 XT, driver AMD proprietary driver, 26.12.1 (AMD proprietary shader compiler), Discrete, hardware`
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --instances 12500 --debris 25000 --with ssao,motion-vectors --backend dawn-d3d12,vulkan --passes true --only "GPU-driven, multi-draw" --frames 100 --warmup 400 --min-pixels 1
+# --only "CPU path" --frames 40 --warmup 60; --min-pixels, --min-texels or --lod-error at 0.5, 1, 2 and 4
+# local lights: --point-lights 16 --shadowed-lights 16 --spot-lights 8 --shadowed-spot-lights 8 --share-shadow-atlas true --shadow-redraw true
+```
+
+"Sun" is the sun alone, four cascades; "local" adds 16 point and 8 spot lights with shadows, 108 views in all, each drawn
+every frame. GPU is the pass sum, but for the Vulkan backend's GPU frame where the table says so; Engine and Frame as in the other tables.
+The pixels are those that differ by more than 8/255 from the reference, of 921,600; they are the same on both paths and,
+within one or two in a hundred thousand, on both backends.
+
+**The defaults cost nothing.** `main` against the change, five alternating runs: every median of Engine, Submit, Frame, pass sum and
+`Shadow.CullGpu` lies inside the other side's range or within 2% of its median, on both paths, backends and scenes. No pixel differs in
+any of 24 images, nor does a command of 32 frames.
+
+**Camera, `--min-pixels`**, against nothing left out. 24,678 of the 37,501 instances are in the frustum:
+
+| Pixels | Left out | Pixels changed | Sun, GPU-driven: GPU ms, D3D12 / Vulkan | Frame ms | Sun, CPU path: GPU ms | Engine ms | Local, GPU-driven: GPU ms | Local, CPU path: GPU ms | Engine ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0 | | 4.39 / 4.12 | 7.63 / 6.06 | 4.36 / 4.04 | 23.3 / 20.3 | 14.55 / 6.16 | 4.75 / 4.38 | 40.0 / 37.2 |
+| 0.5 | 5,568 | 0 | 4.26 / 3.95 | 7.63 / 5.84 | 4.19 / 3.87 | 22.9 / 21.4 | 14.42 / 6.02 | 4.59 / 4.21 | 39.2 / 37.9 |
+| 1 | 12,863 | 0.001% | 4.00 / 3.71 | 7.42 / 5.57 | 4.00 / 3.66 | 21.7 / 19.8 | 14.16 / 5.80 | 4.36 / 3.99 | 38.2 / 37.0 |
+| 2 | 15,612 | 0.004% | 3.93 / 3.63 | 7.07 / 5.49 | 3.87 / 3.57 | 21.1 / 19.3 | 14.09 / 5.72 | 4.26 / 3.91 | 37.8 / 36.0 |
+| 4 | 16,312 | 0.022% | 3.93 / 3.62 | 7.11 / 5.47 | 3.87 / 3.56 | 21.0 / 19.0 | 14.16 / 5.68 | 4.26 / 3.89 | 37.0 / 36.1 |
+
+- **At 1 pixel half of what the camera draws goes, and with it 0.35 to 0.4 ms of 4,** for about ten pixels. The rest of the way to
+  4 pixels saves 0.1 ms more and changes twenty times as many.
+- Measuring 37,501 objects costs the CPU path about a millisecond, which drawing fewer pays back from 1 pixel up.
+
+**Shadow views, `--min-texels`**, against nothing left out:
+
+| Texels | Left out: cascades / local | Pixels changed | Sun, GPU-driven: GPU ms, D3D12 / Vulkan | Sun, CPU path: GPU ms | Engine ms | Local, GPU-driven: GPU ms, D3D12 / Vulkan's GPU frame | `Shadow.CullGpu` ms | Local, CPU path: GPU ms | Engine ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0 / 0 | | 4.39 / 4.11 | 4.33 / 4.04 | 23.3 / 20.5 | 14.58 / 6.21 | 0.52 / 0.51 | 4.72 / 4.37 | 39.9 / 37.0 |
+| 0.5 | 1,067 / 0 | 0 | 4.39 / 4.11 | 4.33 / 4.03 | 24.2 / 21.8 | 14.71 / 6.45 | 0.66 / 0.76 | 4.72 / 4.37 | 40.6 / 38.6 |
+| 1 | 5,378 / 25 | 0 | 4.36 / 4.08 | 4.26 / 4.00 | 24.1 / 21.4 | 14.71 / 6.48 | 0.72 / 0.82 | 4.72 / 4.33 | 40.4 / 38.0 |
+| 2 | 10,189 / 210 | 0 | 4.33 / 4.04 | 4.26 / 3.96 | 23.9 / 21.2 | 14.64 / 6.49 | 0.72 / 0.85 | 4.65 / 4.30 | 40.4 / 37.7 |
+| 4 | 11,301 / 542 | 0 | 4.33 / 4.04 | 4.26 / 3.96 | 23.3 / 21.0 | 14.68 / 6.44 | 0.69 / 0.81 | 4.65 / 4.29 | 40.2 / 38.1 |
+
+- **It saves 0.05 to 0.09 ms of the atlas and is not worth it here.** On the CPU path deciding costs more than the draws it saves,
+  since the debris is one instanced call a view either way; GPU-driven with 108 views its cull costs 0.2 to 0.3 ms.
+- No pixel changes with this sun. With `--sun-elevation 15` and `30`, where small casters throw long shadows, none does up to 1 texel, and
+  at 2 and 4 fewer than one in a hundred thousand.
+
+**Levels, `--lod-error`.** The same three tessellations a mesh, chosen by the error the tool measures of each, against level 0
+everywhere (`--lod-error 0`):
+
+| Levels | Pixels changed | PSNR, dB | Sun, GPU-driven: GPU ms, D3D12 / Vulkan | Frame ms | Sun, CPU path: GPU ms | Local, GPU-driven: GPU ms | Local, CPU path: GPU ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Level 0 everywhere | | | 10.29 / 9.86 | 14.02 / 12.72 | 10.06 / 9.67 | 20.58 / 11.86 | 10.68 / 10.21 |
+| Authored screen sizes | 0.47% | 34.9 | 4.39 / 4.12 | 7.53 / 5.96 | 4.36 / 4.04 | 14.61 / 6.17 | 4.78 / 4.38 |
+| Error, 0.5 px | 0.33% | 36.3 | 5.05 / 4.75 | 8.25 / 6.76 | 4.98 / 4.63 | 15.27 / 6.81 | 5.37 / 4.96 |
+| Error, 1 px | 0.99% | 31.8 | 3.47 / 3.23 | 6.64 / 5.06 | 3.41 / 3.18 | 13.70 / 5.30 | 3.74 / 3.48 |
+| Error, 2 px | 2.21% | 27.9 | 2.62 / 2.35 | 5.79 / 4.15 | 2.69 / 2.48 | 12.71 / 4.42 | 2.95 / 2.72 |
+| Error, 4 px | 4.02% | 25.0 | 2.29 / 2.06 | 5.31 / 3.87 | 2.49 / 2.34 | 12.42 / 4.09 | 2.75 / 2.55 |
+
+- The authored sizes of this scene lie between half a pixel and one. The error bounds how far
+  surfaces move, not how they shade, and most of the pixels that change here look like shading: coarser levels interpolate fewer normals. That
+  was not measured apart.
+
+**More levels, fewer shadow views.** Every level adds groups to each shadow view's records and lists, so a scene of thousands of
+meshes gets fewer views; [the table](../Paradise.Rendering.Pbr/SHADOWS.md#the-draws-of-gpu-driven-casters-632-627) is from
+`--meshes 4000 --levels 1`, `3` and `6` with `--point-lights 63 --shadowed-lights 63 --share-shadow-atlas true`.
 
 ### The diffuse loses what the reflection takes (#593)
 

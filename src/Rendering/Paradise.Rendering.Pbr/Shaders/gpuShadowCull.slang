@@ -117,7 +117,7 @@ void cullShadowViews(uint3 id : SV_DispatchThreadID)
 }
 
 // cullShadowViews for a frame that leaves out small casters or counts what is left out. A program of its own, since
-// what it adds to every thread, a view's record and the slot's bit, a frame that does neither would pay for: 0.2 ms at
+// what it adds to every thread, a view's record and the slot's bit, a frame that does neither would pay for: 0.2 to 0.3 ms at
 // 108 views of 37,501 slots on an RX 6900 XT.
 [shader("compute")]
 [numthreads(64, 1, 1)]

@@ -46,7 +46,7 @@ depth-priming and main passes then draw each batch with one indirect command, so
 occlusion on no longer costs instancing. Without the feature WebGPU would draw nothing for a
 non-zero first instance, so batches fall back to one indirect command per original draw.
 `OcclusionCullingFeature.IndirectBuffer` and `DrawCount` expose the per-draw arguments for tools;
-`FrustumCullingFeature.CulledDrawCount` reports CPU rejections.
+`FrustumCullingFeature.CulledDrawCount` reports CPU rejections, `SmallDrawCount` those [by size](#culling-by-size).
 
 `Visibility` contains the CPU references. `VisibilityTests` tests homogeneous clipping,
 conservative fallbacks, actual GPU argument changes, current-frame disocclusion, partial
@@ -80,6 +80,59 @@ the camera draws. Instances the GPU-driven path draws select their levels on the
 `GpuDriven.Cull`, by the same rules with the hysteresis state kept per store slot; `LodSelection`
 is the CPU reference `GpuLodTests` compares that selection with, frame by frame. Ray-traced AO
 traces level 0 of those instances.
+
+#### Levels chosen by their error
+
+A level can say how wrong it looks instead of when to use it (#646):
+
+```csharp
+var mesh = new PbrMesh(fine)
+{
+    Lods = [PbrMeshLod.ByError(medium, geometricError: 0.004f), PbrMeshLod.ByError(coarse, 0.02f)],
+};
+scene.Lod.MaxErrorPixels = 1f;   // the default
+```
+
+`PbrMeshLod.GeometricError` is the largest distance of the level's surface from **level 0's**, in the mesh's own units,
+before the instance's transform: a simplifier's error made absolute, and not the error against the level before. The
+instance draws the coarsest level whose error covers at most `MaxErrorPixels` pixels, so the choice follows distance,
+scale, field of view and render height, and a scope or a 4K target brings the detail back.
+
+- The error is projected at the nearest depth of level 0's bounding sphere, so no part of a large mesh passes the pixels
+  allowed. An instance whose sphere reaches the camera's plane draws level 0. The projection is of a length across the view; one
+  toward the edge of a wide view covers a little more.
+- `Bias`, `LodBias` and `ShadowBias` multiply the projected error as they do a projected size, `Hysteresis` is the band
+  around `MaxErrorPixels`, and `ForcedLevel` pins the level. With the default `ShadowBias` of 0.5 a shadow caster's error
+  may be twice the pixels.
+- Errors are finite, not negative and do not decrease from level to level, and every level of a mesh has one or none
+  does; `RenderFrame` throws an `ArgumentException` otherwise. A level with an error has no use for its `ScreenSize`.
+- The error is of positions alone. A level whose normals or texture coordinates moved shades differently at any error.
+
+### Culling by size
+
+```csharp
+scene.Visibility.MinScreenPixels = 1f;   // the camera; 0, the default, leaves out nothing
+scene.Visibility.MinShadowTexels = 0f;   // each shadow view, in its own texels
+marker.CullWhenSmall = false;            // PbrInstance: this one stays at any distance
+```
+
+A view leaves out an instance whose projected diameter, that of level 0's bounding sphere, is below the minimum (#646).
+Both are off by default, because the image changes: an instance half a pixel wide does cover a sample now and then.
+Each view decides for itself: what the camera leaves out still casts its shadow, and the reverse. Every camera pass
+follows the camera's decision. Motion history goes on for an instance left out, so it returns with valid motion; probe
+GI and ray-traced AO are not affected.
+
+- An instance goes, or returns, only once its diameter is past the minimum by `scene.Lod.Hysteresis`, from what that
+  view last decided of it. The first time a view decides, the minimum itself does.
+- Without bounds to trust nothing is left out: dynamic geometry, unknown bounds, and for the camera programs that may move
+  vertices beyond the bounds. A skinned instance is measured by the box of its pose.
+- The CPU path and the GPU-driven path decide alike; `SizeCulling` is the CPU reference and `SizeCullingTests` compares
+  the two instance by instance. The `rendering.frustumCulling` switch turns the camera's off with the frustum's.
+- `LastPathReport.Culled[view, reason]` counts the draws the CPU path left out, by kind of view (`PbrCullView`) and
+  reason (`PbrCullReason`). What the GPU decides, for GPU-driven instances and by occlusion, `PbrRenderer.TryReadGpuCulled`
+  reads back for tools; set `GpuDrivenFeature.CountCulled` first.
+
+The benchmark README has [what both cost and save](../Paradise.Rendering.Pbr.Benchmarks/README.md#levels-by-error-and-culling-by-size-646).
 
 ### GPU-driven instances
 
