@@ -582,7 +582,10 @@ It reloads custom material programs, surface shaders and the engine's own progra
 - One compile, two callers. `Slang.targets` writes `obj/…/shaders/slang-shaders.json` (compiler,
   `SlangEmitSpirv`, the `-I` directories in order, each shader's source and `SpirvOnly`) from
   `SlangShaderManifest.targets`, and outside Release copies it beside the assembly as
-  `<assembly>.slang-shaders.json`. `SlangCompiler` runs slangc with `CompileSlangShaders`' arguments
+  `<assembly>.slang-shaders.json`. A Release build of a game or a package carries none. The test projects that
+  compile at run time (`Paradise.Rendering.Pbr.Test`, `Paradise.Rendering.ShaderReload.Test`) set
+  `SlangShaderManifestToOutput` for their own and copy `Paradise.Rendering.Pbr`'s from its `obj`, so they run in
+  Release too; another such project does the same. `SlangCompiler` runs slangc with `CompileSlangShaders`' arguments
   from it (plus `-depfile`) and applies the WGSL patch from `src/SlangWgslPatch.cs`, the one source
   the build's `PatchShadowDepthTextureWgsl` task is compiled from. A change to the build's arguments
   or post-processing lands in `SlangCompiler.Arguments` too; `SlangCompilerTests` compiles every
@@ -1625,6 +1628,10 @@ Preserve these contracts:
 - The backend needs dynamic rendering, synchronization2 and timeline semaphores: Vulkan 1.3, or 1.2 with the two
   extensions (Dozen under WSL2). Host passes call the `KHR` entry points when
   `VulkanNativeHandles.ApiVersion` is below 1.3; `PARADISE_VULKAN_1_2=1` runs the 1.2 path on any device.
+- `ValidationLog` logs the loader's and the layers' errors as errors (event 71), and only validation errors raise
+  `VulkanValidationException`. One loader error is a warning (72): a manifest it cannot open whose path is registered
+  as a layer's in Windows' registry (`LayerManifests`), such as Steam's overlay: the loader skips it. It reports a
+  driver's manifest in the same words, so match no loader error by its text or type alone.
 - Shaders compile once to WGSL and SPIR-V with one reflection; an entry point that needs an optional
   feature goes in a file of its own, marked `SpirvOnly="true"` in the project, since a module declares the
   capabilities of all its entry points. Never rely on Slang's SPIR-V instance or vertex index semantics:

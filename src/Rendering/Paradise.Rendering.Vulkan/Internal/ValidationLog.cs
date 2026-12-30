@@ -10,15 +10,25 @@ namespace Paradise.Rendering.Vulkan.Internal;
 
 /// <summary>Receives the validation layer's and the loader's messages on whatever thread the driver reports from.</summary>
 /// <remarks>Errors are queued for the render thread, which raises them as <see cref="VulkanValidationException"/>;
-/// everything is also logged. The callback is static and finds this object through a GC handle passed as user
-/// data, so no delegate is pinned for the device's lifetime.</remarks>
+/// everything is also logged, at the severity it was reported with but for a layer manifest the loader could not open,
+/// which is a warning (<see cref="LayerManifests"/>). The callback is static and finds this object through a GC handle
+/// passed as user data, so no delegate is pinned for the device's lifetime.</remarks>
 internal sealed unsafe partial class ValidationLog
 {
     private readonly ILogger _logger;
+    private readonly Func<string, bool> _isLayerManifest;
     private readonly ConcurrentQueue<string> _errors = new();
     private int _errorCount;
 
-    public ValidationLog(ILogger logger) => _logger = logger;
+    public ValidationLog(ILogger logger) : this(logger, LayerManifests.IsRegistered)
+    {
+    }
+
+    internal ValidationLog(ILogger logger, Func<string, bool> isLayerManifest)
+    {
+        _logger = logger;
+        _isLayerManifest = isLayerManifest;
+    }
 
     public int ErrorCount => Volatile.Read(ref _errorCount);
 
@@ -42,9 +52,13 @@ internal sealed unsafe partial class ValidationLog
         return VK_FALSE;
     }
 
-    private void Report(VkDebugUtilsMessageSeverityFlagsEXT severity, VkDebugUtilsMessageTypeFlagsEXT types, int id, string message)
+    internal void Report(VkDebugUtilsMessageSeverityFlagsEXT severity, VkDebugUtilsMessageTypeFlagsEXT types, int id, string message)
     {
-        if ((severity & VkDebugUtilsMessageSeverityFlagsEXT.Error) != 0)
+        if (IsSkippedLayer(types, message))
+        {
+            LogWarning(_logger, types, id, message);
+        }
+        else if ((severity & VkDebugUtilsMessageSeverityFlagsEXT.Error) != 0)
         {
             LogError(_logger, types, id, message);
             if ((types & VkDebugUtilsMessageTypeFlagsEXT.Validation) != 0)
@@ -62,6 +76,11 @@ internal sealed unsafe partial class ValidationLog
             LogInformation(_logger, types, id, message);
         }
     }
+
+    private bool IsSkippedLayer(VkDebugUtilsMessageTypeFlagsEXT types, string message) =>
+        types == VkDebugUtilsMessageTypeFlagsEXT.General
+        && LayerManifests.UnopenedManifest(message) is { } manifest
+        && _isLayerManifest(manifest);
 
     [LoggerMessage(EventId = 71, Level = LogLevel.Error, Message = "Vulkan {Types} 0x{Id:x8}: {Text}")]
     private static partial void LogError(ILogger logger, VkDebugUtilsMessageTypeFlagsEXT types, int id, string text);
