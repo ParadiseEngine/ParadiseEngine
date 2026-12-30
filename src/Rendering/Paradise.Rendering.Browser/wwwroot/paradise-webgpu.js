@@ -512,6 +512,7 @@ const COLOR_STRIDE = 28;
 const LOAD_OPS = ['load', 'clear'];
 const STORE_OPS = ['store', 'discard'];
 
+// The two opcodes that bind a pipeline, as submitFrame decodes them.
 const OP_SET_PIPELINE = 2;
 const OP_SET_COMPUTE_PIPELINE = 11;
 
@@ -601,7 +602,7 @@ export function submitFrame(frame, passCount, opCount, isFrame, mayHold) {
                 pass.end();
                 pass = null;
                 break;
-            case OP_SET_PIPELINE:
+            case 2: // SetPipeline
                 pass.setPipeline(builtPipeline(G.pipelines[dv.getUint32(o + 4, true)]));
                 break;
             case 3: // SetVertexBuffer
@@ -648,7 +649,7 @@ export function submitFrame(frame, passCount, opCount, isFrame, mayHold) {
                 pass.end();
                 pass = null;
                 break;
-            case OP_SET_COMPUTE_PIPELINE:
+            case 11: // SetComputePipeline
                 pass.setPipeline(builtPipeline(G.computePipelines[dv.getUint32(o + 4, true)]));
                 break;
             case 12: // Dispatch
