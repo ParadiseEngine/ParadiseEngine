@@ -40,21 +40,14 @@ internal static class TestBackend
     /// <summary>The backend and the adapter it runs on, for a measurement's report.</summary>
     public static string Describe(IReadbackRenderer renderer) => renderer.Adapter?.ToString() ?? renderer.GetType().Name;
 
-    /// <summary>A headless renderer that offers multi-draw indirect where the backend can: Dawn behind its unsafe-API
-    /// switch, Vulkan always.</summary>
-    public static IReadbackRenderer CreateHeadlessMultiDraw(uint width, uint height, ILogger? logger = null) =>
-        IsVulkan
-            ? Vulkan(new VulkanRendererOptions(), width, height, logger)
-            : WebGpu(s_webGpu with { AllowUnsafeApis = true }, width, height, logger);
-
-    /// <summary>A headless renderer with only the capabilities Dawn offers by default, so a frame's command stream is
-    /// the same on either backend.</summary>
+    /// <summary>A headless renderer with only the capabilities Dawn offers without its unsafe APIs, so a frame's command
+    /// stream is the same on either backend.</summary>
     public static IReadbackRenderer CreateHeadlessBaseline(uint width, uint height, ILogger? logger = null) =>
         IsVulkan
             ? Vulkan(new VulkanRendererOptions { DisabledFeatures = WebGpuEquivalent }, width, height, logger)
-            : WebGpu(s_webGpu, width, height, logger);
+            : WebGpu(s_webGpu with { AllowUnsafeApis = false }, width, height, logger);
 
-    /// <summary>The Vulkan features Dawn lacks by default.</summary>
+    /// <summary>The Vulkan features Dawn lacks without its unsafe APIs.</summary>
     public const VulkanFeatures WebGpuEquivalent = VulkanFeatures.MultiDrawIndirect | VulkanFeatures.MultiDrawIndirectCount
         | VulkanFeatures.Bindless | VulkanFeatures.AsyncCompute | VulkanFeatures.RayQuery | VulkanFeatures.RayTracingPipeline
         | VulkanFeatures.MeshShaders;

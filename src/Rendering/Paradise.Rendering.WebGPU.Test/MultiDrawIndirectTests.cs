@@ -18,7 +18,7 @@ public class MultiDrawIndirectTests
     [Test]
     public async Task without_unsafe_apis_the_device_has_no_multi_draw_and_refuses_the_command()
     {
-        using var renderer = Create(new WebGpuRendererOptions());
+        using var renderer = Create(new WebGpuRendererOptions { AllowUnsafeApis = false });
         if (renderer is null) return;
         await Assert.That(renderer.SupportsMultiDrawIndirect).IsFalse();
         var arguments = renderer.CreateBuffer(new BufferDesc("MultiDrawArguments", 40, BufferUsage.Indirect | BufferUsage.Storage));
@@ -71,11 +71,14 @@ public class MultiDrawIndirectTests
         await Assert.That(bytes <= 128L << 20).IsEqualTo(fits);
     }
 
+    /// <summary>By default the device has multi-draw wherever Dawn offers it, which on Metal is nowhere.</summary>
     [Test]
-    public async Task an_instance_with_unsafe_apis_creates_a_working_device()
+    public async Task by_default_the_device_works_and_has_multi_draw_where_dawn_offers_it()
     {
-        using var renderer = Create(new WebGpuRendererOptions { AllowUnsafeApis = true });
+        using var renderer = Create(new WebGpuRendererOptions());
         if (renderer is null) return;
+        if (renderer.Adapter.Backend == "Dawn on D3D12") await Assert.That(renderer.SupportsMultiDrawIndirect).IsTrue();
+        if (renderer.Adapter.Backend == "Dawn on Metal") await Assert.That(renderer.SupportsMultiDrawIndirect).IsFalse();
         renderer.RenderClearFrame(new ColorRgba(0, 1, 0, 1));
         var pixels = renderer.ReadbackColor(out _, out _);
         await Assert.That(pixels[1]).IsEqualTo((byte)255);

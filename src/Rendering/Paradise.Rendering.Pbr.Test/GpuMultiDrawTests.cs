@@ -59,7 +59,7 @@ public class GpuMultiDrawTests
     public async Task multi_draw_frames_match_the_plain_indirect_path_pixel_for_pixel()
     {
         IReadbackRenderer multi;
-        try { multi = TestBackend.CreateHeadlessMultiDraw(Size, Size); }
+        try { multi = TestBackend.CreateHeadless(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");
@@ -67,8 +67,7 @@ public class GpuMultiDrawTests
         }
         using (multi)
         {
-            // A property of the adapter, not a missing GPU: Dawn offers multi-draw only behind its unsafe
-            // switch, and not at all on Metal.
+            // A property of the adapter, not a missing GPU: Dawn offers no multi-draw on Metal.
             if (!multi.SupportsMultiDrawIndirect)
             {
                 Skip.Test("This adapter does not offer multi-draw indirect.");
@@ -100,7 +99,7 @@ public class GpuMultiDrawTests
     public async Task pooled_primitives_share_pages_and_free_their_ranges()
     {
         IReadbackRenderer multi;
-        try { multi = TestBackend.CreateHeadlessMultiDraw(Size, Size); }
+        try { multi = TestBackend.CreateHeadless(Size, Size); }
         catch (Exception error) when (error is AdapterUnavailableException or DllNotFoundException)
         {
             GpuRequirement.Skip($"No WebGPU adapter: {error.Message}");
