@@ -114,8 +114,11 @@ internal sealed class SdfGridGpu : IDisposable
     }
 
     /// <summary>Whether a build waits for the next frame's pass: set by <see cref="Prepare"/>,
-    /// cleared once a frame records the pass, so a frame that never records it leaves it for the next.</summary>
+    /// cleared once a frame that recorded the pass is submitted, so one that never records it, or is dropped, leaves it
+    /// for the next.</summary>
     public bool Pending { get; private set; }
+
+    private bool _recorded;
 
     /// <summary>Whether the last <see cref="Prepare"/> patched the grid rather than building it.</summary>
     internal bool Patched { get; private set; }
@@ -470,8 +473,18 @@ internal sealed class SdfGridGpu : IDisposable
             if (step == Step.ClearStamps && self._current.KeepsLists == 0) continue;
             self.Dispatch(ref pass, step);
         }
-        if (patches) self._itemsCurrent = true;
-        self.Pending = false;
+        self._recorded = true;
+    }
+
+    /// <summary>Settles the pending build once the GPU runs it; a dropped frame ran nothing, and the next declares it again.</summary>
+    public void EndFrame(bool submitted)
+    {
+        if (_recorded && submitted)
+        {
+            _itemsCurrent = true;
+            Pending = false;
+        }
+        _recorded = false;
     }
 
     public void Dispose()

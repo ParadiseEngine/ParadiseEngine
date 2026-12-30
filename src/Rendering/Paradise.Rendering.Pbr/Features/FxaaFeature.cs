@@ -50,6 +50,8 @@ public sealed class FxaaFeature : IRenderFeature, IEngineProgramUser
         frame.Blackboard.Advance(PbrResults.DisplayColor, source, output);
     }
 
+    void IEngineProgramUser.WarmUp() => EnsureResources();
+
     private void EnsureResources()
     {
         if (_program is not null) return;

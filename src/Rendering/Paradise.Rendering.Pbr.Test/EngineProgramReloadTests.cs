@@ -93,12 +93,12 @@ public class EngineProgramReloadTests
     /// of light, cut-out, blended, instanced and skinned materials, the prepass and its effects, GI and its probes, fog,
     /// the temporal and post effects and the capture. A GPU-driven frame (<see cref="Render"/>) takes occlusion culling
     /// and froxel fog with it; a CPU-path frame occludes on the CPU path and marches fog per pixel.</summary>
-    private sealed class Stage : IDisposable
+    internal sealed class Stage : IDisposable
     {
         private readonly PbrScene _scene;
         private int _frame;
 
-        public Stage(IReadbackRenderer backend)
+        public Stage(IRenderer backend)
         {
             var switches = new FeatureSwitches();
             switches.Set(PbrFeatures.GiProbes.Id, true);
@@ -205,15 +205,19 @@ public class EngineProgramReloadTests
             Render(gpuDriven: true);
         }
 
-        public void Render(bool gpuDriven, bool instancing = true)
+        /// <param name="attempts">How many times to render the frame, for a backend that drops the first ones.</param>
+        public void Render(bool gpuDriven, bool instancing = true, int attempts = 1)
         {
             _scene.Instancing.Enabled = instancing;
             _scene.Visibility.GpuDriven = gpuDriven;
             _scene.Fog.Integration = gpuDriven ? PbrFogIntegration.Froxels : PbrFogIntegration.RayMarch;
             _scene.ElapsedSeconds = _frame * 0.05f;
-            Pbr.SetJointPalette(0, [Matrix4x4.CreateRotationY(_frame * 0.2f)]);
+            for (var attempt = 0; attempt < attempts; attempt++)
+            {
+                Pbr.SetJointPalette(0, [Matrix4x4.CreateRotationY(_frame * 0.2f)]);
+                Pbr.RenderFrame(_scene);
+            }
             _frame++;
-            Pbr.RenderFrame(_scene);
         }
 
         public void Dispose() => Pbr.Dispose();

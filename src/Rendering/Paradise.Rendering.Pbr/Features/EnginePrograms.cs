@@ -2,8 +2,8 @@ namespace Paradise.Rendering.Pbr;
 
 /// <summary>Where the renderer's parts get the engine's own programs, the <c>Shaders.*</c> this assembly embeds, and
 /// where <see cref="PbrRenderer.ReloadEngineProgram"/> replaces one.</summary>
-/// <remarks>A part loads a program here once, when it builds its pipelines, never in a frame: a host that replaces
-/// nothing pays one dictionary lookup per load. A replacement keeps the program's interface (see
+/// <remarks>A part loads a program here when it is made, for its layouts, and when it builds its pipelines, in the first
+/// frame that draws with them (#652), and in no frame after: a host that replaces nothing pays one dictionary lookup per load. A replacement keeps the program's interface (see
 /// <see cref="RequireSameInterface"/>), so bind groups and uniform mirrors built from the embedded program stay valid;
 /// <see cref="IEngineProgramUser"/>s rebuild their pipelines from it.</remarks>
 internal sealed class EnginePrograms
@@ -145,4 +145,10 @@ internal interface IEngineProgramUser
     /// (<see cref="EnginePrograms.Swap(IRenderer, ref PipelineHandle, PipelineHandle)"/>): if the backend refuses it,
     /// every handle the part holds is still whole, and the renderer calls this again with the program it had.</remarks>
     void ProgramReplaced(string name, ShaderProgramDesc program);
+
+    /// <summary>Builds the pipelines the part's own passes always draw with, those not built yet, as its first frame would:
+    /// <see cref="PbrRenderer.WarmUp"/>.</summary>
+    void WarmUp()
+    {
+    }
 }

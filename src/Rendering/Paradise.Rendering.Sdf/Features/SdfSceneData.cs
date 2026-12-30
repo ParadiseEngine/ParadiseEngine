@@ -139,6 +139,9 @@ internal sealed class SdfSceneData : IDisposable
         _gridDeclared = false;
     }
 
+    /// <summary>Keeps the grid's build for the next frame when this one was dropped.</summary>
+    public void EndFrame(bool submitted) => _gpuGrid.EndFrame(submitted);
+
     /// <summary>Packs and uploads the frame's scene the first time a feature asks for it.</summary>
     public void Upload(SdfContext ctx)
     {

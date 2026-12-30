@@ -153,6 +153,45 @@ public class DroppedFrameTests
         await Assert.That(gi.CurrentAtlasForTest).IsEqualTo(1 - atlas);
     }
 
+    /// <summary>A browser holds back the frames that bind pipelines it is still building (#651): the frame that goes out
+    /// at last draws what it would have drawn at once, with every effect on, on both paths, and so do the frames after it.</summary>
+    [Test]
+    [NotInParallel]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task a_frame_drawn_after_dropped_attempts_is_the_frame_drawn_at_once(bool gpuDriven)
+    {
+        const uint size = 96;
+        IReadbackRenderer first, second;
+        try
+        {
+            first = TestBackend.CreateHeadless(size, size);
+            second = TestBackend.CreateHeadless(size, size);
+        }
+        catch (Exception error) when (error is WebGPU.AdapterUnavailableException or DllNotFoundException)
+        {
+            GpuRequirement.Skip($"No GPU adapter: {error.Message}");
+            return;
+        }
+        using var atOnceBackend = first;
+        using var droppingBackend = second;
+        var dropping = new Baseline.RecordingRenderer(droppingBackend);
+        using var atOnce = new EngineProgramReloadTests.Stage(new Baseline.RecordingRenderer(atOnceBackend));
+        using var dropped = new EngineProgramReloadTests.Stage(dropping);
+
+        foreach (var drops in new[] { 3, 0, 2, 0 })
+        {
+            atOnce.Render(gpuDriven);
+            dropping.SubmissionsToDrop = drops;
+            dropped.Render(gpuDriven, attempts: drops + 1);
+            await Assert.That(dropped.Pbr.LastFrameSubmitted).IsTrue();
+
+            var expected = (byte[])atOnceBackend.ReadbackColor(out _, out _).Clone();
+            var actual = (byte[])droppingBackend.ReadbackColor(out _, out _).Clone();
+            await Assert.That(actual.AsSpan().SequenceEqual(expected)).IsTrue();
+        }
+    }
+
     private static byte[] ProbeUpdates(ResourceTrackingRenderer backend) =>
         [.. backend.BufferData[backend.Buffers.Single(entry => entry.Value.Name == "PbrProbeUpdates").Key]];
 

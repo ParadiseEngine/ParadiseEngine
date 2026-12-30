@@ -60,6 +60,8 @@ public sealed class RayMarchFogFeature : IRenderFeature, IEngineProgramUser
         frame.Blackboard.Advance(PbrResults.SceneColor, inputs.Source, output);
     }
 
+    void IEngineProgramUser.WarmUp() => EnsureResources();
+
     private void EnsureResources()
     {
         if (_pipeline.IsValid) return;

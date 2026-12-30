@@ -70,7 +70,8 @@ public interface IRenderFeature : IDisposable
     /// <remarks>Called once for every enabled feature after the submit, also when setup, compilation
     /// or submission threw. A dropped frame never ran its passes, so history it would have written
     /// (ping-pong indices, previous matrices, validity flags, update schedules) must stay as the
-    /// last submitted frame left it.</remarks>
+    /// last submitted frame left it, and a pass that runs once is still due. In a browser the first frames are
+    /// dropped, until the pipelines they bind are built.</remarks>
     /// <param name="submitted">Whether the frame's commands went to the GPU.</param>
     void EndFrame(bool submitted)
     {

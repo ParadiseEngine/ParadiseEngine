@@ -25,7 +25,9 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
     private Matrix4x4 _previousViewProjection = Matrix4x4.Identity;
     private bool _historyValid;
     private bool _historyRecorded;
+    // Which noise the frame's rays take; a dropped frame used none.
     private uint _frame;
+    private bool _traced;
     private uint _targetWidth;
     private uint _targetHeight;
     private float _scale = 1f;
@@ -35,11 +37,9 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
         _ctx = ctx;
         var program = ctx.Shaders.Load(Program);
         ShaderStruct.VerifyUniform<SsrUniformsGpu>(program, "ssrUniforms");
-        _pipeline = ctx.Renderer.CreateComputePipeline(program);
         _group0 = ShaderPrograms.FindGroup(program, 0);
         var blit = ctx.Shaders.Load(HistoryProgram);
         _historyGroup = ShaderPrograms.FindGroup(blit, 0);
-        _historyPipeline = ctx.Renderer.CreatePipeline(blit, PbrTargets.HdrFormat);
         _uniformBuffer = ctx.Renderer.CreateBuffer(new BufferDesc(
             "PbrSsrUniforms", (ulong)Unsafe.SizeOf<SsrUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
     }
@@ -77,6 +77,7 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
     public void Setup(in FrameContext frame)
     {
         _historyRecorded = false;
+        _traced = false;
         var settings = _ctx.Scene.Ssr;
         if (!settings.Enabled)
         {
@@ -89,6 +90,7 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
 
         // Keep and store history explicitly: its reader runs next frame, beyond graph reachability.
         // This also seeds history on the first frame and after resize.
+        EnsurePipelines();
         EnsureTargets(settings.ResolutionScale);
         var history = graph.Texture(PbrTargets.SsrHistory);
         graph.AddRasterPass("Ssr.History", RenderPassEvent.AfterTransparent)
@@ -110,7 +112,7 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
                 Params = new Vector4(Math.Clamp(settings.MaxSteps, 1, 256), MathF.Max(settings.MaxDistance, 1e-3f),
                     MathF.Max(settings.Thickness, 1e-3f), MathF.Max(settings.Intensity, 0f)),
                 Screen = new Vector4(_targetWidth, _targetHeight, _ctx.Width, _ctx.Height),
-                Camera = new Vector4(_ctx.Scene.Camera.Position, _frame++),
+                Camera = new Vector4(_ctx.Scene.Camera.Position, _frame),
                 ViewProj = viewProjection,
                 InvViewProj = Matrix4x4.Invert(viewProjection, out var inv) ? inv : Matrix4x4.Identity,
                 PrevViewProj = _previousViewProjection,
@@ -133,6 +135,7 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
                 .ReadsHistory(history)
                 .Record(this, RecordTrace);
             frame.Blackboard.Publish(PbrResults.SsrReflection, output);
+            _traced = true;
         }
 
         _historyRecorded = true;
@@ -142,6 +145,7 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
     public void EndFrame(bool submitted)
     {
         if (!_historyRecorded || !submitted) return;
+        if (_traced) _frame++;
         _previousViewProjection = _ctx.ViewProjection;
         _historyValid = true;
     }
@@ -156,19 +160,30 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
         pass.Encoder.Dispatch(new DispatchCommand((self._targetWidth + 7) / 8, (self._targetHeight + 7) / 8, 1));
     }
 
+    /// <summary>Builds the trace's pipeline with the history's, a frame before the first trace.</summary>
+    private void EnsurePipelines()
+    {
+        var renderer = _ctx.Renderer;
+        if (!_pipeline.IsValid) _pipeline = renderer.CreateComputePipeline(_ctx.Shaders.Load(Program));
+        if (!_historyPipeline.IsValid)
+            _historyPipeline = renderer.CreatePipeline(_ctx.Shaders.Load(HistoryProgram), PbrTargets.HdrFormat);
+    }
+
+    void IEngineProgramUser.WarmUp() => EnsurePipelines();
+
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
         var renderer = _ctx.Renderer;
-        if (name == Program)
+        if (name == Program && _pipeline.IsValid)
             EnginePrograms.Swap(renderer, ref _pipeline, renderer.CreateComputePipeline(program));
-        else if (name == HistoryProgram)
+        else if (name == HistoryProgram && _historyPipeline.IsValid)
             EnginePrograms.Swap(renderer, ref _historyPipeline, renderer.CreatePipeline(program, PbrTargets.HdrFormat));
     }
 
     public void Dispose()
     {
-        _ctx.Renderer.DestroyComputePipeline(_pipeline);
-        _ctx.Renderer.DestroyPipeline(_historyPipeline);
+        if (_pipeline.IsValid) _ctx.Renderer.DestroyComputePipeline(_pipeline);
+        if (_historyPipeline.IsValid) _ctx.Renderer.DestroyPipeline(_historyPipeline);
         _ctx.Renderer.DestroyBuffer(_uniformBuffer);
     }
 }

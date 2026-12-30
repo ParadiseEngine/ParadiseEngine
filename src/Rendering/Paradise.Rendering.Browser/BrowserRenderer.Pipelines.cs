@@ -9,6 +9,9 @@ namespace Paradise.Rendering.Browser;
 /// serialization. Deliberately mirrors <c>WebGpuDevice.BuildNativePipeline</c> decision for
 /// decision — a program must produce the same pipeline in a browser tab as it does under Dawn, or
 /// the two backends drift into "works on desktop only" territory.</summary>
+/// <remarks>Every <c>Create*Pipeline</c> returns a handle at once and the browser builds the pipeline asynchronously,
+/// several in parallel (#651); <see cref="TrySubmit"/> holds a frame that binds one until it is built. What the browser
+/// refuses is reported by <see cref="TakeGpuError"/>, not thrown.</remarks>
 [SupportedOSPlatform("browser")]
 public sealed partial class BrowserRenderer
 {

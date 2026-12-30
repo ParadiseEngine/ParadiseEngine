@@ -116,7 +116,6 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         // declares only location 0).
         _program = ShaderPrograms.WithDynamicDrawRing(ctx.Shaders.Load(Program));
         ShaderStruct.VerifyUniform<ShadowDrawUniformsGpu>(_program, "draw");
-        _pipeline = CreatePipeline(_program);
 
         _drawUniforms = new DrawRingPages(renderer, "PbrShadowDrawRing", ShaderPrograms.FindGroup(_program, 0),
             (uint)Unsafe.SizeOf<ShadowDrawUniformsGpu>());
@@ -566,12 +565,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
     /// keeps the triangle inside the tile wherever a rasterizer's guard band reaches.</remarks>
     private void ClearTile(ref RenderCommandEncoder encoder, ShadowAtlasTile tile)
     {
-        if (!_clearPipeline.IsValid)
-        {
-            var program = _ctx.Shaders.Load(ClearProgram);
-            _clearPipeline = _ctx.Renderer.CreateDepthOnlyPipeline(program, TextureFormat.Depth32Float,
-                ReadOnlyMemory<VertexBufferLayoutDesc>.Empty, CompareFunction.Always);
-        }
+        EnsureClearPipeline();
         encoder.SetViewport(tile.X, tile.Y, tile.Size, tile.Size, 1f, 1f);
         encoder.SetScissorRect(tile.X, tile.Y, tile.Size, tile.Size);
         encoder.SetPipeline(_clearPipeline);
@@ -615,7 +609,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
             var surface = _ctx.Materials.SurfaceDepthProgram(primitive.MaterialId);
             var pipeline = surface != 0 ? _ctx.Programs.GetSurfaceShadow(surface, instanced: false, skinned, cutout)
                 : cutout ? CutoutPipeline(instanced: false, skinned)
-                : skinned ? SkinnedPipeline() : _pipeline;
+                : skinned ? SkinnedPipeline() : RigidPipeline();
             if (activePipeline != pipeline)
             {
                 encoder.SetPipeline(pipeline);
@@ -938,6 +932,25 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         return pipeline;
     }
 
+    private void EnsureClearPipeline()
+    {
+        if (!_clearPipeline.IsValid)
+            _clearPipeline = _ctx.Renderer.CreateDepthOnlyPipeline(_ctx.Shaders.Load(ClearProgram), TextureFormat.Depth32Float,
+                ReadOnlyMemory<VertexBufferLayoutDesc>.Empty, CompareFunction.Always);
+    }
+
+    void IEngineProgramUser.WarmUp()
+    {
+        RigidPipeline();
+        EnsureClearPipeline();
+    }
+
+    private PipelineHandle RigidPipeline()
+    {
+        if (!_pipeline.IsValid) _pipeline = CreatePipeline(_program);
+        return _pipeline;
+    }
+
     private PipelineHandle SkinnedPipeline()
     {
         if (_skinnedPipeline.IsValid) return _skinnedPipeline;
@@ -1038,7 +1051,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         {
             case Program:
                 var laidOut = ShaderPrograms.WithDynamicDrawRing(program);
-                EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, CreatePipeline(laidOut));
+                if (_pipeline.IsValid) EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, CreatePipeline(laidOut));
                 _program = laidOut;
                 Destroy(ref _skinnedPipeline);
                 break;

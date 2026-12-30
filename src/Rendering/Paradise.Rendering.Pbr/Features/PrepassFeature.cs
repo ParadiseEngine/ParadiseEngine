@@ -52,7 +52,6 @@ public sealed class PrepassFeature : IRenderFeature, IEngineProgramUser
         _program = ShaderPrograms.WithDynamicDrawRing(ctx.Shaders.Load(Program));
         UniformLayoutValidator.ValidateDraw(_program);
         ShaderStruct.VerifyUniform<SsaoUniformsGpu>(ctx.Programs.BuiltIn, "ssao");
-        _pipelines[PipelineVariants.Index(skinned: false, default)] = CreateVariant(_program, skinned: false, default);
         _jointGroup = new JointBinding(ctx, "PbrPrepassJointGroup", ShaderPrograms.FindGroup(_program, 1));
         SsaoUniformBuffer = renderer.CreateBuffer(new BufferDesc(
             "PbrSsaoUniforms", (ulong)Unsafe.SizeOf<SsaoUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
@@ -278,6 +277,8 @@ public sealed class PrepassFeature : IRenderFeature, IEngineProgramUser
         return pipeline;
     }
 
+    void IEngineProgramUser.WarmUp() => Pipeline(PipelineVariants.Index(skinned: false, default));
+
     private PipelineHandle Pipeline(int variant)
     {
         ref var pipeline = ref _pipelines[variant];
@@ -322,7 +323,7 @@ public sealed class PrepassFeature : IRenderFeature, IEngineProgramUser
         ShaderPrograms.WithMaterialGroup(ShaderPrograms.WithDynamicDrawRing(program), _ctx.Programs.Group(2));
 
     /// <summary>Destroys the pipelines built from a replaced program, which rebuild from it on their next use, but for
-    /// the one the constructor builds ahead of its use, which it builds again now.</summary>
+    /// the plain rigid one, which it builds again now if it was built, so a program the backend refuses is refused here.</summary>
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
         switch (name)
@@ -330,7 +331,8 @@ public sealed class PrepassFeature : IRenderFeature, IEngineProgramUser
             case Program:
                 var laidOut = ShaderPrograms.WithDynamicDrawRing(program);
                 var warmed = PipelineVariants.Index(skinned: false, default);
-                EnginePrograms.Swap(_ctx.Renderer, ref _pipelines[warmed], CreateVariant(laidOut, skinned: false, default));
+                if (_pipelines[warmed].IsValid)
+                    EnginePrograms.Swap(_ctx.Renderer, ref _pipelines[warmed], CreateVariant(laidOut, skinned: false, default));
                 _program = laidOut;
                 DestroyPipelines(_pipelines, keep: warmed);
                 break;

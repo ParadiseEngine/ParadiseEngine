@@ -130,6 +130,8 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
         frame.Blackboard.Advance(PbrResults.SceneColor, source, output);
     }
 
+    void IEngineProgramUser.WarmUp() => EnsureResources();
+
     private void EnsureResources()
     {
         if (_program is not null) return;

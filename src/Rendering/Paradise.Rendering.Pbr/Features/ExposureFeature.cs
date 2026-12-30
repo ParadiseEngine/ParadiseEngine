@@ -34,10 +34,16 @@ public sealed class ExposureFeature : IRenderFeature, IEngineProgramUser
         var program = ctx.Shaders.Load(Program);
         ShaderStruct.VerifyUniform<ExposureUniformsGpu>(program, "exposure");
         _layout = ShaderPrograms.FindGroup(program, 0);
-        CreatePipelines(program);
         _uniforms = ctx.Renderer.CreateBuffer(new BufferDesc("PbrExposureUniforms",
             (ulong)Unsafe.SizeOf<ExposureUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
     }
+
+    private void EnsurePipelines()
+    {
+        if (!_applyPipeline.IsValid) CreatePipelines(_ctx.Shaders.Load(Program));
+    }
+
+    void IEngineProgramUser.WarmUp() => EnsurePipelines();
 
     private void CreatePipelines(ShaderProgramDesc program)
     {
@@ -50,15 +56,15 @@ public sealed class ExposureFeature : IRenderFeature, IEngineProgramUser
 
     private void DestroyPipelines()
     {
-        _ctx.Renderer.DestroyPipeline(_logPipeline);
-        _ctx.Renderer.DestroyPipeline(_reducePipeline);
-        _ctx.Renderer.DestroyPipeline(_adaptPipeline);
-        _ctx.Renderer.DestroyPipeline(_applyPipeline);
+        if (_logPipeline.IsValid) _ctx.Renderer.DestroyPipeline(_logPipeline);
+        if (_reducePipeline.IsValid) _ctx.Renderer.DestroyPipeline(_reducePipeline);
+        if (_adaptPipeline.IsValid) _ctx.Renderer.DestroyPipeline(_adaptPipeline);
+        if (_applyPipeline.IsValid) _ctx.Renderer.DestroyPipeline(_applyPipeline);
     }
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name == Program) CreatePipelines(program);
+        if (name == Program && _applyPipeline.IsValid) CreatePipelines(program);
     }
 
     public FeatureDefinition Definition => PbrFeatures.Exposure;
@@ -105,6 +111,7 @@ public sealed class ExposureFeature : IRenderFeature, IEngineProgramUser
         if (!frame.Blackboard.TryGet(PbrResults.SceneColor, out var source)) return;
         if (!ReferenceEquals(scene, _previousScene) || scene.TemporalHistoryVersion != _version || settings.Automatic != _automatic)
             ResetHistory();
+        EnsurePipelines();
         EnsureTargets(settings.Automatic);
         var minimum = Finite(settings.MinEv, -10f, -24f, 24f);
         var maximum = Finite(settings.MaxEv, 10f, minimum, 24f);

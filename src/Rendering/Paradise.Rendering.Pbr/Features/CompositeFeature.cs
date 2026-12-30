@@ -27,24 +27,40 @@ public sealed class CompositeFeature : IRenderFeature, IEngineProgramUser
         var program = ctx.Shaders.Load(Program);
         ShaderStruct.VerifyUniform<CompositeUniformsGpu>(program, "comp");
         _groupLayout = ShaderPrograms.FindGroup(program, 0);
-        CreatePipelines(program);
         _uniformBuffer = renderer.CreateBuffer(new BufferDesc(
             "PbrCompositeUniforms", (ulong)Unsafe.SizeOf<CompositeUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
     }
 
-    private void CreatePipelines(ShaderProgramDesc program)
+    private PipelineHandle CreatePipeline(ShaderProgramDesc program) => _ctx.Renderer.CreatePipeline(
+        program, _ctx.Renderer.ColorFormat,
+        fragmentEntryPoint: UsesSrgbEntryPoint ? "compositeFragmentSrgb" : "compositeFragment");
+
+    private PipelineHandle CreateLinearPipeline(ShaderProgramDesc program) =>
+        _ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "compositeFragment");
+
+    private PipelineHandle Pipeline()
     {
-        var renderer = _ctx.Renderer;
-        EnginePrograms.Swap(renderer, ref _pipeline, renderer.CreatePipeline(
-            program, renderer.ColorFormat,
-            fragmentEntryPoint: UsesSrgbEntryPoint ? "compositeFragmentSrgb" : "compositeFragment"));
-        EnginePrograms.Swap(renderer, ref _linearPipeline,
-            renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: "compositeFragment"));
+        if (!_pipeline.IsValid) _pipeline = CreatePipeline(_ctx.Shaders.Load(Program));
+        return _pipeline;
+    }
+
+    private PipelineHandle LinearPipeline()
+    {
+        if (!_linearPipeline.IsValid) _linearPipeline = CreateLinearPipeline(_ctx.Shaders.Load(Program));
+        return _linearPipeline;
+    }
+
+    void IEngineProgramUser.WarmUp()
+    {
+        Pipeline();
+        LinearPipeline();
     }
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name == Program) CreatePipelines(program);
+        if (name != Program) return;
+        if (_pipeline.IsValid) EnginePrograms.Swap(_ctx.Renderer, ref _pipeline, CreatePipeline(program));
+        if (_linearPipeline.IsValid) EnginePrograms.Swap(_ctx.Renderer, ref _linearPipeline, CreateLinearPipeline(program));
     }
 
     public FeatureDefinition Definition => PbrFeatures.Composite;
@@ -91,18 +107,18 @@ public sealed class CompositeFeature : IRenderFeature, IEngineProgramUser
     }
 
     private static void RecordComposite(CompositeFeature self, ref PassRecording pass, int _) =>
-        Fullscreen.Record(ref pass, self._pipeline);
+        Fullscreen.Record(ref pass, self.Pipeline());
 
     private static void RecordLinear(CompositeFeature self, ref PassRecording pass, int _) =>
-        Fullscreen.Record(ref pass, self._linearPipeline);
+        Fullscreen.Record(ref pass, self.LinearPipeline());
 
     private static bool IsSrgbFormat(TextureFormat format) =>
         format is TextureFormat.Rgba8UnormSrgb or TextureFormat.Bgra8UnormSrgb;
 
     public void Dispose()
     {
-        _ctx.Renderer.DestroyPipeline(_pipeline);
-        _ctx.Renderer.DestroyPipeline(_linearPipeline);
+        if (_pipeline.IsValid) _ctx.Renderer.DestroyPipeline(_pipeline);
+        if (_linearPipeline.IsValid) _ctx.Renderer.DestroyPipeline(_linearPipeline);
         _ctx.Renderer.DestroyBuffer(_uniformBuffer);
     }
 }

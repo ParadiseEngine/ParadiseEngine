@@ -594,7 +594,10 @@ It reloads custom material programs, surface shaders and the engine's own progra
 - One compile, two callers. `Slang.targets` writes `obj/…/shaders/slang-shaders.json` (compiler,
   `SlangEmitSpirv`, the `-I` directories in order, each shader's source and `SpirvOnly`) from
   `SlangShaderManifest.targets`, and outside Release copies it beside the assembly as
-  `<assembly>.slang-shaders.json`. `SlangCompiler` runs slangc with `CompileSlangShaders`' arguments
+  `<assembly>.slang-shaders.json`. A Release build of a game or a package carries none. The test projects that
+  compile at run time (`Paradise.Rendering.Pbr.Test`, `Paradise.Rendering.ShaderReload.Test`) set
+  `SlangShaderManifestToOutput` for their own and copy `Paradise.Rendering.Pbr`'s from its `obj`, so they run in
+  Release too; another such project does the same. `SlangCompiler` runs slangc with `CompileSlangShaders`' arguments
   from it (plus `-depfile`) and applies the WGSL patch from `src/SlangWgslPatch.cs`, the one source
   the build's `PatchShadowDepthTextureWgsl` task is compiled from. A change to the build's arguments
   or post-processing lands in `SlangCompiler.Arguments` too; `SlangCompilerTests` compiles every
@@ -642,9 +645,11 @@ It reloads custom material programs, surface shaders and the engine's own progra
   embedded program; a refusal names what changed. It then calls `MaterialPrograms.ProgramReplaced`
   (`pbr`, `pbrInstanced`, their variants and the stock record programs, `pbrBindless` and its variants:
   `a_replaced_stock_record_program_draws_the_next_frame`) and `IEngineProgramUser.ProgramReplaced` on every feature of the pipeline,
-  which destroys what it built from that program and builds it again, now for a pipeline it builds
-  ahead of use, or on next use for a lazy one. A feature that adds a program loads it from
-  `_ctx.Shaders`, implements `IEngineProgramUser` and rebuilds there;
+  which destroys what it built from that program and builds it again, now or on next use, and builds nothing
+  it had not built. A feature creates its pipelines in the first frame that draws with them, never in its
+  constructor (#652; `OnDemandPipelineTests`): it pays for what an app turns on, and `PbrRenderer.WarmUp(id)`
+  (`IEngineProgramUser.WarmUp`) creates them ahead for an effect about to be turned on in play. A feature that
+  adds a program loads it from `_ctx.Shaders`, implements `IEngineProgramUser` and rebuilds there;
   `every_engine_program_a_frame_uses_is_rebuilt_from_its_replacement` replaces each program with its
   own code marked and fails for a feature that keeps the old pipelines. The shadow cache redraws
   every view after any replacement. `MaterialProgramReloader.WatchEngineProgram(name)` and
@@ -1643,6 +1648,10 @@ Preserve these contracts:
 - The backend needs dynamic rendering, synchronization2 and timeline semaphores: Vulkan 1.3, or 1.2 with the two
   extensions (Dozen under WSL2). Host passes call the `KHR` entry points when
   `VulkanNativeHandles.ApiVersion` is below 1.3; `PARADISE_VULKAN_1_2=1` runs the 1.2 path on any device.
+- `ValidationLog` logs the loader's and the layers' errors as errors (event 71), and only validation errors raise
+  `VulkanValidationException`. One loader error is a warning (72): a manifest it cannot open whose path is registered
+  as a layer's in Windows' registry (`LayerManifests`), such as Steam's overlay: the loader skips it. It reports a
+  driver's manifest in the same words, so match no loader error by its text or type alone.
 - Shaders compile once to WGSL and SPIR-V with one reflection; an entry point that needs an optional
   feature goes in a file of its own, marked `SpirvOnly="true"` in the project, since a module declares the
   capabilities of all its entry points. Never rely on Slang's SPIR-V instance or vertex index semantics:
@@ -1720,6 +1729,16 @@ Preserve these contracts:
   through the `IWebGpuPipelineCache` as a synchronous build does, from its worker threads. On the RX 6900 XT with
   the cache off, the PBR benchmark's first frame came in 5.1 s instead of 14.8 s, 10.1 s instead of 15.1 s with every
   feature on, and the image did not change (`Paradise.Rendering.Pbr.Benchmarks/README.md`, #566).
+- The browser backend creates every pipeline with `createRenderPipelineAsync` or `createComputePipelineAsync` (#651):
+  Chrome builds those in parallel, and the synchronous ones one after another. JavaScript cannot wait, so
+  `BrowserRenderer.TrySubmit` runs nothing and answers false while a pipeline the frame binds is being built, and the
+  host's next `RenderFrame` tries again: the canvas keeps its last picture meanwhile. That is the dropped frame every
+  feature already handles in `EndFrame(submitted)`, so **a pass that runs once must stay due until a frame with it was
+  submitted**; clearing its flag while recording loses it (`SdfGridGpu` did). `Submit` and `SubmitOffscreen` cannot
+  answer, so they build what is missing synchronously. A host that renders on demand renders until
+  `PbrRenderer.LastFrameSubmitted` (`SdfRenderer` has it too); `BrowserRenderer.WaitForFrameDrawnAsync` completes once the
+  GPU has finished a frame. A rejected build is created again synchronously, so its error reaches `TakeGpuError` as an
+  uncaptured error, as before. A build writes to the entry its slot held when it began, never to the slot.
 - On win-x64 Dawn's D3D12 backend compiles with DXC, Microsoft's `Microsoft.Direct3D.DXC`, which
   `Paradise.WebGPU.Native`'s build files put beside `webgpu_dawn.dll` in the output of every project and package consumer;
   `Direct3D12ShaderCompilerTests` checks that a device loads it. `WebGpuRendererOptions.UseDxc = false` picks FXC, whose

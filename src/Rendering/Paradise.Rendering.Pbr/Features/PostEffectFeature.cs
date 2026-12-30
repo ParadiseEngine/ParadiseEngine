@@ -34,16 +34,23 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
         var program = ctx.Shaders.Load(Program);
         ShaderStruct.VerifyUniform<PostUniformsGpu>(program, "post");
         _layout = ShaderPrograms.FindGroup(program, 0);
-        _pipeline = ctx.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: fragment);
         _uniforms = ctx.Renderer.CreateBuffer(new BufferDesc(_target + "Uniforms",
             (ulong)Unsafe.SizeOf<PostUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
     }
 
+    private PipelineHandle CreatePipeline(ShaderProgramDesc program) =>
+        Context.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: _fragment);
+
+    private void EnsurePipeline()
+    {
+        if (!_pipeline.IsValid) _pipeline = CreatePipeline(Context.Shaders.Load(Program));
+    }
+
+    void IEngineProgramUser.WarmUp() => EnsurePipeline();
+
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name != Program) return;
-        EnginePrograms.Swap(Context.Renderer, ref _pipeline,
-            Context.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: _fragment));
+        if (name == Program && _pipeline.IsValid) EnginePrograms.Swap(Context.Renderer, ref _pipeline, CreatePipeline(program));
     }
 
     private protected PbrContext Context { get; }
@@ -79,6 +86,7 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
             || ((Inputs & FrameRequirements.MotionVectors) != 0 && motion == frame.Black)) return;
         var result = _display ? PbrResults.DisplayColor : PbrResults.SceneColor;
         if (!frame.Blackboard.TryGet(result, out var source)) return;
+        EnsurePipeline();
         EnsureLut(ColorLut);
         Context.Targets.Ensure(_target, Context.FrameTarget(PbrTargets.HdrFormat));
         var target = frame.Graph.Texture(_target);
@@ -145,7 +153,7 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
     public void Dispose()
     {
         Release();
-        Context.Renderer.DestroyPipeline(_pipeline);
+        if (_pipeline.IsValid) Context.Renderer.DestroyPipeline(_pipeline);
         Context.Renderer.DestroyBuffer(_uniforms);
     }
 }

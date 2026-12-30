@@ -414,6 +414,12 @@ src/Rendering/Paradise.Rendering.Browser.Test/Paradise.Rendering.Browser.Test.cs
 The Node tests exercise the shipped JavaScript shim with a mock WebGPU device; the Linux CI lane
 runs them. One `BrowserRenderer` is live per page: dispose it before creating another.
 
+In a browser, pipelines build in parallel while frames that bind them are held: `RenderFrame` leaves the
+canvas as it was and `renderer.LastFrameSubmitted` is false. A render loop needs nothing more; a host that
+renders on demand renders again until it is true. `await backend.WaitForFrameDrawnAsync()` completes when
+the picture is on the canvas, for a loading screen to go. An effect creates its pipelines in the first
+frame it runs; `renderer.WarmUp(PbrFeatures.Bloom.Id)` creates them ahead of turning it on in play.
+
 ## Game shaders and the shader API
 
 A game's material shaders include `Common/pbrCore.slang` from the include path this package's
