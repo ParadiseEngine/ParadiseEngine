@@ -338,6 +338,10 @@ public sealed class PbrInstance
     public bool ShadowsOnly;
     /// <summary>Multiplies this instance's projected size before its level of detail is chosen; below one picks coarser levels sooner.</summary>
     public float LodBias = 1f;
+    /// <summary>Whether views may leave the instance out for being small on them (<see cref="PbrVisibility.MinScreenPixels"/>,
+    /// <see cref="PbrVisibility.MinShadowTexels"/>).</summary>
+    /// <remarks>False for what must stay visible at any distance, such as a small bright marker or a distant light's housing.</remarks>
+    public bool CullWhenSmall = true;
 }
 
 /// <summary>How instances choose among their mesh's <see cref="PbrMesh.Lods"/>.</summary>
@@ -483,6 +487,22 @@ public sealed class PbrVisibility
 {
     public bool FrustumEnabled = true;
     public bool OcclusionEnabled;
+
+    /// <summary>The camera leaves out an instance whose projected diameter is below this many pixels of the render height; zero,
+    /// the default, leaves out none.</summary>
+    /// <remarks>The diameter is that of level 0's bounding sphere, or of a skinned instance's box of its pose. Every camera pass
+    /// leaves the instance out: prepass, depth priming, main and motion vectors. Its shadow, probe GI and ray-traced AO are not
+    /// affected, and its motion history goes on. Instances without bounds to trust, and those that clear
+    /// <see cref="PbrInstance.CullWhenSmall"/>, stay. An instance left out returns, and one drawn goes, only once its diameter is
+    /// past the minimum by <see cref="PbrLod.Hysteresis"/>. The image changes. The <c>rendering.frustumCulling</c> switch turns
+    /// this off with the frustum's culling; <see cref="FrustumEnabled"/> does not.</remarks>
+    public float MinScreenPixels;
+
+    /// <summary>A shadow view leaves out a caster whose projected diameter is below this many of the view's own texels; zero, the
+    /// default, leaves out none.</summary>
+    /// <remarks>As <see cref="MinScreenPixels"/>, decided by each cascade, spot light and point light's face for itself and
+    /// whatever the camera decides. A change redraws every kept local view.</remarks>
+    public float MinShadowTexels;
 
     /// <summary>Draws the opaque depth in a depth-only pass first, so the main pass shades each visible opaque pixel once.</summary>
     /// <remarks>Costs a second vertex pass over the opaque occluders and saves the shading of every

@@ -83,6 +83,7 @@ internal sealed class GpuScene : IDisposable
 {
     public const uint Live = 1;
     public const uint Mirrored = 2;
+    public const uint AnySize = 4;
 
     /// <summary>gpuDriven.slang's <c>GpuMeshLevelsByError</c>.</summary>
     public const uint LevelsByError = 1;
@@ -165,6 +166,9 @@ internal sealed class GpuScene : IDisposable
 
     /// <summary>Slots in use, including freed ones below the highest live slot.</summary>
     public int SlotCount => _slotCount;
+
+    /// <summary>Slots the buffers have room for.</summary>
+    public int SlotCapacity => _slotCapacity;
     public int LiveCount => _liveCount;
     public uint Frame => _frame;
 
@@ -337,17 +341,18 @@ internal sealed class GpuScene : IDisposable
         // Most instances change nothing from one frame to the next: with the same mesh and model, the
         // mesh index and the mirroring flag are what they were, so skip finding them (#506 item 7).
         if (record.Mesh != uint.MaxValue && ReferenceEquals(_meshes[record.Mesh]?.Mesh, instance.Mesh)
-            && draw.Model == model && record.LodBias.Equals(lodBias) && draw.Highlight == highlight)
+            && draw.Model == model && record.LodBias.Equals(lodBias) && draw.Highlight == highlight
+            && (record.Flags & AnySize) != 0 != instance.CullWhenSmall)
             return;
         var mirrored = model.GetDeterminant() < 0f;
         var mesh = MeshIndexOf(instance.Mesh);
-        var flags = Live | (mirrored ? Mirrored : 0u);
+        var flags = Live | (mirrored ? Mirrored : 0u) | (instance.CullWhenSmall ? 0u : AnySize);
         var placed = record.Mesh != uint.MaxValue;
         var moved = placed && draw.Model != model;
-        // Past the check above, the slot is new or its model, LOD bias or highlight changed: an instance's
+        // Past the check above, the slot is new or its model, LOD bias, highlight or exemption by size changed: an instance's
         // mesh is fixed, and a placed slot keeps its mesh entry alive, so nothing here can skip the update.
 
-        if (record.Mesh != (uint)mesh || record.Flags != flags)
+        if (record.Mesh != (uint)mesh || ((record.Flags ^ flags) & (Live | Mirrored)) != 0)
         {
             if (placed) CountInstance((int)record.Mesh, (record.Flags & Mirrored) != 0, -1);
             CountInstance(mesh, mirrored, 1);

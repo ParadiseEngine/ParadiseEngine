@@ -138,6 +138,25 @@ internal sealed class LodSelection
     {
         center = default;
         radius = scale = 0f;
+        if (!TryLocalSphere(primitives, out var sphere)) return false;
+        WorldSphere(sphere, model, out center, out radius, out scale);
+        return true;
+    }
+
+    public static void WorldSphere(Vector4 sphere, in Matrix4x4 model, out Vector3 center, out float radius, out float scale)
+    {
+        center = Vector3.Transform(new Vector3(sphere.X, sphere.Y, sphere.Z), model);
+        scale = MathF.Sqrt(MathF.Max(
+            new Vector3(model.M11, model.M12, model.M13).LengthSquared(),
+            MathF.Max(new Vector3(model.M21, model.M22, model.M23).LengthSquared(),
+                new Vector3(model.M31, model.M32, model.M33).LengthSquared())));
+        radius = sphere.W * scale;
+    }
+
+    /// <summary>The center and half diagonal of the primitives' bounds; false where any are absent.</summary>
+    public static bool TryLocalSphere(ReadOnlySpan<PbrPrimitive> primitives, out Vector4 sphere)
+    {
+        sphere = default;
         var min = new Vector3(float.PositiveInfinity);
         var max = new Vector3(float.NegativeInfinity);
         foreach (var primitive in primitives)
@@ -147,12 +166,7 @@ internal sealed class LodSelection
             max = Vector3.Max(max, primitive.LocalMax);
         }
         if (!(min.X <= max.X && min.Y <= max.Y && min.Z <= max.Z)) return false;
-        center = Vector3.Transform((min + max) * 0.5f, model);
-        scale = MathF.Sqrt(MathF.Max(
-            new Vector3(model.M11, model.M12, model.M13).LengthSquared(),
-            MathF.Max(new Vector3(model.M21, model.M22, model.M23).LengthSquared(),
-                new Vector3(model.M31, model.M32, model.M33).LengthSquared())));
-        radius = (max - min).Length() * 0.5f * scale;
+        sphere = new Vector4((min + max) * 0.5f, (max - min).Length() * 0.5f);
         return true;
     }
 }

@@ -53,6 +53,13 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
     private readonly List<ShadowView> _views = [];
     private GpuDrivenFrameData _gpu;
     private readonly GpuShadowCasters _gpuCasters;
+    private readonly ShadowSizeMemory _sizeMemory = new();
+    private SizeCulling _size;
+    // Of the view being recorded: its index, clip w and texel scale, which its casters are measured with.
+    private int _sizeView;
+    private Matrix4x4 _sizeVp;
+    private float _sizeScale;
+    private PbrCullCounts _culled;
     // By light slot, as long as the most lights a frame has held (EnsureLights).
     private int[] _firstView = new int[64];
     private int[] _viewCount = new int[64];
@@ -124,7 +131,15 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
     public bool CasterCullingEnabled { get; set; } = true;
     public int DrawCalls { get; private set; }
     public int SavedDrawCalls { get; private set; }
+    /// <summary>CPU-path casters outside the views drawn, counted once a view.</summary>
     public int CulledDrawCount { get; private set; }
+
+    /// <summary>CPU-path casters inside the views drawn that were too small on them (<see cref="PbrVisibility.MinShadowTexels"/>),
+    /// counted once a view.</summary>
+    public int SmallDrawCount { get; private set; }
+
+    /// <summary>Both counts, by the kind of view.</summary>
+    internal ref readonly PbrCullCounts CulledCounts => ref _culled;
 
     /// <summary>Draws every view every frame, as before local views kept their tiles (#523).</summary>
     /// <remarks>Off, a spot light or a point light's face keeps its tile from the last frame it was drawn until
@@ -236,12 +251,14 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
     public void OnEnabledChanged(bool enabled)
     {
         if (!enabled) ClearPlan();
+        _sizeMemory.Clear();
         _cache.Invalidate();
     }
 
     private void ClearPlan()
     {
-        DrawCalls = SavedDrawCalls = CulledDrawCount = 0;
+        DrawCalls = SavedDrawCalls = CulledDrawCount = SmallDrawCount = 0;
+        _culled = default;
         _cacheStatistics = default;
         LightsWithoutShadow = LightsPastViewLimit = 0;
         _views.Clear();
@@ -262,6 +279,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         _listedLight = -1;
         _casterBoundsReady = false;
         _atlasRecorded = false;
+        PlanSizes();
         PlanRedraws();
         var array = frame.Graph.Texture(PbrTargets.ShadowArray);
         frame.Blackboard.Publish(ShadowFrameData.Key, new ShadowFrameData(
@@ -271,9 +289,26 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         // A kept tile must survive the pass, whatever reads the atlas after it this frame.
         var atlas = frame.Graph.AddRasterPass("Shadow.Atlas", RenderPassEvent.Shadows)
             .DepthLayer(array, 0, _loadAtlas ? LoadOp.Load : LoadOp.Clear, ForceRedraw ? null : StoreOp.Store, clear: 1f);
-        _gpuCasters.Declare(frame.Graph, atlas, _gpu, _views, CasterCullingEnabled);
+        _gpuCasters.Declare(frame.Graph, atlas, _gpu, _views, CasterCullingEnabled, _size, _sizeMemory);
         atlas.Record(this, RecordAtlas);
     }
+
+    /// <summary>Takes the frame's rule for small casters. A tile kept from another rule holds other casters, so a change
+    /// draws every view again.</summary>
+    private void PlanSizes()
+    {
+        var size = SizeCulling.Of(_ctx.Scene.Visibility.MinShadowTexels, _ctx.Scene.Lod);
+        if (size != _size) _cache.Invalidate();
+        _size = size;
+        if (size.Active) _sizeMemory.Plan(_views, _ctx.Scene.Lights, _ctx.Frame.Sizes);
+        else _sizeMemory.Clear();
+    }
+
+    /// <summary>What each view culled for its size when it was last drawn.</summary>
+    internal ShadowSizeMemory SizeMemory => _sizeMemory;
+
+    /// <summary>The GPU-driven casters, which count what they cull on the GPU.</summary>
+    internal GpuShadowCasters GpuCasters => _gpuCasters;
 
     /// <summary>The GPU-driven shadow casters' indirect records, one per view and group.</summary>
     internal BufferHandle GpuArgumentBuffer => _gpuCasters.ArgumentBuffer;
@@ -476,7 +511,8 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
             if (!draw.CastsShadow) continue;
             _cache.AddCaster(draw.Instance, draw.Primitive, in objects[draw.ObjectIndex].Model,
                 _ctx.Materials.Displaces(draw.Primitive.MaterialId),
-                recut: cameraMoved && _ctx.Materials.CoverageFollowsCamera(draw.Primitive.MaterialId));
+                recut: cameraMoved && _ctx.Materials.CoverageFollowsCamera(draw.Primitive.MaterialId),
+                anySize: _size.Active && !draw.Instance.CullWhenSmall);
         }
         _cache.EndCasters();
     }
@@ -506,6 +542,8 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
     public void EndFrame(bool submitted)
     {
         _cache.EndFrame(submitted, _atlasRecorded);
+        _sizeMemory.EndFrame(submitted);
+        _gpuCasters.EndFrame(submitted);
         if (submitted) _drawnCamera = _ctx.Scene.Camera.Position;
     }
 
@@ -542,8 +580,10 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
 
     private static void RecordView(ShadowFeature self, ref PassRecording pass, int view)
     {
+        self.BeginSizes(view);
         if (self._ctx.Frame.InstancingEnabled) self.RecordInstanced(ref pass, view);
         else self.RecordDraws(ref pass, view);
+        if (self._size.Active) self._sizeMemory.EndView(view, self._ctx.Frame.Sizes.Count);
         self.DrawCalls += self._gpuCasters.Record(ref pass, view);
     }
 
@@ -569,7 +609,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
             if (!draw.CastsShadow) continue;
             var primitive = draw.Primitive;
             ref readonly var data = ref objects[draw.ObjectIndex];
-            if (!CasterVisible(in draw, data.Model * vp)) continue;
+            if (!CasterVisible(in draw, data.Model * vp) || CasterSmall(in draw)) continue;
             var skinned = primitive.Skinned;
             var cutout = _ctx.Materials.IsCutout(primitive.MaterialId);
             var surface = _ctx.Materials.SurfaceDepthProgram(primitive.MaterialId);
@@ -635,6 +675,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         if (_listedLight != item.LightIndex) ListLightCasters(item.LightIndex, light.Position, MathF.Max(light.Range, 1f));
         // A caster left off the list is outside each of the light's faces, as CasterVisible would find.
         CulledDrawCount += _lightCastersCulled;
+        _culled.Add(PbrCullView.LocalShadows, PbrCullReason.Frustum, _lightCastersCulled);
         candidates = _lightCasters.AsSpan(0, _lightCasterCount);
         return true;
     }
@@ -701,8 +742,43 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         var visible = !CasterCullingEnabled
             || !DrawVisibility.TryCasterBounds(_ctx.Frame, _ctx.Materials, in draw, out var min, out var max)
             || Visibility.IntersectsFrustum(min, max, lightMvp);
-        if (!visible) CulledDrawCount++;
+        if (!visible)
+        {
+            CulledDrawCount++;
+            _culled.Add(CullViewOf(_views[_sizeView]), PbrCullReason.Frustum, 1);
+        }
         return visible;
+    }
+
+    internal static PbrCullView CullViewOf(in ShadowView view) => view.Perspective ? PbrCullView.LocalShadows : PbrCullView.Cascades;
+
+    /// <summary><see cref="LodSelection.PixelScale"/> of a shadow view in its texels: the length of clip y's gradient is the
+    /// projection's Y scale, the view being a rotation and a move.</summary>
+    internal static float TexelScale(in ShadowView view) =>
+        LodSelection.PixelScale(new Vector3(view.Vp.M12, view.Vp.M22, view.Vp.M32).Length(), view.Tile.Size - 2);
+
+    private void BeginSizes(int view)
+    {
+        _sizeView = view;
+        if (!_size.Active) return;
+        _sizeVp = _views[view].Vp;
+        _sizeScale = TexelScale(_views[view]);
+        _sizeMemory.BeginView(_ctx.Frame.Sizes.Count);
+    }
+
+    /// <summary>Whether a caster inside the view being recorded is too small on it. Every draw of an object is decided alike.</summary>
+    private bool CasterSmall(in FrameDraw draw)
+    {
+        if (!_size.Active) return false;
+        var sizes = _ctx.Frame.Sizes;
+        ref readonly var sphere = ref sizes.Sphere(draw.ObjectIndex);
+        if (!sphere.Shadow) return false;
+        var was = sizes.Previous(draw.ObjectIndex) >= 0 ? _sizeMemory.Was(_sizeView, draw.ObjectIndex) : null;
+        if (!_size.Culls(sphere.Diameter(_sizeVp, _sizeScale), was)) return false;
+        _sizeMemory.Set(draw.ObjectIndex);
+        SmallDrawCount++;
+        _culled.Add(CullViewOf(_views[_sizeView]), PbrCullReason.Size, 1);
+        return true;
     }
 
     private void RecordInstanced(ref PassRecording pass, int view)
@@ -725,7 +801,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
             var draw = Caster(i);
             if (!draw.CastsShadow) continue;
             ref readonly var data = ref objects[draw.ObjectIndex];
-            if (!CasterVisible(in draw, data.Model * item.Vp)) continue;
+            if (!CasterVisible(in draw, data.Model * item.Vp) || CasterSmall(in draw)) continue;
             // Casters render both sides whatever the material says: a single-sided wall still
             // blocks light arriving from behind it.
             _batches.Add(i, DepthGeometry.Of(draw.Primitive, _ctx.Frame.IsSkinned(draw), default, _ctx.Materials), reorder: true);

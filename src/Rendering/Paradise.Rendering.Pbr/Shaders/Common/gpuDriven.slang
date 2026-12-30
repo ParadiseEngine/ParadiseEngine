@@ -5,6 +5,7 @@
 
 static const uint GpuInstanceLive = 1;
 static const uint GpuInstanceMirrored = 2;
+static const uint GpuInstanceAnySize = 4; // PbrInstance.CullWhenSmall is false
 
 // One persistent slot per instance, uploaded only when it changes.
 struct GpuInstance
@@ -17,9 +18,11 @@ struct GpuInstance
 
 // The levels of detail a slot drew last frame, which hysteresis starts from, as LodSelection
 // remembers them per instance: the camera's in bits 0-7, the shadow casters' in bits 8-15. Bit 16
-// records whether occlusion found the slot visible, which decides the first phase it draws in.
+// records whether occlusion found the slot visible, which decides the first phase it draws in, and bit 17
+// whether the camera left the slot out for its size.
 static const uint GpuLodUnset = 0xFFFFFFFF;
 static const uint GpuLodVisible = 1u << 16;
+static const uint GpuLodSmall = 1u << 17;
 uint gpuLodCamera(uint state) { return state & 0xFF; }
 uint gpuLodShadow(uint state) { return (state >> 8) & 0xFF; }
 uint gpuLodState(uint camera, uint shadow) { return camera | (shadow << 8); }
@@ -74,6 +77,26 @@ struct GpuGroup
     int baseVertex;
     uint visibleOffset;
 };
+
+// GpuScene's largest axis scale of a model, which a mesh's sphere grows by.
+float gpuLargestScale(float4x4 model)
+{
+    float3 x = float3(model[0][0], model[1][0], model[2][0]);
+    float3 y = float3(model[0][1], model[1][1], model[2][1]);
+    float3 z = float3(model[0][2], model[1][2], model[2][2]);
+    return sqrt(max(dot(x, x), max(dot(y, y), dot(z, z))));
+}
+
+// SizeCulling.Culls of SizeSphere.Diameter: whether level 0's sphere covers fewer than minimum pixels across.
+// remembered says whether wasSmall holds the last decision, which the diameter must pass by the hysteresis.
+bool gpuTooSmall(GpuMesh mesh, float4x4 model, float4x4 viewProj, float pixelScale, float minimum, float hysteresis,
+    bool remembered, bool wasSmall)
+{
+    float w = mul(viewProj, float4(mul(model, float4(mesh.lodSphere.xyz, 1.0)).xyz, 1.0)).w;
+    if (!(w > 1e-6)) return false;
+    float diameter = 2.0 * mesh.lodSphere.w * gpuLargestScale(model) * pixelScale / w;
+    return diameter < minimum * (!remembered ? 1.0 : wasSmall ? 1.0 + hysteresis : 1.0 - hysteresis);
+}
 
 // Visibility.IntersectsFrustum: rejects only when all eight corners lie outside the same WebGPU clip
 // plane, and keeps a box whose corners do not transform to finite points.

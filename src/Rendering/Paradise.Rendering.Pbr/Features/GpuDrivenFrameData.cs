@@ -68,6 +68,12 @@ internal readonly record struct GpuDrivenFrameData(
     /// <summary>The runs a shadow view draws <see cref="ShadowGroups"/> in.</summary>
     public int ShadowRuns { get; init; }
 
+    /// <summary>Slots the store's buffers have room for.</summary>
+    public int SlotCapacity { get; init; }
+
+    /// <summary>Whether the cull passes count what they leave out (<see cref="GpuDrivenFeature.CountCulled"/>).</summary>
+    public bool CountCulled { get; init; }
+
     /// <summary>The backend's <see cref="IRenderer.MergesIndirectDraws"/>.</summary>
     public bool MergedDraws { get; init; }
 

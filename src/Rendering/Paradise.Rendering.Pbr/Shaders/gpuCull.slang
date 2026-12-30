@@ -19,7 +19,8 @@ struct GpuCullUniforms
     uint visibleCapacity; // visible slots per view
     GpuTableOffsets tables;
     float4 lod;           // x: PbrLod.Bias, y: PbrLod.ShadowBias, z: hysteresis, w: the projection's Y scale
-    // x: LodSelection.PixelScale, y: LodSelection.DepthPerUnit, z: PbrLod.MaxErrorPixels, w: unused
+    // x: LodSelection.PixelScale, y: LodSelection.DepthPerUnit, z: PbrLod.MaxErrorPixels,
+    // w: PbrVisibility.MinScreenPixels, or 0 to leave out nothing for its size
     float4 lodError;
     uint frustumCulling;
     uint forcedLevel;     // PbrLod.ForcedLevel, or NoForcedLevel
@@ -29,13 +30,15 @@ struct GpuCullUniforms
     uint height;
     uint tilesX;          // level-0 pyramid texels across
     uint tilesY;          // and down
+    uint countCulled;
+    uint remembersSmall;  // whether GpuLodSmall holds the last frame's decisions
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<GpuCullUniforms> cull;
 [[vk::binding(1, 0)]] StructuredBuffer<GpuInstance> instances;
 [[vk::binding(2, 0)]] StructuredBuffer<uint4> tables;
 [[vk::binding(3, 0)]] RWStructuredBuffer<GpuInstanceDraw> instanceDraws;
-// Indexed-indirect records, five words each, view-major: view * groups + group.
+// Indexed-indirect records, five words each, view-major: view * groups + group. Then a count for each PbrCullReason.
 [[vk::binding(4, 0)]] RWStructuredBuffer<Atomic<uint>> arguments;
 [[vk::binding(5, 0)]] RWStructuredBuffer<uint> visible;
 [[vk::binding(6, 0)]] RWStructuredBuffer<uint> lodStates;
@@ -54,11 +57,26 @@ static const float DepthBias = 0.00002;
 // Larger than any level's threshold: LodSelection's infinite size, which keeps level 0.
 static const float UnboundedSize = 3.0e38;
 
+static const uint CulledByFrustum = 0;
+static const uint CulledBySize = 1;
+static const uint CulledByOcclusion = 2;
+
+// Counts the draws a slot would have made at a level, one a group, which reason left out.
+void countCulled(GpuMesh mesh, uint level, uint reason)
+{
+    if (cull.countCulled == 0 || level >= mesh.levelCount) return;
+    arguments[cull.groups * cull.views * 5 + reason].add(gpuLevel(mesh.firstLevel + level).groupCount);
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void resetArguments(uint3 id : SV_DispatchThreadID)
 {
     uint groupCount = cull.groups;
+    if (id.x == 0)
+    {
+        for (uint reason = 0; reason < 3; reason++) arguments[groupCount * cull.views * 5 + reason].store(0);
+    }
     if (id.x >= groupCount * cull.views) return;
     uint view = id.x / groupCount;
     GpuGroup group = gpuGroup(id.x - view * groupCount);
@@ -70,28 +88,20 @@ void resetArguments(uint3 id : SV_DispatchThreadID)
     arguments[record + 4].store(view * cull.visibleCapacity + group.visibleOffset);
 }
 
-float largestScale(float4x4 model)
-{
-    float3 x = float3(model[0][0], model[1][0], model[2][0]);
-    float3 y = float3(model[0][1], model[1][1], model[2][1]);
-    float3 z = float3(model[0][2], model[1][2], model[2][2]);
-    return sqrt(max(dot(x, x), max(dot(y, y), dot(z, z))));
-}
-
 // LodSelection.ScreenSize: level 0's projected diameter over the view height.
 float screenSize(GpuMesh mesh, float4x4 model)
 {
     float3 center = mul(model, float4(mesh.lodSphere.xyz, 1.0)).xyz;
     float w = mul(cull.viewProj, float4(center, 1.0)).w;
     if (!(w > 1e-6)) return UnboundedSize;
-    return mesh.lodSphere.w * largestScale(model) * abs(cull.lod.w) / w;
+    return mesh.lodSphere.w * gpuLargestScale(model) * abs(cull.lod.w) / w;
 }
 
 // LodSelection.PixelsPerUnit: the most pixels a length of one, in the mesh's units, covers in its sphere.
 float pixelsPerUnit(GpuMesh mesh, float4x4 model)
 {
     float3 center = mul(model, float4(mesh.lodSphere.xyz, 1.0)).xyz;
-    float scale = largestScale(model);
+    float scale = gpuLargestScale(model);
     float nearest = mul(cull.viewProj, float4(center, 1.0)).w - mesh.lodSphere.w * scale * cull.lodError.y;
     if (!(nearest > 1e-6)) return UnboundedSize;
     return scale * cull.lodError.x / nearest;
@@ -190,9 +200,22 @@ void cullCamera(uint3 id : SV_DispatchThreadID)
     uint previous = lodStates[slot];
     bool wasVisible = previous != GpuLodUnset && (previous & GpuLodVisible) != 0;
     uint state = selectLevels(slot, instance, mesh, model);
-    lodStates[slot] = state | (wasVisible ? GpuLodVisible : 0);
-    if (!inFrustum(mesh, mvp)) return;
+    // Decided in and out of the frustum alike, as the CPU path does.
+    bool small = cull.lodError.w > 0.0 && (instance.flags & GpuInstanceAnySize) == 0
+        && gpuTooSmall(mesh, model, cull.viewProj, cull.lodError.x, cull.lodError.w, cull.lod.z,
+            cull.remembersSmall != 0 && previous != GpuLodUnset, (previous & GpuLodSmall) != 0);
+    lodStates[slot] = state | (wasVisible ? GpuLodVisible : 0) | (small ? GpuLodSmall : 0);
     uint level = gpuLodCamera(state);
+    if (!inFrustum(mesh, mvp))
+    {
+        countCulled(mesh, level, CulledByFrustum);
+        return;
+    }
+    if (small)
+    {
+        countCulled(mesh, level, CulledBySize);
+        return;
+    }
     emit(CameraView, slot, instance, mesh, level);
     if (cull.occlusion != 0 && wasVisible) emit(FirstPhaseView, slot, instance, mesh, level);
 }
@@ -253,7 +276,13 @@ void cullOcclusion(uint3 id : SV_DispatchThreadID)
     float4x4 mvp = instanceDraws[slot].mvp;
     GpuMesh mesh = gpuMesh(instance.mesh);
     uint state = lodStates[slot];
-    bool visibleNow = inFrustum(mesh, mvp) && !occluded(mesh, mvp);
-    if (visibleNow && (state & GpuLodVisible) == 0) emit(SecondPhaseView, slot, instance, mesh, gpuLodCamera(state));
+    // A slot too small to draw is not visible, so that it draws in the second phase when it returns.
+    bool candidate = (state & GpuLodSmall) == 0 && inFrustum(mesh, mvp);
+    bool visibleNow = candidate && !occluded(mesh, mvp);
+    if ((state & GpuLodVisible) == 0)
+    {
+        if (visibleNow) emit(SecondPhaseView, slot, instance, mesh, gpuLodCamera(state));
+        else if (candidate) countCulled(mesh, gpuLodCamera(state), CulledByOcclusion);
+    }
     lodStates[slot] = (state & ~GpuLodVisible) | (visibleNow ? GpuLodVisible : 0);
 }

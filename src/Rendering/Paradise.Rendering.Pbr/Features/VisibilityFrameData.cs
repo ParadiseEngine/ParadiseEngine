@@ -9,6 +9,12 @@ public readonly record struct VisibilityFrameData(ReadOnlyMemory<bool> Opaque, R
     public static FrameDataKey<VisibilityFrameData> Key { get; } = new("Pbr.Visibility");
     public bool OpaqueVisible(int index) => Opaque.IsEmpty || Opaque.Span[index];
     public bool BlendVisible(int index) => Blend.IsEmpty || Blend.Span[index];
+
+    /// <summary>Whether the frustum was not tested: the lists hold what the camera culled by size alone.</summary>
+    internal bool FrustumSkipped { get; init; }
+
+    /// <summary>The rule the camera culled by size with.</summary>
+    internal SizeCulling Size { get; init; }
 }
 
 /// <summary>GPU-written indirect arguments for the frame's opaque draw slots.</summary>

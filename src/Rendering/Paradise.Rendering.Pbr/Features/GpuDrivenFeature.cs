@@ -51,6 +51,8 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
     private int _recordIndexViews;
     private bool _wasActive;
     private PbrScene? _source;
+    // Whether the last frame culled by size, so that the slots' states say what it decided.
+    private bool _culledBySize;
 
     internal GpuDrivenFeature(PbrContext ctx)
     {
@@ -73,8 +75,19 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
     /// <summary>Instance slots uploaded this frame; zero for a frame in which nothing changed.</summary>
     public int UploadedInstances => _scene.UploadedSlots;
 
+    /// <summary>Whether the cull passes count, on the GPU, what they leave out, for <see cref="PbrRenderer.TryReadGpuCulled"/>;
+    /// false by default, as every instance left out then costs an atomic addition.</summary>
+    public bool CountCulled { get; set; }
+
     /// <summary>Whether this frame's camera views draw with indirect counts, skipping empty groups.</summary>
     public bool CountedDraws { get; private set; }
+
+    /// <summary>Bytes of the counts a cull pass keeps past its indirect records, one word a <see cref="PbrCullReason"/> (and,
+    /// for shadows, kind of view): what it left out, where <see cref="CountCulled"/> asks.</summary>
+    internal const ulong CulledCountBytes = 8 * sizeof(uint);
+
+    /// <summary>Where <see cref="ArgumentBuffer"/> holds the camera's.</summary>
+    internal ulong CulledCountOffset { get; private set; }
 
     internal GpuScene Scene => _scene;
     internal BufferHandle ArgumentBuffer => _arguments.Buffer;
@@ -119,7 +132,9 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
         pyramid.Ensure(_ctx.Width, _ctx.Height);
         var visibleCapacity = Math.Max(1, _scene.VisibleCapacity);
         EnsureOutputs(views * groups, views * visibleCapacity);
+        CulledCountOffset = (ulong)(views * groups) * OcclusionCullingFeature.IndirectStride;
         if (_scene.UsesRecords) PrepareRecords(views);
+        var culls = frame.Blackboard.TryGet(VisibilityFrameData.Key, out var visibility);
         _cull = new GpuCullUniformsGpu
         {
             ViewProj = _ctx.ViewProjection,
@@ -130,8 +145,8 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
             Tables = _scene.Tables.Offsets,
             Lod = LodParameters(_ctx.Scene.Lod, _ctx.Scene.Camera.Projection.M22),
             LodError = new Vector4(LodSelection.PixelScale(_ctx.Scene.Camera.Projection.M22, _ctx.Height),
-                LodSelection.DepthPerUnit(_ctx.ViewProjection), LodSelection.Finite(_ctx.Scene.Lod.MaxErrorPixels), 0f),
-            FrustumCulling = frame.Blackboard.TryGet(VisibilityFrameData.Key, out _) ? 1u : 0u,
+                LodSelection.DepthPerUnit(_ctx.ViewProjection), LodSelection.Finite(_ctx.Scene.Lod.MaxErrorPixels), visibility.Size.Minimum),
+            FrustumCulling = culls && !visibility.FrustumSkipped ? 1u : 0u,
             ForcedLevel = _ctx.Scene.Lod.ForcedLevel >= 0 ? (uint)_ctx.Scene.Lod.ForcedLevel : uint.MaxValue,
             Occlusion = occlusion ? 1u : 0u,
             PyramidLevels = (uint)pyramid.LevelCount,
@@ -139,7 +154,10 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
             Height = _ctx.Height,
             TilesX = pyramid.TilesX,
             TilesY = pyramid.TilesY,
+            CountCulled = CountCulled ? 1u : 0u,
+            RemembersSmall = _culledBySize ? 1u : 0u,
         };
+        _culledBySize = visibility.Size.Active;
         _ctx.Renderer.UpdateBuffer<GpuCullUniformsGpu>(_uniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref _cull, 1));
 
         var graph = frame.Graph;
@@ -147,7 +165,8 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
         var visible = graph.ImportBuffer(_visible.Buffer, GraphResourceScope.GraphOnly);
         var draws = graph.ImportBuffer(_scene.DrawBuffer, GraphResourceScope.GraphOnly);
         var lodStates = graph.ImportBuffer(_scene.LodStateBuffer, GraphResourceScope.GraphOnly);
-        var argumentBytes = (ulong)(views * groups) * OcclusionCullingFeature.IndirectStride;
+        var argumentBytes = CulledCountOffset;
+        var cullBytes = argumentBytes + CulledCountBytes;
         var visibleBytes = (ulong)(views * visibleCapacity) * sizeof(uint);
         // This pass's group binds the pyramid untracked: only cullOcclusion reads it, after it is built.
         graph.AddComputePass("GpuDriven.Cull", RenderPassEvent.BeforeShadows)
@@ -157,7 +176,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
                 GraphBinding.Buffer(1, _scene.InstanceBuffer, 0, _scene.InstanceBytes),
                 GraphBinding.Buffer(2, _scene.Tables.Buffer, 0, _scene.Tables.Bytes),
                 GraphBinding.TrackedBuffer(3, draws, 0, _scene.DrawBytes, write: true),
-                GraphBinding.TrackedBuffer(4, arguments, 0, argumentBytes, write: true),
+                GraphBinding.TrackedBuffer(4, arguments, 0, cullBytes, write: true),
                 GraphBinding.TrackedBuffer(5, visible, 0, visibleBytes, write: true),
                 GraphBinding.TrackedBuffer(6, lodStates, 0, _scene.LodStateBytes, write: true),
                 GraphBinding.Buffer(7, pyramid.Buffer, 0, pyramid.Bytes),
@@ -185,7 +204,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
                     GraphBinding.Buffer(1, _scene.InstanceBuffer, 0, _scene.InstanceBytes),
                     GraphBinding.Buffer(2, _scene.Tables.Buffer, 0, _scene.Tables.Bytes),
                     GraphBinding.TrackedBuffer(3, draws, 0, _scene.DrawBytes),
-                    GraphBinding.TrackedBuffer(4, arguments, 0, argumentBytes, write: true),
+                    GraphBinding.TrackedBuffer(4, arguments, 0, cullBytes, write: true),
                     GraphBinding.TrackedBuffer(5, visible, 0, visibleBytes, write: true),
                     GraphBinding.TrackedBuffer(6, lodStates, 0, _scene.LodStateBytes, write: true),
                     GraphBinding.TrackedBuffer(7, depthPyramid, 0, pyramid.Bytes),
@@ -202,6 +221,8 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
             lodStates, _scene.LodStateBytes, _scene.Tables, _scene.DrawOrder, groups, _scene.SlotCount, visibleCapacity, _scene.Frame,
             worldMin, worldMax, occlusion, _ctx.Renderer.SupportsMultiDrawIndirect)
         {
+            SlotCapacity = _scene.SlotCapacity,
+            CountCulled = CountCulled,
             ShadowGroups = _scene.ShadowOrder,
             ShadowRuns = _scene.ShadowRuns,
             MergedDraws = _ctx.Renderer.MergesIndirectDraws,
@@ -377,7 +398,8 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
 
     private void EnsureOutputs(int records, int visibleSlots)
     {
-        _arguments.Ensure(_ctx.Renderer, "PbrGpuArguments", (ulong)records * OcclusionCullingFeature.IndirectStride, BufferUsage.Indirect);
+        _arguments.Ensure(_ctx.Renderer, "PbrGpuArguments", (ulong)records * OcclusionCullingFeature.IndirectStride + CulledCountBytes,
+            BufferUsage.Indirect);
         _visible.Ensure(_ctx.Renderer, "PbrGpuVisible", (ulong)visibleSlots * sizeof(uint));
     }
 

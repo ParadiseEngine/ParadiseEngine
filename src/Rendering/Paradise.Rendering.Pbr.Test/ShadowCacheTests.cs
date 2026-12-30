@@ -297,6 +297,54 @@ public class ShadowCacheTests
     }
 
     [Test]
+    public async Task culling_small_casters_redraws_kept_views_once_when_it_changes_and_keeps_them_after()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pair = new Pair(backend, Room.Build);
+        // Pebbles under both lights, some a few texels across, which the views keep or drop as the setting says.
+        pair.Change(room =>
+        {
+            for (var i = 0; i < 24; i++)
+                room.Scene.Instances.Add(new PbrInstance
+                {
+                    Mesh = room.Box,
+                    Model = Matrix4x4.CreateScale(0.02f + i * 0.006f) * Matrix4x4.CreateTranslation(i % 6 * 0.7f - 1.2f, 0.4f, i / 6 * 0.6f - 0.6f),
+                });
+        });
+        pair.Frame();
+        await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
+
+        foreach (var texels in new[] { 3f, 6f, 0f, 4f })
+        {
+            pair.Change(room => room.Scene.Visibility.MinShadowTexels = texels);
+            await Assert.That(pair.Frame().Unkept).IsEqualTo(LocalViews);
+            await Assert.That(pair.CachedShadows.SmallDrawCount > 0).IsEqualTo(texels > 0f);
+            await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
+        }
+
+        // The band decides too, and an exemption is a change of the caster it is given to.
+        pair.Change(room => room.Scene.Lod.Hysteresis = 0.5f);
+        await Assert.That(pair.Frame().Unkept).IsEqualTo(LocalViews);
+        pair.Change(room => room.Scene.Instances[^24].CullWhenSmall = false);
+        var exempt = pair.Frame();
+        await Assert.That(exempt.Casters).IsGreaterThan(0);
+        await Assert.That(exempt.KeptViews).IsGreaterThan(0);
+        await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
+
+        // One that leaves the list moves every later caster's place, and the kept views their memory with it.
+        pair.Change(room => room.Scene.Instances.RemoveAt(room.Scene.Instances.Count - 20));
+        pair.Frame();
+        pair.Change(room => room.Scene.Instances[^3].Model = Matrix4x4.CreateScale(1.2f) * room.Scene.Instances[^3].Model);
+        pair.Frame();
+        await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
+
+        // The camera's setting is not the shadows'.
+        pair.Change(room => room.Scene.Visibility.MinScreenPixels = 3f);
+        await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
+    }
+
+    [Test]
     public async Task gpu_driven_casters_redraw_the_views_they_reach_every_frame()
     {
         using var backend = Backend();
