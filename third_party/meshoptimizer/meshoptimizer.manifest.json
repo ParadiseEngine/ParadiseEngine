@@ -1,0 +1,24 @@
+{
+  "$comment": "Pinned meshoptimizer for the asset cooker. build.py cross-compiles every library from this commit with this Zig (its Clang), and writes the checksums. The pipeline embeds this file: it is the optimizer's identity in the build's reuse key, so any change here re-cooks. -ffp-contract=off keeps arm64 from fusing multiply-adds that x64 rounds separately, so that every host cooks the same bytes.",
+  "version": "1.3",
+  "commit": "9e1f07b159d3cb777f1c67ed31fc11fd117986f4",
+  "zig": "0.17.1",
+  "flags": [
+    "-O2",
+    "-DNDEBUG",
+    "-ffp-contract=off",
+    "-fno-exceptions",
+    "-fno-rtti",
+    "-fno-threadsafe-statics",
+    "-fvisibility=hidden",
+    "-fvisibility-global-new-delete=force-hidden",
+    "-g0"
+  ],
+  "libraries": {
+    "linux-arm64": { "target": "aarch64-linux-gnu.2.27", "file": "libmeshoptimizer.so", "sha256": "cd057fe5ec513b80fb80d0d94e3ff661aa2e5f8c3bfcfcf6a98798775afbad82" },
+    "linux-x64": { "target": "x86_64-linux-gnu.2.27", "file": "libmeshoptimizer.so", "sha256": "ac6888eba72eddd9e25cecfb795c583b41e2cadd97675e0712cd72478fe1d332" },
+    "osx-arm64": { "target": "aarch64-macos.13.0", "file": "libmeshoptimizer.dylib", "sha256": "dc82ff0255db9d940dabd9c9c3d4ba79fa12822796e3fc145fb1c7256dd6aeba" },
+    "win-arm64": { "target": "aarch64-windows-gnu", "file": "meshoptimizer.dll", "sha256": "97a2a835474195a7a50a0e2e291689e5f5ccdff70626095485a45c55207dfc16" },
+    "win-x64": { "target": "x86_64-windows-gnu", "file": "meshoptimizer.dll", "sha256": "598e2ef90848bf7fe2e7db40347db655ca778915ed631065bbd24dba0e892296" }
+  }
+}
