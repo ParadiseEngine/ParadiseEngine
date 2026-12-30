@@ -120,7 +120,7 @@ jobs:
         run: bash .github/scripts/pack-all.sh "0.0.0-ci.${{ github.run_number }}" artifacts/nuget
       - name: Verify the staged packages as a consumer sees them
         run: python3 .github/scripts/verify_staged_packages.py artifacts/nuget "0.0.0-ci.${{ github.run_number }}"
-      # Node 24 and older run a module that mixes exception instructions; Node 26 refuses it, as browsers do.
+      # Node 22 and 24 run a module that mixes exception instructions; Node 26 refuses it, as browsers do.
       - uses: actions/setup-node@v4
         if: needs.changes.outputs.ktx == 'true'
         with:
