@@ -101,8 +101,24 @@ not the container tag, selects sRGB.
 Browser-wasm apps that reference `Paradise.Assets.Textures`, directly or through
 `Paradise.Runtime.Pbr`, link libktx statically: the package adds its `ktx.a` as a
 `NativeLibrary`, which makes the app relink `dotnet.native.wasm` and so requires the `wasm-tools`
-workload. An app that uses `Paradise.Rendering.Pbr` alone links no libktx. `third_party/ktx/build-browser-wasm.sh` rebuilds the archive with that workload's
-emscripten.
+workload (`wasm-tools-net10` for `net10.0`), or `EMSDK` with NativeAOT-LLVM. An app that uses
+`Paradise.Rendering.Pbr` alone links no libktx.
+
+The package holds two archives of the same libktx, because browsers refuse a module that mixes legacy
+and standard WebAssembly exception instructions, which publishing does not warn of:
+
+| Archive (`third_party/ktx/`) | Emscripten | Exceptions | Linked by |
+| --- | --- | --- | --- |
+| `browser-wasm/ktx.a` | 3.1.56 | legacy | NativeAOT-LLVM apps, and `net10.0` apps on `wasm-tools-net10` |
+| `browser-wasm-standard-eh/ktx.a` | 6.0.2 | standard | `net11.0` apps on `wasm-tools` |
+
+`buildTransitive/Paradise.Assets.Textures.targets` takes the standard one when the workload's Emscripten
+(`EmscriptenVersion`) is 6.0 or newer and NativeAOT-LLVM (`IlcLlvmTarget`) does not link the app.
+`ParadiseKtxBrowserWasmArchive` names another archive instead; its file must be called `ktx.a` too. A
+browser app that references the project rather than the package imports that targets file itself.
+`third_party/ktx/build-browser-wasm.sh legacy|standard` rebuilds an archive with its workload's
+Emscripten, to the same bytes for the same pack. When a workload moves to another Emscripten, rebuild
+its archive with it; `tools/ktx-browser-smoke` links each into an app and transcodes a texture in Node.
 
 Custom programs, surface shaders, extra bindings and target-following entries use the same `AddMaterial`
 method: `programId` (from `RegisterMaterialProgram` or `RegisterSurfaceShader`), `extraEntries` and

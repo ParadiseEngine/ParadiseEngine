@@ -1,0 +1,64 @@
+<Project>
+  <!-- Links libktx into a browser app as an engine user does, and transcodes a texture with it in Node (#641):
+
+         default               net11.0 on the wasm-tools workload (Microsoft.NET.Sdk.WebAssembly);
+                               run-wasm-tools.mjs runs what it publishes, in Node 25 or newer.
+                               KtxSmokeFramework=net10.0 does the same on wasm-tools-net10.
+         KtxSmokeLlvm=true     net10.0 through NativeAOT-LLVM, which needs EMSDK and a linux-x64 or
+                               win-x64 host; run the published KtxBrowserSmoke.js.
+
+       KtxSmokePackages=true takes Paradise.Assets.Textures at KtxSmokeVersion from the feed in
+       KtxSmokeFeed, so NuGet imports the package's own targets; otherwise the app builds the engine
+       from source and imports them itself. -->
+  <PropertyGroup>
+    <KtxSmokeSdk>Microsoft.NET.Sdk.WebAssembly</KtxSmokeSdk>
+    <KtxSmokeSdk Condition="'$(KtxSmokeLlvm)' == 'true'">Microsoft.NET.Sdk</KtxSmokeSdk>
+  </PropertyGroup>
+  <Import Project="Sdk.props" Sdk="$(KtxSmokeSdk)" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(KtxSmokeFramework)</TargetFramework>
+    <TargetFramework Condition="'$(KtxSmokeFramework)' == ''">net11.0</TargetFramework>
+    <TargetFramework Condition="'$(KtxSmokeLlvm)' == 'true'">net10.0</TargetFramework>
+    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>14.0</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DebugType>none</DebugType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(KtxSmokeLlvm)' != 'true'">
+    <CompressionEnabled>false</CompressionEnabled>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(KtxSmokeLlvm)' == 'true'">
+    <PublishTrimmed>true</PublishTrimmed>
+    <SelfContained>true</SelfContained>
+    <MSBuildEnableWorkloadResolver>false</MSBuildEnableWorkloadResolver>
+    <WasmEnableExceptionHandling>true</WasmEnableExceptionHandling>
+    <KtxSmokeLlvmVersion Condition="'$(KtxSmokeLlvmVersion)' == ''">10.0.0-rc.1.26357.1</KtxSmokeLlvmVersion>
+    <RestoreAdditionalProjectSources>https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-experimental/nuget/v3/index.json</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(KtxSmokePackages)' == 'true'">
+    <RestoreAdditionalProjectSources>$(RestoreAdditionalProjectSources);$(KtxSmokeFeed)</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(KtxSmokeLlvm)' == 'true'">
+    <PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="$(KtxSmokeLlvmVersion)" />
+    <PackageReference Include="runtime.$(NETCoreSdkPortableRuntimeIdentifier).Microsoft.DotNet.ILCompiler.LLVM" Version="$(KtxSmokeLlvmVersion)" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../src/Assets/Paradise.Assets.Textures.Test/fixtures/color-srgb-etc1s.ktx2" LogicalName="color.ktx2" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(KtxSmokePackages)' == 'true'">
+    <PackageReference Include="Paradise.Assets.Textures" Version="[$(KtxSmokeVersion)]" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(KtxSmokePackages)' != 'true'">
+    <ProjectReference Include="../../src/Assets/Paradise.Assets.Textures/Paradise.Assets.Textures.csproj" />
+  </ItemGroup>
+  <Import Project="../../src/Assets/Paradise.Assets.Textures/buildTransitive/Paradise.Assets.Textures.targets" Condition="'$(KtxSmokePackages)' != 'true'" />
+
+  <Import Project="Sdk.targets" Sdk="$(KtxSmokeSdk)" />
+</Project>
