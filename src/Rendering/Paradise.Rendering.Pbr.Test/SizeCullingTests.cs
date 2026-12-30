@@ -108,6 +108,85 @@ public class SizeCullingTests
         await Assert.That(sizes.Shifted).IsFalse();
     }
 
+    /// <summary>A host may give the scene new light objects every frame (<see cref="PbrLight"/>), which are the lights they replace;
+    /// one listed twice is two lights.</summary>
+    [Test]
+    public async Task a_light_replaced_in_its_place_keeps_its_views_decisions()
+    {
+        var scene = new PbrScene();
+        PbrInstance[] instances = [new() { Mesh = new PbrMesh([]) }, new() { Mesh = new PbrMesh([]) }];
+        List<PbrLight> lights = [new PbrLight(), new PbrLight { Type = PbrLightType.Point }];
+        List<ShadowView> views = [.. new[] { (0, 0), (1, 0), (1, 1) }.Select(view =>
+            new ShadowView(view.Item1, view.Item2, new ShadowAtlasTile(0, 0, 128), Matrix4x4.Identity, 0, 0, 0, default, true))];
+        var sizes = new ObjectSizes();
+        var memory = new ShadowSizeMemory();
+        void Frame()
+        {
+            sizes.Begin(scene, default, SizeCulling.Of(1f, scene.Lod));
+            foreach (var instance in instances) sizes.Add(instance, default, Matrix4x4.Identity, 1f);
+            sizes.End();
+            memory.Plan(views, lights, sizes);
+        }
+        void Decide(int view, bool small)
+        {
+            memory.BeginView(view, 2);
+            memory.Set(1, small);
+            memory.EndView(view, 2);
+        }
+
+        Frame();
+        Decide(0, false);
+        Decide(1, true);
+        Decide(2, false);
+        memory.EndFrame(submitted: true);
+        for (var frame = 0; frame < 3; frame++)
+        {
+            for (var i = 0; i < lights.Count; i++) lights[i] = lights[i] with { Intensity = frame };
+            Frame();
+            await Assert.That(memory.IsNew(0) || memory.IsNew(1) || memory.IsNew(2)).IsFalse();
+            await Assert.That(memory.Was(0, 1) is false && memory.Was(1, 1) is true && memory.Was(2, 1) is false).IsTrue();
+            memory.EndFrame(submitted: true);
+        }
+
+        // A light that moves up in the list keeps its own memory, whatever took its place.
+        lights = [lights[1], new PbrLight()];
+        views = [views[0] with { LightIndex = 0, Face = 0 }, views[0] with { LightIndex = 0, Face = 1 }, views[0] with { LightIndex = 1, Face = 0 }];
+        Frame();
+        await Assert.That(memory.Was(0, 1) is true && memory.Was(1, 1) is false).IsTrue();
+        memory.EndFrame(submitted: true);
+
+        lights[1] = lights[0];
+        Frame();
+        await Assert.That(memory.RowOf(0)).IsNotEqualTo(memory.RowOf(2));
+        await Assert.That(memory.Was(0, 1) is true).IsTrue();
+        Decide(2, false);
+        memory.EndFrame(submitted: true);
+        Frame();
+        await Assert.That(memory.Was(0, 1) is true && memory.Was(2, 1) is false).IsTrue();
+    }
+
+    [Test]
+    public async Task gpu_counts_are_those_of_a_frame_that_counted()
+    {
+        using var backend = Backend(96);
+        if (backend is null) return;
+        if (!backend.SupportsIndirectFirstInstance)
+        {
+            GpuRequirement.Skip("The adapter offers no indirect first instance, so nothing is GPU-driven.");
+            return;
+        }
+        using var field = new Field(backend, 96, gpuDriven: true);
+        field.Scene.Visibility.MinScreenPixels = 4f;
+        field.Gpu.CountCulled = false;
+        GpuDrivenTests.Render(backend, field.Pbr, field.Scene);
+        field.Gpu.CountCulled = true;
+        await Assert.That(field.Pbr.TryReadGpuCulled(out _)).IsFalse();
+        GpuDrivenTests.Render(backend, field.Pbr, field.Scene);
+        field.Gpu.CountCulled = false;
+        await Assert.That(field.Pbr.TryReadGpuCulled(out var counts)).IsTrue();
+        await Assert.That(counts[PbrCullView.Camera, PbrCullReason.Size]).IsGreaterThan(10);
+    }
+
     /// <summary>A field of boxes from centimetres to a metre, under a sun, a spot light and a point light.</summary>
     private sealed class Field : IDisposable
     {
@@ -246,6 +325,8 @@ public class SizeCullingTests
                 scene.Visibility.MinScreenPixels = step.Pixels;
                 scene.Visibility.MinShadowTexels = step.Texels;
                 step.Change?.Invoke(fields[f]);
+                // As a host that animates its lights by replacing them does.
+                for (var light = 0; s % 2 == 0 && light < scene.Lights.Count; light++) scene.Lights[light] = scene.Lights[light] with { };
                 GpuDrivenTests.Render(backend, fields[f].Pbr, scene);
                 images[f] = backend.ReadbackColor(out _, out _).ToArray();
             }

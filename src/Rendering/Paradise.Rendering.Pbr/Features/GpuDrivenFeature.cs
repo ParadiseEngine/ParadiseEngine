@@ -86,6 +86,9 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
     /// for shadows, kind of view): what it left out, where <see cref="CountCulled"/> asks.</summary>
     internal const ulong CulledCountBytes = 8 * sizeof(uint);
 
+    /// <summary>Whether the last frame's cull passes counted, whatever <see cref="CountCulled"/> says since.</summary>
+    internal bool CountedCulled { get; private set; }
+
     /// <summary>Where <see cref="ArgumentBuffer"/> holds the camera's.</summary>
     internal ulong CulledCountOffset { get; private set; }
 
@@ -158,6 +161,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
             RemembersSmall = _culledBySize ? 1u : 0u,
         };
         _culledBySize = visibility.Size.Active;
+        CountedCulled = CountCulled;
         _ctx.Renderer.UpdateBuffer<GpuCullUniformsGpu>(_uniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref _cull, 1));
 
         var graph = frame.Graph;

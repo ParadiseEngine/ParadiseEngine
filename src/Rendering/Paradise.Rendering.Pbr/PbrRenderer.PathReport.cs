@@ -58,7 +58,7 @@ public sealed partial class PbrRenderer
         if (_renderer is not IReadbackRenderer backend || _rendering) return false;
         if (Pipeline.Find<GpuDrivenFeature>() is { Active: true } gpuDriven)
         {
-            if (!gpuDriven.CountCulled) return false;
+            if (!gpuDriven.CountedCulled) return false;
             var camera = ReadWords(backend, gpuDriven.ArgumentBuffer, gpuDriven.CulledCountOffset, 3);
             for (var reason = 0; reason < camera.Length; reason++) counts.Add(PbrCullView.Camera, (PbrCullReason)reason, (int)camera[reason]);
             if (Pipeline.Find<ShadowFeature>() is { Views.Count: > 0 } shadows && shadows.GpuCasters.CulledCountOffset is > 0 and var offset)
