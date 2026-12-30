@@ -270,8 +270,12 @@ libraries when they change and compares the bytes.
 `MeshOptimizer` also wraps the simplifier (`Simplify`, `SimplifyWithAttributes`, `SimplifyScale`) for generated
 levels of detail; no build step calls it yet.
 
-Measured on an Apple Silicon Mac with models of [glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
-(`optimize = true` alone). ACMR is simulated transformed vertices per triangle, with a 16-entry FIFO cache emptied at each draw:
+`OptimizedMeshImageTests` (Paradise.Runtime.Test) builds rigid and skinned models with and without the setting and
+compares the frames a GPU draws of them, which are equal: opaque, alpha tested and, with `vertex_cache = false`, blended.
+
+Measured in a Release build on an arm64 Mac with models of [glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
+(`optimize = true` alone). ACMR is simulated transformed vertices per triangle, with a 16-entry FIFO cache emptied at each draw. The
+time is the optimization's alone; simulating the cache for the build's log line adds up to 40 ms (ABeautifulGame):
 
 | Model | Triangles | Vertices | Blob bytes | ACMR | Added cook time |
 | --- | --- | --- | --- | --- | --- |
