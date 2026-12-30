@@ -7,6 +7,8 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <Nullable>enable</Nullable>
+    <!-- The tests compile shaders at run time from the build's manifests, in Release too. -->
+    <SlangShaderManifestToOutput>true</SlangShaderManifestToOutput>
   </PropertyGroup>
 
   <Import Project="$(MSBuildThisFileDirectory)../../Slang.targets" />
@@ -28,8 +30,13 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Paradise.Rendering.Pbr's shader manifest comes with it into this output directory. -->
     <ProjectReference Include="..\Paradise.Rendering.ShaderReload\Paradise.Rendering.ShaderReload.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Paradise.Rendering.Pbr leaves its manifest out of its own Release output, as games get that; every build writes it to obj. -->
+    <None Include="../Paradise.Rendering.Pbr/obj/$(Configuration)/$(TargetFramework)/shaders/slang-shaders.json"
+          Link="Paradise.Rendering.Pbr.slang-shaders.json" CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 
 </Project>

@@ -7,6 +7,8 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <Nullable>enable</Nullable>
+    <!-- The tests compile shaders at run time from the build's manifests, in Release too. -->
+    <SlangShaderManifestToOutput>true</SlangShaderManifestToOutput>
   </PropertyGroup>
 
   <Import Project="$(MSBuildThisFileDirectory)../../Slang.targets" />
@@ -50,6 +52,9 @@
           Link="ShaderApi/Records/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../Paradise.Rendering.Pbr/Shaders/SHADER_API.md"
           Link="ShaderApi/SHADER_API.md" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Paradise.Rendering.Pbr leaves its manifest out of its own Release output, as games get that; every build writes it to obj. -->
+    <None Include="../Paradise.Rendering.Pbr/obj/$(Configuration)/$(TargetFramework)/shaders/slang-shaders.json"
+          Link="Paradise.Rendering.Pbr.slang-shaders.json" CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 
   <ItemGroup>
