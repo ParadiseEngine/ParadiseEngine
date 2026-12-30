@@ -147,7 +147,7 @@ public class LodTests
     {
         using var backend = Backend();
         if (backend is null) return;
-        var recording = new RecordingRenderer(backend);
+        var recording = new RecordingRenderer(backend) { HideMergedDraws = true };
         using var pbr = new PbrRenderer(recording, new FeatureSwitches(), Size, Size);
         var (scene, levels) = Scene(pbr);
         var instance = scene.Instances[0];

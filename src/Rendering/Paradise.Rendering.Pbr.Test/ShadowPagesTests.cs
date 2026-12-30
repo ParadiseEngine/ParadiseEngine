@@ -164,7 +164,7 @@ public class ShadowPagesTests
         await Assert.That(GpuShadowCasters.MaxViews(gpu with { VisibleCapacity = int.MaxValue })).IsEqualTo(1);
 
         // 600 groups, the benchmark's 200 meshes at three levels: more views than any budget. 2,000 groups: fewer.
-        var few = gpu with { VisibleCapacity = 1000, GroupCount = 600 };
+        var few = gpu with { VisibleCapacity = 1000, GroupCount = 600, MultiDraw = true, ShadowRuns = 4 };
         await Assert.That(GpuShadowCasters.MaxViews(few)).IsGreaterThan(FrameUniformsGpu.MaxShadowViews);
         var many = few with { GroupCount = 2000 };
         most = GpuShadowCasters.MaxViews(many);
@@ -172,5 +172,31 @@ public class ShadowPagesTests
         await Assert.That(((long)most * many.GroupCount + 63) / 64).IsLessThanOrEqualTo(65535L);
         await Assert.That(((long)(most + 1) * many.GroupCount + 63) / 64).IsGreaterThan(65535L);
         await Assert.That((long)most * many.GroupCount * OcclusionCullingFeature.IndirectStride).IsLessThanOrEqualTo(GpuShadowCasters.MaxVisibleBytes);
+    }
+
+    /// <summary>The draws of one pass stop the views too (#632, #627): those recorded, one a group unless a multi-draw
+    /// takes a run, and the native calls the backend allows, one a run where it merges or multi-draws.</summary>
+    [Test]
+    public async Task gpu_driven_views_stop_where_their_draws_fill_a_pass()
+    {
+        // The issues' scenes: 600 groups in 4 runs, and 11,449 groups in 61.
+        var stock = default(GpuDrivenFrameData) with
+        {
+            ArgumentBuffer = new BufferHandle(1, 1), VisibleCapacity = 37_500, GroupCount = 600, ShadowRuns = 4,
+            MergedDraws = true, MaxCallsPerPass = 16_384,
+        };
+        await Assert.That(GpuShadowCasters.MaxViews(stock)).IsEqualTo((int)(GpuShadowCasters.MaxDraws / 600));
+        await Assert.That(GpuShadowCasters.MaxViews(stock)).IsGreaterThan(ShadowFeature.DefaultViewBudget);
+
+        var many = stock with { GroupCount = 11_449, ShadowRuns = 61 };
+        await Assert.That(GpuShadowCasters.MaxViews(many)).IsEqualTo((int)(GpuShadowCasters.MaxDraws / 11_449));
+        await Assert.That(GpuShadowCasters.MaxViews(many with { MultiDraw = true }, out var holds)).IsEqualTo(16_384 / 61);
+        await Assert.That(holds).Contains("indirect draws");
+
+        // A backend that neither merges nor multi-draws makes a call of every group, and one without a limit holds only the draws.
+        await Assert.That(GpuShadowCasters.MaxViews(stock with { MergedDraws = false })).IsEqualTo(16_384 / 600);
+        await Assert.That(GpuShadowCasters.MaxViews(stock with { MergedDraws = false, MaxCallsPerPass = int.MaxValue }))
+            .IsEqualTo((int)(GpuShadowCasters.MaxDraws / 600));
+        await Assert.That(GpuShadowCasters.MaxViews(stock with { GroupCount = int.MaxValue, ShadowRuns = int.MaxValue })).IsEqualTo(1);
     }
 }
