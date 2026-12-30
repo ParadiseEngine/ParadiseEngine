@@ -913,9 +913,11 @@ Preserve these contracts:
   static primitives into `GeometryPool` pages: `PbrPrimitive.VertexByteOffset` and
   `IndexByteOffset` place them, CPU-path draws bind those ranges (`GeometryBinding.SetGeometry`), and
   GPU-driven groups bind the whole page with the base vertex and first index in their records. Dawn
-  offers the feature only on an instance created with its `allow_unsafe_apis` toggle
-  (`WebGpuRendererOptions.AllowUnsafeApis`, off by default, a host's explicit choice), and never
-  on Metal; `GpuMultiDrawTests` compares it pixel for pixel with the plain path and skips where it is
+  offers the feature only behind its `allow_unsafe_apis` toggle, and never on Metal.
+  `WebGpuRendererOptions.AllowUnsafeApis` sets the toggle and is on by default; since Dawn has no narrower one, **use
+  nothing else it unlocks** (binding arrays, timestamps outside a pass, shaders that turn off uniformity analysis): Dawn
+  no longer refuses them here and still would for a host that turns the option off. Tests of the plain capabilities use
+  `TestBackend.CreateHeadlessBaseline`, which does; `GpuMultiDrawTests` compares it pixel for pixel with the plain path and skips where it is
   absent.
 - Dawn's Direct3D 12 backend records consecutive `DrawIndexedIndirect` commands with adjacent records as one
   `ExecuteIndirect` (`IndirectDrawBatcher` in its `CommandBufferD3D12.cpp`), without any optional feature;

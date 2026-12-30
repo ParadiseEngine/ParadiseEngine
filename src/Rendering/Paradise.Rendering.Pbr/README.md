@@ -107,13 +107,13 @@ Where the backend can multi-draw (`IRenderer.SupportsMultiDrawIndirect`), each r
 share a pipeline, a material and buffers is one `MultiDrawIndexedIndirect` call. That needs every
 draw of the run to read the same buffers, so such a renderer uploads rigid, static primitives into
 shared pages (`PbrPrimitive.VertexByteOffset` and `IndexByteOffset` say where). Dawn offers the
-feature only on an instance created with `allow_unsafe_apis`, which a host asks for explicitly:
+feature only behind its `allow_unsafe_apis` toggle, which the renderer sets by default and a host can leave off:
 
 ```csharp
-var renderer = WebGpuRenderer.Create(surface, new WebGpuRendererOptions { AllowUnsafeApis = true });
+var renderer = WebGpuRenderer.Create(surface, new WebGpuRendererOptions { AllowUnsafeApis = false });
 ```
 
-It is off by default, and Metal never offers multi-draw; without it each group draws with its own
+Metal never offers multi-draw; without it each group draws with its own
 indirect call and the image is the same. Dawn on Direct3D 12 joins such calls itself where nothing comes between them
 (`IRenderer.MergesIndirectDraws`), so there the renderer shares pages without multi-draw as well. An instance is eligible
 when every level of its mesh is rigid, static, bounded and drawn by an opaque, non-cutout program

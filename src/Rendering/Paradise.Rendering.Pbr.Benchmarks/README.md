@@ -107,7 +107,7 @@ dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Renderi
 `ParadiseProfiling` is what turns on the CPU phase timings, and Dawn's timestamps; the Vulkan backend
 times passes in every build. The GPU-driven rows need an adapter with indirect first instance, without
 which the renderer stays on the CPU path. The multi-draw rows also need multi-draw indirect, which Dawn
-offers only under its `allow_unsafe_apis`; the other rows run with it off on both backends. Where the
+offers only under its `allow_unsafe_apis`, a renderer's default; the other rows run with it off on both backends. Where the
 adapter lacks either one, the tool prints the row with the missing feature instead of numbers. The Vulkan
 backend picks the most capable device, or the one `PARADISE_VULKAN_DEVICE` names (`Microsoft` for Dozen).
 On Vulkan the frame also uses what the device offers beyond Dawn: here, light binning runs on the async
@@ -1844,6 +1844,27 @@ The "joined" counts are the runs, which Dawn's source makes one `ExecuteIndirect
   Without multi-draw it ended in an `OutOfMemoryException` on `main`, 4.2 million recorded draws; now it has 40 of its 364
   views and submits in 98 ms (one run of 3 frames).
 - **The image is `main`'s**, no channel of any pixel different, in every row but #627's.
+
+#### Multi-draw by default on Dawn
+
+`WebGpuRendererOptions.AllowUnsafeApis` is on by default since #643's follow-up, so a renderer has multi-draw wherever Dawn
+offers it. Without it against with it, on the RX 6900 XT and drivers above, native Windows, 2026-12-30, four runs,
+alternating for the CPU path and in one process for the GPU-driven rows, medians in ms (WSL2 sessions were open on
+the same machine; every run is within 12% of its median but the 382-view `Submit` with multi-draw, within 30%):
+
+| Backend | Scene, 12,500 instances | `Submit` | Frame |
+|---|---|---:|---:|
+| Dawn (D3D12) | CPU path, the sun alone | 10.59 → 10.59 | 20.46 → 20.47 |
+| Dawn (D3D12) | GPU-driven, the sun alone | 0.91 → 0.48 | 4.84 → 3.72 |
+| Dawn (D3D12) | GPU-driven, 382 shadow views | 43.4 → 8.4 | 87.3 → 51.6 |
+| Dawn (D3D12) | GPU-driven, `--meshes 4000`, 60 shadowed lights | 84.5 → 137.8 | 188 → 956 |
+| Dawn (Vulkan) | CPU path, the sun alone | 10.21 → 9.54 | 20.14 → 19.52 |
+| Dawn (Vulkan) | GPU-driven, the sun alone | 2.39 → 0.60 | 6.74 → 3.58 |
+| Dawn (Vulkan) | GPU-driven, 382 shadow views | 109.3 → 6.1 | 155.0 → 19.9 |
+| Dawn (Vulkan) | GPU-driven, `--meshes 4000`, 60 shadowed lights | 272.0 → 80.5 | 332 → 258 |
+
+The scene of 4,000 meshes takes D3D12 longer because it draws more: 268 of the 364 shadow views it asks for instead of
+40, over 3 million records the GPU reads. Vulkan draws all 364. The CPU path's images are the same with it and without.
 
 ### The diffuse loses what the reflection takes (#593)
 

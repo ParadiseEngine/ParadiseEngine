@@ -9,11 +9,13 @@ public sealed record WebGpuRendererOptions
     /// <summary>Configures a window's swapchain so its frames can be captured; see <see cref="WebGpuRenderer.CaptureFrameAsync"/>.</summary>
     public bool AllowCapture { get; init; }
 
-    /// <summary>Creates the Dawn instance with its <c>allow_unsafe_apis</c> toggle, which exposes experimental
-    /// features such as multi-draw indirect (<see cref="IRenderer.SupportsMultiDrawIndirect"/>).</summary>
-    /// <remarks>Off by default and a host's explicit choice: the toggle also lifts Dawn's guards on every
-    /// other API it calls unsafe, which are experimental and not validated as strictly.</remarks>
-    public bool AllowUnsafeApis { get; init; }
+    /// <summary>Requests Dawn's adapter with its <c>allow_unsafe_apis</c> toggle, for multi-draw indirect
+    /// (<see cref="IRenderer.SupportsMultiDrawIndirect"/>) where the adapter offers it; on by default.</summary>
+    /// <remarks>Dawn has no narrower switch for multi-draw. The renderer requests no other feature Dawn calls unsafe and
+    /// Dawn still validates what it draws, but Dawn no longer refuses binding arrays, timestamps written outside a pass
+    /// or shaders that turn off uniformity analysis, which it calls not yet secure. A host that hands Dawn shaders or commands it does
+    /// not trust sets it to false; the image is the same, and GPU-driven frames make more calls.</remarks>
+    public bool AllowUnsafeApis { get; init; } = true;
 
     /// <summary>Where Dawn keeps the shaders and pipelines it compiled, and looks for them before compiling;
     /// <see cref="WebGpuDiskPipelineCache.Default"/>, a per-user directory, by default, and null for none.</summary>

@@ -197,7 +197,7 @@ are 229,582 draws. What they cost is the native calls they become:
 So a scene of thousands of meshes under many shadowed lights reaches a limit, and loses its least important shadows,
 where it lost the device: the benchmark's 4,000 meshes under 60 shadowed point lights have 268 of 364 views with
 multi-draw and 40 without. Multi-draw is still the faster on Dawn's Direct3D 12 (27 against 82 ms of `Submit` at 382
-views), and a host still has to ask for it.
+views), and on by default.
 
 ## Kept local views (#523)
 
