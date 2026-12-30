@@ -80,7 +80,8 @@ internal static unsafe class MeshOptimizer
         }
         catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
-            return $"meshoptimizer {Version} does not load on this host ({MeshoptNative.Host}): {error.Message.ReplaceLineEndings(" ").Trim()}. "
+            // Only the first line: the rest is every path the loader tried.
+            return $"meshoptimizer {Version} does not load on this host ({MeshoptNative.Host}): {error.Message.Split('\n')[0].TrimEnd('\r', '.', ':', ' ')}. "
                 + $"The pipeline ships it for {string.Join(", ", Hosts())}; build the assets on one of those, or take the optimization out of the sidecar";
         }
     }

@@ -34,9 +34,10 @@ public class MeshOptimizerTests
     [Test]
     public async Task a_host_without_the_library_is_told_which_hosts_have_it()
     {
-        var problem = MeshOptimizer.ProblemOf(() => throw new DllNotFoundException("no such library"));
+        var problem = MeshOptimizer.ProblemOf(() => throw new DllNotFoundException("no such library:\ndlopen(every path it tried)"));
 
-        await Assert.That(problem).Contains("no such library");
+        await Assert.That(problem).Contains("no such library. ");
+        await Assert.That(problem).DoesNotContain("every path");
         await Assert.That(problem).Contains(MeshoptNative.Host);
         await Assert.That(problem).Contains("linux-arm64, linux-x64, osx-arm64, win-arm64, win-x64");
     }
