@@ -268,7 +268,7 @@ internal sealed partial class WebGpuDevice : IDisposable
     }
 
     /// <summary>The indirect calls a pass may hold on Direct3D 12: AMD's driver spends time in each <c>ExecuteIndirect</c>
-    /// that grows with the calls recorded before it (#632), some 0.2 s for this many and 10 s for 175,000.</summary>
+    /// that grows with the calls recorded before it (#632), some 0.3 s for this many and 10 s for 175,000.</summary>
     internal const int MaxDirect3D12IndirectCalls = 16_384;
 
     /// <summary>The multi-draws a pass may hold wherever Dawn validates them (#627).</summary>

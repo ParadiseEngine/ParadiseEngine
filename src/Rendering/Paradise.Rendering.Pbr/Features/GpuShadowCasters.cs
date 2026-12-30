@@ -41,7 +41,7 @@ internal sealed class GpuShadowCasters : IDisposable
     internal const long MaxRecords = 65535L * 64;
 
     /// <summary>The most draws the atlas pass records, a multi-draw counting once.</summary>
-    /// <remarks>Each costs the CPU a third of a microsecond or so on Dawn, whether or not it draws anything, and memory:
+    /// <remarks>Each costs the CPU half a microsecond or so on Dawn, whether or not it draws anything, and memory:
     /// millions of them ended in an <see cref="OutOfMemoryException"/> (#632).</remarks>
     internal const long MaxDraws = 1L << 19;
 
