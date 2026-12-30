@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Packs every packable project at one version into one directory, and checks what a release
-# relies on: every package has a README row, every packable project produced a package, and the
-# source generators ship inside their runtime packages.
+# relies on: every package has a README row, every packable project produced a package, the
+# source generators ship inside their runtime packages, and meshoptimizer ships only in the tooling.
 #
 # Usage: pack-all.sh <version> <output-directory>   (CONFIGURATION defaults to Release)
 set -euo pipefail
@@ -68,6 +68,21 @@ for pair in Paradise.ECS:Paradise.ECS.Generators Paradise.BT:Paradise.BT.Generat
   package="$output/${pair%%:*}.$version.nupkg"
   if ! unzip -l "$package" | grep -q "analyzers/dotnet/cs/${pair##*:}.dll"; then
     echo "::error::${pair%%:*} does not ship ${pair##*:}"
+    exit 1
+  fi
+done
+
+# The cooker's native library must reach every host that builds assets, both as a package reference and in the
+# dotnet tool, and no other package: a game that ships the rest ships none of it.
+for package in "$output"/*."$version".nupkg; do
+  id=$(basename "$package" ".$version.nupkg")
+  shipped=$(unzip -Z1 "$package" | { grep -oE 'runtimes/[^/]+/native/[^/]*meshoptimizer[.][a-z]+$' || true; } | sort -u | wc -l)
+  expected=0
+  case "$id" in
+    Paradise.Assets.Pipeline | Paradise.Cli) expected=$(git ls-files 'third_party/meshoptimizer/*/*meshoptimizer.*' | wc -l) ;;
+  esac
+  if [[ "$shipped" -ne "$expected" ]]; then
+    echo "::error::$id ships $shipped meshoptimizer libraries, not $expected"
     exit 1
   fi
 done

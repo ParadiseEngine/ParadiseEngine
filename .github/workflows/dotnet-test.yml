@@ -39,6 +39,7 @@ jobs:
       unaffected: ${{ steps.select.outputs.unaffected }}
       coyote: ${{ steps.select.outputs.coyote }}
       slang: ${{ steps.select.outputs.slang }}
+      meshoptimizer: ${{ steps.select.outputs.meshoptimizer }}
       aot: ${{ steps.select.outputs.aot }}
       ktx: ${{ steps.select.outputs.ktx }}
     steps:
@@ -161,6 +162,20 @@ jobs:
         run: python3 tools/slang/test_shader_manifest.py
       - name: Verify Slang diagnostics reach MSBuild with their file and line
         run: python3 tools/slang/test_shader_diagnostics.py
+
+  # The vendored meshoptimizer libraries are what their build script makes of the pinned source, here from
+  # another host than the one that committed them. Runs only when they, or the script, change.
+  meshoptimizer:
+    needs: changes
+    if: needs.changes.outputs.meshoptimizer == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rebuild every library and compare its bytes
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install "ziglang==$(jq -r .zig third_party/meshoptimizer/meshoptimizer.manifest.json)"
+          .venv/bin/python third_party/meshoptimizer/build.py --check
 
   # The full suite with a software Vulkan driver (lavapipe), so the WebGPU, PBR and UI GPU tests run
   # instead of skipping. PARADISE_REQUIRE_GPU=1 turns any "no adapter" skip into a failure and accepts
