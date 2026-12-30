@@ -5,8 +5,10 @@ This directory vendors prebuilt libktx binaries (KTX-Software 4.4.2) used for
 KTX2 texture transcoding:
 
 - osx-arm64/libktx.dylib
-- browser-wasm/ktx.a, a static wasm32 archive for the browser-wasm relink,
-  produced by build-browser-wasm.sh
+- browser-wasm/ktx.a, a static wasm32 archive for browser apps, with legacy
+  WebAssembly exceptions, produced by build-browser-wasm.sh legacy
+- browser-wasm-standard-eh/ktx.a, the same with standard WebAssembly exceptions,
+  produced by build-browser-wasm.sh standard
 
 KTX-Software is licensed under the Apache License, Version 2.0 (see LICENSE in
 this directory).
