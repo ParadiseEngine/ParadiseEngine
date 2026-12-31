@@ -251,6 +251,10 @@ optimize = true
   reads the primitive index; set `vertex_cache = false` for such a mesh, which keeps every draw's triangle order. The
   build does not guess from the model's alpha mode, since a material can be replaced after the cook. Vertex numbers
   change under any step, but `PbrMeshAssetType` renumbers them by first use when it loads a mesh anyway.
+- **The image can change by a few pixels.** The triangles are the same, but their new order can change the colour of
+  scattered pixels along triangle edges. In a full game on Dawn/Metal (Apple M3 Max, 1920x1080) up to 0.12% of the
+  pixels moved by more than 2 of 255 levels, a few of them by up to 78; with `vertex_cache = false` most of its scenes
+  matched exactly. Why the order shows there is not known. Compare such images with a tolerance, or keep the order.
 - **What it is worth.** `PbrMeshAssetType` already uploads vertices in first-use order, so `vertex_fetch` changes the
   built file and not what that loader uploads. Merging helps models exported without shared vertices; reordering helps
   those whose exporter left the triangles in authoring order. The build logs each mesh's vertex counts and simulated
@@ -273,6 +277,7 @@ levels of detail; no build step calls it yet.
 
 `OptimizedMeshImageTests` (Paradise.Runtime.Test) builds rigid and skinned models with and without the setting and
 compares the frames a GPU draws of them, which are equal: opaque, alpha tested and, with `vertex_cache = false`, blended.
+Those are small meshes in a plain scene, so the test does not show the edge pixels described above.
 
 Measured in a Release build on an arm64 Mac with models of [glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
 (`optimize = true` alone). ACMR is simulated transformed vertices per triangle, with a 16-entry FIFO cache emptied at each draw. The
