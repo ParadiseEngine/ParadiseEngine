@@ -27,6 +27,7 @@ internal sealed class PbrFrameData
     private readonly Dictionary<BatchKey, int> _batches = new(new BatchComparer());
     private long[] _pipelineKeys = new long[16];
     private readonly LodSelection _lods = new();
+    private readonly Dictionary<PbrMesh, MeshSize> _meshSizes = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<PbrMesh, MeshPath> _meshPaths = new(ReferenceEqualityComparer.Instance);
     private readonly ContentTally[] _content = new ContentTally[PbrPathReport.ReasonCount];
     private FrameDraw[] _sortScratch = [];
@@ -37,6 +38,9 @@ internal sealed class PbrFrameData
     private int _poseCount;
 
     public List<DrawUniformsGpu> Objects { get; } = [];
+
+    /// <summary>How large each of <see cref="Objects"/> is, while the scene culls by size.</summary>
+    public ObjectSizes Sizes { get; } = new();
     public List<FrameDraw> Opaque { get; } = [];
     public List<FrameDraw> Blend { get; } = [];
     /// <summary>Shadow casters that no camera pass reads: the opaque draws of <see cref="PbrInstance.ShadowsOnly"/>
@@ -66,10 +70,11 @@ internal sealed class PbrFrameData
         draw.Primitive.Skinned && CollectionsMarshal.AsSpan(Objects)[draw.ObjectIndex].Highlight.Y >= 0;
 
     /// <param name="jointPalettes">The whole joint palette, as the frame uploads it, which poses the skinned draws' boxes.</param>
+    /// <param name="viewHeight">The render height in pixels, which projected errors are measured on.</param>
     /// <param name="gpuPath"><see cref="PbrPathReason.None"/> where the scene asks for the GPU-driven path and the
     /// backend can draw it, or why not: <see cref="PbrPathReason.PathOff"/> or <see cref="PbrPathReason.NoIndirectFirstInstance"/>.</param>
     public void Extract(PbrScene scene, MaterialResourceCache materials, in Matrix4x4 view, in Matrix4x4 viewProjection,
-        ReadOnlySpan<Matrix4x4> jointPalettes, bool instancingEnabled, PbrPathReason gpuPath = PbrPathReason.PathOff,
+        ReadOnlySpan<Matrix4x4> jointPalettes, bool instancingEnabled, float viewHeight, PbrPathReason gpuPath = PbrPathReason.PathOff,
         bool gpuOcclusion = false)
     {
         Instancing = scene.Instancing;
@@ -89,6 +94,9 @@ internal sealed class PbrFrameData
         Array.Clear(_content);
         _lods.Begin(scene);
         var projectionScaleY = scene.Camera.Projection.M22;
+        var pixelScale = LodSelection.PixelScale(projectionScaleY, viewHeight);
+        _meshSizes.Clear();
+        Sizes.Begin(scene, SizeCulling.Of(scene.Visibility.MinScreenPixels, scene.Lod), SizeCulling.Of(scene.Visibility.MinShadowTexels, scene.Lod));
         foreach (var instance in scene.Instances)
         {
             var mesh = instance.Mesh;
@@ -123,10 +131,11 @@ internal sealed class PbrFrameData
                 Highlight = new Vector4(instance.Highlight, instance.JointOffset,
                     instance.GiMode == PbrGiMode.Disabled ? 1f : 0f, instance.ReceivesDecals ? 0f : 1f),
             });
+            var firstPose = _poseCount;
             var depth = Vector3.Transform(instance.Model.Translation, view).Z;
             var mirrored = instance.Model.GetDeterminant() < 0f;
             var levels = mesh.Lods.Length == 0 ? default
-                : _lods.Select(instance, scene.Lod, viewProjection, projectionScaleY);
+                : _lods.Select(instance, scene.Lod, viewProjection, projectionScaleY, viewHeight);
             if (!instance.ShadowsOnly)
             {
                 foreach (var primitive in mesh.Level(levels.Camera))
@@ -137,19 +146,83 @@ internal sealed class PbrFrameData
                     else Opaque.Add(draw);
                     content.Add(1, primitive.IndexCount / 3);
                 }
-                if (levels.Shared) continue;
             }
-            // A blended draw casts no shadow, so a shadow-only one draws nowhere.
-            foreach (var primitive in mesh.Level(levels.Shadow))
+            if (instance.ShadowsOnly || !levels.Shared)
             {
-                if (materials.IsBlend(primitive.MaterialId)) continue;
-                ShadowsOnly.Add(new FrameDraw(instance, primitive, depth, objectIndex, mirrored,
-                    Pose: Pose(primitive, instance.JointOffset, jointPalettes)));
-                if (instance.ShadowsOnly) content.Add(1, primitive.IndexCount / 3);
+                // A blended draw casts no shadow, so a shadow-only one draws nowhere.
+                foreach (var primitive in mesh.Level(levels.Shadow))
+                {
+                    if (materials.IsBlend(primitive.MaterialId)) continue;
+                    ShadowsOnly.Add(new FrameDraw(instance, primitive, depth, objectIndex, mirrored,
+                        Pose: Pose(primitive, instance.JointOffset, jointPalettes)));
+                    if (instance.ShadowsOnly) content.Add(1, primitive.IndexCount / 3);
+                }
             }
+            if (Sizes.Active) Sizes.Add(instance, SizeOf(instance, materials, firstPose), viewProjection, pixelScale);
         }
+        if (Sizes.Active) Sizes.End();
         // RH view space looks down -Z, so ascending depth is back-to-front.
         Blend.Sort(static (a, b) => a.ViewDepth.CompareTo(b.ViewDepth));
+    }
+
+    /// <summary>The sphere <paramref name="instance"/> is measured by: level 0's, as the GPU-driven path has it, or for a skinned
+    /// mesh the one around the poses from <paramref name="firstPose"/> on, which are the instance's draws'.</summary>
+    private SizeSphere SizeOf(PbrInstance instance, MaterialResourceCache materials, int firstPose)
+    {
+        if (!instance.CullWhenSmall) return default;
+        if (!_meshSizes.TryGetValue(instance.Mesh, out var mesh))
+        {
+            mesh = MeshSizeOf(instance.Mesh, materials);
+            _meshSizes.Add(instance.Mesh, mesh);
+        }
+        if (!(mesh.Camera || mesh.Shadow)) return default;
+        var sphere = mesh.Sphere;
+        if (mesh.Skinned)
+        {
+            var min = mesh.RigidMin;
+            var max = mesh.RigidMax;
+            for (var pose = firstPose; pose < _poseCount; pose++)
+            {
+                if (float.IsNaN(_poseMin[pose].X)) return default;
+                min = Vector3.Min(min, _poseMin[pose]);
+                max = Vector3.Max(max, _poseMax[pose]);
+            }
+            if (!(min.X <= max.X)) return default;
+            sphere = new Vector4((min + max) * 0.5f, (max - min).Length() * 0.5f);
+        }
+        LodSelection.WorldSphere(sphere, instance.Model, out var center, out var radius, out _);
+        return new SizeSphere(center, radius, mesh.Camera, mesh.Shadow);
+    }
+
+    /// <summary>What <paramref name="mesh"/>'s size is measured by, and which views may trust it: those where no primitive of
+    /// any level is placed beyond its uploaded bounds, or has none.</summary>
+    private static MeshSize MeshSizeOf(PbrMesh mesh, MaterialResourceCache materials)
+    {
+        var size = new MeshSize { Camera = true, Shadow = true, RigidMin = new Vector3(float.PositiveInfinity), RigidMax = new Vector3(float.NegativeInfinity) };
+        for (var level = 0; level <= mesh.Lods.Length; level++)
+        {
+            foreach (var primitive in mesh.Level(level))
+            {
+                if (primitive.Dynamic || (!primitive.Skinned && primitive.LocalMin == default && primitive.LocalMax == default)) return default;
+                size.Camera &= materials.PreservesMeshBounds(primitive.MaterialId);
+                size.Shadow &= !materials.Displaces(primitive.MaterialId);
+                size.Skinned |= primitive.Skinned;
+                if (primitive.Skinned || level > 0) continue;
+                size.RigidMin = Vector3.Min(size.RigidMin, primitive.LocalMin);
+                size.RigidMax = Vector3.Max(size.RigidMax, primitive.LocalMax);
+            }
+        }
+        return size.Skinned || LodSelection.TryLocalSphere(mesh.Primitives, out size.Sphere) ? size : default;
+    }
+
+    private struct MeshSize
+    {
+        public Vector4 Sphere;
+        public Vector3 RigidMin;
+        public Vector3 RigidMax;
+        public bool Camera;
+        public bool Shadow;
+        public bool Skinned;
     }
 
     /// <summary>The object-space box of every vertex the stock shaders place for a skinned draw this frame; false where

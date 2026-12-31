@@ -148,6 +148,44 @@ public class MotionVectorsTests
     }
 
     [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task An_instance_left_out_for_its_size_returns_with_its_motion_history(bool gpuDriven, bool occlusion)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Size, Size);
+        var scene = Scene(pbr, gpuDriven: gpuDriven);
+        scene.Visibility.OcclusionEnabled = occlusion;
+        // The unit quad's sphere covers 45 pixels: its level by error is 1 at 32 pixels a unit and one allowed, 0 at half.
+        var fine = scene.Instances[0].Mesh.Primitives[0];
+        var instance = new PbrInstance { Mesh = new PbrMesh([fine]) { Lods = [PbrMeshLod.ByError([fine with { }], 0.025f)] } };
+        scene.Instances[0] = instance;
+        pbr.Pipeline.Add(new ProbeFeature(backend));
+        pbr.RenderFrame(scene);
+        pbr.RenderFrame(scene);
+        await Assert.That(Center(backend).Z).IsEqualTo(255f);
+
+        scene.Visibility.MinScreenPixels = 100f;
+        for (var frame = 0; frame < 2; frame++)
+        {
+            pbr.RenderFrame(scene);
+            await Assert.That(Center(backend).Z).IsEqualTo(0f);
+        }
+
+        // It returns as it moves, at another level: its motion is the move's.
+        scene.Visibility.MinScreenPixels = 1f;
+        scene.Lod.MaxErrorPixels = 0.5f;
+        instance.Model = Matrix4x4.CreateTranslation(0.25f, 0.125f, 0f);
+        pbr.RenderFrame(scene);
+        var moving = Center(backend);
+        await Assert.That(moving.X).IsBetween(190f, 192f);
+        await Assert.That(moving.Y).IsBetween(95f, 97f);
+        await Assert.That(moving.Z).IsEqualTo(255f);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task Camera_motion_and_projection_jitter_are_included(bool gpuDriven)

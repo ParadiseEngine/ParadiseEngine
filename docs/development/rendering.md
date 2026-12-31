@@ -258,12 +258,24 @@ draw, culled or not, so a draw entering the view keeps its history: keep the cap
 bucket. `MotionVectorsCullingTests` compares frames with culling on and off texel for texel; see
 [culling](../../src/Rendering/Paradise.Rendering.Pbr/MOTION_VECTORS.md#culling).
 
-Levels of detail are chosen in frame extraction (`LodSelection`), before any of this: a
+Levels of detail are chosen in frame extraction (`LodSelection`), by projected size or by projected error where the
+mesh's levels carry one (`PbrMeshLod.GeometricError`), before any of this: a
 `PbrMesh.Lods` level replaces the instance's primitives in every list it reaches, so batching,
 culling and motion history see an ordinary draw of the same `PbrInstance`. GPU-driven instances
 select theirs on the GPU instead (see below). When the shadow
 level differs from the camera's, the camera draws carry `FrameDraw.CastsShadow = false` and the
 shadow level's opaque primitives join `PbrFrameData.ShadowsOnly`.
+
+Culling by size (`PbrVisibility.MinScreenPixels`, `MinShadowTexels`, #646) is decided per object, not per draw.
+Extraction measures each CPU-path object once (`ObjectSizes`: level 0's sphere, or a skinned object's posed boxes) and decides
+the camera's; `FrustumCullingFeature` puts the verdict in `VisibilityFrameData`, which every camera pass reads. The object
+stays in `Opaque`: motion history, shadow casters and ray tracing walk that list. `ShadowFeature` decides each view's while
+recording it, after the frustum's test, and `ShadowSizeMemory` keeps the decisions. Preserve these:
+
+- `SizeCulling.Culls` and `gpuTooSmall` are one rule, and what counts as remembered is part of it: nothing on the first
+  frame of the setting, the object, or the view. A view keeps what it decided of an object that is outside it.
+- A kept shadow view holds what an earlier decision drew. Anything a decision reads that the cache does not compare must
+  redraw it: the rule invalidates the cache, and `CullWhenSmall` is part of a caster's state.
 
 `PbrInstance.ShadowsOnly` instances never enter the camera's draw lists: no prepass, main,
 occlusion or motion-vector draw sees them, so screen-space reflections, SSAO and contact shadows
@@ -883,10 +895,16 @@ Preserve these contracts:
   group table, selects every live slot's camera and shadow levels as `LodSelection` does (level 0's
   bounding sphere in `GpuMesh.lodSphere`, `PbrLod`'s biases, hysteresis and forced level, the
   instance's `LodBias`), keeping them per slot in `LodStateBuffer` as hysteresis' memory, then
-  appends every live slot whose bounds the camera's frustum keeps to the groups of its camera level.
+  appends every live slot whose bounds the camera's frustum keeps, and that is not too small, to the groups of its camera
+  level. The tables are static: `GpuLevel.threshold` is a level's authored size or its error (`GpuMeshLevelsByError`), and what
+  follows the frame, the projection, the render height and the pixels allowed, is in `GpuCullUniforms.lodError`. Bit 17 of a
+  slot's state says the camera left it out for its size; occlusion's second phase treats such a slot as not visible, so it
+  draws in the frame it returns in.
   A new slot starts without remembered levels, as does every slot when the scene object changes. `Shadow.CullGpu` (`Shaders/gpuShadowCull.slang`, declared by `GpuShadowCasters`, which
   `ShadowFeature` owns, once it has planned the frame's views) does the same for every admitted shadow view, one thread per slot
-  and view, with `CasterCullingEnabled` and its own records and visible lists. Bounds enclose every
+  and view, with `CasterCullingEnabled` and its own records and visible lists. A frame with `MinShadowTexels` or
+  `CountCulled` runs `cullShadowViewsBySize` instead, whose view records and slot bits cost 0.2 to 0.3 ms at 108 views of 37,501
+  slots (RX 6900 XT) even where nothing is small: keep them out of `cullShadowViews`. The program binds eight storage buffers, all there are. Bounds enclose every
   level of the mesh, and the test is `Visibility.IntersectsFrustum`'s. Passes draw each group with
   one `DrawIndexedIndirect` whose first instance is the group's slice; they declare the arguments as
   a read and bind the store and visible list through the graph. Every pass draws its groups through

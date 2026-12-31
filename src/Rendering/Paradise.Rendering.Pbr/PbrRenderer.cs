@@ -706,10 +706,21 @@ public sealed partial class PbrRenderer : IDisposable
     private void ValidateLods(PbrMesh mesh)
     {
         var finer = float.PositiveInfinity;
+        var finerError = 0f;
         foreach (var lod in mesh.Lods)
         {
             ArgumentNullException.ThrowIfNull(lod, nameof(mesh));
-            if (!(lod.ScreenSize > 0f && lod.ScreenSize < finer))
+            if (lod.GeometricError.HasValue != LodSelection.ByError(mesh))
+                throw new ArgumentException("Every level of detail of a mesh carries a geometric error, or none does.", nameof(mesh));
+            if (lod.GeometricError is { } error)
+            {
+                if (!(float.IsFinite(error) && error >= finerError))
+                    throw new ArgumentException(
+                        $"Level-of-detail geometric errors must be finite, not negative and not decrease from level to level; found {error} after {finerError}.",
+                        nameof(mesh));
+                finerError = error;
+            }
+            else if (!(lod.ScreenSize > 0f && lod.ScreenSize < finer))
                 throw new ArgumentException(
                     $"Level-of-detail screen sizes must be positive and decrease from level to level; found {lod.ScreenSize} after {finer}.",
                     nameof(mesh));
@@ -790,7 +801,7 @@ public sealed partial class PbrRenderer : IDisposable
         var gpuOcclusion = scene.Visibility.OcclusionEnabled && Pipeline.IsEnabled(PbrFeatures.OcclusionCulling.Id);
         _palettesCaptured = true;
         _ctx.Frame.Extract(scene, Materials, _ctx.View, _ctx.ViewProjection, _ctx.JointPalettes,
-            Pipeline.IsEnabled(PbrFeatures.Instancing.Id), gpuPath, gpuOcclusion);
+            Pipeline.IsEnabled(PbrFeatures.Instancing.Id), _ctx.Height, gpuPath, gpuOcclusion);
         var opaque = _ctx.Opaque;
         _ctx.EnsureDrawCapacity(_ctx.Frame.DrawCount);
 

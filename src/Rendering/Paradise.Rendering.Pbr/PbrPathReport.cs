@@ -115,6 +115,53 @@ public enum PbrGeometryPass : byte
     OccluderDepth,
 }
 
+/// <summary>The kinds of view that cull, as <see cref="PbrCullCounts"/> counts them.</summary>
+public enum PbrCullView : byte
+{
+    /// <summary>The camera, whose verdict its every pass shares.</summary>
+    Camera,
+
+    /// <summary>A sun's cascades.</summary>
+    Cascades,
+
+    /// <summary>Spot lights' views and point lights' faces.</summary>
+    LocalShadows,
+}
+
+/// <summary>Why a view leaves a draw out, the first that applies in the order of the values.</summary>
+public enum PbrCullReason : byte
+{
+    /// <summary>Outside the view.</summary>
+    Frustum,
+
+    /// <summary>Too small on it (<see cref="PbrVisibility.MinScreenPixels"/>, <see cref="PbrVisibility.MinShadowTexels"/>).</summary>
+    Size,
+
+    /// <summary>Behind other geometry; the camera's views alone.</summary>
+    Occlusion,
+}
+
+/// <summary>Draws the culling left out, one a primitive of an instance's level and a view it was left out of.</summary>
+/// <remarks>A shadow view that keeps its tile (see SHADOWS.md) culls nothing, so it counts nothing.</remarks>
+public struct PbrCullCounts
+{
+    public const int ViewCount = (int)PbrCullView.LocalShadows + 1;
+    public const int ReasonCount = (int)PbrCullReason.Occlusion + 1;
+
+    private Table _counts;
+
+    /// <summary>The draws <paramref name="view"/> left out for <paramref name="reason"/>.</summary>
+    public readonly int this[PbrCullView view, PbrCullReason reason] => _counts[(int)view * ReasonCount + (int)reason];
+
+    internal void Add(PbrCullView view, PbrCullReason reason, int draws) => _counts[(int)view * ReasonCount + (int)reason] += draws;
+
+    [InlineArray(ViewCount * ReasonCount)]
+    private struct Table
+    {
+        private int _element;
+    }
+}
+
 /// <summary>How a draw call reaches the GPU.</summary>
 public enum PbrDrawPath : byte
 {
@@ -195,6 +242,10 @@ public struct PbrPathReport
     private RunTable _runs;
     private RecordTable _records;
     private PipelineTable _pipelines;
+
+    /// <summary>What the frame's views left out on the CPU path. What the GPU decides, for GPU-driven instances and by occlusion,
+    /// is <see cref="PbrRenderer.TryReadGpuCulled"/>'s.</summary>
+    public PbrCullCounts Culled { get; internal set; }
 
     /// <summary>Whether the frame ran the GPU-driven path: the scene asked for it and the backend and instancing allow it.</summary>
     public bool GpuDriven { get; internal set; }

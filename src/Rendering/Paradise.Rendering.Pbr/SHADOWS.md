@@ -106,6 +106,14 @@ that cube, and its faces test only those. In the benchmark's 12,500-instance fie
 shadowed point lights this cut graph compile from 28 ms to 6 ms (#506 item 4). Casters left off the
 list count in `CulledDrawCount` for every face, as casters each face rejects do.
 
+`scene.Visibility.MinShadowTexels` (0, off, by default) also leaves out of a view a caster inside it whose projected
+diameter is below that many of the view's own texels (#646): each cascade, spot light and face for itself, whatever the
+camera decides, with `scene.Lod.Hysteresis` around the minimum and `PbrInstance.CullWhenSmall` to exempt a caster.
+`SmallDrawCount` counts them on the CPU path. A view remembers what it decided of each caster by its light and face
+(`ShadowSizeMemory`; GPU-driven casters in a bit a slot and view), so views and casters that change places keep their memory.
+It saves the atlas little and costs each view's cull a little more; in the benchmark's field it was no gain with many
+local views ([the figures](../Paradise.Rendering.Pbr.Benchmarks/README.md#levels-by-error-and-culling-by-size-646)). Measure before turning it on.
+
 ## View budget (#583)
 
 `ShadowFeature.ViewBudget` is the most views a frame plans: 384 by default, 64 point lights' faces, and at most
@@ -196,7 +204,18 @@ are 229,582 draws. What they cost is the native calls they become:
 
 So a scene of thousands of meshes under many shadowed lights reaches a limit, and loses its least important shadows,
 where it lost the device: the benchmark's 4,000 meshes under 60 shadowed point lights have 268 of 364 views with
-multi-draw and 40 without. Multi-draw is still the faster on Dawn's Direct3D 12 (27 against 82 ms of `Submit` at 382
+multi-draw and 40 without. **Levels of detail count here too**: every level is a group of its own a primitive, and the
+visible lists have room for every instance at every level, so the limits fall as levels are added, drawn or not. The
+views those 4,000 meshes get, 12,500 instances under a sun and 63 shadowed point lights that ask for 382 (RX 6900 XT, #646):
+
+| Levels a mesh | Groups | Dawn (D3D12), multi-draw | Vulkan, multi-draw | Either, without |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 3,817 | 340 | 382 | 136 |
+| 3 | 11,449 | 268 | 364 | 40 |
+| 6 | 22,897 | 178 | 178 | 22 |
+
+With 200 meshes all 382 fit at six levels too. A scene of thousands of meshes under many shadowed lights therefore
+wants few generated levels a mesh. Multi-draw is still the faster on Dawn's Direct3D 12 (27 against 82 ms of `Submit` at 382
 views), and on by default.
 
 ## Kept local views (#523)
@@ -226,7 +245,7 @@ move with the camera and are drawn every frame.
   first of these causes:
   - **Unkept:** it has no tile to keep. That is its first frame, a light newly admitted or given back
     its shadow, a frame that drew it but was not submitted, the atlas recreated, the feature switched
-    on, or `InvalidateKeptViews()`.
+    on, another `MinShadowTexels` (or `Lod.Hysteresis` while it is set), or `InvalidateKeptViews()`.
   - **Tile:** its tile moved or changed size, through an atlas repack or a new resolution.
   - **Light:** its projection changed: the light moved or turned, or its cone or range changed.
   - **GpuDriven:** GPU-driven casters reach it now, or did when it was last drawn. The CPU cannot see
@@ -237,7 +256,8 @@ move with the camera and are drawn every frame.
     every local view is drawn. A skinned caster's posed box culls it from views each frame, but the
     cache does not yet compare poses between frames, so it still redraws them.
   - **Casters:** a changed caster's box meets its frustum. A change of mesh, level of detail or material arrives as
-    another `PbrPrimitive` and counts as one caster leaving and another appearing. A masked caster under parallax
+    another `PbrPrimitive` and counts as one caster leaving and another appearing. While small casters are left out, a change of
+    `CullWhenSmall` counts too. A masked caster under parallax
      counts as changed in a frame whose camera moved: it is cut out by what the camera sees of its height map.
 - **What the feature cannot see.** A mesh's vertices or a material's textures written in place, behind
   `PbrPrimitive` and the material cache, change nothing it compares. Call

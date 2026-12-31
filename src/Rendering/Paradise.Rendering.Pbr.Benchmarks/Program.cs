@@ -80,7 +80,7 @@ static void Run(Options options)
         new("GPU-driven, occlusion, multi-draw", GpuDriven: true, Occlusion: true, MultiDraw: true),
     ];
 
-    Console.WriteLine($"{options.Meshes} meshes x 3 levels, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, "
+    Console.WriteLine($"{options.Meshes} meshes x {options.Levels} levels, {options.Width}x{options.Height}, {options.Frames} frames after {options.Warmup} warm-up, "
         + (options.Mode == FrameMode.Continuous ? $"continuous, {options.InFlight} in flight." : "isolated, medians."));
     Console.WriteLine(options.Moving > 0 ? $"{options.Moving} instances move every frame." : "Static scene.");
     Console.WriteLine($"Scene: {options.Describe()}.");
@@ -181,6 +181,8 @@ static Result? Measure(Options options, string backendName, Configuration config
     var content = StressScene.Build(pbr, options, instanceCount);
     var shadowCache = new ShadowCacheReport(pbr, options);
     var scene = content.Scene;
+    // Counting costs the cull passes a little, so only a run that prints the counts does.
+    pbr.Pipeline.Find<GpuDrivenFeature>()!.CountCulled = options.Report;
     scene.Visibility.GpuDriven = configuration.GpuDriven;
     scene.Visibility.OcclusionEnabled = configuration.Occlusion;
     var fence = backend.CreateBuffer(new BufferDesc("StressFence", 4, BufferUsage.CopySrc | BufferUsage.Storage));

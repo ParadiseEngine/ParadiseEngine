@@ -49,8 +49,8 @@ public class GpuTablesTests
             ShaderMirror.Storage(program, "meshes", ref mesh)
                 .Field("firstLevel", ref mesh.FirstLevel)
                 .Field("levelCount", ref mesh.LevelCount)
+                .Field("flags", ref mesh.Flags)
                 .Padding("padding0")
-                .Padding("padding1")
                 .Field("boundsMin", ref mesh.BoundsMin)
                 .Field("boundsMax", ref mesh.BoundsMax)
                 .Field("lodSphere", ref mesh.LodSphere)
@@ -60,7 +60,7 @@ public class GpuTablesTests
                 .Field("firstGroup", ref level.FirstGroup)
                 .Field("mirroredFirstGroup", ref level.MirroredFirstGroup)
                 .Field("groupCount", ref level.GroupCount)
-                .Field("screenSize", ref level.ScreenSize)
+                .Field("threshold", ref level.Threshold)
                 .End();
             var group = default(GpuGroupGpu);
             ShaderMirror.Storage(program, "groups", ref group)

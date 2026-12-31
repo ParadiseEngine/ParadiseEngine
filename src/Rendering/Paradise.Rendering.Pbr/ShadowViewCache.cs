@@ -24,7 +24,8 @@ public record struct ShadowCacheStatistics
     public int Forced;
 
     /// <summary>Views with no tile to keep: their first frame, a light newly admitted or given back its
-    /// shadow, a frame that drew the view but was not submitted, the atlas recreated or the feature switched on.</summary>
+    /// shadow, a frame that drew the view but was not submitted, the atlas recreated, the feature switched on, or another
+    /// <see cref="PbrVisibility.MinShadowTexels"/>.</summary>
     public int Unkept;
 
     /// <summary>Views whose tile moved or changed size: an atlas repack, or a local light's resolution changing.</summary>
@@ -108,6 +109,8 @@ internal sealed class ShadowViewCache
         public Matrix4x4 Model;
         // Covers other texels than in the frame before, where it stands.
         public bool Recut;
+        // Drawn whatever its size, while the views cull small casters.
+        public bool AnySize;
     }
 
     // A view that passed every test but the casters': kept unless a changed caster reaches it.
@@ -298,7 +301,9 @@ internal sealed class ShadowViewCache
     /// same model, as a skinned caster's do.</param>
     /// <param name="recut">Whether its material cuts it out elsewhere than in the last submitted frame: the views it reaches are
     /// drawn, as if it had moved.</param>
-    public void AddCaster(PbrInstance instance, PbrPrimitive primitive, in Matrix4x4 model, bool displaced = false, bool recut = false)
+    /// <param name="anySize">Whether it is exempt from the views' culling by size; a change counts as a move.</param>
+    public void AddCaster(PbrInstance instance, PbrPrimitive primitive, in Matrix4x4 model, bool displaced = false, bool recut = false,
+        bool anySize = false)
     {
         var position = _currentCount++;
         ref var state = ref _current[position];
@@ -306,6 +311,7 @@ internal sealed class ShadowViewCache
         state.Primitive = primitive;
         state.Model = model;
         state.Recut = recut;
+        state.AnySize = anySize;
         if (displaced || !HasBox(primitive, in model)) _currentUnbounded = true;
         Compare(position);
     }
@@ -471,7 +477,7 @@ internal sealed class ShadowViewCache
             _shiftStart = position;
             return;
         }
-        if (now.Model == then.Model && !now.Recut) return;
+        if (now.Model == then.Model && !now.Recut && now.AnySize == then.AnySize) return;
         if (_changed.Length == _changedCount) Array.Resize(ref _changed, DrawBufferCapacity.Grow(_changed.Length, _changedCount + 1));
         _changed[_changedCount++] = position;
     }
@@ -620,7 +626,7 @@ internal sealed class ShadowViewCache
             if (_committedIndex.TryGetValue(new CasterKey(now.Instance, now.Primitive), out var then) && !_matched[then])
             {
                 _matched[then] = true;
-                if (now.Model != _committed[then].Model || now.Recut) done = Reaches(in _committed[then]) || Reaches(in now);
+                if (now.Model != _committed[then].Model || now.Recut || now.AnySize != _committed[then].AnySize) done = Reaches(in _committed[then]) || Reaches(in now);
             }
             else
             {

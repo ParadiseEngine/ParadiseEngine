@@ -21,15 +21,24 @@ internal sealed class GpuShadowCasters : IDisposable
     private BufferHandle _views;
     private int _viewCapacity;
     private byte[] _viewStaging = [];
-    private Matrix4x4[] _viewMatrices = [];
+    private ShadowCullViewGpu[] _cullViews = [];
     private BindGroupLayoutDesc? _cullGroup;
     private ComputePipelineHandle _reset;
     private ComputePipelineHandle _cull;
+    // The program that also culls by size or counts, built when a frame first asks for either.
+    private ComputePipelineHandle _cullBySize;
+    private bool _bySize;
     private BufferHandle _cullUniforms;
     private ShadowCullUniformsGpu _counts;
     private GrowableBuffer _viewProjections;
     private GrowableBuffer _arguments;
     private GrowableBuffer _visible;
+    // A bit for each slot in a row for each view: the slots the view left out for their size (ShadowSizeMemory).
+    private GrowableBuffer _small;
+    private int _smallWordsPerRow;
+    // By row, whether a submitted frame's cull wrote it.
+    private bool[] _smallWritten = [];
+    private readonly List<int> _smallRows = [];
 
     public GpuShadowCasters(PbrContext ctx) => _ctx = ctx;
 
@@ -70,17 +79,23 @@ internal sealed class GpuShadowCasters : IDisposable
     /// <summary>The indirect records, one per view and group.</summary>
     public BufferHandle ArgumentBuffer => _arguments.Buffer;
 
+    /// <summary>The slots each view left out for their size, <see cref="SmallWordsPerRow"/> words a row of <see cref="ShadowSizeMemory"/>.</summary>
+    internal BufferHandle SmallBuffer => _small.Buffer;
+    internal int SmallWordsPerRow => _smallWordsPerRow;
+
     /// <summary>The visible lists, one per view.</summary>
     public BufferHandle VisibleBuffer => _visible.Buffer;
 
     /// <summary>Declares this frame's cull over <paramref name="views"/> and binds group 0 of the caster
     /// program on <paramref name="atlas"/>; nothing when <paramref name="gpu"/> is inactive.</summary>
     public void Declare(FrameGraph graph, FrameGraph.PassBuilder atlas, in GpuDrivenFrameData gpu, List<ShadowView> views,
-        bool casterCulling)
+        bool casterCulling, SizeCulling size, ShadowSizeMemory memory)
     {
         _gpu = gpu;
+        _smallRows.Clear();
+        if (!gpu.Active || !size.Active) Array.Clear(_smallWritten);
         if (!gpu.Active) return;
-        var (arguments, visible) = DeclareCull(graph, views, casterCulling);
+        var (arguments, visible) = DeclareCull(graph, views, casterCulling, size, memory);
         if (_program is null)
         {
             _program = ShaderPrograms.WithDynamicBinding(_ctx.Shaders.Load(CasterProgram), 0, 2);
@@ -110,6 +125,8 @@ internal sealed class GpuShadowCasters : IDisposable
 
     private const string CasterProgram = "Shaders.shadowGpu";
     private const string CullProgram = "Shaders.gpuShadowCull";
+    private const string CullEntryPoint = "cullShadowViews";
+    private const string CullBySizeEntryPoint = "cullShadowViewsBySize";
 
     private PipelineHandle CreateCasterPipeline(ShaderProgramDesc program) => _ctx.Renderer.CreateDepthOnlyPipeline(program,
         TextureFormat.Depth32Float, ShaderPrograms.PositionOnlyLayout(_ctx.Programs.MeshStride));
@@ -118,7 +135,8 @@ internal sealed class GpuShadowCasters : IDisposable
     {
         var renderer = _ctx.Renderer;
         EnginePrograms.Swap(renderer, ref _reset, renderer.CreateComputePipeline(program, "resetArguments"));
-        EnginePrograms.Swap(renderer, ref _cull, renderer.CreateComputePipeline(program, "cullShadowViews"));
+        EnginePrograms.Swap(renderer, ref _cull, renderer.CreateComputePipeline(program, CullEntryPoint));
+        if (_cullBySize.IsValid) EnginePrograms.Swap(renderer, ref _cullBySize, renderer.CreateComputePipeline(program, CullBySizeEntryPoint));
     }
 
     /// <summary>Rebuilds the pipelines built so far from a replaced program; those not built yet load it when first needed.</summary>
@@ -154,12 +172,38 @@ internal sealed class GpuShadowCasters : IDisposable
         public PipelineHandle Pipeline(in GpuDrawGroup group) => pipeline;
     }
 
-    private (GraphBuffer Arguments, GraphBuffer Visible) DeclareCull(FrameGraph graph, List<ShadowView> views, bool casterCulling)
+    /// <summary>Where <see cref="ArgumentBuffer"/> holds what the last cull left out, <see cref="GpuDrivenFeature.CulledCountBytes"/>
+    /// of it; zero where no cull ran.</summary>
+    internal ulong CulledCountOffset => _gpu.Active ? (ulong)_counts.Views * _counts.Groups * OcclusionCullingFeature.IndirectStride : 0;
+
+    /// <summary>The rows the last cull wrote hold what it decided once it ran.</summary>
+    public void EndFrame(bool submitted)
+    {
+        if (submitted)
+            foreach (var row in _smallRows) _smallWritten[row] = true;
+        _smallRows.Clear();
+    }
+
+    /// <summary>Sizes the bits for the rows and slots, whose contents a new buffer or layout loses.</summary>
+    private void PrepareSmall(SizeCulling size, ShadowSizeMemory memory)
+    {
+        var words = size.Active ? (_gpu.SlotCapacity + 31) / 32 : 0;
+        var rows = size.Active ? memory.RowCount : 0;
+        var before = _small.Buffer;
+        _small.Ensure(_ctx.Renderer, "PbrGpuShadowSmall", (ulong)rows * (ulong)words * sizeof(uint));
+        if (_smallWritten.Length < rows) Array.Resize(ref _smallWritten, DrawBufferCapacity.Grow(_smallWritten.Length, rows));
+        if (before != _small.Buffer || words != _smallWordsPerRow) Array.Clear(_smallWritten);
+        _smallWordsPerRow = words;
+    }
+
+    private (GraphBuffer Arguments, GraphBuffer Visible) DeclareCull(FrameGraph graph, List<ShadowView> views, bool casterCulling,
+        SizeCulling size, ShadowSizeMemory memory)
     {
         if (!_reset.IsValid)
         {
             var program = _ctx.Shaders.Load(CullProgram);
             ShaderStruct.VerifyUniform<ShadowCullUniformsGpu>(program, "cull");
+            ShaderStruct.VerifyStorage<ShadowCullViewGpu>(program, "cullViews");
             GpuDrivenFeature.ValidateInstances(program);
             _cullGroup = ShaderPrograms.FindGroup(program, 0);
             CreateCullPipelines(program);
@@ -168,6 +212,10 @@ internal sealed class GpuShadowCasters : IDisposable
         }
         var count = views.Count;
         var renderer = _ctx.Renderer;
+        _bySize = size.Active || _gpu.CountCulled;
+        if (_bySize && !_cullBySize.IsValid)
+            _cullBySize = renderer.CreateComputePipeline(_ctx.Shaders.Load(CullProgram), CullBySizeEntryPoint);
+        PrepareSmall(size, memory);
         _counts = new ShadowCullUniformsGpu
         {
             Slots = (uint)_gpu.SlotCount,
@@ -176,14 +224,31 @@ internal sealed class GpuShadowCasters : IDisposable
             VisibleCapacity = (uint)_gpu.VisibleCapacity,
             Tables = _gpu.Tables.Offsets,
             FrustumCulling = casterCulling ? 1u : 0u,
+            MinTexels = size.Minimum,
+            Hysteresis = size.Hysteresis,
+            Frame = _gpu.Frame,
+            SmallWords = (uint)_smallWordsPerRow,
+            CountCulled = _gpu.CountCulled ? 1u : 0u,
         };
         renderer.UpdateBuffer<ShadowCullUniformsGpu>(_cullUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref _counts, 1));
-        if (_viewMatrices.Length < count) _viewMatrices = new Matrix4x4[DrawBufferCapacity.Grow(_viewMatrices.Length, count)];
-        for (var view = 0; view < count; view++) _viewMatrices[view] = views[view].Vp;
-        _viewProjections.Write<Matrix4x4>(renderer, "PbrGpuShadowViewProjections", _viewMatrices.AsSpan(0, count));
+        if (_cullViews.Length < count) _cullViews = new ShadowCullViewGpu[DrawBufferCapacity.Grow(_cullViews.Length, count)];
+        for (var view = 0; view < count; view++)
+        {
+            ref var cullView = ref _cullViews[view];
+            cullView = new ShadowCullViewGpu { ViewProj = views[view].Vp, Local = views[view].Perspective ? 1u : 0u };
+            if (!size.Active) continue;
+            var row = memory.RowOf(view);
+            if (memory.IsNew(view)) _smallWritten[row] = false;
+            cullView.TexelScale = ShadowFeature.TexelScale(views[view]);
+            cullView.SmallRow = (uint)row;
+            cullView.Remembers = _smallWritten[row] ? 1u : 0u;
+            _smallRows.Add(row);
+        }
+        _viewProjections.Write<ShadowCullViewGpu>(renderer, "PbrGpuShadowCullViews", _cullViews.AsSpan(0, count));
         var argumentBytes = (ulong)count * (ulong)_gpu.GroupCount * OcclusionCullingFeature.IndirectStride;
         var visibleBytes = (ulong)count * (ulong)_gpu.VisibleCapacity * sizeof(uint);
-        _arguments.Ensure(renderer, "PbrGpuShadowArguments", argumentBytes, BufferUsage.Indirect,
+        var cullBytes = argumentBytes + GpuDrivenFeature.CulledCountBytes;
+        _arguments.Ensure(renderer, "PbrGpuShadowArguments", cullBytes, BufferUsage.Indirect,
             most: (ulong)MaxRecords * OcclusionCullingFeature.IndirectStride);
         _visible.Ensure(renderer, "PbrGpuShadowVisible", visibleBytes, most: (ulong)MaxVisibleBytes);
         var arguments = graph.ImportBuffer(_arguments.Buffer, GraphResourceScope.GraphOnly);
@@ -197,9 +262,10 @@ internal sealed class GpuShadowCasters : IDisposable
                 GraphBinding.Buffer(2, tables.Buffer, 0, tables.Bytes),
                 GraphBinding.TrackedBuffer(3, _gpu.Draws, 0, _gpu.DrawBytes),
                 GraphBinding.Buffer(4, _viewProjections.Buffer, 0, _viewProjections.Bytes),
-                GraphBinding.TrackedBuffer(5, arguments, 0, argumentBytes, write: true),
+                GraphBinding.TrackedBuffer(5, arguments, 0, cullBytes, write: true),
                 GraphBinding.TrackedBuffer(6, visible, 0, visibleBytes, write: true),
                 GraphBinding.TrackedBuffer(7, _gpu.LodStates, 0, _gpu.LodStateBytes),
+                GraphBinding.TrackedBuffer(8, graph.ImportBuffer(_small.Buffer, GraphResourceScope.GraphOnly), 0, _small.Bytes, write: true),
             ])
             .Record(this, RecordCull);
         return (arguments, visible);
@@ -212,7 +278,7 @@ internal sealed class GpuShadowCasters : IDisposable
         var counts = self._counts;
         encoder.SetComputePipeline(self._reset);
         encoder.Dispatch(new DispatchCommand((counts.Groups * counts.Views + 63) / 64, 1, 1));
-        encoder.SetComputePipeline(self._cull);
+        encoder.SetComputePipeline(self._bySize ? self._cullBySize : self._cull);
         encoder.Dispatch(new DispatchCommand((counts.Slots + 63) / 64, counts.Views, 1));
     }
 
@@ -223,9 +289,11 @@ internal sealed class GpuShadowCasters : IDisposable
         if (_views.IsValid) renderer.DestroyBuffer(_views);
         if (_reset.IsValid) renderer.DestroyComputePipeline(_reset);
         if (_cull.IsValid) renderer.DestroyComputePipeline(_cull);
+        if (_cullBySize.IsValid) renderer.DestroyComputePipeline(_cullBySize);
         if (_cullUniforms.IsValid) renderer.DestroyBuffer(_cullUniforms);
         _viewProjections.Dispose(renderer);
         _arguments.Dispose(renderer);
         _visible.Dispose(renderer);
+        _small.Dispose(renderer);
     }
 }
