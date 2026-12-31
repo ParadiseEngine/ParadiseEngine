@@ -492,8 +492,9 @@ internal static class MeshReferenceStep
         {
             case MeshSlot.Mesh:
                 if (Mesh(cooked, slot, context.Source, resolution.Path, errors) is not { } rigid) return true;
+                if (Optimized(context, rigid, errors) is not { } rigidMesh) return true;
 
-                blob = Paradise.Assets.Mesh.MeshBlobFormat.Write(rigid);
+                blob = Paradise.Assets.Mesh.MeshBlobFormat.Write(rigidMesh);
                 break;
 
             case MeshSlot.SkinnedMesh:
@@ -521,7 +522,9 @@ internal static class MeshReferenceStep
                     return true;
                 }
 
-                blob = Paradise.Assets.Mesh.MeshBlobFormat.Write(skinned with { Skin = skinned.Skin! with { Skeleton = skeletonPath } });
+                if (Optimized(context, skinned, errors) is not { } skinnedMesh) return true;
+
+                blob = Paradise.Assets.Mesh.MeshBlobFormat.Write(skinnedMesh with { Skin = skinned.Skin! with { Skeleton = skeletonPath } });
                 break;
 
             case MeshSlot.Skeleton:
@@ -587,6 +590,49 @@ internal static class MeshReferenceStep
 
         context.Output.WriteAllBytes("/" + context.Source, blob);
         return true;
+    }
+
+    /// <summary>What shapes a mesh besides its files: the converter and Blender (<see cref="ModelSource.ConversionSignature"/>), and the optimizer, whose libraries can change while the pipeline's code does not.</summary>
+    internal static string MeshSignature(CacheSignatureContext context, Func<string?> blenderVersion, string optimizer)
+        => $"{ModelSource.ConversionSignature(context, blenderVersion)};{optimizer}";
+
+    /// <summary>The mesh with the steps its document's <c>[mesh]</c> settings ask for, itself when they ask for none, or null with the problem reported.</summary>
+    /// <remarks>Never the cooked model's own mesh changed: the build keeps that for the other documents naming it.</remarks>
+    private static MeshData? Optimized(ImportContext context, MeshData mesh, List<string> errors)
+    {
+        var settings = context.Meta?.Setting(MeshImportSettings.Domain);
+        if (settings is not null && MeshImportSettings.Instance.Problem(settings) is { } problem)
+        {
+            errors.Add($"{context.Source}: sidecar {problem}");
+            return null;
+        }
+
+        if (MeshImportSettings.Instance.Optimization(settings) is not { } steps) return mesh;
+        if (MeshOptimizer.Problem is { } unavailable)
+        {
+            errors.Add($"{context.Source}: [{MeshImportSettings.Domain}] {MeshImportSettings.OptimizeKey}: {unavailable}");
+            return null;
+        }
+
+        MeshData optimized;
+        try
+        {
+            optimized = MeshOptimization.Apply(mesh, steps);
+        }
+        catch (InvalidDataException failure)
+        {
+            errors.Add($"{context.Source}: {failure.Message}");
+            return null;
+        }
+
+        if (context.Log.IsEnabled(LogLevel.Information))
+        {
+            var (before, triangles) = MeshOptimization.VertexCache(mesh);
+            var (after, _) = MeshOptimization.VertexCache(optimized);
+            ImporterLog.MeshOptimized(context.Log, context.Source, mesh.VertexCount, optimized.VertexCount, triangles, before, after);
+        }
+
+        return optimized;
     }
 
     /// <summary>A skeleton cooked from another model than the part's, as the cook binds to it: its <c>ozz-skeleton</c> archive and its document's path.</summary>
@@ -887,8 +933,14 @@ public sealed class MeshImporter : IAssetImporter
     public bool Import(ImportContext context, List<string> errors)
         => context.HasExtension(MeshReferenceDocument.MeshSuffix) && MeshReferenceStep.Cook(context, MeshSlot.Mesh, errors);
 
-    /// <inheritdoc cref="ModelSource.ConversionSignature" />
-    public string CacheSignatureFor(CacheSignatureContext context) => ModelSource.ConversionSignature(context, BlenderVersion);
+    /// <inheritdoc />
+    public IReadOnlyList<IImportSettingsDomain> SettingsDomains => [MeshImportSettings.Instance];
+
+    /// <inheritdoc cref="MeshReferenceStep.MeshSignature" />
+    public string CacheSignatureFor(CacheSignatureContext context) => MeshReferenceStep.MeshSignature(context, BlenderVersion, OptimizerIdentity);
+
+    /// <inheritdoc cref="MeshOptimizer.Identity" />
+    internal string OptimizerIdentity { get; init; } = MeshOptimizer.Identity;
 
     /// <inheritdoc cref="BlenderModelConverter.InstalledVersion" />
     internal Func<string?> BlenderVersion { get; init; } = BlenderModelConverter.InstalledVersion;
@@ -927,8 +979,14 @@ public sealed class SkinnedMeshImporter : IAssetImporter
     public bool Import(ImportContext context, List<string> errors)
         => context.HasExtension(MeshReferenceDocument.SkinnedMeshSuffix) && MeshReferenceStep.Cook(context, MeshSlot.SkinnedMesh, errors);
 
-    /// <inheritdoc cref="ModelSource.ConversionSignature" />
-    public string CacheSignatureFor(CacheSignatureContext context) => ModelSource.ConversionSignature(context, BlenderVersion);
+    /// <inheritdoc />
+    public IReadOnlyList<IImportSettingsDomain> SettingsDomains => [MeshImportSettings.Instance];
+
+    /// <inheritdoc cref="MeshReferenceStep.MeshSignature" />
+    public string CacheSignatureFor(CacheSignatureContext context) => MeshReferenceStep.MeshSignature(context, BlenderVersion, OptimizerIdentity);
+
+    /// <inheritdoc cref="MeshOptimizer.Identity" />
+    internal string OptimizerIdentity { get; init; } = MeshOptimizer.Identity;
 
     /// <inheritdoc cref="BlenderModelConverter.InstalledVersion" />
     internal Func<string?> BlenderVersion { get; init; } = BlenderModelConverter.InstalledVersion;
@@ -1208,6 +1266,9 @@ internal static partial class ImporterLog
 
     [LoggerMessage(EventId = 33, Level = LogLevel.Warning, Message = "clip: {Source} is bound to a shared skeleton by joint name — {Note}")]
     public static partial void ClipBoundWithRestJoints(ILogger logger, string source, string note);
+
+    [LoggerMessage(EventId = 35, Level = LogLevel.Information, Message = "mesh: {Source} optimized: vertices {VerticesBefore} -> {VerticesAfter}, and a 16-entry vertex cache misses {MissesBefore} -> {MissesAfter} times over its {Triangles} triangles")]
+    public static partial void MeshOptimized(ILogger logger, string source, int verticesBefore, int verticesAfter, long triangles, long missesBefore, long missesAfter);
 
     [LoggerMessage(EventId = 34, Level = LogLevel.Information, Message = "texture: {Source} has no preset in its sidecar; {Preset} taken from the material slots that bind it")]
     public static partial void PresetFromMaterial(ILogger logger, string source, TexturePreset preset);

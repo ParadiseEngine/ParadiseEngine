@@ -13,8 +13,10 @@ namespace Paradise.Assets.Pipeline;
 /// <para>
 /// The mesh comes from the steps <see cref="MeshImporter"/> and <see cref="SkinnedMeshImporter"/>
 /// cook with, so rigid draws carry their node transforms and skinned draws stay in bind space
-/// exactly as in the built blob. Only a skinned mesh's skeleton path is absent: that is where the
-/// build writes the skeleton, which no geometry depends on.
+/// exactly as in the built blob. A skinned mesh's skeleton path is absent: that is where the
+/// build writes the skeleton, which no geometry depends on. The optimization a document's
+/// <c>[mesh]</c> settings ask for is not applied either: it draws the same triangles in another
+/// order, and a bake keeps its result whether they are set or not.
 /// </para>
 /// <para>
 /// A built blob is never read back instead. Whether one under <c>build/</c> or <c>.editor/play</c>

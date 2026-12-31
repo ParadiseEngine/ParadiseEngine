@@ -76,6 +76,7 @@ READERS = [
 SLANG_INPUTS = ["tools/slang/*", "src/Slang.targets", "src/Slang.Diagnostics.targets", "src/SlangMaterialParameters.targets",
                 "src/SlangShaderManifest.targets", "src/SlangWgslPatch.cs",
                 "src/Rendering/Paradise.Rendering.Pbr/Shaders/Common/*"]
+MESHOPTIMIZER_INPUTS = ["third_party/meshoptimizer/*"]
 AOT_SMOKE = "tools/ecs-managed-aot/ManagedAotSmoke.csproj"
 KTX_SMOKE = "tools/ktx-browser-smoke/KtxBrowserSmoke.csproj"
 
@@ -260,6 +261,8 @@ def main():
     tests = [path for path in selected if projects[path].is_test]
     coyote = [projects[path].directory for path in selected if projects[path].name.endswith(".CoyoteTest")]
     slang = full or any(matches(path, SLANG_INPUTS) for path in changes)
+    # Only when they change: a rebuild of the same sources says nothing new, and it needs the network.
+    meshoptimizer = any(matches(path, MESHOPTIMIZER_INPUTS) for path in changes or [])
     aot = AOT_SMOKE in affected
     ktx = KTX_SMOKE in affected
 
@@ -270,6 +273,7 @@ def main():
         "unaffected": " ".join(path for path in solution if path not in affected),
         "coyote": json.dumps(coyote),
         "slang": str(slang).lower(),
+        "meshoptimizer": str(meshoptimizer).lower(),
         "aot": str(aot).lower(),
         "ktx": str(ktx).lower(),
     }
@@ -286,6 +290,7 @@ def main():
     lines += ["", f"**Test projects ({len(tests)}):** " + (", ".join(f"`{projects[p].name}`" for p in tests) or "none"),
               f"**Coyote runners ({len(coyote)}):** " + (", ".join(f"`{posixpath.basename(d)}`" for d in coyote) or "none"),
               f"**Slang bootstrap checks:** {'yes' if slang else 'no'}",
+              f"**meshoptimizer rebuild:** {'yes' if meshoptimizer else 'no'}",
               f"**Managed ECS NativeAOT smoke:** {'yes' if aot else 'no'}",
               f"**Browser libktx smoke:** {'yes' if ktx else 'no'}"]
     summary = "\n".join(lines) + "\n"

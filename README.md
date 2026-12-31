@@ -247,7 +247,9 @@ by changing a signature, for those edits. Launchers enabling `PublishAot` need
 material documents, texture files for embedded images and a prefab. The model remains source: build
 cooks `.mesh` / `.skinnedmesh` to Paradise blobs and `.skeleton` / `.anim` to ozz archives. A skinned
 mesh names its skeleton. Runtime consumers load cooked files and built materials. Clips retain keys
-unless the model's sidecar enables `[glb] optimize = { tolerance = 0.001, distance = 0.1 }`.
+unless the model's sidecar enables `[glb] optimize = { tolerance = 0.001, distance = 0.1 }`. A mesh
+document's sidecar can set `[mesh] optimize = true` to merge equal vertices and reorder triangles for
+the GPU ([mesh optimization](docs/development/assets-animation.md#mesh-optimization)).
 
 **Model sources are read-only.** No verb writes a `.glb`, `.gltf` (or its `.bin`) or any converted
 source: the DCC owns its file, and identity lives in sidecars. Moving a texture or buffer a model
@@ -458,6 +460,7 @@ Not on NuGet, vendored/downloaded by the build itself:
 | Slang (`slangc`) | Apache-2.0 WITH LLVM-exception | Slang → WGSL and SPIR-V shader compilation, via `src/Slang.targets` |
 | libktx (`ktx` CLI) | Apache-2.0 | KTX2 texture creation, via `src/Ktx.targets` |
 | libktx (static wasm archives) | Apache-2.0 | Browser KTX2 transcoding, linked into the app's wasm module from `third_party/ktx/browser-wasm` or `browser-wasm-standard-eh` |
+| [meshoptimizer](https://github.com/zeux/meshoptimizer) | MIT | Opt-in mesh optimization in `Paradise.Assets.Pipeline` (build-time only), from `third_party/meshoptimizer` |
 | Audiokinetic Wwise | Commercial (requires a Wwise licence) | Native audio engine behind `Paradise.Audio.Wwise` (requires a licensed local SDK) |
 
 ## Releasing

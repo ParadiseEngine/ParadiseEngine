@@ -36,6 +36,20 @@
     <ProjectReference Include="..\Paradise.Export\Paradise.Export.csproj" />
   </ItemGroup>
 
+  <!-- meshoptimizer, for the hosts that build assets (third_party/meshoptimizer). A package consumer gets the
+       libraries as runtimes/ assets. A source build has no such assets, so they are copied to the same place in the
+       output of whatever references this project (the paradise tool's package among them), where MeshoptNative looks.
+       The manifest is the optimizer's identity in the build's reuse key. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\..\third_party\meshoptimizer\meshoptimizer.manifest.json" LogicalName="meshoptimizer.manifest.json" Visible="false" />
+    <None Include="..\..\..\third_party\meshoptimizer\linux-arm64\libmeshoptimizer.so" Link="runtimes\linux-arm64\native\libmeshoptimizer.so" PackagePath="runtimes/linux-arm64/native" Pack="true" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="..\..\..\third_party\meshoptimizer\linux-x64\libmeshoptimizer.so" Link="runtimes\linux-x64\native\libmeshoptimizer.so" PackagePath="runtimes/linux-x64/native" Pack="true" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="..\..\..\third_party\meshoptimizer\osx-arm64\libmeshoptimizer.dylib" Link="runtimes\osx-arm64\native\libmeshoptimizer.dylib" PackagePath="runtimes/osx-arm64/native" Pack="true" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="..\..\..\third_party\meshoptimizer\win-arm64\meshoptimizer.dll" Link="runtimes\win-arm64\native\meshoptimizer.dll" PackagePath="runtimes/win-arm64/native" Pack="true" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="..\..\..\third_party\meshoptimizer\win-x64\meshoptimizer.dll" Link="runtimes\win-x64\native\meshoptimizer.dll" PackagePath="runtimes/win-x64/native" Pack="true" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="..\..\..\third_party\meshoptimizer\LICENSE" Link="licenses\meshoptimizer\LICENSE" PackagePath="licenses/meshoptimizer" Pack="true" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="Paradise.Assets.Pipeline.Test" />
   </ItemGroup>

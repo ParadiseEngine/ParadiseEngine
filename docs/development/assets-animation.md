@@ -220,6 +220,79 @@ preset outranks the material, so after binding an extracted image to another slo
 `verify` refuses a texture in a normal slot whose sidecar sets any other preset: the runtime reads a
 normal map's Y from alpha, where only `normal` puts it.
 
+### Mesh optimization
+
+A `.mesh` or `.skinnedmesh` document can have its cooked geometry reordered for the GPU by
+[meshoptimizer](https://github.com/zeux/meshoptimizer). It is off by default and opted into per asset, in the
+sidecar of the mesh document (`crate.mesh.meta`, not the model's):
+
+```toml
+[mesh]
+optimize = true
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `optimize` | `false` | Runs the three lossless steps below; without it no key may be set and the mesh cooks as it always did |
+| `deduplicate` | `true` | Merges vertices whose every attribute is bitwise equal: position, normal, UV, tangent and, in a skinned mesh, joints and weights |
+| `vertex_cache` | `true` | Reorders triangles so that the GPU reuses transformed vertices |
+| `vertex_fetch` | `true` | Orders vertices by first use |
+| `overdraw` | absent | A ratio from 1.0 to 3.0: also moves runs of triangles to shade fewer hidden pixels, using the vertex cache at most about that much worse (1.05 is 5%). Needs `vertex_cache` |
+
+`verify` and the build refuse an unknown key, a value of the wrong kind and a combination that would do nothing, and
+`verify` warns of `[mesh]` in a sidecar whose importer does not read it, such as the model's.
+`MeshOptimization` runs after the cook (and a shared skeleton's rebinding) and before the blob is written.
+
+- **What is kept.** Each draw is optimized alone, so its triangles, their winding and first corner, its material slot,
+  node, skin and name, the order of the draws, the skin and the skeleton's path stay. Vertex values are copied, never
+  recomputed. Vertices no triangle uses are dropped, and the bounds are those of the vertices left. The blob's format
+  is the same, and the runtime needs nothing new.
+- **Order-sensitive geometry.** Triangle order shows where blended triangles of one draw overlap, and in a shader that
+  reads the primitive index; set `vertex_cache = false` for such a mesh, which keeps every draw's triangle order. The
+  build does not guess from the model's alpha mode, since a material can be replaced after the cook. Vertex numbers
+  change under any step, but `PbrMeshAssetType` renumbers them by first use when it loads a mesh anyway.
+- **The image can change by a few pixels.** The triangles are the same, but their new order can change the colour of
+  scattered pixels along triangle edges. In a full game on Dawn/Metal (Apple M3 Max, 1920x1080) up to 0.12% of the
+  pixels moved by more than 2 of 255 levels, a few of them by up to 78; with `vertex_cache = false` most of its scenes
+  matched exactly. Why the order shows there is not known. Compare such images with a tolerance, or keep the order.
+- **What it is worth.** `PbrMeshAssetType` already uploads vertices in first-use order, so `vertex_fetch` changes the
+  built file and not what that loader uploads. Merging helps models exported without shared vertices; reordering helps
+  those whose exporter left the triangles in authoring order. The build logs each mesh's vertex counts and simulated
+  cache misses; whether a frame gets faster is for a profile to say.
+- **Navigation bakes** (`CookedMeshes`) read the model's own order, so setting this changes no baked result.
+- **Identity.** The sidecar is the mesh's input, so changing a setting rebuilds that mesh.
+  `MeshImporter` and `SkinnedMeshImporter` put `MeshOptimizer.Identity` (the release and a digest of
+  `third_party/meshoptimizer/meshoptimizer.manifest.json`) in their cache signature, so another optimizer rebuilds too.
+
+The native library is vendored in `third_party/meshoptimizer` for the hosts that build assets: Windows and Linux on
+x64 and arm64, and macOS on arm64. Only `Paradise.Assets.Pipeline` and the `paradise` tool ship it. On another host,
+building an opted-in mesh is an error that says so, and everything else builds. `build.py` there cross-compiles all five
+from the pinned commit with one compiler (`pip install ziglang`) and `-ffp-contract=off`: clang otherwise fuses
+multiply-adds on arm64 and not on x64, and the simplifier then picks other triangles.
+`MeshOptimizerTests.every_host_returns_the_same_bits` compares each host with recorded digests, and CI rebuilds the
+libraries when they change and compares the bytes.
+
+`MeshOptimizer` also wraps the simplifier (`Simplify`, `SimplifyWithAttributes`, `SimplifyScale`) for generated
+levels of detail; no build step calls it yet.
+
+`OptimizedMeshImageTests` (Paradise.Runtime.Test) builds rigid and skinned models with and without the setting and
+compares the frames a GPU draws of them, which are equal: opaque, alpha tested and, with `vertex_cache = false`, blended.
+Those are small meshes in a plain scene, so the test does not show the edge pixels described above.
+
+Measured in a Release build on an arm64 Mac with models of [glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
+(`optimize = true` alone). ACMR is simulated transformed vertices per triangle, with a 16-entry FIFO cache emptied at each draw. The
+time is the optimization's alone; simulating the cache for the build's log line adds up to 40 ms (ABeautifulGame):
+
+| Model | Triangles | Vertices | Blob bytes | ACMR | Added cook time |
+| --- | --- | --- | --- | --- | --- |
+| DamagedHelmet | 15,452 | 14,556 → 14,556 | 884,248 → 884,248 | 1.070 → 0.989 | 1.7 ms |
+| Lantern | 5,394 | 4,145 → 4,145 | 263,912 → 263,912 | 0.990 → 0.833 | 0.5 ms |
+| Sponza | 262,267 | 192,496 → 192,493 | 12,389,980 → 12,389,836 | 0.815 → 0.811 | 33 ms |
+| ABeautifulGame | 1,500,224 | 942,428 → 939,836 | 63,241,260 → 63,116,844 | 0.923 → 0.751 | 180 ms |
+| Fox (skinned) | 576 | 1,728 → 434 | 146,912 → 43,392 | 3.000 → 0.804 | 0.2 ms |
+| CesiumMan (skinned) | 4,672 | 3,273 → 3,273 | 319,332 → 319,332 | 2.076 → 0.830 | 0.6 ms |
+| BrainStem (skinned) | 61,666 | 34,159 → 34,090 | 3,475,684 → 3,470,164 | 1.759 → 0.668 | 11 ms |
+
 ### Texture encode time
 
 Textures are the slowest part of a cold build: every PNG/JPEG becomes UASTC KTX2 through `ktx create`.

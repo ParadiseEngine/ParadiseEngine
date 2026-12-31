@@ -1,0 +1,19 @@
+meshoptimizer
+Copyright (c) 2016-2026 Arseny Kapoulkine
+
+This directory vendors prebuilt meshoptimizer 1.3 libraries (commit
+9e1f07b159d3cb777f1c67ed31fc11fd117986f4, unmodified) for the asset cooker in
+Paradise.Assets.Pipeline:
+
+- win-x64/meshoptimizer.dll and win-arm64/meshoptimizer.dll
+- linux-x64/libmeshoptimizer.so and linux-arm64/libmeshoptimizer.so
+- osx-arm64/libmeshoptimizer.dylib
+
+build.py cross-compiles them all with one pinned compiler; runtime.cpp, ours, is the
+only other source in them. meshoptimizer.manifest.json records the version, the
+compiler, the flags and each library's checksum. They run when assets are built:
+no package a game ships with depends on them.
+
+meshoptimizer is under the MIT licence (see LICENSE in this directory).
+
+Source: https://github.com/zeux/meshoptimizer
