@@ -23,7 +23,7 @@ consumer in the graph. The pass appears as `MotionVectors.Geometry` in `LastPass
 
 ## Texture contract
 
-`PbrTargets.MotionVectors` is a full-resolution `Rgba16Float` texture:
+`PbrTargets.MotionVectors` is an `Rgba16Float` texture of the [render size](RENDER_SCALE.md):
 
 | Channel | Meaning |
 | --- | --- |
