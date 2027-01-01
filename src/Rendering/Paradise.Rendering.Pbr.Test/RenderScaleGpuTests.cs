@@ -26,9 +26,6 @@ public class RenderScaleGpuTests
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Width, Height);
         var content = new RenderScaleScene(pbr, effects);
         content.Scene.Upscaling = new PbrUpscaling { Scale = scale, Filter = filter };
-        // At half an even size ray-traced AO reconstructs its surfaces half a prepass pixel off, at native scale too, and stripes
-        // floors seen at a grazing angle: at the full size this compares the scale and not that.
-        content.Scene.RayTracedAo.ResolutionScale = 1f;
         if ((effects & (ScaleEffects.ProbeGi | ScaleEffects.RayTracedAo)) != 0) pbr.BuildTraceGeometry();
         TestBackend.PushValidationScope(backend);
         content.Render(pbr, Frames);
