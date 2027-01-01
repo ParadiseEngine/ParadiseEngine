@@ -216,7 +216,7 @@ Behind the ball 2.8 of 255 of its red is left one frame later and none after two
   plain stretch does, but lines behind or in front of glass stay as broken as the render size makes them. What a moving pane leaves starts anew, but
   for one frame a strip about a render pixel wide beside its edge still shows it: that frame cannot tell it from a still pane's edge under the jitter.
 - **Motion is softer** than a still picture, and softer than the plain stretch: a slow pan at 2160p keeps 75% of the supersampled picture's contrast between neighbours and the stretch 80%.
-- **Specks beside thin things in motion**, at 2x most of all.
+- **Specks beside thin things in motion, and dotted edges on fine texture that moves slowly**, at 2x most of all: a moving pixel keeps few samples, and each of them shows.
 
 ### The plain stretch's filter
 
