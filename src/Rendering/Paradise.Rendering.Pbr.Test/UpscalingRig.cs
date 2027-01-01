@@ -70,14 +70,16 @@ internal sealed class UpscalingRig : IDisposable
         if (error.Length > 0 || !Pbr.LastFrameSubmitted) throw new InvalidOperationException($"Frame {frame} was not drawn: {error}");
     }
 
-    public UpscalingImage Read()
+    public UpscalingImage Read() => Read(new UpscalingImage(Pbr.OutputSize.Width, Pbr.OutputSize.Height, new float[Pbr.OutputSize.Width * Pbr.OutputSize.Height * 3]));
+
+    private UpscalingImage Read(UpscalingImage into)
     {
         var pixels = _backend.ReadbackColor(out var width, out var height);
         var swap = _backend.ColorFormat is TextureFormat.Bgra8Unorm or TextureFormat.Bgra8UnormSrgb;
-        var rgb = new float[width * height * 3];
+        var rgb = into.Rgb;
         for (var i = 0; i < width * height; i++)
             for (var c = 0; c < 3; c++) rgb[i * 3 + c] = pixels[i * 4 + (swap ? 2 - c : c)];
-        return new UpscalingImage(width, height, rgb);
+        return into;
     }
 
     private const float Dark = 64f;
@@ -91,26 +93,26 @@ internal sealed class UpscalingRig : IDisposable
     {
         _content.Pose(frame);
         var projection = Scene.Camera.Projection;
-        float[]? sum = null;
-        UpscalingImage? image = null;
+        UpscalingImage? image = null, dark = null;
+        var sum = new float[Pbr.OutputSize.Width * Pbr.OutputSize.Height * 3];
         for (var i = 0; i < grid * grid; i++)
         {
             var offset = new Vector2((i % grid + 0.5f) / grid - 0.5f, (i / grid + 0.5f) / grid - 0.5f);
             Scene.Camera.Projection = AntiAliasingMath.JitterProjection(projection, offset, Pbr.OutputSize.Width, Pbr.OutputSize.Height);
             Pbr.RenderFrame(Scene);
-            image = Read();
-            sum ??= new float[image.Rgb.Length];
+            // One picture is a hundred megabytes at 3840x2160: every sample is read into the same one.
+            image = image is null ? Read() : Read(image);
             for (var p = 0; p < sum.Length; p++) sum[p] += s_linear[(int)image.Rgb[p]];
             if (!_content.Bright) continue;
             Scene.Tonemap.Exposure = 1f / Dark;
             Pbr.RenderFrame(Scene);
             Scene.Tonemap.Exposure = 1f;
-            var dark = Read();
+            dark = dark is null ? Read() : Read(dark);
             for (var p = 0; p < sum.Length; p++)
                 if (image.Rgb[p] >= 255f) sum[p] += s_linear[(int)dark.Rgb[p]] * Dark - 1f;
         }
         Scene.Camera.Projection = projection;
-        for (var p = 0; p < sum!.Length; p++)
+        for (var p = 0; p < sum.Length; p++)
         {
             var v = Math.Clamp(sum[p] / (grid * grid), 0f, 1f);
             sum[p] = 255f * (v <= 0.0031308f ? 12.92f * v : 1.055f * MathF.Pow(v, 1f / 2.4f) - 0.055f);

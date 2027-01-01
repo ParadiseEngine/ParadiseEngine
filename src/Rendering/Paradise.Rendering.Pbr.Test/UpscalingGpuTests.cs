@@ -122,6 +122,22 @@ public class UpscalingGpuTests
         }
     }
 
+    /// <summary>A texture that slides over a still wall has no motion vector to follow. It may blur, but not away: temporal
+    /// antialiasing, which does not look for such changes, loses most of it.</summary>
+    [Test]
+    public async Task a_moving_texture_on_still_geometry_is_not_smeared_away()
+    {
+        const uint Wide = 1280, High = 720;
+        using var backend = Backend(Wide, High);
+        if (backend is null) return;
+        const int Frame = 31;
+        var reference = References(backend, UpscalingSubject.Scroll, Frame, 1, Wide, High)[0];
+        double At(UpscalingMode mode) => Draw(backend, UpscalingSubject.Scroll, mode, Frame, 1, Wide, High)[0].Error(reference);
+        var (stretch, temporal, taa) = (At(UpscalingMode.Stretch(PbrUpscaling.Quality)), At(UpscalingMode.Temporal(PbrUpscaling.Quality)), At(UpscalingMode.NativeTaa));
+        Report($"Scroll 1.5x at {Wide}x{High}: {temporal:0.00}, stretch {stretch:0.00}, native TAA {taa:0.00}");
+        await Assert.That(temporal).IsLessThan(taa);
+    }
+
     [Test]
     public async Task a_cut_shows_nothing_of_the_view_before()
     {

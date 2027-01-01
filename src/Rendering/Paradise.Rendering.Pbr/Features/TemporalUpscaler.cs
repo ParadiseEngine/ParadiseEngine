@@ -59,6 +59,7 @@ internal sealed class TemporalUpscaler(PbrContext ctx) : IUpscaler
                 GraphBinding.Sampler(6, ctx.LinearClampSampler),
                 GraphBinding.StorageTexture(7, motion),
                 GraphBinding.StorageTexture(8, graph.Texture(s_surface[_writeIndex])),
+                GraphBinding.Texture(9, graph.Texture(s_color[1 - _writeIndex])),
             ])
             .Record(this, static (TemporalUpscaler self, ref PassRecording pass, int _) => Dispatch(ref pass, self._prepare, self._render));
         graph.AddComputePass("Upscaling.Resolve", RenderPassEvent.BeforePost, 5)
@@ -105,6 +106,7 @@ internal sealed class TemporalUpscaler(PbrContext ctx) : IUpscaler
                 AntiAliasingMath.FiniteClamp(settings.DepthThreshold, 0.0001f, 0.2f, 0.02f), inputs.HistoryValid ? 1f : 0f),
             InverseProjection = InverseProjection(),
             PreviousInverseProjection = _previousInverseProjection,
+            JitterUv = ctx.ProjectionJitterUv,
             OutputPixels = new Vector2(inputs.OutputSize.Width, inputs.OutputSize.Height),
             WorldToPrevious = ToPrevious(ctx.ViewProjection, _previousViewProjection),
             SkyToPrevious = ToPrevious(SkyProjection(), _previousSkyProjection),

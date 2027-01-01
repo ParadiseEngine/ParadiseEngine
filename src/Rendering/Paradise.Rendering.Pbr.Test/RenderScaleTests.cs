@@ -162,7 +162,8 @@ public class RenderScaleTests
                         else if (pass > stretch && Expected(desc.Name!, render, s_output) is { Side: Side.Render }
                             && !(names[pass].StartsWith("Post.", StringComparison.Ordinal) && s_readAcross.Contains(desc.Name)))
                             wrong.Add($"pass {names[pass]}, on the output side, reads {desc.Name}");
-                        else if (pass < stretch && Expected(desc.Name!, render, s_output) is { Side: Side.Output })
+                        // The upscaler's first pass works at the render size and holds the frame against the output-size history.
+                        else if (pass < stretch && names[pass] != "Upscaling.Prepare" && Expected(desc.Name!, render, s_output) is { Side: Side.Output })
                             wrong.Add($"pass {names[pass]}, on the render side, reads {desc.Name}");
                     }
                     break;

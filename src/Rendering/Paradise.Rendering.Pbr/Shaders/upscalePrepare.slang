@@ -6,6 +6,7 @@ struct UpscalePrepareUniforms
     float4 screen; // texel size and pixels of the render size
     float4 parameters; // jitter's change since the previous frame in UV, relative view-depth tolerance, history valid
     float2 outputPixels;
+    float2 jitterUv;
     float4x4 inverseProjection;
     float4x4 previousInverseProjection;
     float4x4 worldToPrevious; // this frame's clip space to the previous one's, for what does not move in the world
@@ -19,11 +20,11 @@ struct UpscalePrepareUniforms
 [[vk::binding(5, 0)]] Texture2D<float4> previousSurface; // what savedSurface was in the previous frame
 [[vk::binding(6, 0)]] SamplerState linearSampler;
 [[vk::binding(7, 0)]] [format("rgba16f")] WTexture2D<float4> preparedMotion; // xy motion in UV, z how far its history is in doubt, w the share of it to keep
-[[vk::binding(8, 0)]] [format("rgba16f")] WTexture2D<float4> savedSurface; // view distance (0 for the sky), fast and slow mean brightness, whole part: frames in them, fraction: speed / 64
+[[vk::binding(8, 0)]] [format("rgba16f")] WTexture2D<float4> savedSurface; // view distance (0 for the sky), how far the history's brightness and its pattern are off, speed
+[[vk::binding(9, 0)]] Texture2D<float4> historyColor; // the output-size history the resolve is about to read
 
 // Speeds are in output pixels a frame. A blended surface does not say how it moves, so what it leaves starts anew.
 static const float BlendedSpeed = 63.0;
-static const float MostFrames = 15.0;
 
 float2 toClip(float2 uv)
 {
@@ -36,9 +37,9 @@ float viewDistance(float4x4 inverseProjection, float2 uv, float depth)
     return min(-view.z / view.w, 65504.0);
 }
 
-float brightness(int2 pixel)
+float brightness(float3 color)
 {
-    float luminance = dot(sceneColor.Load(int3(pixel, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+    float luminance = dot(color, float3(0.2126, 0.7152, 0.0722));
     return luminance >= 0.0 && luminance <= 65504.0 ? luminance / (1.0 + luminance) : 0.0;
 }
 
@@ -94,13 +95,11 @@ void prepareMotion(uint3 dispatchId : SV_DispatchThreadID)
 
     int2 nearest = pixel;
     float depth = -1.0;
-    float mean = 0.0;
     for (int y = -1; y <= 1; y++)
     {
         for (int x = -1; x <= 1; x++)
         {
             int2 tap = clamp(pixel + int2(x, y), int2(0), last);
-            mean += brightness(tap) / 9.0;
             float tapDepth = motionDepthTexture.Load(int3(tap, 0)).r;
             if (tapDepth > depth)
             {
@@ -128,28 +127,43 @@ void prepareMotion(uint3 dispatchId : SV_DispatchThreadID)
 
     motion.xy -= prepare.parameters.xy;
     float speed = blended ? BlendedSpeed : min(length(motion.xy * prepare.outputPixels), BlendedSpeed - 1.0);
-    float2 means = float2(mean);
-    float frames = 0.0;
+    float2 off = float2(0.0);
     float keep = 0.0;
     float doubt = 0.0;
     if (usable)
     {
         // Beside a moving edge a pixel takes the edge's motion and some of its color. Once the edge has gone that color is not its own.
-        float packed = previousSurface.Load(int3(previousPixel, 0)).w;
-        float previousSpeed = frac(packed) * 64.0;
+        float previousSpeed = previousSurface.Load(int3(previousPixel, 0)).w;
         if (previousSpeed > BlendedSpeed - 0.5) keep = blended || blendedNear(pixel, last) ? 1.0 : 0.0;
         else keep = blended ? 1.0 : 1.0 - smoothstep(1.0, 3.0, abs(speed - previousSpeed));
 
-        // Jitter makes the brightness around a pixel waver about one mean. When what is shown changes, a fast mean leaves a slow one.
-        frames = min(floor(packed) + 1.0, MostFrames);
-        means = previousSurface.SampleLevel(linearSampler, previousUv, 0.0).yz;
-        float share = 1.0 / (frames + 1.0);
-        means = lerp(means, float2(mean), max(float2(share), float2(0.3, 0.06)));
-        doubt = smoothstep(0.08, 0.25, abs(means.x - means.y) / (max(means.x, means.y) + 0.02));
-        means.y = lerp(means.y, means.x, doubt);
+        // What is shown can change without moving: light, a screen, flowing water. Each sample is held against the history at the
+        // sample's own place. One frame cannot tell a change from a feature the jitter happened on or missed, but those cancel out
+        // over time: their sum for the brightness, and their size never beyond the contrast around for the pattern.
+        float difference = 0.0, size = 0.0;
+        float2 sum = float2(0.0), squares = float2(0.0);
+        for (int y = -1; y <= 1; y++)
+        {
+            for (int x = -1; x <= 1; x++)
+            {
+                int2 tap = clamp(pixel + int2(x, y), int2(0), last);
+                float2 tapUv = (float2(tap) + 0.5) * prepare.screen.xy - prepare.jitterUv - motion.xy;
+                float2 pair = float2(brightness(sceneColor.Load(int3(tap, 0)).rgb), brightness(historyColor.SampleLevel(linearSampler, tapUv, 0.0).rgb));
+                difference += (pair.x - pair.y) / 9.0;
+                size += abs(pair.x - pair.y) / 9.0;
+                sum += pair / 9.0;
+                squares += pair * pair / 9.0;
+            }
+        }
+        float2 contrast = sqrt(max(squares - sum * sum, 0.0));
+        float level = max(sum.x, sum.y);
+        float2 now = float2(difference / (level + 2.0 * (contrast.x + contrast.y) + 0.02), size / (contrast.x + contrast.y + 0.05 * level + 0.002));
+        off = lerp(previousSurface.SampleLevel(linearSampler, previousUv, 0.0).yz, now, float2(0.15, 0.1));
+        doubt = smoothstep(0.06, 0.2, abs(off.x));
+        keep *= 1.0 - 0.95 * smoothstep(0.4, 0.5, off.y);
     }
     float ownDepth = captureDepthTexture.Load(int3(pixel, 0)).r;
     float ownDistance = ownDepth > 0.0 ? viewDistance(prepare.inverseProjection, (float2(pixel) + 0.5) * prepare.screen.xy, ownDepth) : 0.0;
-    savedSurface.Store(pixel, float4(ownDistance, means, frames + speed / 64.0));
+    savedSurface.Store(pixel, float4(ownDistance, off, speed));
     preparedMotion.Store(pixel, float4(motion.xy, blended ? 1.0 : doubt, keep));
 }

@@ -1,52 +1,104 @@
 using System.Globalization;
-using System.Numerics;
-using Paradise.Rendering.WebGPU;
 
 namespace Paradise.Rendering.Pbr.Test;
 
-/// <summary>Prints what RENDER_SCALE.md states about the temporal upscaler and saves its pictures, where
-/// <c>PARADISE_UPSCALING_REPORT</c> names a directory (#654).</summary>
+/// <summary>Measures what RENDER_SCALE.md states about the temporal upscaler and saves its pictures (#654).</summary>
+/// <remarks>Both tests do nothing unless <c>PARADISE_UPSCALING_REPORT</c> names a directory. <c>PARADISE_UPSCALING_SUBJECTS</c> chooses
+/// subjects by name, and <c>PARADISE_UPSCALING_FRAMES=1</c> saves every frame of a sequence.</remarks>
 public class UpscalingReportTests
 {
-    private const uint Width = 640, Height = 360;
+    private static readonly int[] s_moments = [1, 4, 8, 16, 32, 64];
 
+    private static string? Directory => Environment.GetEnvironmentVariable("PARADISE_UPSCALING_REPORT") is { Length: > 0 } directory ? directory : null;
+
+    private static UpscalingSubject[] Subjects => Environment.GetEnvironmentVariable("PARADISE_UPSCALING_SUBJECTS") is { Length: > 0 } names
+        ? [.. names.Split(',').Select(Enum.Parse<UpscalingSubject>)] : Enum.GetValues<UpscalingSubject>();
+
+    private static UpscalingMode[] Modes =>
+    [
+        UpscalingMode.Native, UpscalingMode.NativeTaa, UpscalingMode.Stretch(PbrUpscaling.Quality), UpscalingMode.Temporal(PbrUpscaling.Quality),
+        UpscalingMode.Stretch(PbrUpscaling.Performance), UpscalingMode.Temporal(PbrUpscaling.Performance),
+    ];
+
+    private static string Number(double value) => value.ToString("0.00", CultureInfo.InvariantCulture);
+
+    /// <summary>64 frames of each subject at 640x360: the error against a supersampled picture of each frame, flicker, detail and trails.</summary>
     [Test]
-    public async Task report()
+    public async Task sequences()
     {
-        if (Environment.GetEnvironmentVariable("PARADISE_UPSCALING_REPORT") is not { Length: > 0 } directory) return;
+        if (Directory is not { } directory) return;
+        const uint Width = 640, Height = 360;
+        const int Frames = 64;
         using var backend = TestBackend.CreateHeadless(Width, Height);
+        var every = Environment.GetEnvironmentVariable("PARADISE_UPSCALING_FRAMES") == "1";
         var lines = new List<string> { TestBackend.Describe(backend) };
-        var subjects = Environment.GetEnvironmentVariable("SUBJECTS") is { Length: > 0 } names ? names.Split(',').Select(Enum.Parse<UpscalingSubject>).ToArray() : Enum.GetValues<UpscalingSubject>();
-        foreach (var subject in subjects)
+        foreach (var subject in Subjects)
         {
-            var frames = subject == UpscalingSubject.Still ? 128 : 64;
-            var references = new UpscalingImage[frames];
-            using (var reference = new UpscalingRig(backend, subject, UpscalingMode.Native, Width, Height))
-                for (var f = 0; f < frames; f++) references[f] = f > 0 && subject == UpscalingSubject.Still ? references[0] : reference.Reference(f, subject == UpscalingSubject.Still ? 12 : 5);
-            references[^1].Save(Path.Combine(directory, $"{subject}-reference.png"));
-            var modes = new List<UpscalingMode> { UpscalingMode.Native, UpscalingMode.NativeTaa };
-            foreach (var scale in new[] { 1.5f, 2f })
+            var still = subject == UpscalingSubject.Still;
+            var references = new UpscalingImage[Frames];
+            using (var rig = new UpscalingRig(backend, subject, UpscalingMode.Native, Width, Height))
+                for (var f = 0; f < Frames; f++) references[f] = still && f > 0 ? references[0] : rig.Reference(f, still ? 12 : 5);
+            Save(directory, subject, "reference", references, every);
+            UpscalingImage? settled = null;
+            foreach (var mode in Modes)
             {
-                modes.Add(UpscalingMode.Stretch(scale));
-                modes.Add(UpscalingMode.Temporal(scale));
-            }
-            foreach (var mode in modes)
-            {
-                var name = mode.Name;
                 using var rig = new UpscalingRig(backend, subject, mode, Width, Height);
-                var images = Enumerable.Range(0, frames).Select(rig.Draw).ToArray();
+                var images = Enumerable.Range(0, Frames).Select(rig.Draw).ToArray();
+                Save(directory, subject, mode.Name, images, every);
                 var errors = images.Select((image, f) => image.Error(references[f])).ToArray();
-                images[^1].Save(Path.Combine(directory, $"{subject}-{name}.png"));
-                var line = string.Create(CultureInfo.InvariantCulture, $"{subject,-10} {name,-14} err@1,4,8,16,32,64: {string.Join(' ', new[] { 1, 4, 8, 16, 32, 64 }.Select(f => errors[f - 1].ToString("0.00", CultureInfo.InvariantCulture)))} | last32 {errors[^32..].Average():0.00}");
-                line += string.Create(CultureInfo.InvariantCulture, $" | flicker {Flicker(images, references):0.00}");
-                line += string.Create(CultureInfo.InvariantCulture, $" | detail {Detail(images) / Detail(references):0.00}");
+                var line = $"{subject,-10} {mode.Name,-13} error after {string.Join('/', s_moments)}: {string.Join(' ', s_moments.Select(f => Number(errors[f - 1])))}"
+                    + $" | last 32 {Number(errors[^32..].Average())} | flicker {Number(Flicker(images, references))} | detail {Number(Detail(images) / Detail(references))}";
                 if (subject == UpscalingSubject.Silhouette) line += " | " + Trail(images, references);
+                if (still && mode == UpscalingMode.NativeTaa) settled = Mean(images[^8..]);
+                if (still && settled is not null)
+                    line += $" | against native TAA's mean picture: {string.Join(' ', s_moments.Select(f => Number(images[f - 1].Error(settled))))}";
                 lines.Add(line);
             }
         }
-        Directory.CreateDirectory(directory);
-        File.WriteAllLines(Path.Combine(directory, "report.txt"), lines);
+        File.WriteAllLines(Path.Combine(directory, "sequences.txt"), lines);
         await Assert.That(lines.Count).IsGreaterThan(1);
+    }
+
+    /// <summary>The 40th frame of each subject at a display's sizes, and its error.</summary>
+    [Test]
+    [Arguments(1920u, 1080u)]
+    [Arguments(3840u, 2160u)]
+    public async Task stills(uint width, uint height)
+    {
+        if (Directory is not { } directory) return;
+        const int Frame = 39;
+        using var backend = TestBackend.CreateHeadless(width, height);
+        var lines = new List<string> { TestBackend.Describe(backend) };
+        foreach (var subject in Subjects)
+        {
+            UpscalingImage reference;
+            using (var rig = new UpscalingRig(backend, subject, UpscalingMode.Native, width, height)) reference = rig.Reference(Frame, 5);
+            reference.Save(Path.Combine(directory, $"{subject}-{height}p-reference.png"));
+            foreach (var mode in Modes)
+            {
+                using var rig = new UpscalingRig(backend, subject, mode, width, height);
+                for (var f = 0; f < Frame; f++) rig.Advance(f);
+                var image = rig.Draw(Frame);
+                image.Save(Path.Combine(directory, $"{subject}-{height}p-{mode.Name}.png"));
+                lines.Add($"{subject,-10} {height}p {mode.Name,-13} error {Number(image.Error(reference))}, detail {Number(Detail([image]) / Detail([reference]))}");
+            }
+        }
+        File.WriteAllLines(Path.Combine(directory, $"stills-{height}p.txt"), lines);
+        await Assert.That(lines.Count).IsGreaterThan(1);
+    }
+
+    private static void Save(string directory, UpscalingSubject subject, string name, UpscalingImage[] images, bool every)
+    {
+        images[^1].Save(Path.Combine(directory, $"{subject}-{name}.png"));
+        for (var f = 0; every && f < images.Length; f++) images[f].Save(Path.Combine(directory, "frames", $"{subject}-{name}-{f:00}.png"));
+    }
+
+    private static UpscalingImage Mean(UpscalingImage[] images)
+    {
+        var sum = new float[images[0].Rgb.Length];
+        foreach (var image in images)
+            for (var i = 0; i < sum.Length; i++) sum[i] += image.Rgb[i] / images.Length;
+        return images[0] with { Rgb = sum };
     }
 
     /// <summary>How much a pixel's error changes from one frame to the next, root mean square, over the last 32 frames: what the picture
@@ -68,7 +120,7 @@ public class UpscalingReportTests
     private static double Detail(UpscalingImage[] images)
     {
         double sum = 0;
-        foreach (var image in images[^32..])
+        foreach (var image in images[^Math.Min(32, images.Length)..])
             for (var i = 0; i < image.Rgb.Length - 3; i++)
             {
                 double step = image.Rgb[i + 3] - image.Rgb[i];
@@ -80,10 +132,11 @@ public class UpscalingReportTests
     /// <summary>The red too much, of 255, where the ball was fully a number of frames ago and is not at all now.</summary>
     private static string Trail(UpscalingImage[] images, UpscalingImage[] references)
     {
-        var text = "red after 1,2,3,4,6,8,12:";
-        foreach (var age in new[] { 1, 2, 3, 4, 6, 8, 12 })
+        int[] ages = [1, 2, 3, 4, 6, 8, 12];
+        var red = new List<string>();
+        foreach (var age in ages)
         {
-            double red = 0;
+            double sum = 0;
             long count = 0;
             for (var f = 20; f < 44; f++)
                 for (var i = 0; i < images[f].Rgb.Length; i += 3)
@@ -92,11 +145,11 @@ public class UpscalingReportTests
                     var free = true;
                     for (var k = 0; k < age && free; k++) free = references[f - k].Rgb[i] < 60;
                     if (!free) continue;
-                    red += images[f].Rgb[i] - references[f].Rgb[i];
+                    sum += images[f].Rgb[i] - references[f].Rgb[i];
                     count++;
                 }
-            text += string.Create(CultureInfo.InvariantCulture, $" {(count == 0 ? double.NaN : red / count):0.0}");
+            red.Add(Number(sum / count));
         }
-        return text;
+        return $"red {string.Join('/', ages)} frames behind: {string.Join(' ', red)}";
     }
 }

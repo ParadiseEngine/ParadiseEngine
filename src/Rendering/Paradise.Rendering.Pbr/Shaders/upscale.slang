@@ -37,6 +37,16 @@ float3 fromClipSpace(float3 color)
     return min(rgb / max(1.0 - dot(rgb, float3(0.2126, 0.7152, 0.0722)), 1e-5), 65504.0);
 }
 
+// Rounds to what a half float holds, up or down by chance and right on average. A store cuts the rest off, and a history that is read
+// back every frame would add up what was cut: a picture half a level of 255 too dark.
+float3 roundToHalf(float3 color, int2 pixel)
+{
+    float2 place = float2(pixel) + upscale.jitter * 97.0;
+    float chance = frac(52.9829189 * frac(dot(place, float2(0.06711056, 0.00583715))));
+    float3 step = exp2(floor(log2(max(color, 6.103515625e-5))) - 10.0);
+    return floor(color / step + chance) * step;
+}
+
 float3 loadScene(int2 pixel)
 {
     return saneColor(sceneColor.Load(int3(clamp(pixel, int2(0), int2(upscale.render.zw) - 1), 0)).rgb);
@@ -161,5 +171,5 @@ void resolveUpscaled(uint3 dispatchId : SV_DispatchThreadID)
     float3 color = history * samples + gathered;
     if (seed > 0.0) color += stretch(position) * seed;
     float total = samples + seed + weight;
-    upscaledColor.Store(pixel, float4(saneColor(color / total), total));
+    upscaledColor.Store(pixel, float4(saneColor(roundToHalf(color / total, pixel)), total));
 }
