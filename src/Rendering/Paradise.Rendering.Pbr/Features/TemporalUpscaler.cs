@@ -14,9 +14,7 @@ internal sealed class TemporalUpscaler(PbrContext ctx) : IUpscaler
     private const string ResolveProgram = "Shaders.upscale";
     private const string Motion = "PbrUpscaleMotion";
     private static readonly string[] s_color = ["PbrUpscaleColor0", "PbrUpscaleColor1"];
-    private static readonly string[] s_depth = ["PbrUpscaleDepth0", "PbrUpscaleDepth1"];
-
-    internal static Vector4 Tuning = new(2.5f, 1f, 0.5f, 0.5f);
+    private static readonly string[] s_surface = ["PbrUpscaleSurface0", "PbrUpscaleSurface1"];
 
     private ComputePipelineHandle _prepare;
     private ComputePipelineHandle _resolve;
@@ -40,7 +38,7 @@ internal sealed class TemporalUpscaler(PbrContext ctx) : IUpscaler
         for (var i = 0; i < 2; i++)
         {
             ctx.Targets.Ensure(s_color[i], ctx.OutputSizeTarget(TextureFormat.Rgba16Float) with { Usage = Usage });
-            ctx.Targets.Ensure(s_depth[i], ctx.RenderSizeTarget(TextureFormat.R32Float) with { Usage = Usage });
+            ctx.Targets.Ensure(s_surface[i], ctx.RenderSizeTarget(TextureFormat.Rgba16Float) with { Usage = Usage });
         }
         UploadUniforms(inputs);
 
@@ -48,7 +46,7 @@ internal sealed class TemporalUpscaler(PbrContext ctx) : IUpscaler
         var motion = graph.Texture(Motion);
         var output = graph.Texture(s_color[_writeIndex]);
         graph.AddComputePass("Upscaling.Prepare", RenderPassEvent.BeforePost, 5)
-            // Its depth is the next frame's history, and the color below is too, whether or not anything shows it.
+            // Its surfaces are the next frame's history, and the color below is too, whether or not anything shows it.
             .NeverCull()
             .BindGroup(0, "PbrUpscalePrepare", _prepareLayout,
             [
@@ -56,9 +54,11 @@ internal sealed class TemporalUpscaler(PbrContext ctx) : IUpscaler
                 GraphBinding.Texture(1, inputs.Motion),
                 GraphBinding.Texture(2, inputs.MotionDepth),
                 GraphBinding.Texture(3, inputs.Depth),
-                GraphBinding.Texture(4, graph.Texture(s_depth[1 - _writeIndex])),
-                GraphBinding.StorageTexture(5, motion),
-                GraphBinding.StorageTexture(6, graph.Texture(s_depth[_writeIndex])),
+                GraphBinding.Texture(4, inputs.Color),
+                GraphBinding.Texture(5, graph.Texture(s_surface[1 - _writeIndex])),
+                GraphBinding.Sampler(6, ctx.LinearClampSampler),
+                GraphBinding.StorageTexture(7, motion),
+                GraphBinding.StorageTexture(8, graph.Texture(s_surface[_writeIndex])),
             ])
             .Record(this, static (TemporalUpscaler self, ref PassRecording pass, int _) => Dispatch(ref pass, self._prepare, self._render));
         graph.AddComputePass("Upscaling.Resolve", RenderPassEvent.BeforePost, 5)
@@ -90,6 +90,8 @@ internal sealed class TemporalUpscaler(PbrContext ctx) : IUpscaler
         return PbrMath.ViewProjection(rotation, ctx.DeviceProjection);
     }
 
+    private Matrix4x4 InverseProjection() => Matrix4x4.Invert(ctx.DeviceProjection, out var inverse) ? inverse : Matrix4x4.Identity;
+
     private static Matrix4x4 ToPrevious(in Matrix4x4 current, in Matrix4x4 previous) =>
         Matrix4x4.Invert(current, out var inverse) ? inverse * previous : Matrix4x4.Identity;
 
@@ -101,7 +103,9 @@ internal sealed class TemporalUpscaler(PbrContext ctx) : IUpscaler
             Screen = inputs.RenderSize.TexelAndPixels,
             Parameters = new Vector4(ctx.MotionJitterDelta,
                 AntiAliasingMath.FiniteClamp(settings.DepthThreshold, 0.0001f, 0.2f, 0.02f), inputs.HistoryValid ? 1f : 0f),
+            InverseProjection = InverseProjection(),
             PreviousInverseProjection = _previousInverseProjection,
+            OutputPixels = new Vector2(inputs.OutputSize.Width, inputs.OutputSize.Height),
             WorldToPrevious = ToPrevious(ctx.ViewProjection, _previousViewProjection),
             SkyToPrevious = ToPrevious(SkyProjection(), _previousSkyProjection),
         };
@@ -111,17 +115,17 @@ internal sealed class TemporalUpscaler(PbrContext ctx) : IUpscaler
         {
             Render = inputs.RenderSize.TexelAndPixels,
             Output = inputs.OutputSize.TexelAndPixels,
-            Parameters = new Vector4(weight / (1f - weight), AntiAliasingMath.FiniteClamp(settings.VarianceGamma, 0.5f, 3f, 1.25f),
-                inputs.HistoryValid ? 1f : 0f, 0f),
-            Tuning = Tuning,
             Jitter = inputs.JitterPixels,
+            MostSamples = weight / (1f - weight),
+            VarianceGamma = AntiAliasingMath.FiniteClamp(settings.VarianceGamma, 0.5f, 3f, 1.25f),
+            HistoryValid = inputs.HistoryValid ? 1f : 0f,
         };
         ctx.Renderer.UpdateBuffer<UpscaleUniformsGpu>(_resolveUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref resolve, 1));
     }
 
     public void FrameSubmitted()
     {
-        _previousInverseProjection = Matrix4x4.Invert(ctx.DeviceProjection, out var inverse) ? inverse : Matrix4x4.Identity;
+        _previousInverseProjection = InverseProjection();
         _previousViewProjection = ctx.ViewProjection;
         _previousSkyProjection = SkyProjection();
         _writeIndex = 1 - _writeIndex;
@@ -155,7 +159,7 @@ internal sealed class TemporalUpscaler(PbrContext ctx) : IUpscaler
     {
         ctx.Targets.Release(Motion);
         foreach (var name in s_color) ctx.Targets.Release(name);
-        foreach (var name in s_depth) ctx.Targets.Release(name);
+        foreach (var name in s_surface) ctx.Targets.Release(name);
     }
 
     public void Dispose()

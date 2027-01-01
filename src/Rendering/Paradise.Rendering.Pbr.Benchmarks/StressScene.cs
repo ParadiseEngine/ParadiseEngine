@@ -509,6 +509,7 @@ internal static class StressScene
         scene.Visibility.DepthPrimingEnabled = options.DepthPriming;
         scene.Lod.MaxErrorPixels = options.LodError ?? scene.Lod.MaxErrorPixels;
         scene.Upscaling.Scale = options.RenderScale;
+        scene.Upscaling.Filter = options.Upscaling;
         scene.Visibility.MinScreenPixels = options.MinPixels;
         scene.Visibility.MinShadowTexels = options.MinTexels;
         scene.Visibility.MaterialRecords = options.MaterialRecords;

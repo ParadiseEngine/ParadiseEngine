@@ -4,9 +4,10 @@ struct UpscaleUniforms
 {
     float4 render; // texel size and pixels of the render size
     float4 output; // the same of the output size
-    float4 parameters; // most samples kept, variance gamma, history valid
-    float4 tuning;
     float2 jitter; // the camera's offset in render pixels
+    float mostSamples; // what a settled pixel counts of its history
+    float varianceGamma;
+    float historyValid;
 };
 [[vk::binding(0, 0)]] ConstantBuffer<UpscaleUniforms> upscale;
 [[vk::binding(1, 0)]] Texture2D<float4> sceneColor;
@@ -14,6 +15,9 @@ struct UpscaleUniforms
 [[vk::binding(3, 0)]] Texture2D<float4> historyColor;
 [[vk::binding(4, 0)]] SamplerState linearSampler;
 [[vk::binding(5, 0)]] [format("rgba16f")] WTexture2D<float4> upscaledColor;
+
+// How fast a sample's weight falls with its distance from the pixel's centre, in output pixels squared.
+static const float Sharpness = 4.0;
 
 float3 saneColor(float3 color)
 {
@@ -102,7 +106,7 @@ void resolveUpscaled(uint3 dispatchId : SV_DispatchThreadID)
     float2 outputPixels = upscale.output.zw * upscale.render.xy;
 
     float3 gathered = float3(0.0);
-    float weight = 0.0, nearestWeight = 0.0;
+    float weight = 0.0;
     float3 minimum = float3(1e10), maximum = float3(-1e10);
     float3 mean = float3(0.0), secondMoment = float3(0.0);
     for (int y = -1; y <= 1; y++)
@@ -111,10 +115,9 @@ void resolveUpscaled(uint3 dispatchId : SV_DispatchThreadID)
         {
             float3 color = loadScene(base + int2(x, y));
             float2 offset = (float2(base + int2(x, y)) + 0.5 - position) * outputPixels;
-            float tapWeight = exp(-upscale.tuning.x * dot(offset, offset));
+            float tapWeight = exp(-Sharpness * dot(offset, offset));
             gathered += color * tapWeight;
             weight += tapWeight;
-            nearestWeight = max(nearestWeight, tapWeight);
             float3 value = toClipSpace(color);
             minimum = min(minimum, value);
             maximum = max(maximum, value);
@@ -124,29 +127,37 @@ void resolveUpscaled(uint3 dispatchId : SV_DispatchThreadID)
     }
 
     float4 motion = preparedMotion.Load(int3(base, 0));
-    // Filtered, so that the edge of an uncovered surface does not follow the render pixels.
-    float2 kept = preparedMotion.SampleLevel(linearSampler, position * upscale.render.xy, 0.0).zw;
+    // Filtered, so that the edge of an uncovered surface does not follow the render pixels, and kept clear of what was rejected.
+    float2 filtered = preparedMotion.SampleLevel(linearSampler, position * upscale.render.xy, 0.0).zw;
+    float doubt = filtered.x;
+    float keep = saturate(filtered.y * 2.0 - 1.0);
     float2 previousUv = uv - motion.xy;
     float samples = 0.0;
     float3 history = float3(0.0);
-    if (upscale.parameters.z > 0.5 && kept.y > 0.0 && all(previousUv >= 0.0) && all(previousUv < 1.0))
+    if (upscale.historyValid > 0.5 && keep > 0.0 && all(previousUv >= 0.0) && all(previousUv < 1.0))
     {
         float4 previous = sampleHistory(previousUv);
         float speed = length(motion.xy * upscale.output.zw);
-        float still = (1.0 - saturate(speed * 2.0)) * (1.0 - kept.x);
-        float3 sigma = sqrt(max(secondMoment - mean * mean, 0.0)) * upscale.parameters.y;
+        // A pixel that gathered much, of something that neither moves fast nor changes.
+        float settled = smoothstep(0.15, 0.4, previous.a / max(upscale.mostSamples, 1e-3)) * (1.0 - saturate(speed / 4.0)) * (1.0 - doubt);
+        float3 sigma = sqrt(max(secondMoment - mean * mean, 0.0)) * upscale.varianceGamma;
         float3 value = toClipSpace(previous.rgb);
-        float3 bounded = clamp(value, max(minimum, mean - sigma), min(maximum, mean + sigma));
-        // A feature thinner than the samples' spacing is missed by most frames. Only a sample near this pixel's centre can say
-        // that what earlier frames found here is gone.
-        float trust = lerp(1.0, saturate(nearestWeight * upscale.tuning.y), still);
-        history = fromClipSpace(lerp(value, bounded, trust));
-        float limit = upscale.parameters.x * lerp(1.0, 0.5, saturate(speed / 16.0)) * lerp(1.0, upscale.tuning.w, kept.x);
-        samples = min(previous.a, limit) * kept.y;
+        // Towards the mean, and not each channel by itself: a corner of the bounds can have a hue that no sample has, which would
+        // stay behind a moving edge until it has averaged out.
+        float3 away = value - mean;
+        float3 room = select(away > 0.0, min(maximum - mean, sigma), min(mean - minimum, sigma));
+        float3 shares = room / max(abs(away), 1e-6);
+        float inside = saturate(min(shares.x, min(shares.y, shares.z)));
+        float3 bounded = mean + away * inside;
+        // A feature thinner than the samples' spacing is missed by most frames, and bounds from one frame would erase it.
+        history = fromClipSpace(lerp(value, bounded, 1.0 - settled));
+        // Every frame of motion filters the history once more, so a moving pixel keeps less of it.
+        float limit = upscale.mostSamples * lerp(1.0, 0.15, saturate(speed * 2.0)) * lerp(1.0, 0.3, doubt);
+        samples = min(previous.a, limit) * keep * lerp(1.0, inside, doubt);
     }
 
     // A pixel that gathered little starts from a smooth picture of this frame, never from the nearest render pixel.
-    float seed = max(upscale.tuning.z - samples, 0.0);
+    float seed = max(0.5 - samples, 0.0);
     float3 color = history * samples + gathered;
     if (seed > 0.0) color += stretch(position) * seed;
     float total = samples + seed + weight;

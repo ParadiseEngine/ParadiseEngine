@@ -22,6 +22,7 @@ public static class ShaderProgramLoader
     // The opaque scene depth read by the capture blit (Depth32Float viewed as unfilterable float,
     // textureLoad only — WebGPU allows depth formats under the unfilterable-float sample type).
     private const string CaptureDepthTextureName = "captureDepthTexture";
+    private const string MotionDepthTextureName = "motionDepthTexture";
     // Full-precision temporal depth history uses R32Float, which is not filterable by default.
     private const string HistoryDepthTextureName = "historyDepthTexture";
     // The SDF scene pass's device depth, read back by the passes that shade from it (Depth32Float
@@ -259,7 +260,7 @@ public static class ShaderProgramLoader
                     binding.Index, defaultVisibility, BindingResourceType.DepthTextureArray),
                 "resource" when p.Name == PrepassDepthTextureName => new BindGroupLayoutEntryDesc(
                     binding.Index, defaultVisibility, BindingResourceType.UnfilterableFloatTexture),
-                "resource" when p.Name is CaptureDepthTextureName or HistoryDepthTextureName or SdfDepthTextureName or SdfConeStartsTextureName or SdfEyeDepthTextureName
+                "resource" when p.Name is CaptureDepthTextureName or MotionDepthTextureName or HistoryDepthTextureName or SdfDepthTextureName or SdfConeStartsTextureName or SdfEyeDepthTextureName
                     or SdfFallbackSlotsTextureName => new BindGroupLayoutEntryDesc(
                     binding.Index, defaultVisibility, BindingResourceType.UnfilterableFloatTexture),
                 // WTexture2D / RWTexture2D → WGSL texture_storage_2d<format, access>. The

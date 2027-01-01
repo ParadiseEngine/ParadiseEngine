@@ -144,7 +144,7 @@ public class OnDemandPipelineTests
             "Shaders.occlusionDepth", "Shaders.occlusionCull", "Shaders.occluderDepth", "Shaders.instanceCompact", "Shaders.gpuCull",
             "Shaders.gpuDepthPyramid", "Shaders.motionVectors", "Shaders.ssr", "Shaders.rtao", "Shaders.probeTrace", "Shaders.probeBlend",
             "Shaders.probeUpdate", "Shaders.probeCarry", "Shaders.probeDebug", "Shaders.fog", "Shaders.fogScatter", "Shaders.fogAccumulate",
-            "Shaders.fogApply", "Shaders.taa", "Shaders.stretch", "Shaders.exposure", "Shaders.bloom", "Shaders.fxaa",
+            "Shaders.fogApply", "Shaders.taa", "Shaders.stretch", "Shaders.upscalePrepare", "Shaders.upscale", "Shaders.exposure", "Shaders.bloom", "Shaders.fxaa",
         ];
         var backend = new ResourceTrackingRenderer { SupportsIndirectFirstInstance = true };
         using (var pbr = new PbrRenderer(backend, new FeatureSwitches(), 16, 16))

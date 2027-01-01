@@ -17,6 +17,7 @@ internal static class ShaderParameterReader
         ["shadowSampler"] = "ComparisonSampler",
         ["prepassDepthTexture"] = "UnfilterableFloatTexture",
         ["captureDepthTexture"] = "UnfilterableFloatTexture",
+        ["motionDepthTexture"] = "UnfilterableFloatTexture",
         ["historyDepthTexture"] = "UnfilterableFloatTexture",
         ["sdfDepthTexture"] = "UnfilterableFloatTexture",
         ["sdfConeStarts"] = "UnfilterableFloatTexture",
