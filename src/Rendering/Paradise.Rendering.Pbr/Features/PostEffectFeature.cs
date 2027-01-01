@@ -11,7 +11,9 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
 {
     private const string Program = "Shaders.postEffects";
 
-    private readonly string _fragment;
+    // The pass's fragment entries, of which a frame draws with one, and each one's pipeline, made when it is first needed.
+    private readonly string[] _fragments;
+    private readonly PipelineHandle[] _pipelines;
     private PipelineHandle _pipeline;
     private readonly BindGroupLayoutDesc _layout;
     private readonly BufferHandle _uniforms;
@@ -24,13 +26,17 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
     private TextureViewHandle _lutView;
 
     private protected PostEffectFeature(PbrContext ctx, string name, string fragment, bool display, int passEvent)
+        : this(ctx, name, [fragment], display, passEvent) { }
+
+    private protected PostEffectFeature(PbrContext ctx, string name, string[] fragments, bool display, int passEvent)
     {
         Context = ctx;
         _passName = "Post." + name;
         _target = "PbrPost" + name;
         _display = display;
         _event = passEvent;
-        _fragment = fragment;
+        _fragments = fragments;
+        _pipelines = new PipelineHandle[fragments.Length];
         var program = ctx.Shaders.Load(Program);
         ShaderStruct.VerifyUniform<PostUniformsGpu>(program, "post");
         _layout = ShaderPrograms.FindGroup(program, 0);
@@ -38,20 +44,30 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
             (ulong)Unsafe.SizeOf<PostUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
     }
 
-    private PipelineHandle CreatePipeline(ShaderProgramDesc program) =>
-        Context.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: _fragment);
+    private PipelineHandle CreatePipeline(ShaderProgramDesc program, int variant) =>
+        Context.Renderer.CreatePipeline(program, PbrTargets.HdrFormat, fragmentEntryPoint: _fragments[variant]);
 
-    private void EnsurePipeline()
+    private PipelineHandle EnsurePipeline(int variant)
     {
-        if (!_pipeline.IsValid) _pipeline = CreatePipeline(Context.Shaders.Load(Program));
+        ref var pipeline = ref _pipelines[variant];
+        if (!pipeline.IsValid) pipeline = CreatePipeline(Context.Shaders.Load(Program), variant);
+        return pipeline;
     }
 
-    void IEngineProgramUser.WarmUp() => EnsurePipeline();
+    void IEngineProgramUser.WarmUp()
+    {
+        for (var variant = 0; variant < _pipelines.Length; variant++) EnsurePipeline(variant);
+    }
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
-        if (name == Program && _pipeline.IsValid) EnginePrograms.Swap(Context.Renderer, ref _pipeline, CreatePipeline(program));
+        if (name != Program) return;
+        for (var variant = 0; variant < _pipelines.Length; variant++)
+            if (_pipelines[variant].IsValid) EnginePrograms.Swap(Context.Renderer, ref _pipelines[variant], CreatePipeline(program, variant));
     }
+
+    /// <summary>Which of the pass's fragment entries the scene's settings ask for.</summary>
+    private protected virtual int Variant => 0;
 
     private protected PbrContext Context { get; }
     private protected abstract bool SceneEnabled { get; }
@@ -86,7 +102,7 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
             || ((Inputs & FrameRequirements.MotionVectors) != 0 && motion == frame.Black)) return;
         var result = _display ? PbrResults.DisplayColor : PbrResults.SceneColor;
         if (!frame.Blackboard.TryGet(result, out var source)) return;
-        EnsurePipeline();
+        _pipeline = EnsurePipeline(Variant);
         EnsureLut(ColorLut);
         Context.Targets.Ensure(_target, Context.FrameTarget(PbrTargets.HdrFormat));
         var target = frame.Graph.Texture(_target);
@@ -153,7 +169,8 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
     public void Dispose()
     {
         Release();
-        if (_pipeline.IsValid) Context.Renderer.DestroyPipeline(_pipeline);
+        foreach (var pipeline in _pipelines)
+            if (pipeline.IsValid) Context.Renderer.DestroyPipeline(pipeline);
         Context.Renderer.DestroyBuffer(_uniforms);
     }
 }

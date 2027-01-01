@@ -445,6 +445,79 @@ public class ShadowCacheTests
         await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
     }
 
+    /// <summary>A light that flickers through zero costs its views no redraw, and neither does any other light, whether it
+    /// is listed before or after it.</summary>
+    [Test]
+    public async Task a_light_that_flickers_through_zero_keeps_every_view()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pair = new Pair(backend, Room.Build);
+        pair.Frame();
+        await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
+        foreach (var dark in new Action<Room, bool>[]
+        {
+            (room, off) => room.Spot.Intensity = off ? 0 : 14,
+            (room, off) => room.Point.Color = off ? Vector3.Zero : Vector3.One,
+            (room, off) => room.Spot.Intensity = room.Point.Intensity = off ? 0 : 12,
+            (room, off) => room.Scene.Lights[0].Intensity = off ? 0 : 0.6f,
+        })
+            for (var cycle = 0; cycle < 3; cycle++)
+            {
+                pair.Change(room => dark(room, true));
+                for (var frame = 0; frame <= cycle; frame++)
+                {
+                    var off = pair.Frame();
+                    await Assert.That(off.HeldViews + off.KeptViews).IsEqualTo(LocalViews);
+                    await Assert.That(off.RedrawnViews - off.Cascades).IsEqualTo(0);
+                }
+                pair.Change(room => dark(room, false));
+                var on = pair.Frame();
+                await Assert.That(on.KeptViews).IsEqualTo(LocalViews);
+                await Assert.That(on.HeldViews).IsEqualTo(0);
+            }
+    }
+
+    [Test]
+    public async Task a_caster_that_moves_while_a_light_is_dark_redraws_the_views_it_reached_when_the_light_returns()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pair = new Pair(backend, Room.Build);
+        pair.Frame();
+        pair.Frame();
+
+        pair.Change(room => room.Spot.Intensity = room.Point.Intensity = 0);
+        await Assert.That(pair.Frame().HeldViews).IsEqualTo(LocalViews);
+        pair.Change(room => room.Pillar.Model *= Matrix4x4.CreateTranslation(0.2f, 0, 0));
+        var held = pair.Frame().HeldViews;
+        await Assert.That(held).IsBetween(1, LocalViews - 1);
+        pair.Change(room => room.Spot.Intensity = room.Point.Intensity = 12);
+        var back = pair.Frame();
+        await Assert.That(back.KeptViews).IsEqualTo(held);
+        await Assert.That(back.Unkept).IsEqualTo(LocalViews - held);
+        await Assert.That(pair.Frame().KeptViews).IsEqualTo(LocalViews);
+    }
+
+    [Test]
+    public async Task a_light_dark_for_long_gives_its_place_up()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var pair = new Pair(backend, Room.Build);
+        pair.Frame();
+        pair.Change(room => room.Point.Intensity = 0);
+        for (var frame = 0; frame < ShadowFeature.HeldFrames; frame++) pair.Cached.Renderer.RenderFrame(pair.Cached.Scene);
+        await Assert.That(pair.CachedShadows.CacheStatistics.HeldViews).IsEqualTo(6);
+        pair.Cached.Renderer.RenderFrame(pair.Cached.Scene);
+        await Assert.That(pair.CachedShadows.CacheStatistics.HeldViews).IsEqualTo(0);
+        await Assert.That(pair.CachedShadows.CacheStatistics.KeptViews).IsEqualTo(1);
+        pair.Change(room => room.Point.Intensity = 10);
+        pair.Cached.Renderer.RenderFrame(pair.Cached.Scene);
+        await Assert.That(pair.CachedShadows.CacheStatistics.Unkept).IsEqualTo(6);
+        await Assert.That(pair.CachedShadows.CacheStatistics.KeptViews).IsEqualTo(1);
+    }
+
     /// <summary>The same steps through two renderers on one device, one caching and one forced to redraw.</summary>
     private sealed class Pair : IDisposable
     {

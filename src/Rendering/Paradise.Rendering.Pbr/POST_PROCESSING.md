@@ -114,8 +114,24 @@ by Composite; use 1 for it when the new exposure controls alone should determine
 ## Lenses, motion and color lookup
 
 Depth of field uses a signed thin-lens circle of confusion: foreground radii are negative,
-background radii positive, and the focus plane has radius zero. A 64-tap aperture disk gathers
-foreground coverage and background blur with a maximum 32-pixel radius. Lens focal length and
+background radii positive, and the focus plane has radius zero. An aperture disk gathers
+foreground coverage and background blur with a maximum 32-pixel radius. Its samples follow `MaxRadiusPixels`:
+
+| `MaxRadiusPixels` | Samples |
+| --- | ---: |
+| up to 1 | 8 |
+| up to 2 | 16 |
+| up to 4 | 32 |
+| above 4 | 64 |
+
+That is 8 a pixel of radius, rounded up, at which a small blur is no further from an exact disk than 64 samples are at 8
+pixels; [the measurements](../Paradise.Rendering.Pbr.Benchmarks/README.md#depth-of-field-samples-by-radius) have the errors and
+what each costs. Each count is a program of its own, since a loop bound read at run time cost D3D12 up to 16% more, and animating the
+maximum across a step changes the picture slightly; animate the focus or the aperture instead. At 64 samples the color of a
+sample that adds nothing is not read, which makes a frame that is mostly in focus cheaper; every pixel still reads the depth of its whole disk, since a
+blurred foreground spreads over a sharp background.
+
+Lens focal length and
 sensor height are millimetres; focus and reconstructed view depth are metres. It requires the
 opaque depth prepass. Transparent color is filtered using the opaque depth behind it: layered
 transparency and hidden background reconstruction are not provided. This is a bounded raster

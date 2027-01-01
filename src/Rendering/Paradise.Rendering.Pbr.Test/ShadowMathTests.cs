@@ -319,7 +319,7 @@ public class ShadowMathTests
         var kept = allocator.Tiles(2).ToArray();
         await Assert.That(() => allocator.Allocate(512, [new(1, 1, 128, 0), new(1, 6, 128, 0)])).Throws<ArgumentException>();
         await Assert.That(() => allocator.Allocate(512, [new(0, 7, 128, 0)])).Throws<ArgumentOutOfRangeException>();
-        await Assert.That(() => allocator.Allocate(512, [new(FrameUniformsGpu.MaxSceneLights, 1, 128, 0)])).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => allocator.Allocate(512, [new(-1, 1, 128, 0)])).Throws<ArgumentOutOfRangeException>();
         await Assert.That(() => allocator.Allocate(uint.MaxValue, [new(2, 1, 256, 0)])).Throws<OverflowException>();
         await Assert.That(allocator.Tiles(2).SequenceEqual(kept)).IsTrue();
         allocator.Allocate(512, [new(0, 1, 256, -1), new(2, 1, 256, 0)]);

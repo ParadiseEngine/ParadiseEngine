@@ -143,6 +143,22 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary>How many of <see cref="SpotLights"/> cast shadows.</summary>
     public int ShadowedSpotLights { get; init; }
 
+    /// <summary><c>--dark-lights</c>: the percentage of the point and spot lights whose intensity is zero, spread evenly through
+    /// the scene's list, as a level's lights that are switched off are.</summary>
+    public int DarkLights { get; init; }
+
+    /// <summary><c>--dof</c>: depth of field with this <c>PbrDepthOfField.MaxRadiusPixels</c>, focused 60 m ahead through a lens
+    /// so fast that nearly all of the field is blurred by the whole of it; null for none.</summary>
+    public float? DofRadius { get; init; }
+
+    /// <summary><c>--dof-lens normal</c>: a 50 mm lens at f/2.8, which leaves nearly all of the field in focus, instead of the fast
+    /// one of <see cref="DofRadius"/>.</summary>
+    public bool DofNormalLens { get; init; }
+
+    /// <summary><c>--highlights</c>: bright emissive spheres 5 to 20 cm across over the visible field, a few pixels each or less,
+    /// which a blur of too few samples breaks into dots.</summary>
+    public int Highlights { get; init; }
+
     /// <summary>How far the light grids are grown about their centres, 1 for the fields the scenarios light.
     /// <see cref="LightGrid"/> grows them to hold more lights at the same spacing.</summary>
     public float LightField { get; init; } = 1f;
@@ -276,6 +292,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (PointLights > 0) parts.Add($"{PointLights} point lights in view{(ShadowedLights > 0 ? $" ({ShadowedLights} shadowed)" : "")}");
         if (OffScreenLights > 0) parts.Add($"{OffScreenLights} point lights off screen");
         if (SpotLights > 0) parts.Add($"{SpotLights} spot lights in view{(ShadowedSpotLights > 0 ? $" ({ShadowedSpotLights} shadowed)" : "")}");
+        if (DarkLights > 0) parts.Add($"{DarkLights}% of the point and spot lights dark");
+        if (DofRadius is { } radius) parts.Add(FormattableString.Invariant($"depth of field up to {radius} px{(DofNormalLens ? " through a normal lens" : "")}"));
+        if (Highlights > 0) parts.Add($"{Highlights} small highlights");
         if (LightField != 1f) parts.Add(FormattableString.Invariant($"light grids grown {LightField}x"));
         if (Decals > 0) parts.Add($"{Decals} decals in view");
         if (FogVolumes > 0) parts.Add($"{FogVolumes} fog volumes in view");
@@ -332,6 +351,18 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--shadowed-lights" => options with { ShadowedLights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--spot-lights" => options with { SpotLights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--shadowed-spot-lights" => options with { ShadowedSpotLights = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--dark-lights" => options with { DarkLights = int.Parse(value, CultureInfo.InvariantCulture) },
+                "--dof" => options with { DofRadius = float.Parse(value, CultureInfo.InvariantCulture) },
+                "--dof-lens" => options with
+                {
+                    DofNormalLens = value.ToLowerInvariant() switch
+                    {
+                        "normal" => true,
+                        "fast" => false,
+                        _ => throw new ArgumentException($"--dof-lens is fast or normal, not '{value}'."),
+                    },
+                },
+                "--highlights" => options with { Highlights = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--light-field" => options with { LightField = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--decals" => options with { Decals = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--fog-volumes" => options with { FogVolumes = int.Parse(value, CultureInfo.InvariantCulture) },
@@ -423,6 +454,8 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
             throw new ArgumentException("--materials is how many materials the field's meshes take in turn, at least 1.");
         if (options.SkinnedOffView is < 0 or > 100)
             throw new ArgumentException("--skinned-off-view is a percentage, 0 to 100.");
+        if (options.DarkLights is < 0 or > 100)
+            throw new ArgumentException("--dark-lights is a percentage, 0 to 100.");
         if (options.ShadowedSpotLights > options.SpotLights)
             throw new ArgumentException("--shadowed-spot-lights counts among --spot-lights, so it cannot exceed them.");
         if (!(options.LightField >= 1f))

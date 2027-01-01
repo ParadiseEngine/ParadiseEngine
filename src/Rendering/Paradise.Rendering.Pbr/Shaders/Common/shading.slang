@@ -815,7 +815,7 @@ float4 lightPbrSurface(FragmentInput input, float3 N, float4 baseColor,
         // control flow — the module fails to compile and Dawn drops the whole frame. The LUT has
         // one mip, so the explicit level costs nothing.
         float3 prefiltered = skySpecularLut.SampleLevel(skySpecularSampler, float2(R.y * 0.5 + 0.5, vHalf), 0.0).rgb;
-        // The sun is the lowest directional slot.
+        // The sun is the scene's first directional light, dark or not.
         if (frame.lightSets.sun != 0xffffffffu)
         {
             float cosToSun = dot(R, normalize(sceneLight((int)frame.lightSets.sun).directionAndRange.xyz));

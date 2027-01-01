@@ -23,6 +23,12 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
     private const string ClearProgram = "Shaders.shadowClear";
     private const int InitialViews = 64;
 
+    /// <summary>The frames a light that went dark keeps its place in the atlas: four seconds at 60 a second.</summary>
+    /// <remarks>A light that flickers or blinks faster than this costs no more than one that stays on: its tiles, and those of
+    /// the lights it shares the atlas with, are where they were when it comes back. One dark for longer gives its
+    /// place up, and is redrawn once if it returns.</remarks>
+    internal const int HeldFrames = 240;
+
     private readonly PbrContext _ctx;
     private readonly DepthBatching _batches = new();
     private readonly InstancePages<ShadowDrawUniformsGpu> _instances;
@@ -51,6 +57,10 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
     private readonly List<ShadowAtlasRequest> _requests = [];
 
     private readonly List<ShadowView> _views = [];
+    // The views of dark lights that keep their place (HeldFrames): a tile each, never drawn and told to nobody.
+    private readonly List<ShadowView> _held = [];
+    // By the light's index in the scene, the frames since it was last lit.
+    private int[] _darkFrames = new int[64];
     private GpuDrivenFrameData _gpu;
     private readonly GpuShadowCasters _gpuCasters;
     private readonly ShadowSizeMemory _sizeMemory = new();
@@ -60,7 +70,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
     private Matrix4x4 _sizeVp;
     private float _sizeScale;
     private PbrCullCounts _culled;
-    // By light slot, as long as the most lights a frame has held (EnsureLights).
+    // By the light's index in the scene, as long as the most lights a scene has held (EnsureLights).
     private int[] _firstView = new int[64];
     private int[] _viewCount = new int[64];
     // Retained in the light record for custom shaders; built-ins use per-view texel sizes.
@@ -200,7 +210,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
     /// GPU-driven casters' lists, records and draws hold fewer.</summary>
     public int ViewLimit { get; private set; } = DefaultViewBudget;
 
-    /// <summary>Lights that cast shadows (<see cref="PbrLight.CastsShadows"/>) and had no view in the last frame planned:
+    /// <summary>Lights the frame shades that cast shadows (<see cref="PbrLight.CastsShadows"/>) and had no view in the last frame planned:
     /// the atlas or the view limit had no room for them.</summary>
     public int LightsWithoutShadow { get; private set; }
 
@@ -261,6 +271,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         _cacheStatistics = default;
         LightsWithoutShadow = LightsPastViewLimit = 0;
         _views.Clear();
+        _held.Clear();
         Array.Fill(_firstView, -1);
         Array.Clear(_viewCount);
     }
@@ -284,6 +295,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         frame.Blackboard.Publish(ShadowFrameData.Key, new ShadowFrameData(
             array, Sampler, _atlasSize, BlurTexels, CascadeBlend,
             _views, _firstView, _viewCount, _texelWorld));
+        _gpuCasters.Forget(_sizeMemory.HeldRows);
         if (_views.Count == 0) return;
         // A kept tile must survive the pass, whatever reads the atlas after it this frame.
         var atlas = frame.Graph.AddRasterPass("Shadow.Atlas", RenderPassEvent.Shadows)
@@ -299,7 +311,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         var size = SizeCulling.Of(_ctx.Scene.Visibility.MinShadowTexels, _ctx.Scene.Lod);
         if (size != _size) _cache.Invalidate();
         _size = size;
-        if (size.Active) _sizeMemory.Plan(_views, _ctx.Scene.Lights, _ctx.Frame.Sizes);
+        if (size.Active) _sizeMemory.Plan(_views, _ctx.Scene.Lights, _ctx.Frame.Sizes, _held);
         else _sizeMemory.Clear();
     }
 
@@ -335,12 +347,14 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         _firstView = new int[capacity];
         _viewCount = new int[capacity];
         _texelWorld = new float[capacity];
+        Array.Resize(ref _darkFrames, capacity);
     }
 
     // Matrix indices remain compact regardless of where the allocator places the tiles.
+    // Lights go by their index in the scene throughout, which a light before them going dark does not change.
     private void Plan(PbrScene scene, in Matrix4x4 view)
     {
-        EnsureLights(_ctx.LightCount);
+        EnsureLights(scene.Lights.Count);
         var withoutShadowBefore = LightsWithoutShadow;
         ClearPlan();
         if (CasterCount == 0 && !_gpu.Active) return;
@@ -353,10 +367,9 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         var requests = _requests;
         requests.Clear();
         var cascadeCount = Math.Clamp(CascadeCount, 1, 4);
-        for (var i = 0; i < _ctx.LightCount; i++)
+        void Request(int index, bool held)
         {
-            var light = scene.Lights[i];
-            if (!light.CastsShadows) continue;
+            var light = scene.Lights[index];
             var count = light.Type == PbrLightType.Directional ? cascadeCount : light.Type == PbrLightType.Point ? 6 : 1;
             var resolution = light.Type == PbrLightType.Directional ? _mapSize : light.ShadowResolution;
             if (resolution == 0)
@@ -366,9 +379,20 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
                 var distance = MathF.Max(1f, Vector3.Distance(cameraPosition, light.Position));
                 resolution = (uint)Math.Clamp(_mapSize * light.Range / distance, 128f, _mapSize);
             }
-            requests.Add(new ShadowAtlasRequest(i, count, resolution, light.ShadowPriority,
-                Shares: ShareAtlas && light.Type != PbrLightType.Directional));
+            requests.Add(new ShadowAtlasRequest(index, count, resolution, light.ShadowPriority,
+                Shares: ShareAtlas && light.Type != PbrLightType.Directional, held));
         }
+        var lights = _ctx.Lights;
+        for (var slot = 0; slot < lights.Count; slot++)
+        {
+            var index = lights.SceneIndex(slot);
+            _darkFrames[index] = 0;
+            if (lights[slot].CastsShadows) Request(index, held: false);
+        }
+        var casting = requests.Count;
+        // A light that was never lit has no place to keep, and asks for none, unless it moved to the index of one that had.
+        foreach (var index in lights.DarkCasters)
+            if (!_atlas.Tiles(index).IsEmpty && ++_darkFrames[index] <= HeldFrames) Request(index, held: true);
         var gpuViews = GpuShadowCasters.MaxViews(_gpu, out var gpuLimit);
         ViewLimit = Math.Min(_viewBudget, gpuViews);
         _atlas.Allocate(_atlasSize, CollectionsMarshal.AsSpan(requests), ViewLimit);
@@ -378,12 +402,18 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         foreach (var request in requests)
         {
             var lightTiles = _atlas.Tiles(request.Light);
+            var light = scene.Lights[request.Light];
+            if (request.Held)
+            {
+                for (var f = 0; f < lightTiles.Length; f++)
+                    _held.Add(new ShadowView(request.Light, f, lightTiles[f], default, 0f, 0f, 0f, default, light.Type != PbrLightType.Directional));
+                continue;
+            }
             if (lightTiles.IsEmpty)
             {
                 LightsWithoutShadow++;
                 continue;
             }
-            var light = scene.Lights[request.Light];
             _firstView[request.Light] = _views.Count; // matrix/view index, distinct from physical layer
             _viewCount[request.Light] = lightTiles.Length;
             for (var f = 0; f < lightTiles.Length; f++)
@@ -414,7 +444,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         }
         // Logged when a frame first leaves any out, as the lights past PbrRenderer.LightBudget are.
         if (LightsWithoutShadow > 0 && withoutShadowBefore == 0)
-            LogLightsWithoutShadow(_ctx.Log, requests.Count, LightsWithoutShadow, LightsPastViewLimit, ViewLimit,
+            LogLightsWithoutShadow(_ctx.Log, casting, LightsWithoutShadow, LightsPastViewLimit, ViewLimit,
                 gpuViews < _viewBudget ? gpuLimit : "ShadowFeature.ViewBudget",
                 LightsWithoutShadow - LightsPastViewLimit, _atlasSize, FrameUniformsGpu.MaxShadowViews);
     }
@@ -451,6 +481,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
         }
         var local = false;
         foreach (ref readonly var view in views) local |= view.Perspective;
+        foreach (var view in _held) local |= view.Perspective;
         if (ForceRedraw || !local)
         {
             _cache.Invalidate();
@@ -471,16 +502,29 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
             // Null: only the casters decide, once every view has been planned.
             if (_cache.Plan(in view, i, gpuReaches) is { } cause) Redraw(i, cause);
         }
+        foreach (var view in _held)
+        {
+            if (!view.Perspective || !_cache.CanHold(in view, out var vp)) continue;
+            // The CPU cannot see those casters change, so a tile they reach now would be redrawn anyway.
+            if (_gpu.Active && Visibility.IntersectsFrustum(_gpu.WorldMin, _gpu.WorldMax, vp)) continue;
+            _cache.Hold(in view);
+        }
         _cache.ResolveCasters();
         for (var k = 0; k < _cache.CandidateCount; k++)
         {
-            if (!_cache.Keeps(k, out var i))
+            var keeps = _cache.Keeps(k, out var i);
+            _loadAtlas |= keeps;
+            if (i < 0)
+            {
+                if (keeps) _cacheStatistics.HeldViews++;
+                continue;
+            }
+            if (!keeps)
             {
                 Redraw(i, ShadowRedrawCause.Casters);
                 continue;
             }
             _redraw[i] = false;
-            _loadAtlas = true;
             _cacheStatistics.KeptViews++;
         }
         _cache.EndPlan();
@@ -1103,7 +1147,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
     }
 }
 
-/// <summary>One admitted shadow view. Split depths are positive camera-space distances.
+/// <summary>One admitted shadow view, of the light at <paramref name="LightIndex"/> in <see cref="PbrScene.Lights"/>. Split depths are positive camera-space distances.
 /// The tile includes a one-texel clear guard; Vp maps into its inset viewport.</summary>
 public readonly record struct ShadowView(int LightIndex, int Face, ShadowAtlasTile Tile, Matrix4x4 Vp,
     float TexelWorld, float SplitNear, float SplitFar, Vector2 DepthRange, bool Perspective);

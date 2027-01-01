@@ -116,7 +116,8 @@ public sealed partial class PbrRenderer : IDisposable
     /// <summary>The most scene lights a frame shades, 1 to <see cref="FrameUniformsGpu.MaxSceneLights"/>;
     /// <see cref="DefaultLightBudget"/> until set.</summary>
     /// <remarks>A frame shades the first lights of <see cref="PbrScene.Lights"/> up to it and leaves out the rest, which
-    /// <see cref="LastDroppedLights"/> counts and a warning reports. It is a limit, not a reservation: buffers and tables
+    /// <see cref="LastDroppedLights"/> counts and a warning reports. A light of zero intensity or color is not counted: it
+    /// takes no place in the budget. It is a limit, not a reservation: buffers and tables
     /// follow the lights frames hold. Binning tests every light against every froxel, so its cost grows with the
     /// lights and with the frame's size.</remarks>
     /// <exception cref="ArgumentOutOfRangeException">The value is below 1 or above the maximum.</exception>
@@ -132,7 +133,8 @@ public sealed partial class PbrRenderer : IDisposable
         }
     }
 
-    /// <summary>The scene lights the last <see cref="RenderFrame"/> left out, past <see cref="LightBudget"/>.</summary>
+    /// <summary>The scene lights the last <see cref="RenderFrame"/> left out, past <see cref="LightBudget"/>; those of zero
+    /// intensity or color, which light nothing, are not among them.</summary>
     public int LastDroppedLights { get; private set; }
 
     /// <summary>The most decals a frame draws, 1 to <see cref="PbrDecals.MaxDecals"/>; <see cref="DefaultDecalBudget"/>
@@ -792,7 +794,8 @@ public sealed partial class PbrRenderer : IDisposable
         _ctx.BeginFrame(scene);
         Pipeline.BeginFrame();
         Pipeline.PrepareFrame();
-        ReportDroppedLights(scene.Lights.Count - _ctx.LightCount);
+        _ctx.SelectLights();
+        ReportDroppedLights(_ctx.Lights.Dropped);
         ReportDroppedVolumes();
         ValidateGeometry(scene);
         var gpuPath = !(scene.Visibility.GpuDriven && Pipeline.IsEnabled(PbrFeatures.GpuDriven.Id)) ? PbrPathReason.PathOff
@@ -853,7 +856,7 @@ public sealed partial class PbrRenderer : IDisposable
     private void ReportDroppedLights(int dropped)
     {
         if (dropped > 0 && LastDroppedLights == 0)
-            LogLightsDropped(_log, _ctx.LightCount + dropped, _ctx.LightBudget, dropped, FrameUniformsGpu.MaxSceneLights);
+            LogLightsDropped(_log, _ctx.Lights.Count + dropped, _ctx.LightBudget, dropped, FrameUniformsGpu.MaxSceneLights);
         LastDroppedLights = dropped;
     }
 

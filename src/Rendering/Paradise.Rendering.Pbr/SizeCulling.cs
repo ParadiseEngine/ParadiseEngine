@@ -138,7 +138,7 @@ internal sealed class ObjectSizes
 /// <summary>What each shadow view culled for its size when it was last drawn: one bit an object on the CPU path, and the row
 /// of bits the GPU-driven casters keep a view's slots in.</summary>
 /// <remarks>A view keeps its row, by light and face, for as long as frames plan it, whatever its place among the frame's views and
-/// its light's among the scene's. An object outside a view keeps the bit it had, or a clear one, as if it had been drawn.</remarks>
+/// its light's among the scene's, and while its light is dark and keeps its place in the atlas. An object outside a view keeps the bit it had, or a clear one, as if it had been drawn.</remarks>
 internal sealed class ShadowSizeMemory
 {
     private readonly record struct ViewKey(PbrLight Light, int Face)
@@ -168,6 +168,11 @@ internal sealed class ShadowSizeMemory
     private bool[] _viewNew = [];
     private ulong[] _drawing = [];
     private int _rowCount;
+    private int[] _heldRows = [];
+    private int _heldCount;
+
+    /// <summary>The rows the last plan kept for views that are not among the frame's.</summary>
+    public ReadOnlySpan<int> HeldRows => _heldRows.AsSpan(0, _heldCount);
 
     /// <summary>Rows in use, freed ones below the highest included.</summary>
     public int RowCount => _rowCount;
@@ -179,6 +184,7 @@ internal sealed class ShadowSizeMemory
 
     public void Clear()
     {
+        _heldCount = 0;
         if (_rowCount == 0) return;
         _byLight.Clear();
         _byPlace.Clear();
@@ -191,23 +197,26 @@ internal sealed class ShadowSizeMemory
     /// row's bits to the frame's object indices.</summary>
     /// <remarks>A host may move a light in the scene's list, and may replace its object every frame. So a view looks for its row
     /// by the light in its place, then by the light wherever it was, and then takes the one its place had.</remarks>
-    public void Plan(List<ShadowView> views, List<PbrLight> lights, ObjectSizes objects)
+    /// <param name="held">Views the frame does not draw and whose rows, where they have any, it keeps.</param>
+    public void Plan(List<ShadowView> views, List<PbrLight> lights, ObjectSizes objects, List<ShadowView>? held = null)
     {
+        var count = views.Count + (held?.Count ?? 0);
+        ShadowView View(int v) => v < views.Count ? views[v] : held![v - views.Count];
         for (var r = 0; r < _rowCount; r++) _rows[r].Planned = false;
-        if (_viewRows.Length < views.Count)
+        if (_viewRows.Length < count)
         {
-            _viewRows = new int[DrawBufferCapacity.Grow(_viewRows.Length, views.Count)];
+            _viewRows = new int[DrawBufferCapacity.Grow(_viewRows.Length, count)];
             _viewNew = new bool[_viewRows.Length];
         }
-        for (var v = 0; v < views.Count; v++)
+        for (var v = 0; v < count; v++)
         {
-            var place = new ViewPlace(views[v].LightIndex, views[v].Face);
+            var place = new ViewPlace(View(v).LightIndex, View(v).Face);
             _viewRows[v] = _byPlace.TryGetValue(place, out var row) && ReferenceEquals(_rows[row].Light, lights[place.Light]) ? Claim(row) : -1;
         }
-        for (var v = 0; v < views.Count; v++)
-            if (_viewRows[v] < 0 && _byLight.TryGetValue(new ViewKey(lights[views[v].LightIndex], views[v].Face), out var row)) _viewRows[v] = Claim(row);
-        for (var v = 0; v < views.Count; v++)
-            if (_viewRows[v] < 0 && _byPlace.TryGetValue(new ViewPlace(views[v].LightIndex, views[v].Face), out var row)) _viewRows[v] = Claim(row);
+        for (var v = 0; v < count; v++)
+            if (_viewRows[v] < 0 && _byLight.TryGetValue(new ViewKey(lights[View(v).LightIndex], View(v).Face), out var row)) _viewRows[v] = Claim(row);
+        for (var v = 0; v < count; v++)
+            if (_viewRows[v] < 0 && _byPlace.TryGetValue(new ViewPlace(View(v).LightIndex, View(v).Face), out var row)) _viewRows[v] = Claim(row);
         for (var r = 0; r < _rowCount; r++)
         {
             if (!_rows[r].Live || _rows[r].Planned) continue;
@@ -217,14 +226,21 @@ internal sealed class ShadowSizeMemory
         }
         _byPlace.Clear();
         _byLight.Clear();
-        for (var v = 0; v < views.Count; v++)
+        if (_heldRows.Length < count - views.Count) _heldRows = new int[DrawBufferCapacity.Grow(_heldRows.Length, count - views.Count)];
+        _heldCount = 0;
+        for (var v = 0; v < count; v++)
         {
             _viewNew[v] = _viewRows[v] < 0;
+            if (v >= views.Count)
+            {
+                if (_viewNew[v]) continue;
+                _heldRows[_heldCount++] = _viewRows[v];
+            }
             if (_viewNew[v]) _viewRows[v] = AddRow();
-            var light = lights[views[v].LightIndex];
+            var light = lights[View(v).LightIndex];
             _rows[_viewRows[v]].Light = light;
-            _byPlace[new ViewPlace(views[v].LightIndex, views[v].Face)] = _viewRows[v];
-            _byLight[new ViewKey(light, views[v].Face)] = _viewRows[v];
+            _byPlace[new ViewPlace(View(v).LightIndex, View(v).Face)] = _viewRows[v];
+            _byLight[new ViewKey(light, View(v).Face)] = _viewRows[v];
         }
         var words = (objects.Count + 63) / 64;
         if (_drawing.Length < words) _drawing = new ulong[DrawBufferCapacity.Grow(_drawing.Length, words)];

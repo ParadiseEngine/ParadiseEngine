@@ -81,9 +81,9 @@ internal sealed class GiLightHierarchy
         for (var slot = 0; slot < count; slot++)
         {
             var light = lights[slot];
-            // ToGpu clamps negative indirect energy to zero. Intensity and colour may be signed;
-            // retain their contributions rather than assuming physically positive authored data.
-            if (light.IndirectEnergy <= 0f || light.Intensity == 0f || light.Color == Vector3.Zero) continue;
+            // ToGpu clamps negative indirect energy to zero. Intensity and colour may be signed: their
+            // contributions count. A frame's lights hold none of zero intensity or colour (FrameLights).
+            if (light.IndirectEnergy <= 0f) continue;
             if (!spatialCulling || light.Type == PbrLightType.Directional || light.Range <= 0f || !float.IsFinite(light.Range)
                 || !Finite(light.Position))
             {

@@ -37,7 +37,7 @@ public sealed class FrameLightingFeature : IRenderFeature
             ? shadows : _ctx.Fallbacks.Shadows(frame.Graph);
         _lightCulling = frame.Blackboard.TryGet(LightGridFrameData.Key, out var grid)
             ? grid : _ctx.Fallbacks.LightGrid(frame.Graph);
-        UploadLights(_ctx.Scene);
+        UploadLights();
         UploadFrameUniforms(_ctx.Scene, frame.Blackboard.TryGet(ContactShadowFeature.Result, out _));
         frame.Blackboard.Publish(FrameLightingData.Key, new FrameLightingData(
             frame.Graph.ImportBuffer(_ctx.FrameUniformBuffer), PbrContext.FrameUniformBytes,
@@ -51,7 +51,7 @@ public sealed class FrameLightingFeature : IRenderFeature
     /// <summary>Elements the light buffer holds; it grows, never shrinks.</summary>
     internal int LightCapacity => _lights.Length;
 
-    /// <summary>Elements the last frame uploaded: its lights, then its shadow views.</summary>
+    /// <summary>Elements the last frame uploaded: its lights, then its shadow views, then a dark sun where it has one.</summary>
     internal int LightCount => _lightCount;
 
     /// <summary>The element the last frame's first shadow view went to: just past its lights.</summary>
@@ -89,7 +89,7 @@ public sealed class FrameLightingFeature : IRenderFeature
         frame.Time = new Vector4(scene.ElapsedSeconds, _ctx.TemporalSample, 0f, 0f);
         frame.CameraPos = new Vector4(scene.Camera.Position, 0f);
         frame.Ambient = new Vector4(scene.Ambient.Sky, scene.Ambient.Exposure);
-        frame.AmbientEquator = new Vector4(scene.Ambient.Equator, _ctx.LightCount);
+        frame.AmbientEquator = new Vector4(scene.Ambient.Equator, _ctx.Lights.Count);
         frame.AmbientGround = new Vector4(scene.Ambient.Ground, scene.Ambient.Flat ? 1f : 0f);
         // x: sky-reflection specular enabled (Godot reflected_light_source = Sky).
         frame.AaSettings = new Vector4(
@@ -133,20 +133,29 @@ public sealed class FrameLightingFeature : IRenderFeature
 
     /// <summary>Fills and uploads the frame's lights, then its shadow views, growing the buffer first if they do
     /// not fit.</summary>
-    private void UploadLights(PbrScene scene)
+    /// <remarks>A dark first directional light (<see cref="FrameLights.DarkSun"/>) goes past them all, where nothing but the
+    /// sky's reflection, by <c>lightSets.sun</c>, reads it.</remarks>
+    private void UploadLights()
     {
-        var lights = _ctx.LightCount;
+        var frameLights = _ctx.Lights;
+        var lights = frameLights.Count;
         var views = _shadows.Views.Count;
+        var darkSun = frameLights.DarkSun;
         _firstView = lights;
-        _lightCount = Math.Max(lights + views, 1);
+        _lightCount = Math.Max(lights + views + (darkSun is null ? 0 : 1), 1);
         EnsureLightCapacity(_lightCount);
         var records = _lights.AsSpan(0, _lightCount);
         // A light leaves its element's last word unused; cleared so the upload is the frame's alone.
         records.Clear();
         _sunLight = FrameUniformsGpu.NoSunLight;
+        if (darkSun is not null)
+        {
+            _sunLight = (uint)(lights + views);
+            records[lights + views].Light = darkSun.ToGpu();
+        }
         for (var i = 0; i < lights; i++)
         {
-            var source = scene.Lights[i];
+            var source = frameLights[i];
             ref var light = ref records[i].Light;
             light = source.ToGpu();
             light.SpotAngles.W = source.CastsShadows ? Math.Clamp(source.ShadowStrength, 0, 1) : 0;
@@ -157,11 +166,12 @@ public sealed class FrameLightingFeature : IRenderFeature
             // size (sizeParams.y — the bias scale, see ShadowFeature). shadowAtlas.x carries
             // the distance-attenuation decay, .z the LIGHT_PARAM_SPECULAR amount and sizeParams.x
             // the light's angular/world size (all set by ToGpu) and must be preserved here.
-            if (_shadows.FirstView(i) < 0) continue;
-            light.SpotAngles.Z = _shadows.FirstView(i);
+            var sceneIndex = frameLights.SceneIndex(i);
+            if (_shadows.FirstView(sceneIndex) < 0) continue;
+            light.SpotAngles.Z = _shadows.FirstView(sceneIndex);
             light.SpotAngles.W = Math.Clamp(source.ShadowStrength, 0f, 1f);
-            light.ShadowAtlas = new Vector4(light.ShadowAtlas.X, _shadows.ViewCount(i), light.ShadowAtlas.Z, source.SoftShadows ? 1f : 0f);
-            light.SizeParams.Y = _shadows.TexelWorld(i);
+            light.ShadowAtlas = new Vector4(light.ShadowAtlas.X, _shadows.ViewCount(sceneIndex), light.ShadowAtlas.Z, source.SoftShadows ? 1f : 0f);
+            light.SizeParams.Y = _shadows.TexelWorld(sceneIndex);
             light.SizeParams.W = source.Type == PbrLightType.Directional
                 ? MathF.Tan(Math.Clamp(source.ShadowAngularDiameter, 0, 45) * MathF.PI / 360f)
                 : Math.Clamp(source.ShadowSourceRadius, 0, 100f);

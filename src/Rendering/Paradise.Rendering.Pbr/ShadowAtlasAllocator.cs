@@ -5,7 +5,9 @@ public readonly record struct ShadowAtlasTile(uint X, uint Y, uint Size);
 
 /// <param name="Shares">Whether the light is lowered together with the others of its priority that share, rather than
 /// in its turn.</param>
-internal readonly record struct ShadowAtlasRequest(int Light, int Views, uint Resolution, int Priority, bool Shares = false);
+/// <param name="Held">Whether the light is dark and only keeps the place it had: placed as any other, but missed by nobody
+/// where it finds none.</param>
+internal readonly record struct ShadowAtlasRequest(int Light, int Views, uint Resolution, int Priority, bool Shares = false, bool Held = false);
 
 /// <summary>Persistent, bounded atlas allocation. All faces of a light are admitted together;
 /// budget pressure lowers their resolution together, then drops the whole light. Identical
@@ -30,7 +32,7 @@ internal sealed class ShadowAtlasAllocator
         return order != 0 ? order : a.Light.CompareTo(b.Light);
     };
 
-    // By light slot, and as long as the highest slot that ever asked for a tile needs.
+    // By the light's index in the scene, and as long as the highest index that ever asked for a tile needs.
     private ShadowAtlasTile[] _tiles = new ShadowAtlasTile[InitialLights * MaxViewsPerLight];
     private ShadowAtlasTile[] _previousTiles = new ShadowAtlasTile[InitialLights * MaxViewsPerLight];
     private int[] _counts = new int[InitialLights];
@@ -62,7 +64,8 @@ internal sealed class ShadowAtlasAllocator
         Array.Clear(requested);
         foreach (var request in requests)
         {
-            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)request.Light, (uint)FrameUniformsGpu.MaxSceneLights, nameof(requests));
+            // A scene may list more lights than a frame shades, where the others are dark.
+            ArgumentOutOfRangeException.ThrowIfNegative(request.Light, nameof(requests));
             if (request.Light >= requested.Length)
             {
                 EnsureLights(request.Light + 1);
@@ -113,7 +116,7 @@ internal sealed class ShadowAtlasAllocator
     {
         if (request.Views > views)
         {
-            PastViewLimit++;
+            if (!request.Held) PastViewLimit++;
             return;
         }
         for (var resolution = Resolution(request, _size); resolution >= MinimumResolution; resolution /= 2)
@@ -171,7 +174,7 @@ internal sealed class ShadowAtlasAllocator
             {
                 if (group[placed].Views > left)
                 {
-                    pastLimit++;
+                    if (!group[placed].Held) pastLimit++;
                     continue;
                 }
                 if (TryPlace(group[placed], Resolution(group[placed], ceiling))) left -= group[placed].Views;

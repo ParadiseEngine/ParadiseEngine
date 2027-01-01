@@ -1271,15 +1271,25 @@ Preserve these contracts:
   0's as one sequence (`LightWalk`: the masks joined, then the lists merged), a slot both hold once.
   Without clustering both walk every slot below `sceneLightCount()`, as does the fog outside the grid.
   Ascending order keeps the floating-point sum of the loop over every slot the walk replaced, so the
-  image does not change. `frame.lightSets.sun` names the lowest directional slot for the sky's reflection.
+  image does not change. `frame.lightSets.sun` names the element of the scene's first directional light for the sky's
+  reflection: the lowest directional slot, or, where that light is dark, an element past the shadow views.
 - How many lights a frame shades is the host's to say: `PbrRenderer.LightBudget`, 256 by default and at
   most `FrameUniformsGpu.MaxSceneLights` (1,024, as far as binning was measured; no table or buffer is
-  sized by it). Every feature takes the first `PbrContext.LightCount` lights of the scene, never a
-  count of its own, so a slot means one light to all of them. Lights past the budget are counted in
+  sized by it). Every feature takes the frame's lights from `PbrContext.Lights` (`FrameLights`), never from
+  `scene.Lights` or by a count of its own, so a slot means one light to all of them. Lights past the budget are counted in
   `LastDroppedLights` and logged when a frame first drops any. Per-light tables (binning, the shadow
   plan, the atlas allocator, the shadow view cache, the probes' light tree) start at 64 and double when a
   frame holds more. A frame past 64 lights exercises shader paths a smaller one never runs (lists, and
   without clustering the `EverySlotPosition` slots): test a change to them with more than 64 lights.
+- `FrameLights.Select` is also where lights that can add no light are left out (`PbrLight.AddsLight`: color times intensity is
+  zero), once a frame, after the features' `PrepareFrame`. Every use of a light multiplies by that product: the scene pass,
+  the fog and the probes. Nothing else a light has makes it exactly zero everywhere: a range of zero is unlimited, and a cone of zero
+  degrees still lights. Leaving them out there rather than in binning is what spares the budget, the 64 mask slots and the loops over every slot too,
+  and keeps the order of the rest, so their sum does not change. Two things follow. A slot is a place among the lit lights and moves
+  when a light before it goes dark, so whatever outlives a frame goes by `FrameLights.SceneIndex` (shadow requests, `ShadowView.LightIndex`,
+  the view cache, the size memory). And the sky's reflection shows the sun in the first directional light's direction whatever
+  its intensity, so a dark one (`FrameLights.DarkSun`) is uploaded past the views, where only `lightSets.sun` names it. How a dark light keeps
+  its shadow tiles for a while is in [SHADOWS.md](../../src/Rendering/Paradise.Rendering.Pbr/SHADOWS.md#dark-lights).
 - How many shadow views a frame plans is the host's to say as well: `ShadowFeature.ViewBudget`, 384 by default
   and at most `FrameUniformsGpu.MaxShadowViews` (4,096, what the largest atlas holds in the smallest tiles; no
   table or buffer is sized by it). `ShadowAtlasAllocator` spends the frame's limit in admission order, each light

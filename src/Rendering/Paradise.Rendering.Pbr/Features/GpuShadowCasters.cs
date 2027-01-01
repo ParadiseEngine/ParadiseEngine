@@ -176,6 +176,14 @@ internal sealed class GpuShadowCasters : IDisposable
     /// of it; zero where no cull ran.</summary>
     internal ulong CulledCountOffset => _gpu.Active ? (ulong)_counts.Views * _counts.Groups * OcclusionCullingFeature.IndirectStride : 0;
 
+    /// <summary>Starts over the rows of views that no cull runs for this frame: a slot may be given to another instance
+    /// meanwhile, whose bit would be the last one's.</summary>
+    public void Forget(ReadOnlySpan<int> rows)
+    {
+        foreach (var row in rows)
+            if (row < _smallWritten.Length) _smallWritten[row] = false;
+    }
+
     /// <summary>The rows the last cull wrote hold what it decided once it ran.</summary>
     public void EndFrame(bool submitted)
     {

@@ -553,6 +553,9 @@ renderer.LightBudget = 1024;
 
 A frame shades the first lights of `scene.Lights`, so put the ones that matter first when a scene may
 hold more. `LastDroppedLights` counts those left out, and the first frame that leaves any out logs a warning.
+A light whose intensity or color is zero is left out before that count: it takes no place in the budget, is not binned,
+shaded or bounced by the probes, and gets no shadow view, so lights that are switched off may stay in the list. One that flickers through
+zero costs its shadow no redraw ([SHADOWS.md](SHADOWS.md#dark-lights)).
 What a light costs is mostly the pixels it reaches: on an RX 6900 XT at 1920x1080, 1,024 lights spread over
 the benchmark's field took the main pass from 1.11 to 2.10 ms, and 1,024 crowded on a sixteenth of it to
 7.54 ms (Dawn, D3D12); assigning them to froxels took 0.33 ms or less. Shadows have a budget of their own,

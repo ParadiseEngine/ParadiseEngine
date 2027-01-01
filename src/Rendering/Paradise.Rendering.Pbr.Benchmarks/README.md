@@ -38,6 +38,10 @@ Options:
 | `--share-shadow-atlas` | `ShadowFeature.ShareAtlas`: lights the atlas has no room for at full resolution are lowered together rather than dropped | `false` |
 | `--shadow-views` | `ShadowFeature.ViewBudget`: the most shadow views a frame plans, up to 4,096 ([below](#shadow-views-beyond-384-583)) | `384` |
 | `--shadow-atlas` | `ShadowFeature.AtlasSize`: 4096 holds 1,024 of the smallest tiles and 8192 holds 4,096 | `4096` |
+| `--dark-lights` | The percentage of the point and spot lights whose intensity is zero, spread evenly through the scene's list ([below](#lights-of-zero-intensity)) | `0` |
+| `--dof` | Depth of field with this `PbrDepthOfField.MaxRadiusPixels`, focused 60 m ahead ([below](#depth-of-field-samples-by-radius)) | off |
+| `--dof-lens` | `fast`, 300 mm at f/0.5, blurs nearly all of the field by the whole radius; `normal`, 50 mm at f/2.8, leaves nearly all of it in focus | `fast` |
+| `--highlights` | Emissive spheres 5–20 cm across over the visible field, far brighter than white; they lower the tonemap's exposure to 0.3 | `0` |
 | `--light-field` | How many times larger each side of the point and spot lights' grids is, at least 1 | `1` |
 | `--decals` | Decals 2.5 m across projected down onto the field, on a grid 20–100 m ahead of the camera, four tints by turns (#621) | `0` |
 | `--fog-volumes` | Local fog volumes 5 m across standing on the field, on the same grid; they turn the fog on, as `--with fog` does (#621) | `0` |
@@ -2169,6 +2173,99 @@ One kind of material, and the mixed scene with its instances already in order, w
   occlusion culls**, on both backends and on `main`: 58 ms in submission order (26 batches), 124 ms ordered by program
   (92), 529 ms with `regroup` on `main` (469). The mixed scene submitted in order pays the same 137 ms with the
   option off, so it follows the batches and not the option. The native tables in this file show nothing like it.
+
+### Depth of field: samples by radius
+
+The pass gathered 64 samples a pixel whatever its maximum radius; now it takes 8 a pixel of radius, as 8, 16, 32 or 64
+([post processing](../Paradise.Rendering.Pbr/POST_PROCESSING.md#lenses-motion-and-color-lookup)). `--dof` turns it on, focused so that
+nearly all of the field is blurred by the whole radius; `--highlights` scatters small bright spheres, which show too few samples first.
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --backend vulkan,dawn-d3d12 --only "CPU path, occlusion" --instances 12500 --size 1920x1080 --frames 60 --warmup 20 --passes true --dof 1
+# the same with --dof 4, 16 and 64, with --dof-lens normal, and at --size 3840x2160
+# the errors: --dof 1 --highlights 600 --out before, the same after, and --diff before after
+```
+
+**The error that chose the curve.** Share of the pixels of a 1920x1080 frame with 600 highlights that differ by more than 2 and by more than
+8 of 255 from a disk of 1,024 samples (Vulkan backend, AMD Radeon RX 6900 XT, 1 January 2027). The counts other than 64 came from a build that took any; it
+also lifted the 32-pixel limit for the last row. In bold what the pass takes now:
+
+| Maximum radius | 8 samples | 16 | 32 | 64 |
+|---:|---:|---:|---:|---:|
+| 1 px | **2.9%, 0.3%** | 1.4%, 0.0% | 0.5%, 0.0% | 0.0%, 0.0% |
+| 2 px | 6.4%, 1.1% | **3.1%, 0.3%** | 1.4%, 0.1% | 0.3%, 0.0% |
+| 4 px | 13.3%, 3.6% | 7.9%, 1.5% | **3.6%, 0.5%** | 1.0%, 0.2% |
+| 8 px | 23.9%, 8.9% | 16.7%, 4.4% | 9.6%, 2.3% | **4.3%, 1.0%** |
+| 16 px | 36.1%, 17.2% | 29.1%, 10.4% | 20.3%, 6.2% | **12.0%, 4.0%** |
+| 32 px | 48.3%, 28.0% | 42.5%, 19.4% | 33.8%, 13.0% | **24.4%, 9.5%** |
+| 64 px, past the limit | 52.8%, 37.4% | 49.6%, 29.2% | 43.7%, 23.0% | 36.3%, 18.4% |
+
+- **No radius is sampled worse than 8 pixels always was.** Down the bold cells the error falls with the radius from what 64 samples
+  give at 8 pixels. Above that 64 samples are already too few for small highlights, which is why no count was lowered there.
+- **Against the 64 samples before**, 2.6% of the pixels differ by more than 2 of 255 at 1 pixel, 2.7% at 2 and 3.3% at 4, and 0.3%, 0.3%
+  and 0.5% by more than 8. Above 4 pixels none differs at all, on either backend.
+
+**What it costs.** ms of GPU time, `main` at 4be6bb2 against this change, medians of four alternating runs with their ranges, 1 January 2027. Adapters: Dawn on D3D12,
+AMD Radeon RX 6900 XT, driver 32.0.21045.35002; Vulkan, AMD Radeon RX 6900 XT, driver 26.12.1. D3D12's times come in steps of about 0.066 ms.
+WSL2 on the same machine was not stopped.
+
+| Maximum radius | Size | Backend | `Post.DepthOfField` before | after | Pass sum before | after | |
+|---|---|---|---:|---:|---:|---:|---:|
+| 1 px | 1920x1080 | Dawn (D3D12) | 0.79 (0.72–0.79) | 0.13 (0.13–0.13) | 4.65 (4.59–4.65) | 4.00 (4.00–4.06) | −14% |
+| 1 px | 1920x1080 | Vulkan | 0.79 (0.78–0.79) | 0.10 (0.10–0.10) | 4.61 (4.57–4.61) | 3.91 (3.89–3.91) | −15% |
+| 1 px | 3840x2160 | Dawn (D3D12) | 3.02 (3.02–3.02) | 0.39 (0.39–0.46) | 8.39 (8.39–8.39) | 5.83 (5.83–5.83) | −31% |
+| 1 px | 3840x2160 | Vulkan | 2.67 (2.66–2.67) | 0.51 (0.51–0.51) | 7.94 (7.92–7.95) | 5.87 (5.86–5.89) | −26% |
+| 4 px | 1920x1080 | Dawn (D3D12) | 0.79 (0.72–0.79) | 0.39 (0.39–0.39) | 4.65 (4.65–4.65) | 4.33 (4.33–4.33) | −7% |
+| 4 px | 1920x1080 | Vulkan | 0.87 (0.86–0.87) | 0.45 (0.44–0.45) | 4.69 (4.67–4.69) | 4.26 (4.24–4.27) | −9% |
+| 4 px | 3840x2160 | Dawn (D3D12) | 3.02 (3.02–3.02) | 1.57 (1.57–1.57) | 8.45 (8.39–8.45) | 6.95 (6.95–6.95) | −18% |
+| 4 px | 3840x2160 | Vulkan | 3.24 (3.23–3.25) | 1.69 (1.69–1.70) | 8.52 (8.51–8.53) | 6.96 (6.95–6.96) | −18% |
+| 16 px | 1920x1080 | Dawn (D3D12) | 0.79 (0.72–0.79) | 0.79 (0.79–0.85) | 4.69 (4.65–4.72) | 4.72 (4.65–4.72) | +1% |
+| 16 px | 1920x1080 | Vulkan | 0.89 (0.89–0.89) | 0.86 (0.86–0.86) | 4.71 (4.69–4.72) | 4.68 (4.66–4.68) | −1% |
+| 16 px | 3840x2160 | Dawn (D3D12) | 3.47 (3.47–3.47) | 3.41 (3.41–3.41) | 8.91 (8.91–8.91) | 8.85 (8.85–8.85) | −1% |
+| 16 px | 3840x2160 | Vulkan | 3.45 (3.45–3.45) | 3.37 (3.37–3.37) | 8.74 (8.73–8.74) | 8.66 (8.65–8.66) | −1% |
+| 64 px (the renderer takes 32) | 1920x1080 | Dawn (D3D12) | 0.92 (0.92–0.92) | 0.85 (0.85–0.92) | 4.81 (4.78–4.85) | 4.78 (4.78–4.85) | −1% |
+| 64 px (the renderer takes 32) | 1920x1080 | Vulkan | 0.88 (0.88–0.88) | 0.81 (0.81–0.81) | 4.70 (4.67–4.70) | 4.63 (4.61–4.63) | −1% |
+| 64 px (the renderer takes 32) | 3840x2160 | Dawn (D3D12) | 3.80 (3.80–3.80) | 3.67 (3.67–3.67) | 9.18 (9.18–9.18) | 9.04 (9.04–9.04) | −2% |
+| 64 px (the renderer takes 32) | 3840x2160 | Vulkan | 3.30 (3.30–3.30) | 3.16 (3.16–3.16) | 8.59 (8.58–8.59) | 8.44 (8.44–8.46) | −2% |
+| 16 px, `--dof-lens normal` | 1920x1080 | Dawn (D3D12) | 0.75 (0.72–0.79) | 0.72 (0.72–0.72) | 4.69 (4.65–4.72) | 4.65 (4.65–4.65) | −1% |
+| 16 px, `--dof-lens normal` | 1920x1080 | Vulkan | 0.89 (0.89–0.90) | 0.56 (0.56–0.56) | 4.71 (4.69–4.71) | 4.37 (4.36–4.37) | −7% |
+| 16 px, `--dof-lens normal` | 3840x2160 | Dawn (D3D12) | 3.47 (3.47–3.54) | 2.88 (2.88–2.88) | 8.91 (8.91–8.91) | 8.29 (8.26–8.32) | −7% |
+| 16 px, `--dof-lens normal` | 3840x2160 | Vulkan | 3.46 (3.45–3.46) | 2.27 (2.27–2.27) | 8.74 (8.73–8.76) | 7.54 (7.53–7.54) | −14% |
+
+- **A constant count, not a uniform.** At the same count a loop bound read at run time took 12 to 16% longer on D3D12 at radii of 1 to 16 pixels (3.74 against 3.25 ms at 64 samples, 1.90
+  against 1.64 at 32, 0.52 against 0.46 at 8, 3840x2160) and 2% at 32 pixels, and at most 4% longer on the Vulkan backend. So each count has a fragment entry of its own.
+- **Not reading the color of a sample of no weight** is the early-out the 64 samples have. It changes no pixel. It saves the
+  most where the frame is in focus (the last rows), up to 8% of the pass where all is blurred at 16 and 32 pixels, and costs D3D12 9% where all is blurred at 8 pixels (3.28 against 3.02 ms at
+  3840x2160). At 8 to 32 samples the branch mostly cost more than it saved, so they do without.
+- **Not built:** skipping the whole disk where nothing near a pixel is out of focus. A near blur spreads over the sharp pixels around
+  it, so only the nearest depth within the radius can tell, and that takes a pass of its own.
+
+### Lights of zero intensity
+
+Lights that can add nothing are left out of the frame ([why there](../../../docs/development/rendering.md)). `--dark-lights` gives a percentage
+of the point and spot lights no intensity:
+
+```sh
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --backend vulkan,dawn-d3d12 --only "CPU path, occlusion" --instances 12500 --size 1920x1080 --frames 60 --warmup 20 --passes true --point-lights 40 --spot-lights 8 --dark-lights 90
+# the same with --point-lights 162 --spot-lights 32 --dark-lights 95, and at --size 3840x2160
+```
+
+Measured with the runs above:
+
+| Lights | Size | Backend | `Main` before | after | `LightCull.Bin` before | after | Pass sum before | after | |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 48, 43 dark | 1920x1080 | Dawn (D3D12) | 1.18 (1.18–1.18) | 0.98 (0.98–0.98) | 0.000 | 0.000 | 3.41 (3.34–3.41) | 3.21 (3.21–3.21) | −6% |
+| 48, 43 dark | 1920x1080 | Vulkan | 0.97 (0.97–0.98) | 0.89 (0.89–0.89) | 0.007 | 0.003 | 3.17 (3.16–3.17) | 3.08 (3.07–3.08) | −3% |
+| 48, 43 dark | 3840x2160 | Dawn (D3D12) | 2.03 (2.03–2.03) | 1.51 (1.51–1.51) | 0.000 | 0.000 | 5.11 (5.11–5.11) | 4.59 (4.59–4.59) | −10% |
+| 48, 43 dark | 3840x2160 | Vulkan | 1.62 (1.62–1.62) | 1.33 (1.32–1.33) | 0.022 | 0.011 | 4.72 (4.72–4.73) | 4.42 (4.42–4.42) | −6% |
+| 194, 184 dark | 1920x1080 | Dawn (D3D12) | 2.46 (2.42–2.49) | 1.02 (0.98–1.05) | 0.066 | 0.000 | 4.72 (4.72–4.72) | 3.21 (3.21–3.28) | −32% |
+| 194, 184 dark | 1920x1080 | Vulkan | 1.83 (1.83–1.83) | 0.89 (0.89–0.90) | 0.035 | 0.003 | 4.05 (4.04–4.05) | 3.08 (3.07–3.09) | −24% |
+| 194, 184 dark | 3840x2160 | Dawn (D3D12) | 4.46 (4.46–4.46) | 1.57 (1.57–1.57) | 0.131 | 0.000 | 7.60 (7.60–7.67) | 4.65 (4.59–4.65) | −39% |
+| 194, 184 dark | 3840x2160 | Vulkan | 3.29 (3.29–3.29) | 1.33 (1.33–1.33) | 0.074 | 0.012 | 6.45 (6.45–6.45) | 4.43 (4.43–4.43) | −31% |
+
+`--out` and `--diff` find no pixel that differs, on either backend: in the 48-light scene, in it with SSAO, soft and contact shadows, bloom, fog and probe
+GI, and with shadowed lights among the dark ones in an atlas that has room for all. Where the atlas is full, the room dark lights leave goes to the others, whose
+shadows then get sharper.
 
 ## Results
 
