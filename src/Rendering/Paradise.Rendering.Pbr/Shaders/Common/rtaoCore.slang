@@ -57,7 +57,8 @@ void rtaoMain(uint3 id: SV_DispatchThreadID)
     float2 screen = rtao.screen.xy;
     if (pixel.x >= (int)screen.x || pixel.y >= (int)screen.y) return;
 
-    // The pre-pass may be finer than this target: read the pre-pass pixel under this one's centre.
+    // The pre-pass may be finer than this target: read the pre-pass pixel under this one's centre, and put the surface at the
+    // centre of that pixel, where its depth was written. At this one's centre it would lie in front of itself or inside itself.
     float2 uv = (float2(pixel) + 0.5) / screen;
     int2 source = int2(uv * rtao.screen.zw);
     float4 normalSample = prepassNormalTexture.Load(int3(source, 0));
@@ -68,7 +69,7 @@ void rtaoMain(uint3 id: SV_DispatchThreadID)
         return;
     }
 
-    float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    float2 ndc = (float2(source) + 0.5) / rtao.screen.zw * float2(2.0, -2.0) + float2(-1.0, 1.0);
     float4 world = mul(rtao.invViewProj, float4(ndc, depth, 1.0));
     float3 position = world.xyz / world.w;
     float3 normal = normalize(normalSample.xyz);
