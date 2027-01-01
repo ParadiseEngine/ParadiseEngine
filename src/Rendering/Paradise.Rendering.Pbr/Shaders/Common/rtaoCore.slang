@@ -68,7 +68,10 @@ void rtaoMain(uint3 id: SV_DispatchThreadID)
         return;
     }
 
-    float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    // The depth is the surface's at the centre of the pixel read, which uv can miss by half a pre-pass pixel: unprojected at uv
+    // it leaves a slope, and a point below the slope occludes itself.
+    float2 sourceUv = (float2(source) + 0.5) / rtao.screen.zw;
+    float2 ndc = sourceUv * float2(2.0, -2.0) + float2(-1.0, 1.0);
     float4 world = mul(rtao.invViewProj, float4(ndc, depth, 1.0));
     float3 position = world.xyz / world.w;
     float3 normal = normalize(normalSample.xyz);
