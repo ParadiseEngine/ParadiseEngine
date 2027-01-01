@@ -42,7 +42,7 @@ public sealed class DepthOfFieldFeature : PostEffectFeature
         var sensor = Finite(s.SensorHeightMm, 24f, 1f, 100f) * 0.001f;
         return new PostUniformsGpu
         {
-            A = new Vector4(focus, f * f / (2f * aperture * (focus - f) * sensor) * Context.Height,
+            A = new Vector4(focus, f * f / (2f * aperture * (focus - f) * sensor) * Context.OutputSize.Height,
                 MaxRadius, 0f),
         };
     }

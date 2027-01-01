@@ -132,7 +132,7 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
         var views = occlusion ? GpuDrivenFrameData.OcclusionViewCount : GpuDrivenFrameData.ViewCount;
         var groups = _scene.GroupCount;
         var pyramid = _pyramid!;
-        pyramid.Ensure(_ctx.Width, _ctx.Height);
+        pyramid.Ensure(_ctx.RenderSize.Width, _ctx.RenderSize.Height);
         var visibleCapacity = Math.Max(1, _scene.VisibleCapacity);
         EnsureOutputs(views * groups, views * visibleCapacity);
         CulledCountOffset = (ulong)(views * groups) * OcclusionCullingFeature.IndirectStride;
@@ -147,14 +147,14 @@ public sealed class GpuDrivenFeature : IRenderFeature, IEngineProgramUser
             VisibleCapacity = (uint)visibleCapacity,
             Tables = _scene.Tables.Offsets,
             Lod = LodParameters(_ctx.Scene.Lod, _ctx.Scene.Camera.Projection.M22),
-            LodError = new Vector4(LodSelection.PixelScale(_ctx.Scene.Camera.Projection.M22, _ctx.Height),
+            LodError = new Vector4(LodSelection.PixelScale(_ctx.Scene.Camera.Projection.M22, _ctx.OutputSize.Height),
                 LodSelection.DepthPerUnit(_ctx.ViewProjection), LodSelection.Finite(_ctx.Scene.Lod.MaxErrorPixels), visibility.Size.Minimum),
             FrustumCulling = culls && !visibility.FrustumSkipped ? 1u : 0u,
             ForcedLevel = _ctx.Scene.Lod.ForcedLevel >= 0 ? (uint)_ctx.Scene.Lod.ForcedLevel : uint.MaxValue,
             Occlusion = occlusion ? 1u : 0u,
             PyramidLevels = (uint)pyramid.LevelCount,
-            Width = _ctx.Width,
-            Height = _ctx.Height,
+            Width = _ctx.RenderSize.Width,
+            Height = _ctx.RenderSize.Height,
             TilesX = pyramid.TilesX,
             TilesY = pyramid.TilesY,
             CountCulled = CountCulled ? 1u : 0u,

@@ -84,7 +84,7 @@ public sealed partial class PbrRenderer : IDisposable
         _log = logger ?? NullLogger.Instance;
         var shaders = new EnginePrograms();
         _programs = new MaterialPrograms(renderer, shaders);
-        _ctx = new PbrContext(renderer, _log, _programs, shaders, width, height);
+        _ctx = new PbrContext(renderer, _log, _programs, shaders, FrameSize.AtLeastOne(width, height));
         if (renderer.SupportsMultiDrawIndirect || renderer.MergesIndirectDraws) _pool = new GeometryPool(renderer, FloatsPerVertex);
         _graph = new FrameGraph(_ctx.Targets, _ctx.BindGroups, _log);
         Materials = new MaterialResourceCache(renderer, _programs.BuiltIn, maxAnisotropy, _ctx.Targets)
@@ -100,7 +100,7 @@ public sealed partial class PbrRenderer : IDisposable
         };
         _ctx.Materials = Materials;
 
-        Pipeline = new RenderPipeline(_ctx.Width, _ctx.Height, switches);
+        Pipeline = new RenderPipeline(_ctx.OutputSize.Width, _ctx.OutputSize.Height, switches);
         PbrBuiltInFeatures.AddTo(Pipeline, _ctx, specularAaVariance, specularAaClamp);
     }
 
@@ -224,17 +224,17 @@ public sealed partial class PbrRenderer : IDisposable
     /// names, and note that a scene's own <c>Enabled</c> flags still have to agree.</summary>
     public FeatureSwitches Switches => Pipeline.Switches;
 
-    public float AspectRatio => _ctx.Width / (float)_ctx.Height;
+    /// <summary>The finished frame's width over its height.</summary>
+    public float AspectRatio => _ctx.OutputSize.Width / (float)_ctx.OutputSize.Height;
 
     public void Resize(uint width, uint height)
     {
-        width = Math.Max(1, width);
-        height = Math.Max(1, height);
-        if (width == _ctx.Width && height == _ctx.Height) return;
-        _ctx.Resize(width, height);
+        var size = FrameSize.AtLeastOne(width, height);
+        if (size == _ctx.OutputSize) return;
+        _ctx.Resize(size, size);
         // Features re-declare their targets in list order, so the capture — whose ViewChanged
         // subscribers rebind materials — sees a consistent scene before it fires.
-        Pipeline.Resize(width, height);
+        Pipeline.Resize(size.Width, size.Height);
     }
 
     /// <summary>Registers a custom rigid material shader and returns its positive program
@@ -804,7 +804,7 @@ public sealed partial class PbrRenderer : IDisposable
         var gpuOcclusion = scene.Visibility.OcclusionEnabled && Pipeline.IsEnabled(PbrFeatures.OcclusionCulling.Id);
         _palettesCaptured = true;
         _ctx.Frame.Extract(scene, Materials, _ctx.View, _ctx.ViewProjection, _ctx.JointPalettes,
-            Pipeline.IsEnabled(PbrFeatures.Instancing.Id), _ctx.Height, gpuPath, gpuOcclusion);
+            Pipeline.IsEnabled(PbrFeatures.Instancing.Id), _ctx.OutputSize.Height, gpuPath, gpuOcclusion);
         var opaque = _ctx.Opaque;
         _ctx.EnsureDrawCapacity(_ctx.Frame.DrawCount);
 

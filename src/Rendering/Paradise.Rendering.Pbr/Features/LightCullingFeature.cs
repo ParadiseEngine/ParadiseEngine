@@ -144,8 +144,8 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
 
     private void UpdateGrid()
     {
-        _tilesX = ClusterBinning.TilesFor(_ctx.Width);
-        _tilesY = ClusterBinning.TilesFor(_ctx.Height);
+        _tilesX = ClusterBinning.TilesFor(_ctx.RenderSize.Width);
+        _tilesY = ClusterBinning.TilesFor(_ctx.RenderSize.Height);
     }
 
     /// <summary>Lights the tables hold; they grow, never shrink.</summary>
@@ -227,7 +227,7 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
         if (!boxesFit)
         {
             if (_boxSetsFit)
-                LogBoxSetsTooLarge(_ctx.Log, _ctx.Width, _ctx.Height, (int)(_decals.End - _decals.First),
+                LogBoxSetsTooLarge(_ctx.Log, _ctx.RenderSize.Width, _ctx.RenderSize.Height, (int)(_decals.End - _decals.First),
                     (int)(_fogVolumes.End - _fogVolumes.First), words * sizeof(uint), ListBytesLimit);
             _decals = default;
             _fogVolumes = default;
@@ -236,7 +236,7 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
         _boxSetsFit = boxesFit;
         var fit = words * sizeof(uint) <= ListBytesLimit;
         if (!fit && _listsFit)
-            LogListsTooLarge(_ctx.Log, _ctx.Width, _ctx.Height, _lightCount, words * sizeof(uint), ListBytesLimit);
+            LogListsTooLarge(_ctx.Log, _ctx.RenderSize.Width, _ctx.RenderSize.Height, _lightCount, words * sizeof(uint), ListBytesLimit);
         _listsFit = fit;
         if (!fit) return;
         EnsureListCapacity(words);
@@ -247,7 +247,7 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
             Origin = new Vector4(_mapping.OriginScale.X, _mapping.OriginScale.Y, _mapping.OriginOffset.X, _mapping.OriginOffset.Y),
             Depth = new Vector4(_mapping.DepthScale.X, _mapping.DepthScale.Y, _mapping.DepthOffset.X, _mapping.DepthOffset.Y),
             Params = new Vector4(_near, _far, ClusterBinning.TileSize, _lightCount),
-            Screen = new Vector4(_ctx.Width, _ctx.Height, _tilesX, _tilesY),
+            Screen = new Vector4(_ctx.RenderSize.Width, _ctx.RenderSize.Height, _tilesX, _tilesY),
             Grid = new Vector4(ClusterBinning.ZSlices, froxels, 0f, 0f),
             ListWords = (uint)_listWords,
             FirstListed = (uint)_firstListed,
@@ -403,7 +403,7 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
 
     /// <summary>The grid this frame bins against.</summary>
     internal ClusterGrid Grid =>
-        new(_mapping, _ctx.Width, _ctx.Height, _tilesX, _tilesY, _near, _far);
+        new(_mapping, _ctx.RenderSize.Width, _ctx.RenderSize.Height, _tilesX, _tilesY, _near, _far);
 
     private static void Record(LightCullingFeature self, ref PassRecording pass, int froxels)
     {

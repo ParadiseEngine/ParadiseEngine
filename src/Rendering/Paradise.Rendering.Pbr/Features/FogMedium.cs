@@ -66,7 +66,7 @@ internal sealed class FogMedium(PbrContext ctx) : IDisposable
         if (!frame.Blackboard.TryGet(FrameLightingData.Key, out var lighting)) return false;
         VolumeCount = _packed;
         EnsureBuffers();
-        ctx.Targets.Ensure(PbrTargets.FogColor, ctx.FrameTarget(PbrTargets.HdrFormat));
+        ctx.Targets.Ensure(PbrTargets.FogColor, ctx.RenderSizeTarget(PbrTargets.HdrFormat));
         inputs = new FogInputs(settings, source, lighting,
             frame.Blackboard.GetOrDefault(ShadowFrameData.Key, ctx.Fallbacks.Shadows(frame.Graph)),
             frame.Blackboard.GetOrDefault(LightGridFrameData.Key, ctx.Fallbacks.LightGrid(frame.Graph)));

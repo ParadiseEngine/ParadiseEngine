@@ -79,13 +79,13 @@ public sealed class ExposureFeature : IRenderFeature, IEngineProgramUser
 
     private void EnsureTargets(bool automatic)
     {
-        _ctx.Targets.Ensure(Output, _ctx.FrameTarget(PbrTargets.HdrFormat));
+        _ctx.Targets.Ensure(Output, _ctx.OutputSizeTarget(PbrTargets.HdrFormat));
         foreach (var name in s_history) _ctx.Targets.Ensure(name, PbrTargets.RenderTarget(1, 1, PbrTargets.HdrFormat));
         var count = 0;
         if (automatic)
         {
-            var width = _ctx.Width;
-            var height = _ctx.Height;
+            var width = _ctx.OutputSize.Width;
+            var height = _ctx.OutputSize.Height;
             do
             {
                 width = Math.Max(1, (width + 3) / 4);

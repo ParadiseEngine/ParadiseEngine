@@ -77,10 +77,8 @@ public sealed class PrepassFeature : IRenderFeature, IEngineProgramUser
     public void OnEnabledChanged(bool enabled)
     {
         DrawCalls = SavedDrawCalls = 0;
-        if (!enabled) UploadSsaoUniforms(new SsaoUniformsGpu { Screen = ScreenParams() });
+        if (!enabled) UploadSsaoUniforms(new SsaoUniformsGpu { Screen = _ctx.RenderSize.TexelAndPixels });
     }
-
-    private Vector4 ScreenParams() => new(1f / _ctx.Width, 1f / _ctx.Height, _ctx.Width, _ctx.Height);
 
     private void UploadSsaoUniforms(in SsaoUniformsGpu uniforms) =>
         _ctx.Renderer.UpdateBuffer<SsaoUniformsGpu>(
@@ -88,8 +86,8 @@ public sealed class PrepassFeature : IRenderFeature, IEngineProgramUser
 
     private void EnsureTargets()
     {
-        _ctx.Targets.Ensure(PbrTargets.PrepassNormal, _ctx.FrameTarget(NormalFormat));
-        _ctx.Targets.Ensure(PbrTargets.PrepassDepth, _ctx.FrameTarget(TextureFormat.Depth32Float));
+        _ctx.Targets.Ensure(PbrTargets.PrepassNormal, _ctx.RenderSizeTarget(NormalFormat));
+        _ctx.Targets.Ensure(PbrTargets.PrepassDepth, _ctx.RenderSizeTarget(TextureFormat.Depth32Float));
     }
 
     public void Setup(in FrameContext frame)
@@ -108,7 +106,7 @@ public sealed class PrepassFeature : IRenderFeature, IEngineProgramUser
         _uniforms = new SsaoUniformsGpu
         {
             Params = new Vector4(ssaoRuns ? s.Intensity : 0f, MathF.Max(s.Radius, 1e-3f), s.Bias, MathF.Max(s.Power, 1e-3f)),
-            Screen = ScreenParams(),
+            Screen = _ctx.RenderSize.TexelAndPixels,
             Rtao = new Vector4(0f, 0f, scene.Ssr.MaxRoughness, Math.Clamp(s.Samples, 4, 32)),
         };
 

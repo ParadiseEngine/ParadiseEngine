@@ -28,10 +28,10 @@ public sealed class FxaaFeature : IRenderFeature, IEngineProgramUser
         var settings = _ctx.Scene.Fxaa;
         if (!settings.Enabled || !frame.Blackboard.TryGet(PbrResults.DisplayColor, out var source)) return;
         EnsureResources();
-        _ctx.Targets.Ensure(Target, _ctx.FrameTarget(TextureFormat.Rgba16Float));
+        _ctx.Targets.Ensure(Target, _ctx.OutputSizeTarget(TextureFormat.Rgba16Float));
         var uniforms = new FxaaUniformsGpu
         {
-            Screen = new Vector4(1f / frame.Width, 1f / frame.Height, frame.Width, frame.Height),
+            Screen = _ctx.OutputSize.TexelAndPixels,
             Parameters = new Vector4(AntiAliasingMath.FiniteClamp(settings.EdgeThreshold, 0.0312f, 0.5f, 0.125f),
                 AntiAliasingMath.FiniteClamp(settings.MinimumThreshold, 0f, 0.25f, 0.0312f),
                 AntiAliasingMath.FiniteClamp(settings.SubpixelQuality, 0f, 1f, 0.75f), 0f),

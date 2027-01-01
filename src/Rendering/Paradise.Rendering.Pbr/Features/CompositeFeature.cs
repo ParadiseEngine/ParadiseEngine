@@ -82,7 +82,7 @@ public sealed class CompositeFeature : IRenderFeature, IEngineProgramUser
         var output = FrameGraph.Backbuffer;
         if (intermediate)
         {
-            _ctx.Targets.Ensure(PbrTargets.DisplayColor, _ctx.FrameTarget(PbrTargets.HdrFormat));
+            _ctx.Targets.Ensure(PbrTargets.DisplayColor, _ctx.OutputSizeTarget(PbrTargets.HdrFormat));
             output = graph.Texture(PbrTargets.DisplayColor);
             frame.Blackboard.Publish(PbrResults.DisplayColor, output);
         }

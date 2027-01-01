@@ -81,7 +81,7 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
 
     public void Resize(uint width, uint height)
     {
-        if (Context.Targets.Contains(_target)) Context.Targets.Ensure(_target, Context.FrameTarget(PbrTargets.HdrFormat));
+        if (Context.Targets.Contains(_target)) Context.Targets.Ensure(_target, Context.OutputSizeTarget(PbrTargets.HdrFormat));
     }
 
     public void OnEnabledChanged(bool enabled)
@@ -104,10 +104,10 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
         if (!frame.Blackboard.TryGet(result, out var source)) return;
         _pipeline = EnsurePipeline(Variant);
         EnsureLut(ColorLut);
-        Context.Targets.Ensure(_target, Context.FrameTarget(PbrTargets.HdrFormat));
+        Context.Targets.Ensure(_target, Context.OutputSizeTarget(PbrTargets.HdrFormat));
         var target = frame.Graph.Texture(_target);
         var uniforms = Parameters();
-        uniforms.Screen = new Vector4(Context.Width, Context.Height, 1f / Context.Width, 1f / Context.Height);
+        uniforms.Screen = Context.OutputSize.PixelsAndTexel;
         uniforms.InverseProjection = Matrix4x4.Invert(Context.DeviceProjection, out var inverse)
             ? inverse : Matrix4x4.Identity;
         Context.Renderer.UpdateBuffer<PostUniformsGpu>(_uniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
