@@ -4,7 +4,7 @@ namespace Paradise.Rendering.Pbr.Test;
 
 /// <summary>Measures what RENDER_SCALE.md states about the temporal upscaler and saves its pictures (#654).</summary>
 /// <remarks>Both tests do nothing unless <c>PARADISE_UPSCALING_REPORT</c> names a directory. <c>PARADISE_UPSCALING_SUBJECTS</c> chooses
-/// subjects by name, and <c>PARADISE_UPSCALING_FRAMES=1</c> saves every frame of a sequence.</remarks>
+/// subjects by name, a few at a time at 3840x2160, where one run of all of them ran out of memory, and <c>PARADISE_UPSCALING_FRAMES=1</c> saves every frame of a sequence.</remarks>
 public class UpscalingReportTests
 {
     private static readonly int[] s_moments = [1, 4, 8, 16, 32, 64];

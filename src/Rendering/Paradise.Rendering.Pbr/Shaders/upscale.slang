@@ -162,7 +162,7 @@ void resolveUpscaled(uint3 dispatchId : SV_DispatchThreadID)
         // A feature thinner than the samples' spacing is missed by most frames, and bounds from one frame would erase it.
         history = fromClipSpace(lerp(value, bounded, 1.0 - settled));
         // Every frame of motion filters the history once more, so a moving pixel keeps less of it.
-        float limit = upscale.mostSamples * lerp(1.0, 0.15, saturate(speed * 2.0)) * lerp(1.0, 0.3, doubt);
+        float limit = upscale.mostSamples * lerp(1.0, 0.07, saturate(speed * 3.5)) * lerp(1.0, 0.3, doubt);
         samples = min(previous.a, limit) * keep * lerp(1.0, inside, doubt);
     }
 
