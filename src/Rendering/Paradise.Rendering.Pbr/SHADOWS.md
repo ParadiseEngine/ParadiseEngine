@@ -285,7 +285,7 @@ blink costs no more than a light that stays on:
   resolution and take it back a frame later, a redraw of all of them each time.
 - **Its views remember which casters were too small** (`MinShadowTexels`) on the CPU path. GPU-driven casters start over.
 
-Dark for longer, it gives its place up; the lights that gain by it are redrawn once, and the light is when it returns. A light that was
+Until then a full atlas has no room for a light switched on in its stead, as when dark lights kept their places for good. Dark for longer, it gives its place up; the lights that gain by it are redrawn once, and the light is when it returns. A light that was
 never lit holds nothing. `ShadowView.LightIndex`, the atlas, the kept views and the size memory all go by the
 light's index in `scene.Lights`, which another light going dark does not move, unlike its slot in the shaders.
 
