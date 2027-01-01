@@ -71,24 +71,24 @@ has the milliseconds and the commands.
 
 | Scene, output | Backend | 1.5x | 1.7x | 2x |
 | --- | --- | ---: | ---: | ---: |
-| One sun, 1920x1080 | D3D12 | −7%, +19% | −11%, +15% | −17%, +7% |
-| One sun, 1920x1080 | Vulkan | −9%, +22% | −13%, +16% | −20%, +7% |
-| One sun, 3840x2160 | D3D12 | −6%, +29% | −9%, +24% | −14%, +18% |
-| One sun, 3840x2160 | Vulkan | −10%, +36% | −14%, +30% | −19%, +23% |
-| Everything, 1920x1080 | D3D12 | −30%, −25% | −35%, −31% | −43%, −40% |
-| Everything, 1920x1080 | Vulkan | −24%, −15% | −30%, −22% | −36%, −29% |
-| Everything, 3840x2160 | D3D12 | −38%, −36% | −45%, −43% | −53%, −51% |
-| Everything, 3840x2160 | Vulkan | −35%, −29% | −41%, −36% | −48%, −43% |
+| One sun, 1920x1080 | D3D12 | −7%, +19% | −11%, +15% | −19%, +5% |
+| One sun, 1920x1080 | Vulkan | −9%, +22% | −13%, +16% | −20%, +8% |
+| One sun, 3840x2160 | D3D12 | −6%, +32% | −9%, +26% | −14%, +19% |
+| One sun, 3840x2160 | Vulkan | −10%, +36% | −14%, +29% | −19%, +23% |
+| Everything, 1920x1080 | D3D12 | −29%, −25% | −36%, −32% | −43%, −40% |
+| Everything, 1920x1080 | Vulkan | −24%, −15% | −30%, −22% | −37%, −29% |
+| Everything, 3840x2160 | D3D12 | −38%, −36% | −45%, −43% | −52%, −51% |
+| Everything, 3840x2160 | Vulkan | −35%, −29% | −42%, −36% | −48%, −43% |
 
 Where it stops saving:
 
 - **Against native scale with TAA**, which also draws motion vectors, it breaks even in the light scene at about 1.3x at 3840x2160 (D3D12 at 1.3x, Vulkan
   between 1.2x and 1.3x) and 1.2x at 1920x1080 (D3D12 at 1.2x, Vulkan between 1.1x and 1.2x). At 1.1x it costs more.
-- **Against native scale without TAA** it adds 1.8 to 2.0 ms at 1.5x and 1.5 to 1.7 ms at 2x to what the smaller frame costs at 3840x2160, and 0.7 to 1.0 ms at 1920x1080, motion vectors included. So
+- **Against native scale without TAA** it adds 1.9 to 2.0 ms at 1.5x and 1.6 to 1.7 ms at 2x to what the smaller frame costs at 3840x2160, and 0.7 to 0.9 ms at 1920x1080, motion vectors included. So
   the part of the native frame that follows the pixels must be larger than about 3.4 ms (1.5x) or 2.3 ms (2x) at 3840x2160, and 1.6 or 1.0 ms at 1920x1080. With
   one sun it is not, and no scale measured here saves anything.
 
-The two passes of its own take 1.05 ms at 3840x2160 from 2560x1440 on both backends, and about 0.2 ms at 1920x1080. A frame in which every pixel starts anew, after a cut,
+The two passes of its own take about 1.05 ms at 3840x2160 from 2560x1440 on both backends, and about 0.2 ms at 1920x1080. A frame in which every pixel starts anew, after a cut,
 takes about 0.3 ms more at 3840x2160 on D3D12 and 0.2 on Vulkan (measured before the last changes to the first pass).
 
 **The plain stretch**, against native scale, both without TAA:
@@ -136,8 +136,8 @@ render pixel each frame, over `8 x output pixels / render pixels` positions of a
 - The sky has no motion vector and moves by the camera's rotation. A blended surface has none either, and is taken to stand still in the world.
 - Rejects the history where something *nearer* covered all 3x3 pixels there before. Something farther does not count: a post thinner than a render pixel is missed by
   some frames, and its history would be thrown away each time.
-- Rejects it where the pixel's motion differs by more than one to three output pixels from what it was. Beside a moving edge a pixel takes the edge's motion and some of its color,
-  which stays on the wall once the edge has gone.
+- Rejects it where the pixel's motion differs by more than one to three output pixels from what any of the 3x3 pixels had there before, or where one of them was blended and nothing blended is near
+  any more. Beside a moving edge a pixel takes the edge's motion and some of its color, which would stay on the wall once the edge has gone.
 - Looks for what changes without moving: each sample is held against the history at the sample's own place. A single frame cannot tell a change from a thin line that the
   jitter met or missed, but over some frames those cancel out.
 
@@ -148,7 +148,7 @@ render pixel each frame, over `8 x output pixels / render pixels` positions of a
   `HistoryWeight / (1 - HistoryWeight)` of them (9 by default), so that a new pixel converges fast and a settled one hardly changes. A moving pixel keeps
   up to 0.6, because every frame of motion filters the history again.
 - **The clamp.** Bounds from nine samples that lie farther apart than the output's pixels erase what is thinner than they can see: with a full clamp everywhere the still scene's error below ends at
-  8.2 instead of 5.2 (1.5x), with 48% of the reference's contrast between neighbours instead of 82%. So a pixel that has gathered 15 to 40% of the most samples is let out of the clamp, as far as it moves less than
+  8.2 instead of 5.3 (1.5x), with 48% of the reference's contrast between neighbours instead of 82%. So a pixel that has gathered 15 to 40% of the most samples is let out of the clamp, as far as it moves less than
   4 output pixels a frame and nothing there is in doubt. Elsewhere the clamp is full. It moves a color towards the mean and not each channel by itself, which can
   make a hue that no sample has.
 - Where there is less than half a sample of history it fills up with the plain stretch's filter, at the jittered place. So an uncovered surface starts as
@@ -173,11 +173,11 @@ Root mean square error, of 255, against a supersampled picture of the same frame
 | Native, no TAA | 9.6 | 9.6 | 9.6 | 9.6 | 9.6 | 9.6 | 0 |
 | Native, TAA | 9.4 | 10.1 | 11.1 | 11.1 | 11.1 | 11.1 | 12.4 |
 | Plain stretch, 1.5x | 11.4 | 11.4 | 11.4 | 11.4 | 11.4 | 11.4 | 0 |
-| **Temporal, 1.5x** | 11.1 | 8.4 | 6.6 | 5.5 | 5.3 | 5.2 | 2.8 |
+| **Temporal, 1.5x** | 11.1 | 8.5 | 6.6 | 5.6 | 5.4 | 5.3 | 3.0 |
 | Plain stretch, 2x | 12.8 | 12.8 | 12.8 | 12.8 | 12.8 | 12.8 | 0 |
-| **Temporal, 2x** | 12.8 | 9.4 | 8.9 | 7.2 | 6.0 | 5.8 | 2.4 |
+| **Temporal, 2x** | 12.8 | 9.5 | 8.9 | 7.3 | 6.2 | 6.0 | 2.8 |
 
-Against **native TAA's own picture**, the mean of its last eight frames, the error at 1.5x is 10.1, 6.4, 6.3, 6.9, 7.1 and 7.2, and the plain stretch's is 10.4. At 2x it is 11.0, 6.4, 5.8, 6.0, 6.6 and
+Against **native TAA's own picture**, the mean of its last eight frames, the error at 1.5x is 10.1, 6.4, 6.3, 6.9, 7.1 and 7.2, and the plain stretch's is 10.4. At 2x it is 11.0, 6.5, 5.8, 6.0, 6.6 and
 6.8 against 11.4. It rises again because the two do not go to the same picture: TAA at native scale keeps its history in the *jittered* frame, so its
 picture moves with the jitter, which is the flicker of 12.4 above, and it is farther from the supersampled one than a frame without it.
 
@@ -194,7 +194,7 @@ picture moves with the jitter, which is the flicker of 12.4 above, and it is far
 | A wall moved by a vertex hook or a skin | 4.4 | 4.2 | 3.2 | 5.4 | 4.2 |
 | A texture moving on a still wall | 5.2 | 4.2 | 4.3 | 5.2 | 4.8 |
 
-Behind the ball 2.6 of 255 of its red is left one frame later and less than 0.5 after two, at 1.5x; the plain stretch leaves 3.2, all of it filtering, and then none.
+Behind the ball 2.8 of 255 of its red is left one frame later and none after two, at 1.5x; the plain stretch leaves 3.2, and then none.
 
 **At a display's sizes**, the 40th frame, at 1.5x:
 
@@ -202,9 +202,9 @@ Behind the ball 2.6 of 255 of its red is left one frame later and less than 0.5 
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Still | 9.1 | 6.9 | 4.3 | 7.3 | 4.8 | 3.2 |
 | Fence | 8.6 | 6.5 | 5.7 | 7.0 | 4.5 | 4.1 |
-| Ball | 6.7 | 4.1 | 3.3 | 5.9 | 3.4 | 2.6 |
+| Ball | 6.7 | 4.1 | 3.2 | 5.9 | 3.4 | 2.6 |
 | Slow pan | 6.4 | 4.2 | 4.2 | 5.7 | 3.5 | 3.3 |
-| Glass | 6.5 | 4.0 | 3.1 | 5.7 | 3.3 | 2.5 |
+| Glass | 6.5 | 4.0 | 3.0 | 5.7 | 3.3 | 2.5 |
 | Emitters | 7.5 | 5.9 | 5.5 | 6.4 | 4.3 | 4.1 |
 | Moving texture | 9.0 | 4.1 | **6.1** | 9.0 | 3.4 | **3.8** |
 
@@ -213,7 +213,8 @@ Behind the ball 2.6 of 255 of its red is left one frame later and less than 0.5 
 - **A texture that moves while its geometry stays** (a sign, a screen, flowing water). Nothing says that it moves. The upscaler finds out some frames late, and only in part: fine lines
   blur or come and go in patches, at 2x and at small outputs most of them are lost. This is where the plain stretch is better. A material will be able to say so with the reactive mask, a later step of #654.
 - **Blended surfaces.** They write no motion, so a moving pane or a particle is taken to stand still: it keeps at most 30% of the samples and always the full clamp. They look better than the
-  plain stretch does, but lines behind or in front of glass stay as broken as the render size makes them. What a moving pane leaves starts anew.
+  plain stretch does, but lines behind or in front of glass stay as broken as the render size makes them. What a moving pane leaves starts anew, but
+  for one frame a strip about a render pixel wide beside its edge still shows it: that frame cannot tell it from a still pane's edge under the jitter.
 - **Motion is softer** than a still picture, and softer than the plain stretch: a slow pan at 2160p keeps 75% of the supersampled picture's contrast between neighbours and the stretch 80%.
 - **Specks beside thin things in motion**, at 2x most of all.
 

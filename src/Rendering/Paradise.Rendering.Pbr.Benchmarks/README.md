@@ -2259,50 +2259,50 @@ AMD Radeon RX 6900 XT, native Windows, in ms: medians of four runs, in an order 
 
 | Scene | Output | Frame | D3D12 | Vulkan | Motion, D3D12 | Motion, Vulkan | Own, D3D12 | Own, Vulkan |
 |---|---|---|---:|---:|---:|---:|---:|---:|
-| One sun | 3840x2160 | Native, no TAA | 3.80 | 3.50 | – | – | – | – |
+| One sun | 3840x2160 | Native, no TAA | 3.74 | 3.50 | – | – | – | – |
 | One sun | 3840x2160 | Native, TAA | 5.21 | 5.29 | 0.85 | 0.94 | 0.46 | 0.73 |
 | One sun | 3840x2160 | Stretch, 1.5x | 3.15 | 2.97 | – | – | 0.13 | 0.17 |
 | One sun | 3840x2160 | Temporal, 1.5x | 4.92 | 4.76 | 0.79 | 0.79 | 1.05 | 1.05 |
-| One sun | 3840x2160 | Stretch, 1.7x | 3.05 | 2.85 | – | – | 0.13 | 0.16 |
-| One sun | 3840x2160 | Temporal, 1.7x | 4.72 | 4.54 | 0.72 | 0.77 | 0.98 | 0.96 |
+| One sun | 3840x2160 | Stretch, 1.7x | 3.01 | 2.85 | – | – | 0.13 | 0.16 |
+| One sun | 3840x2160 | Temporal, 1.7x | 4.72 | 4.53 | 0.72 | 0.77 | 0.98 | 0.96 |
 | One sun | 3840x2160 | Stretch, 2x | 2.95 | 2.73 | – | – | 0.13 | 0.15 |
-| One sun | 3840x2160 | Temporal, 2x | 4.49 | 4.31 | 0.72 | 0.74 | 0.92 | 0.89 |
+| One sun | 3840x2160 | Temporal, 2x | 4.46 | 4.30 | 0.72 | 0.74 | 0.92 | 0.89 |
 | One sun | 1920x1080 | Native, no TAA | 2.75 | 2.49 | – | – | – | – |
-| One sun | 1920x1080 | Native, TAA | 3.54 | 3.34 | 0.72 | 0.74 | 0.07 | 0.09 |
-| One sun | 1920x1080 | Stretch, 1.5x | 2.49 | 2.27 | – | – | 0.07 | 0.04 |
-| One sun | 1920x1080 | Temporal, 1.5x | 3.28 | 3.05 | 0.59 | 0.62 | 0.23 | 0.18 |
-| One sun | 1920x1080 | Stretch, 1.7x | 2.39 | 2.18 | – | – | 0.07 | 0.04 |
-| One sun | 1920x1080 | Temporal, 1.7x | 3.15 | 2.90 | 0.59 | 0.58 | 0.20 | 0.17 |
-| One sun | 1920x1080 | Stretch, 2x | 2.23 | 2.03 | – | – | 0.07 | 0.04 |
-| One sun | 1920x1080 | Temporal, 2x | 2.95 | 2.68 | 0.52 | 0.51 | 0.20 | 0.17 |
-| Everything | 3840x2160 | Native, no TAA | 38.96 | 20.52 | – | – | – | – |
-| Everything | 3840x2160 | Native, TAA | 40.44 | 22.43 | 0.92 | 0.99 | 0.52 | 0.82 |
-| Everything | 3840x2160 | Stretch, 1.5x | 23.20 | 12.80 | – | – | 0.13 | 0.18 |
-| Everything | 3840x2160 | Temporal, 1.5x | 24.90 | 14.54 | 0.79 | 0.85 | 1.05 | 1.09 |
-| Everything | 3840x2160 | Stretch, 1.7x | 20.64 | 11.48 | – | – | 0.13 | 0.16 |
-| Everything | 3840x2160 | Temporal, 1.7x | 22.32 | 13.17 | 0.79 | 0.83 | 0.98 | 0.96 |
-| Everything | 3840x2160 | Stretch, 2x | 17.53 | 10.22 | – | – | 0.13 | 0.15 |
-| Everything | 3840x2160 | Temporal, 2x | 19.11 | 11.75 | 0.79 | 0.79 | 0.92 | 0.85 |
-| Everything | 1920x1080 | Native, no TAA | 14.88 | 8.26 | – | – | – | – |
-| Everything | 1920x1080 | Native, TAA | 15.76 | 9.20 | 0.79 | 0.78 | 0.10 | 0.10 |
-| Everything | 1920x1080 | Stretch, 1.5x | 10.22 | 6.18 | – | – | 0.07 | 0.04 |
-| Everything | 1920x1080 | Temporal, 1.5x | 11.11 | 7.03 | 0.66 | 0.66 | 0.20 | 0.21 |
-| Everything | 1920x1080 | Stretch, 1.7x | 9.37 | 5.65 | – | – | 0.07 | 0.04 |
-| Everything | 1920x1080 | Temporal, 1.7x | 10.22 | 6.44 | 0.59 | 0.62 | 0.20 | 0.20 |
-| Everything | 1920x1080 | Stretch, 2x | 8.19 | 5.16 | – | – | 0.07 | 0.04 |
-| Everything | 1920x1080 | Temporal, 2x | 8.98 | 5.87 | 0.52 | 0.54 | 0.26 | 0.19 |
+| One sun | 1920x1080 | Native, TAA | 3.54 | 3.34 | 0.72 | 0.74 | 0.13 | 0.09 |
+| One sun | 1920x1080 | Stretch, 1.5x | 2.53 | 2.27 | – | – | 0.07 | 0.04 |
+| One sun | 1920x1080 | Temporal, 1.5x | 3.28 | 3.05 | 0.59 | 0.62 | 0.20 | 0.18 |
+| One sun | 1920x1080 | Stretch, 1.7x | 2.36 | 2.18 | – | – | 0.00 | 0.04 |
+| One sun | 1920x1080 | Temporal, 1.7x | 3.15 | 2.90 | 0.59 | 0.58 | 0.23 | 0.17 |
+| One sun | 1920x1080 | Stretch, 2x | 2.26 | 2.03 | – | – | 0.07 | 0.04 |
+| One sun | 1920x1080 | Temporal, 2x | 2.88 | 2.68 | 0.52 | 0.51 | 0.20 | 0.17 |
+| Everything | 3840x2160 | Native, no TAA | 39.49 | 20.58 | – | – | – | – |
+| Everything | 3840x2160 | Native, TAA | 40.93 | 22.55 | 0.92 | 0.99 | 0.52 | 0.82 |
+| Everything | 3840x2160 | Stretch, 1.5x | 23.69 | 12.78 | – | – | 0.13 | 0.18 |
+| Everything | 3840x2160 | Temporal, 1.5x | 25.43 | 14.55 | 0.79 | 0.85 | 1.05 | 1.10 |
+| Everything | 3840x2160 | Stretch, 1.7x | 20.74 | 11.51 | – | – | 0.13 | 0.16 |
+| Everything | 3840x2160 | Temporal, 1.7x | 22.41 | 13.17 | 0.79 | 0.83 | 0.98 | 0.96 |
+| Everything | 3840x2160 | Stretch, 2x | 17.89 | 10.24 | – | – | 0.13 | 0.15 |
+| Everything | 3840x2160 | Temporal, 2x | 19.46 | 11.77 | 0.79 | 0.79 | 0.92 | 0.85 |
+| Everything | 1920x1080 | Native, no TAA | 15.20 | 8.30 | – | – | – | – |
+| Everything | 1920x1080 | Native, TAA | 16.09 | 9.23 | 0.79 | 0.78 | 0.13 | 0.10 |
+| Everything | 1920x1080 | Stretch, 1.5x | 10.49 | 6.20 | – | – | 0.03 | 0.04 |
+| Everything | 1920x1080 | Temporal, 1.5x | 11.40 | 7.05 | 0.66 | 0.66 | 0.23 | 0.21 |
+| Everything | 1920x1080 | Stretch, 1.7x | 9.44 | 5.67 | – | – | 0.07 | 0.04 |
+| Everything | 1920x1080 | Temporal, 1.7x | 10.29 | 6.44 | 0.59 | 0.62 | 0.26 | 0.20 |
+| Everything | 1920x1080 | Stretch, 2x | 8.39 | 5.17 | – | – | 0.07 | 0.04 |
+| Everything | 1920x1080 | Temporal, 2x | 9.18 | 5.86 | 0.52 | 0.54 | 0.23 | 0.19 |
 
 No run was farther than 0.2 ms from its median. The light scene between native scale and 1.5x, measured apart:
 
 | Output | Backend | Native, TAA | 1.1x | 1.2x | 1.3x | 1.5x |
 |---|---|---:|---:|---:|---:|---:|
 | 3840x2160 | D3D12 | 5.31 | 5.83 | 5.64 | 5.31 | 4.98 |
-| 3840x2160 | Vulkan | 5.34 | 5.71 | 5.42 | 5.17 | 4.81 |
+| 3840x2160 | Vulkan | 5.33 | 5.71 | 5.42 | 5.16 | 4.81 |
 | 1920x1080 | D3D12 | 3.60 | 3.67 | 3.60 | 3.47 | 3.34 |
 | 1920x1080 | Vulkan | 3.37 | 3.45 | 3.34 | 3.24 | 3.08 |
 
 - The upscaler's larger cost is often not its own: motion vectors draw the scene once more.
-- With all 12,500 instances moving, the GPU times were those of the still scene (measured before the last changes to `Upscaling.Prepare`).
+- With all 12,500 instances moving, the GPU times were within 0.1 ms of the still scene's.
 
 #### The plain stretch
 
