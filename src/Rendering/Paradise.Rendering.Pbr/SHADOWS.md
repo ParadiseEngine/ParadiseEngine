@@ -285,8 +285,12 @@ blink costs no more than a light that stays on:
   resolution and take it back a frame later, a redraw of all of them each time.
 - **Its views remember which casters were too small** (`MinShadowTexels`) on the CPU path. GPU-driven casters start over.
 
-Until then a full atlas has no room for a light switched on in its stead, as when dark lights kept their places for good. Dark for longer, it gives its place up; the lights that gain by it are redrawn once, and the light is when it returns. A light that was
-never lit holds nothing. `ShadowView.LightIndex`, the atlas, the kept views and the size memory all go by the
+Until then it
+counts toward the atlas and the [view budget](#view-budget-583) as if it were lit, so where either is full a light switched on in its stead
+may go without, as when dark lights kept their places for good. Were its views given away meanwhile, its return would take them back from the
+light that got them. Dark for longer, it gives its place up; the lights that gain by it are redrawn once, and the light is when it returns. A light that was
+never lit holds nothing, with one exception: places go by the light's index, since a host may replace its light objects every frame, so where a light is
+removed from the list a dark one that moves into its index holds its place for the same 240 frames. `ShadowView.LightIndex`, the atlas, the kept views and the size memory all go by the
 light's index in `scene.Lights`, which another light going dark does not move, unlike its slot in the shaders.
 
 `ShadowFeature.ForceRedraw` draws every view every frame, as before: it is the reference. With it the

@@ -390,7 +390,7 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
             if (lights[slot].CastsShadows) Request(index, held: false);
         }
         var casting = requests.Count;
-        // A light that was never lit has no place to keep, and asks for none.
+        // A light that was never lit has no place to keep, and asks for none, unless it moved to the index of one that had.
         foreach (var index in lights.DarkCasters)
             if (!_atlas.Tiles(index).IsEmpty && ++_darkFrames[index] <= HeldFrames) Request(index, held: true);
         var gpuViews = GpuShadowCasters.MaxViews(_gpu, out var gpuLimit);
