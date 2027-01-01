@@ -83,20 +83,22 @@ public class UpscalingGpuTests
         }
     }
 
-    /// <summary>Behind a fast ball: no red is left three frames later, and the wall that has just come out is as good as the stretch shows
-    /// it, which a nearest render pixel would not be.</summary>
+    /// <summary>Behind a fast ball, and behind a pane of glass that says nothing of its motion: none of their red is left three frames
+    /// later, and the wall that has just come out is as good as the stretch shows it, which a nearest render pixel would not be.</summary>
     [Test]
-    public async Task an_uncovered_surface_is_smooth_and_has_no_trail()
+    [Arguments(UpscalingSubject.Silhouette)]
+    [Arguments(UpscalingSubject.Glass)]
+    public async Task an_uncovered_surface_is_smooth_and_has_no_trail(UpscalingSubject subject)
     {
         using var backend = Backend();
         if (backend is null) return;
         const int First = 8, Count = 8;
-        var references = References(backend, UpscalingSubject.Silhouette, First, Count);
-        bool Ball(int frame, int i) => references[frame].Rgb[i] > 120f && references[frame].Rgb[i + 1] < 90f;
+        var references = References(backend, subject, First, Count);
+        bool Ball(int frame, int i) => references[frame].Rgb[i] > 70f;
         foreach (var scale in new[] { PbrUpscaling.Quality, PbrUpscaling.Performance })
         {
-            var stretch = Draw(backend, UpscalingSubject.Silhouette, UpscalingMode.Stretch(scale), First, Count);
-            var temporal = Draw(backend, UpscalingSubject.Silhouette, UpscalingMode.Temporal(scale), First, Count);
+            var stretch = Draw(backend, subject, UpscalingMode.Stretch(scale), First, Count);
+            var temporal = Draw(backend, subject, UpscalingMode.Temporal(scale), First, Count);
             double red = 0, error = 0, stretched = 0;
             int old = 0, fresh = 0;
             for (var frame = 3; frame < Count; frame++)
@@ -115,10 +117,12 @@ public class UpscalingGpuTests
                         stretched += Math.Abs(stretch[frame].Rgb[i + c] - references[frame].Rgb[i + c]);
                     }
                 }
-            Report($"Uncovered {scale}x: red {red / old:0.00} of 255 after three frames, error {error / fresh / 2:0.00} in the first, stretch {stretched / fresh / 2:0.00}");
+            Report($"Uncovered, {subject} {scale}x: red {red / old:0.00} of 255 after three frames, error {error / fresh / 2:0.00} in the first, stretch {stretched / fresh / 2:0.00}");
             await Assert.That(old).IsGreaterThan(200);
-            await Assert.That(red / old).IsLessThan(4.0);
-            await Assert.That(error).IsLessThan(stretched * 1.15);
+            await Assert.That(red / old).IsLessThan(0.5);
+            // For one frame a strip a render pixel wide beside a moving pane still shows it: that frame cannot tell it from the edge of a
+            // still pane under the jitter, which would flicker if it started anew.
+            if (subject != UpscalingSubject.Glass) await Assert.That(error).IsLessThan(stretched * 1.15);
         }
     }
 

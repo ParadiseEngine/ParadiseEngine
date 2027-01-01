@@ -69,20 +69,28 @@ float4 cameraMotion(float4x4 toPrevious, float2 uv, float depth)
     return float4(uv - (ndc.xy * float2(0.5, -0.5) + 0.5), ndc.z, 1.0);
 }
 
-// Only something nearer all around hid the surface. Something farther does not: the jitter of one frame passes by what is thinner
-// than a render pixel, and the surface has a motion, so it was there.
-bool wasVisible(int2 previousPixel, int2 last, bool sky, float nearestHidden)
+struct Before
 {
-    bool visible = false;
-    for (int i = 0; i < 9 && !visible; i++)
+    bool visible;
+    float slowest;
+    float fastest;
+};
+
+// What the nine pixels around a place of the previous frame say. Only something nearer in all of them hid the surface. Something
+// farther does not: the jitter of one frame passes by what is thinner than a render pixel, and the surface has a motion, so it was
+// there. All their speeds count, because an output pixel lies up to half a render pixel from here and gathers from the ones around it.
+Before lookBefore(int2 previousPixel, int2 last, bool sky, float nearestHidden)
+{
+    Before before = { false, 65504.0, 0.0 };
+    for (int i = 0; i < 9; i++)
     {
-        // From the middle, which decides for nearly every pixel.
-        int place = (i + 4) % 9;
-        int2 tap = clamp(previousPixel + int2(place % 3, place / 3) - 1, int2(0), last);
-        float distance = previousSurface.Load(int3(tap, 0)).r;
-        visible = distance <= 0.0 || (!sky && distance > nearestHidden);
+        int2 tap = clamp(previousPixel + int2(i % 3, i / 3) - 1, int2(0), last);
+        float4 surface = previousSurface.Load(int3(tap, 0));
+        before.visible = before.visible || surface.r <= 0.0 || (!sky && surface.r > nearestHidden);
+        before.slowest = min(before.slowest, surface.a);
+        before.fastest = max(before.fastest, surface.a);
     }
-    return visible;
+    return before;
 }
 
 [shader("compute")]
@@ -119,10 +127,11 @@ void prepareMotion(uint3 dispatchId : SV_DispatchThreadID)
     float2 previousUv = uv - motion.xy;
     int2 previousPixel = int2(previousUv * prepare.screen.zw);
     bool usable = prepare.parameters.w > 0.5 && motion.w > 0.5 && all(abs(motion) <= 65504.0) && all(previousUv >= 0.0) && all(previousUv < 1.0);
+    Before before = { false, 0.0, 0.0 };
     if (usable)
     {
         float expected = viewDistance(prepare.previousInverseProjection, previousUv, motion.z);
-        usable = wasVisible(previousPixel, last, sky, expected - max(1e-4, expected * prepare.parameters.z));
+        before = lookBefore(previousPixel, last, sky, expected - max(1e-4, expected * prepare.parameters.z));
     }
 
     motion.xy -= prepare.parameters.xy;
@@ -130,12 +139,12 @@ void prepareMotion(uint3 dispatchId : SV_DispatchThreadID)
     float2 off = float2(0.0);
     float keep = 0.0;
     float doubt = 0.0;
-    if (usable)
+    if (before.visible)
     {
         // Beside a moving edge a pixel takes the edge's motion and some of its color. Once the edge has gone that color is not its own.
-        float previousSpeed = previousSurface.Load(int3(previousPixel, 0)).w;
-        if (previousSpeed > BlendedSpeed - 0.5) keep = blended || blendedNear(pixel, last) ? 1.0 : 0.0;
-        else keep = blended ? 1.0 : 1.0 - smoothstep(1.0, 3.0, abs(speed - previousSpeed));
+        if (blended) keep = 1.0;
+        else if (before.fastest > BlendedSpeed - 0.5) keep = blendedNear(pixel, last) ? 1.0 : 0.0;
+        else keep = 1.0 - smoothstep(1.0, 3.0, max(speed - before.slowest, before.fastest - speed));
 
         // What is shown can change without moving: light, a screen, flowing water. Each sample is held against the history at the
         // sample's own place. One frame cannot tell a change from a feature the jitter happened on or missed, but those cancel out
