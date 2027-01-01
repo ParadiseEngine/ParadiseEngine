@@ -682,6 +682,8 @@ public sealed unsafe partial class VulkanRenderer
         for (var slot = 0; slot < colorCount; slot++)
         {
             var src = attachments[slot];
+            if (src.ResolveView.IsValid)
+                throw new NotSupportedException("This backend draws one sample per pixel and resolves nothing; check IRenderer.SupportsMultisampling.");
             var view = src.ColorView.IsValid
                 ? ResolveView(src.ColorView)
                 : backbuffer ?? throw new InvalidOperationException("SubmitOffscreen streams must render only into explicit ColorView targets.");

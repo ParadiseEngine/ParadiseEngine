@@ -161,7 +161,8 @@ internal sealed class ResourceTrackingRenderer : IRenderer
         TextureFormat? depthStencilFormat = null, BlendMode blend = BlendMode.Opaque, bool depthWriteEnabled = true,
         CompareFunction depthCompare = CompareFunction.Less, string? fragmentEntryPoint = null, string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None, FrontFace frontFace = FrontFace.CounterClockwise,
-        ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
+        ReadOnlyMemory<TextureFormat> additionalColorFormats = default,
+        uint sampleCount = 1)
     {
         if (FailNextPipeline)
         {

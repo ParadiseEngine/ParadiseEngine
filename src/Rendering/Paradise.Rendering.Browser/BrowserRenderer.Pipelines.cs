@@ -29,9 +29,11 @@ public sealed partial class BrowserRenderer
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
         FrontFace frontFace = FrontFace.CounterClockwise,
-        ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
+        ReadOnlyMemory<TextureFormat> additionalColorFormats = default,
+        uint sampleCount = 1)
     {
         ThrowIfDisposed();
+        PipelineDesc.RequireSampleCount(sampleCount, SupportsMultisampling);
         if (additionalColorFormats.Length >= RenderPassDesc.MaxColorAttachments)
             throw new ArgumentException(
                 $"At most {RenderPassDesc.MaxColorAttachments} color targets per pipeline (got {additionalColorFormats.Length + 1}).",
@@ -67,7 +69,7 @@ public sealed partial class BrowserRenderer
             json.Append(",\"colorFormats\":[\"").Append(FormatName(colorFormat)).Append('"');
             foreach (var format in additionalColorFormats.Span)
                 json.Append(",\"").Append(FormatName(format)).Append('"');
-            json.Append("],\"blend\":").Append((int)blend);
+            json.Append("],\"blend\":").Append((int)blend).Append(",\"samples\":").Append(sampleCount);
             AppendPrimitive(json, topology, stripIndexFormat, cullMode, frontFace);
             AppendDepthState(json, depthStencilFormat, depthWriteEnabled, depthCompare);
             AppendVertexLayouts(json, vertexLayouts);

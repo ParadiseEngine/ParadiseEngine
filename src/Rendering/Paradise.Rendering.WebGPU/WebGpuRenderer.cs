@@ -409,6 +409,9 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     public bool SupportsIndirectFirstInstance => _device.SupportsIndirectFirstInstance;
 
     /// <inheritdoc/>
+    public bool SupportsMultisampling => true;
+
+    /// <inheritdoc/>
     /// <remarks>Only a renderer created with <see cref="WebGpuRendererOptions.AllowUnsafeApis"/> on an adapter
     /// that offers Dawn's multi-draw indirect.</remarks>
     public bool SupportsMultiDrawIndirect => _device.SupportsMultiDrawIndirect;
@@ -530,6 +533,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
     public PipelineHandle CreatePipeline(in PipelineDesc desc)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        PipelineDesc.RequireSampleCount(desc.SampleCount, SupportsMultisampling);
         var started = Stopwatch.GetTimestamp();
         var lookups = _device.CacheLookups;
         var handle = CreatePipelineCore(in desc, out var built);
@@ -593,9 +597,11 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
         FrontFace frontFace = FrontFace.CounterClockwise,
-        ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
+        ReadOnlyMemory<TextureFormat> additionalColorFormats = default,
+        uint sampleCount = 1)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        PipelineDesc.RequireSampleCount(sampleCount, SupportsMultisampling);
         var started = Stopwatch.GetTimestamp();
         var lookups = _device.CacheLookups;
         if (additionalColorFormats.Length >= RenderPassDesc.MaxColorAttachments)
@@ -663,6 +669,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                 Blend = blend,
                 Cull = cullMode,
                 FrontFace = frontFace,
+                SampleCount = sampleCount,
                 Layout = program.Layout,
             };
             var handle = CreatePipelineCore(in pipelineDesc, out var built);
@@ -1398,6 +1405,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                     _ => throw new NotSupportedException($"StoreOp '{src.Store}' has no WebGPU mapping."),
                 },
                 ClearValue = new WgColor { R = src.ClearValue.R, G = src.ClearValue.G, B = src.ClearValue.B, A = src.ClearValue.A },
+                ResolveTarget = src.ResolveView.IsValid ? _device.ResolveTextureView(src.ResolveView) : default,
             };
         }
 

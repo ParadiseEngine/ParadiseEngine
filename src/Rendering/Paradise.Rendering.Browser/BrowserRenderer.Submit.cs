@@ -202,7 +202,8 @@ public sealed partial class BrowserRenderer
     /// <remarks>The record: the color count, the depth attachment from byte 4, then one
     /// <see cref="BrowserFrameLayout.ColorStride"/>-byte slot per color attachment from
     /// <see cref="BrowserFrameLayout.ColorsOffset"/>, each targeting the backbuffer, or an offscreen
-    /// view when ColorView is set. paradise-webgpu.js decodes the same layout.</remarks>
+    /// view when ColorView is set, and ending with the view it is resolved into or -1.
+    /// paradise-webgpu.js decodes the same layout.</remarks>
     private void EncodePass(Span<byte> record, RenderPassDesc pass)
     {
         var colorCount = pass.ColorAttachmentCount;
@@ -220,6 +221,9 @@ public sealed partial class BrowserRenderer
             WriteF32(record, at + 16, (float)color.ClearValue.G);
             WriteF32(record, at + 20, (float)color.ClearValue.B);
             WriteF32(record, at + 24, (float)color.ClearValue.A);
+            WriteI32(record, at + 28, color.ResolveView.IsValid
+                ? (int)_textureViews.Resolve(color.ResolveView.Index, color.ResolveView.Generation, "TextureView")
+                : -1);
         }
 
         if (pass.Depth is not { } depth)
@@ -275,8 +279,8 @@ public sealed partial class BrowserRenderer
 internal static class BrowserFrameLayout
 {
     /// <summary>The color count and depth attachment, then up to eight color attachments.</summary>
-    public const int PassStride = 256;
+    public const int PassStride = 288;
     public const int OpStride = 48;
     public const int ColorsOffset = 28;
-    public const int ColorStride = 28;
+    public const int ColorStride = 32;
 }

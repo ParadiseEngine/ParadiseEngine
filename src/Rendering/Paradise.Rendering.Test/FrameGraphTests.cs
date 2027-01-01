@@ -122,6 +122,81 @@ public class FrameGraphTests
         await Assert.That(presentHasView).IsFalse();
     }
 
+    /// <summary>A multisampled attachment names the view its samples are averaged into, and drops the samples
+    /// themselves unless somebody reads them.</summary>
+    [Test]
+    public async Task a_resolved_attachment_carries_its_resolve_view_and_discards_its_samples()
+    {
+        var graph = new FrameGraph();
+        var samples = graph.ImportColor(new TextureViewHandle(3, 1), GraphResourceScope.GraphOnly);
+        var resolved = graph.ImportColor(new TextureViewHandle(4, 1));
+        var writer = new ArrayBufferWriter<RenderCommand>(32);
+
+        graph.AddRasterPass("multisampled", RenderPassEvent.Opaque)
+            .Color(0, samples, LoadOp.Clear).Resolve(0, resolved).Record(graph, Nothing);
+
+        var stream = graph.Compile(writer);
+        var color = stream.Passes.Span[0][0];
+
+        await Assert.That(color.ColorView).IsEqualTo(new TextureViewHandle(3, 1));
+        await Assert.That(color.ResolveView).IsEqualTo(new TextureViewHandle(4, 1));
+        await Assert.That(color.Store).IsEqualTo(StoreOp.Discard);
+    }
+
+    [Test]
+    public async Task an_attachment_that_is_not_resolved_has_no_resolve_view()
+    {
+        var graph = GraphWithOneColorTarget(out var target);
+        var writer = new ArrayBufferWriter<RenderCommand>(32);
+
+        graph.AddRasterPass("plain", RenderPassEvent.Opaque).Color(0, target, LoadOp.Clear).Record(graph, Nothing);
+
+        var stream = graph.Compile(writer);
+        var hasResolve = stream.Passes.Span[0][0].ResolveView.IsValid;
+
+        await Assert.That(hasResolve).IsFalse();
+    }
+
+    /// <summary>The resolve target is what the pass is for: reading it keeps the pass, though its own attachment is
+    /// private and unread.</summary>
+    [Test]
+    public async Task reading_the_resolve_target_keeps_the_pass_that_resolves_into_it()
+    {
+        var graph = new FrameGraph();
+        var samples = graph.ImportColor(new TextureViewHandle(3, 1), GraphResourceScope.GraphOnly);
+        var resolved = graph.ImportColor(new TextureViewHandle(4, 1), GraphResourceScope.GraphOnly);
+        var writer = new ArrayBufferWriter<RenderCommand>(32);
+
+        graph.AddRasterPass("multisampled", RenderPassEvent.Opaque)
+            .Color(0, samples, LoadOp.Clear).Resolve(0, resolved).Record(graph, Nothing);
+        graph.AddRasterPass("present", RenderPassEvent.Composite)
+            .Color(0, FrameGraph.Backbuffer, LoadOp.Clear, StoreOp.Store).Reads(resolved).Record(graph, Nothing);
+
+        var stream = graph.Compile(writer);
+        var passCount = stream.Passes.Length;
+
+        await Assert.That(passCount).IsEqualTo(2);
+        await Assert.That(graph.CulledPassCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task a_resolve_needs_a_color_attachment_and_a_texture_other_than_it()
+    {
+        var graph = GraphWithOneColorTarget(out var target);
+        var other = graph.ImportColor(new TextureViewHandle(8, 1));
+
+        await Assert.That(() => graph.AddRasterPass("none", RenderPassEvent.Opaque).Resolve(0, other))
+            .ThrowsExactly<ArgumentOutOfRangeException>();
+        await Assert.That(() => graph.AddRasterPass("itself", RenderPassEvent.Opaque).Color(0, target, LoadOp.Clear).Resolve(0, target))
+            .ThrowsExactly<ArgumentException>();
+        await Assert.That(() => graph.AddRasterPass("present", RenderPassEvent.Opaque).Color(0, target, LoadOp.Clear).Resolve(0, FrameGraph.Backbuffer))
+            .ThrowsExactly<ArgumentException>();
+        await Assert.That(() => graph.AddRasterPass("backbuffer", RenderPassEvent.Opaque).Color(0, FrameGraph.Backbuffer, LoadOp.Clear).Resolve(0, other))
+            .ThrowsExactly<InvalidOperationException>();
+        await Assert.That(() => graph.AddRasterPass("twice", RenderPassEvent.Opaque).Color(0, target, LoadOp.Clear).Resolve(0, other).Resolve(0, other))
+            .ThrowsExactly<InvalidOperationException>();
+    }
+
     /// <summary>A depth attachment carries the texture AND the slice view, because one shadow-map
     /// layer is a view into an array the pass must still name as a whole.</summary>
     [Test]

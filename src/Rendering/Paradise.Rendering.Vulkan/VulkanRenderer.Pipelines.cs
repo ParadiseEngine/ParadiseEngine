@@ -29,9 +29,11 @@ public sealed partial class VulkanRenderer
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
         FrontFace frontFace = FrontFace.CounterClockwise,
-        ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
+        ReadOnlyMemory<TextureFormat> additionalColorFormats = default,
+        uint sampleCount = 1)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        PipelineDesc.RequireSampleCount(sampleCount, supportsMultisampling: false);
         var started = Stopwatch.GetTimestamp();
         var built = _pipelines.Built;
         if (additionalColorFormats.Length >= RenderPassDesc.MaxColorAttachments)

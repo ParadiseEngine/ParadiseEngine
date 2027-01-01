@@ -207,7 +207,7 @@ public sealed partial class FrameGraph
         ref var pass = ref PassAt(_passes.Count - 1);
         pass.HostCallback = callback;
         pass.ColorCount = 1;
-        pass.Colors[0] = new Attachment { Target = target, Load = LoadOp.Load, Store = StoreOp.Store };
+        pass.Colors[0] = new Attachment { Target = target, Load = LoadOp.Load, Store = StoreOp.Store, Resolve = GraphTexture.Invalid };
         return builder;
     }
 
@@ -467,9 +467,10 @@ public sealed partial class FrameGraph
         ref var a = ref passes[_order[slot]].Colors[color];
         var resource = _resources[a.Target.Index];
         var store = StoreOf(passes, slot, count, in a);
+        var resolve = a.Resolve.IsValid ? _resources[a.Resolve.Index].View : default;
         return resource.Kind == ResourceKind.Backbuffer
             ? new ColorAttachmentDesc(RenderViewHandle.Invalid, a.Load, store, a.Clear)
-            : new ColorAttachmentDesc(RenderViewHandle.Invalid, a.Load, store, a.Clear, resource.View);
+            : new ColorAttachmentDesc(RenderViewHandle.Invalid, a.Load, store, a.Clear, resource.View, resolve);
     }
 
     private DepthAttachmentDesc? ResolveDepth(Span<Pass> passes, int slot, int count)
@@ -618,6 +619,7 @@ public sealed partial class FrameGraph
         public ColorRgba Clear;
         public float ClearDepth;
         public int Layer;
+        public GraphTexture Resolve;
     }
 
     [InlineArray(MaxColorAttachments)]
@@ -710,9 +712,33 @@ public sealed partial class FrameGraph
             if (slot > pass.ColorCount)
                 throw new ArgumentOutOfRangeException(nameof(slot),
                     $"Color slot {slot} skips slot {pass.ColorCount}; attachments must be bound in order.");
-            pass.Colors[slot] = new Attachment { Target = target, Load = load, Store = store, Clear = clear };
+            pass.Colors[slot] = new Attachment { Target = target, Load = load, Store = store, Clear = clear, Resolve = GraphTexture.Invalid };
             if (slot == pass.ColorCount) pass.ColorCount++;
             return this;
+        }
+
+        /// <summary>Average the multisampled color attachment at <paramref name="slot"/> into
+        /// <paramref name="target"/>, a single-sampled texture of its size and format, as the pass ends.</summary>
+        /// <remarks>The pass becomes the target's producer, as if it rendered into it. The samples themselves are
+        /// stored by the attachment's own rule: discarded unless a later pass loads or reads them.</remarks>
+        public PassBuilder Resolve(int slot, GraphTexture target)
+        {
+            if (!target.IsValid) throw new ArgumentException("Resolve target is not a graph resource.", nameof(target));
+            if (_graph._resources[target.Index].Kind == ResourceKind.Backbuffer)
+                throw new ArgumentException("The backbuffer cannot be a resolve target; resolve into a texture and present that.", nameof(target));
+
+            ref var pass = ref _graph.PassAt(_index);
+            RequireRaster(in pass, "a resolve target");
+            if ((uint)slot >= (uint)pass.ColorCount)
+                throw new ArgumentOutOfRangeException(nameof(slot), $"Pass '{pass.Name}' has no color attachment {slot} to resolve.");
+            if (pass.Colors[slot].Target.Index == target.Index)
+                throw new ArgumentException("A color attachment cannot be resolved into itself.", nameof(target));
+            if (_graph._resources[pass.Colors[slot].Target.Index].Kind == ResourceKind.Backbuffer)
+                throw new InvalidOperationException($"Pass '{pass.Name}' draws slot {slot} into the backbuffer, which has one sample per pixel.");
+            if (pass.Colors[slot].Resolve.IsValid)
+                throw new InvalidOperationException($"Pass '{pass.Name}' already resolves color attachment {slot}.");
+            pass.Colors[slot].Resolve = target;
+            return Writes(target);
         }
 
         /// <summary>Bind the depth attachment. A null <paramref name="store"/> lets the graph
@@ -736,7 +762,7 @@ public sealed partial class FrameGraph
             ref var pass = ref _graph.PassAt(_index);
             RequireRaster(in pass, "a depth attachment");
             pass.HasDepth = true;
-            pass.Depth = new Attachment { Target = target, Load = load, Store = store, ClearDepth = clear, Layer = layer };
+            pass.Depth = new Attachment { Target = target, Load = load, Store = store, ClearDepth = clear, Layer = layer, Resolve = GraphTexture.Invalid };
             return this;
         }
 

@@ -782,6 +782,7 @@ internal sealed partial class WebGpuDevice : IDisposable
             FragmentEntryPoint = Encoding.UTF8.GetBytes(string.IsNullOrEmpty(desc.FragmentEntryPoint) ? "fs_main" : desc.FragmentEntryPoint),
             // A depth-only fragment stage (an alpha-tested caster) discards and writes no color.
             ColorTargets = desc.WritesColor ? colorTargets : [],
+            SampleCount = desc.SampleCount,
         };
         return Defer(new DeferredRenderPipeline(recipe));
     }

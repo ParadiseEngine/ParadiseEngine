@@ -14,7 +14,10 @@ public readonly record struct ColorAttachmentDesc(
     // When valid, render into this offscreen texture view instead of the backbuffer. The RenderView
     // above (typically Invalid → backbuffer) is ignored when this is set. Used by offscreen targets
     // such as the depth/normal prepass.
-    TextureViewHandle ColorView = default);
+    TextureViewHandle ColorView = default,
+    // When valid, ColorView is multisampled and its samples are averaged into this single-sampled view
+    // of the same size and format as the pass ends. Store = Discard then drops the samples themselves.
+    TextureViewHandle ResolveView = default);
 
 /// <summary>Depth attachment binding for a render pass.</summary>
 /// <remarks>Stencil load, store and clear operations are not represented, even when the texture

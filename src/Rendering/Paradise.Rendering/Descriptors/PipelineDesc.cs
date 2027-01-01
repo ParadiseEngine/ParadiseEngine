@@ -45,15 +45,29 @@ public readonly struct PipelineDesc : IEquatable<PipelineDesc>
     /// pass whose fragment stage only discards, such as an alpha-tested shadow caster.</summary>
     public bool WritesColor { get; init; } = true;
 
+    /// <summary>Samples per pixel of every attachment of the passes this pipeline draws in: 1, or 4 where
+    /// <see cref="IRenderer.SupportsMultisampling"/>.</summary>
+    public uint SampleCount { get; init; } = 1;
+
     public PipelineLayoutDesc? Layout { get; init; }
 
-    // Explicit parameterless ctor so the DepthWriteEnabled/DepthCompare property initializers
+    // Explicit parameterless ctor so the DepthWriteEnabled/DepthCompare/SampleCount property initializers
     // run for object-initializer construction (struct field initializers require one). Entry
     // points default to empty — the backend falls back to vs_main/fs_main for empty strings.
     public PipelineDesc()
     {
         VertexEntryPoint = string.Empty;
         FragmentEntryPoint = string.Empty;
+    }
+
+    /// <summary>Throws unless <paramref name="sampleCount"/> is 1, or 4 on a backend that multisamples.</summary>
+    public static void RequireSampleCount(uint sampleCount, bool supportsMultisampling)
+    {
+        if (sampleCount == 1) return;
+        if (!supportsMultisampling)
+            throw new NotSupportedException($"This backend draws one sample per pixel (asked for {sampleCount}); check IRenderer.SupportsMultisampling.");
+        if (sampleCount != 4)
+            throw new ArgumentOutOfRangeException(nameof(sampleCount), sampleCount, "A pipeline has 1 or 4 samples per pixel.");
     }
 
     public bool Equals(PipelineDesc other)
@@ -73,6 +87,7 @@ public readonly struct PipelineDesc : IEquatable<PipelineDesc>
         if (Cull != other.Cull) return false;
         if (FrontFace != other.FrontFace) return false;
         if (WritesColor != other.WritesColor) return false;
+        if (SampleCount != other.SampleCount) return false;
         if (!PipelineLayoutContentEquals(Layout, other.Layout)) return false;
         return VertexLayoutsContentEquals(VertexLayouts.Span, other.VertexLayouts.Span);
     }
@@ -100,6 +115,7 @@ public readonly struct PipelineDesc : IEquatable<PipelineDesc>
         h.Add(Cull);
         h.Add(FrontFace);
         h.Add(WritesColor);
+        h.Add(SampleCount);
         // Structural hash over PipelineLayoutDesc — `ShaderProgramLoader.BuildProgramDesc` mints a
         // fresh PipelineLayoutDesc per load, so reference identity defeated the cache for callers
         // that loaded the same shader twice (e.g. tests, future hot-reload). Walk the bind-group /

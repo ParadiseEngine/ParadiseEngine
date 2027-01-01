@@ -422,7 +422,7 @@ export function createPipeline(slot, descJson) {
                 cullMode: d.cullMode ?? 'none',
                 ...(d.stripIndexFormat ? { stripIndexFormat: d.stripIndexFormat } : {}),
             },
-            multisample: { count: 1, mask: 0xFFFFFFFF },
+            multisample: { count: d.samples ?? 1, mask: 0xFFFFFFFF },
         };
         // No fragment stage means a depth-only pipeline (the shadow caster): legal in WebGPU as long as
         // a depth-stencil state is present. A depth-only fragment stage (an alpha-tested caster) has
@@ -502,12 +502,12 @@ export function destroyComputePipeline(index) {
 
 // Binary record sizes; mirrored by BrowserRenderer.Submit.cs. The frame buffer is
 // [passCount x PASS_STRIDE bytes][opCount x OP_STRIDE bytes], little-endian throughout.
-const PASS_STRIDE = 256;
+const PASS_STRIDE = 288;
 const OP_STRIDE = 48;
 // A pass record: the color count, the depth attachment from byte 4, then one COLOR_STRIDE slot per
 // color attachment from COLORS_OFFSET.
 const COLORS_OFFSET = 28;
-const COLOR_STRIDE = 28;
+const COLOR_STRIDE = 32;
 
 const LOAD_OPS = ['load', 'clear'];
 const STORE_OPS = ['store', 'discard'];
@@ -571,6 +571,7 @@ export function submitFrame(frame, passCount, opCount, isFrame, mayHold) {
                 for (let slot = 0; slot < colorCount; slot++) {
                     const c = p + COLORS_OFFSET + slot * COLOR_STRIDE;
                     const viewIndex = dv.getInt32(c + 8, true);
+                    const resolveIndex = dv.getInt32(c + 28, true);
                     if (viewIndex < 0 && backbuffer === null) backbuffer = G.context.getCurrentTexture().createView();
                     desc.colorAttachments.push({
                         view: viewIndex < 0 ? backbuffer : G.textureViews[viewIndex],
@@ -582,6 +583,8 @@ export function submitFrame(frame, passCount, opCount, isFrame, mayHold) {
                             b: dv.getFloat32(c + 20, true),
                             a: dv.getFloat32(c + 24, true),
                         },
+                        // A multisampled view is averaged into this single-sampled one as the pass ends.
+                        ...(resolveIndex >= 0 ? { resolveTarget: G.textureViews[resolveIndex] } : {}),
                     });
                 }
                 if (dv.getInt32(p + 4, true) !== 0) {

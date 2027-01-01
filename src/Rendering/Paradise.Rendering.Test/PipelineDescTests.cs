@@ -62,6 +62,28 @@ public class PipelineDescTests
         await Assert.That(depthOnly.ContentHash()).IsNotEqualTo(color.ContentHash());
     }
 
+    /// <summary>A pipeline draws only in passes of its own sample count, so the cache keeps the two apart.</summary>
+    [Test]
+    public async Task sample_count_is_part_of_pipeline_identity()
+    {
+        var one = BuildSample();
+        var four = BuildSample() with { SampleCount = 4 };
+
+        await Assert.That(one.SampleCount).IsEqualTo(1u);
+        await Assert.That(four).IsNotEqualTo(one);
+        await Assert.That(four.ContentHash()).IsNotEqualTo(one.ContentHash());
+    }
+
+    [Test]
+    public async Task a_pipeline_has_one_sample_or_four_where_the_backend_multisamples()
+    {
+        PipelineDesc.RequireSampleCount(1, supportsMultisampling: false);
+        PipelineDesc.RequireSampleCount(4, supportsMultisampling: true);
+        await Assert.That(() => PipelineDesc.RequireSampleCount(4, supportsMultisampling: false)).ThrowsExactly<NotSupportedException>();
+        await Assert.That(() => PipelineDesc.RequireSampleCount(2, supportsMultisampling: true)).ThrowsExactly<ArgumentOutOfRangeException>();
+        await Assert.That(() => PipelineDesc.RequireSampleCount(0, supportsMultisampling: true)).ThrowsExactly<ArgumentOutOfRangeException>();
+    }
+
     /// <summary>A single-sided and a double-sided material need different native pipelines, so the
     /// pipeline cache must never hand one the other's (#355).</summary>
     [Test]
