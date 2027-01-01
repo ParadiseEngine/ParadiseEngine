@@ -11,6 +11,10 @@ public record struct ShadowCacheStatistics
     /// <summary>Local views whose tile kept its depth from an earlier frame: neither culled, recorded nor drawn.</summary>
     public int KeptViews;
 
+    /// <summary>Tiles kept for lights that are dark this frame: <see cref="ShadowFeature"/> has no view for them, and needs to
+    /// draw none of them when the light comes back. Not counted in <see cref="KeptViews"/>.</summary>
+    public int HeldViews;
+
     /// <summary>Views cleared and drawn this frame, directional cascades included.</summary>
     public int RedrawnViews;
 
@@ -77,6 +81,9 @@ public record struct ShadowCacheStatistics
 /// is redrawn, or not planned, is invalidated at once. Every submitted frame's casters become the baseline, since
 /// every view it drew holds them and every view it kept was compared; a submitted frame that took only a sample
 /// leaves none.</para>
+/// <para>A light that is dark has no view to plan. While the atlas still keeps its place its slots are held
+/// (<see cref="Hold"/>): compared with the changed casters as a kept view is, and never drawn. So the slot is as good when
+/// the light comes back as if it had stayed on.</para>
 /// </remarks>
 internal sealed class ShadowViewCache
 {
@@ -116,6 +123,7 @@ internal sealed class ShadowViewCache
     // A view that passed every test but the casters': kept unless a changed caster reaches it.
     private struct Candidate
     {
+        // The frame's view, or -1 for a slot held without one.
         public int View;
         public int Slot;
         public ShadowAtlasTile Tile;
@@ -150,7 +158,7 @@ internal sealed class ShadowViewCache
             HashCode.Combine(RuntimeHelpers.GetHashCode(key.Instance), RuntimeHelpers.GetHashCode(key.Primitive));
     }
 
-    // By light slot and face, and as long as the highest light slot that ever had a local view needs.
+    // By the light's index in the scene and face, and as long as the highest light that ever had a local view needs.
     private Entry[] _entries = new Entry[InitialSlots];
     private bool[] _planned = new bool[InitialSlots];
     // By view, and as long as the most views a frame has planned needs: a view is drawn or a candidate, once.
@@ -356,7 +364,30 @@ internal sealed class ShadowViewCache
         return cause;
     }
 
-    /// <summary>Candidate <paramref name="k"/>: whether it keeps its tile, and its index in the frame's views.</summary>
+    /// <summary>Whether a dark light's view still has in its tile what it was last drawn with, as far as this frame's view list
+    /// and caster list say, and the projection it was drawn with.</summary>
+    public bool CanHold(in ShadowView view, out Matrix4x4 vp)
+    {
+        vp = default;
+        var slot = view.LightIndex * FacesPerLight + view.Face;
+        if (slot >= _entries.Length) return false;
+        ref readonly var entry = ref _entries[slot];
+        vp = entry.Vp;
+        return entry.Valid && !entry.Volatile && entry.Tile == view.Tile && !_sampled && !_resuming
+            && _committedValid && !_currentUnbounded && !_committedUnbounded;
+    }
+
+    /// <summary>Holds the tile of a dark light's view that <see cref="CanHold"/>: a candidate that <see cref="ResolveCasters"/>
+    /// invalidates where a changed caster reaches it.</summary>
+    public void Hold(in ShadowView view)
+    {
+        var slot = view.LightIndex * FacesPerLight + view.Face;
+        _planned[slot] = true;
+        AddCandidate(view with { Vp = _entries[slot].Vp }, -1, slot);
+    }
+
+    /// <summary>Candidate <paramref name="k"/>: whether it keeps its tile, and its index in the frame's views, or -1 for a
+    /// tile held for a dark light.</summary>
     public bool Keeps(int k, out int view)
     {
         ref readonly var candidate = ref _candidates[k];
@@ -600,7 +631,8 @@ internal sealed class ShadowViewCache
                 candidate.Reached = true;
                 group.Remaining--;
                 _remaining--;
-                Drawn(candidate.Slot, candidate.Tile, candidate.Vp, gpuReaches: false);
+                if (candidate.View < 0) _entries[candidate.Slot].Valid = false;
+                else Drawn(candidate.Slot, candidate.Tile, candidate.Vp, gpuReaches: false);
             }
             reached |= group.Remaining != before;
         }

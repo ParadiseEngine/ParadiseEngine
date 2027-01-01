@@ -23,7 +23,7 @@ public class ShadowLayerTests
     }
 
     /// <summary>A floor with a block standing on it, lit by one shadow-casting point light above.
-    /// <paramref name="quietLightsFirst"/> puts that many non-casting, zero-intensity lights ahead
+    /// <paramref name="quietLightsFirst"/> puts that many non-casting lights that reach nothing ahead
     /// of it, which moves its light index without moving its shadow-view range or changing the
     /// picture.</summary>
     private static PbrScene BuildScene(PbrRenderer pbr, int quietLightsFirst, bool casts = true)
@@ -55,15 +55,14 @@ public class ShadowLayerTests
             Model = Matrix4x4.CreateScale(new Vector3(1f, 1.5f, 1f)) * Matrix4x4.CreateTranslation(0f, 0.75f, 0f),
         });
 
-        // Zero intensity and no shadow: these occupy a light slot and contribute nothing, so the
-        // only thing they change is the index the caster lands on.
+        // Out of reach and no shadow: these occupy a light slot, as dark ones would not, and contribute
+        // nothing, so the only thing they change is the index the caster lands on.
         for (var i = 0; i < quietLightsFirst; i++)
         {
             scene.Lights.Add(new PbrLight
             {
                 Type = PbrLightType.Point,
                 Position = new Vector3(0f, 20f, 0f),
-                Intensity = 0f,
                 Range = 0.1f,
                 CastsShadows = false,
             });

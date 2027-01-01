@@ -86,11 +86,11 @@ public class ShadowRenderingTests
         };
         var alone = Capture(pbr, backend, scene, "atlas-alone");
         var firstTile = shadows.Views[0].Tile;
-        // A zero-energy light still draws into its tiles, so any sampling leakage is visible.
+        // A light too dim to change a pixel still draws into its tiles, so any sampling leakage is visible.
         scene.Lights.Add(new PbrLight
         {
             Type = PbrLightType.Spot, Position = new Vector3(-2, 3, 1), Direction = Vector3.UnitY,
-            Intensity = 0, CastsShadows = true, ShadowResolution = 1024, ShadowPriority = 10,
+            Intensity = 1e-20f, CastsShadows = true, ShadowResolution = 1024, ShadowPriority = 10,
         });
         var packed = Capture(pbr, backend, scene, "atlas-packed");
         await Assert.That(shadows.Views[0].Tile == firstTile).IsFalse();

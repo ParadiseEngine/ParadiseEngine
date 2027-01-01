@@ -3,7 +3,8 @@ using Paradise.Rendering.Graph;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>The current frame's shadow atlas and admitted light views.</summary>
-/// <remarks>View and lookup storage belongs to this frame and must not be retained across renders.</remarks>
+/// <remarks>View and lookup storage belongs to this frame and must not be retained across renders. The lookups go by the
+/// light's index in <see cref="PbrScene.Lights"/>, as <see cref="ShadowView.LightIndex"/> does, not by its slot in the shaders.</remarks>
 public readonly record struct ShadowFrameData(
     GraphTexture Atlas,
     SamplerHandle Sampler,

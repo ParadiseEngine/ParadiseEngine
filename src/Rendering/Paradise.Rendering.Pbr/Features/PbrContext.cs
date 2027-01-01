@@ -132,9 +132,11 @@ internal sealed class PbrContext : IDisposable
     /// <summary><see cref="PbrRenderer.LightBudget"/>.</summary>
     public int LightBudget { get; set; } = PbrRenderer.DefaultLightBudget;
 
-    /// <summary>The scene lights the frame shades, the first of <see cref="PbrScene.Lights"/>: every feature takes the
-    /// same ones, so a light's slot means the same to all of them.</summary>
-    public int LightCount => Math.Min(Scene.Lights.Count, LightBudget);
+    /// <summary>The scene lights the frame shades. Chosen after every feature's <c>PrepareFrame</c>, which may still change
+    /// the scene, and before any feature sets up.</summary>
+    public FrameLights Lights { get; } = new();
+
+    public void SelectLights() => Lights.Select(Scene.Lights, LightBudget);
 
     /// <summary><see cref="PbrRenderer.DecalBudget"/>.</summary>
     public int DecalBudget { get; set; } = PbrRenderer.DefaultDecalBudget;
@@ -176,6 +178,7 @@ internal sealed class PbrContext : IDisposable
         TraceGlobalIllumination = false;
         Decals.Clear();
         FogVolumes.Clear();
+        Lights.Clear();
         Frame.DrawStatistics.Reset();
         View = scene.Camera.View;
         _previousProjectionJitterUv = _submittedProjectionJitterUv;

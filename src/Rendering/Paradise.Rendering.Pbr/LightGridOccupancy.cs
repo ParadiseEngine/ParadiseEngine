@@ -5,7 +5,7 @@ namespace Paradise.Rendering.Pbr;
 /// <summary>How many lights reach each froxel of the Forward+ light grid, for a scene seen at a frame size: what every
 /// froxel's light set holds, nothing cut short.</summary>
 /// <remarks>A diagnostic for choosing a light budget (#553), not a part of any frame. It counts every light of the
-/// scene, those past <see cref="PbrRenderer.LightBudget"/> too, with the CPU reference <c>lightCull.slang</c>
+/// scene that can add light, those past <see cref="PbrRenderer.LightBudget"/> too, with the CPU reference <c>lightCull.slang</c>
 /// is tested against: one sphere-box test for every froxel and light, so thousands of lights at a large frame take
 /// seconds. A directional light reaches every froxel, as it does in the lists. <see cref="MeasureDecals"/> and
 /// <see cref="MeasureFogVolumes"/> count the scene's decals and fog volumes the same way (#621); what is called a
@@ -103,8 +103,8 @@ public sealed class LightGridOccupancy
 
         var view = scene.Camera.View;
         var lights = new List<CullLightGpu>(scene.Lights.Count);
-        for (var slot = 0; slot < scene.Lights.Count; slot++)
-            lights.Add(ClusterBinning.CullLight(scene.Lights[slot], view, slot));
+        foreach (var light in scene.Lights)
+            if (light.AddsLight) lights.Add(ClusterBinning.CullLight(light, view, lights.Count));
         var binned = lights.ToArray();
         return Histogram(grid, ClusterBinning.ZSlices, binned.Length, froxel => ClusterBinning.CountFroxel(grid, depths, binned, froxel));
     }

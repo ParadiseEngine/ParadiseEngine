@@ -13,7 +13,9 @@ public enum PbrLightType : byte
 /// Color is LINEAR. For directionals, <see cref="Direction"/> points FROM the surface TOWARD
 /// the light (the shader's L convention).</summary>
 /// <remarks>The renderer reads <see cref="PbrScene.Lights"/> every frame and retains no light, so a
-/// host may update the lights it owns in place instead of allocating new ones each frame.</remarks>
+/// host may update the lights it owns in place instead of allocating new ones each frame. A light whose
+/// <see cref="Intensity"/> or <see cref="Color"/> is zero is left out of the frame: it costs nothing and takes no place in
+/// the budget, so a host may leave lights that are switched off in the list.</remarks>
 public sealed record PbrLight
 {
     public PbrLightType Type { get; set; }
@@ -52,6 +54,10 @@ public sealed record PbrLight
     /// <summary>How much of this light the probes bounce (Godot's <c>light_indirect_energy</c>):
     /// 1 carries it faithfully, 0 keeps it out of the indirect lighting entirely.</summary>
     public float IndirectEnergy { get; set; } = 1f;
+
+    /// <summary>Whether the light can change any pixel it reaches: false where its color times its intensity is zero, which
+    /// every use of it in the shaders multiplies by. Either may be negative, and a NaN is not zero.</summary>
+    internal bool AddsLight => Color * Intensity != Vector3.Zero;
 
     public SceneLightGpu ToGpu() => new()
     {

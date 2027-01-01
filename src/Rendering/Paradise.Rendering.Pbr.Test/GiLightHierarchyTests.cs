@@ -45,7 +45,7 @@ public class GiLightHierarchyTests
         for (var slot = 0; slot < lights.Count; slot++)
         {
             var light = lights[slot];
-            if (light.IndirectEnergy <= 0 || light.Intensity == 0 || light.Color == Vector3.Zero) continue;
+            if (light.IndirectEnergy <= 0) continue;
             if (light.Type == PbrLightType.Directional || light.Range <= 0
                 || Vector3.Distance(position, light.Position) <= light.Range)
                 slots.Add(slot);
@@ -102,14 +102,12 @@ public class GiLightHierarchyTests
             new() { Type = PbrLightType.Spot, Range = -2 },
             new() { Type = PbrLightType.Directional, IndirectEnergy = -1 },
             new() { Type = PbrLightType.Directional, IndirectEnergy = 0 },
-            new() { Type = PbrLightType.Directional, Intensity = 0 },
-            new() { Type = PbrLightType.Directional, Color = Vector3.Zero },
             new() { Type = PbrLightType.Directional, Intensity = -2 },
             new() { Type = PbrLightType.Directional, Color = -Vector3.One },
         ];
         var hierarchy = new GiLightHierarchy();
         hierarchy.Build(lights, lights.Length);
-        int[] expected = [0, 1, 2, 7, 8];
+        int[] expected = [0, 1, 2, 5, 6];
         await Assert.That(Query(hierarchy, new Vector3(1_000_000), out var visited).SequenceEqual(expected)).IsTrue();
         await Assert.That(visited).IsEqualTo(expected.Length);
         hierarchy.Build([], 0);
@@ -178,7 +176,7 @@ public class GiLightHierarchyTests
     }
 
     /// <summary>The room's shadowed light in slot 150, past the froxel masks, bounces what it does in slot 0: the lights
-    /// ahead of it are dark.</summary>
+    /// ahead of it reach nothing and bounce nothing.</summary>
     [Test]
     public async Task a_light_far_down_the_scene_bounces_as_it_does_first()
     {
@@ -191,8 +189,8 @@ public class GiLightHierarchyTests
         }
         using var lifetime = backend;
         var first = RenderRoom(backend, culling: true, intensity: 1);
-        var later = RenderRoom(backend, culling: true, intensity: 1, darkLightsFirst: 150);
-        var noBounce = RenderRoom(backend, culling: true, intensity: 0, darkLightsFirst: 150);
+        var later = RenderRoom(backend, culling: true, intensity: 1, idleLightsFirst: 150);
+        var noBounce = RenderRoom(backend, culling: true, intensity: 0, idleLightsFirst: 150);
         await Assert.That(later.SequenceEqual(first)).IsTrue();
         await Assert.That(later.SequenceEqual(noBounce)).IsFalse();
     }
@@ -231,13 +229,13 @@ public class GiLightHierarchyTests
         await Assert.That(bounce.Where((_, index) => index % 4 != 3).Any(channel => channel > 20)).IsTrue();
     }
 
-    private static byte[] RenderRoom(IReadbackRenderer backend, bool culling, float intensity, int darkLightsFirst = 0, int lights = 64)
+    private static byte[] RenderRoom(IReadbackRenderer backend, bool culling, float intensity, int idleLightsFirst = 0, int lights = 64)
     {
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), 96, 96);
         var scene = LitRoom(pbr);
         scene.Lights.RemoveRange(lights, scene.Lights.Count - lights);
-        for (var i = 0; i < darkLightsFirst; i++)
-            scene.Lights.Insert(0, new PbrLight { Type = PbrLightType.Point, Position = new Vector3(0, 50, 0), Range = 0.1f, Intensity = 0 });
+        for (var i = 0; i < idleLightsFirst; i++)
+            scene.Lights.Insert(0, new PbrLight { Type = PbrLightType.Point, Position = new Vector3(0, 50, 0), Range = 0.1f, IndirectEnergy = 0 });
         var gi = pbr.Pipeline.Find<ProbeGiFeature>()!;
         gi.Settings = gi.Settings with { LightCullingEnabled = culling, Intensity = intensity };
         pbr.BuildTraceGeometry();

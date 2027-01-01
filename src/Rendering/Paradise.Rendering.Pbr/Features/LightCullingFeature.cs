@@ -204,13 +204,12 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
 
     public void Setup(in FrameContext frame)
     {
-        var scene = _ctx.Scene;
         UpdateGrid();
         _validProjection = ViewDepthMapping.TryCreate(_ctx.Projection, out _mapping, out var near, out var far);
         if (!_validProjection) return;
         _near = near;
         _far = far;
-        UploadLights(scene);
+        UploadLights();
         UploadBoxes();
 
         ClusterBinning.FillSliceDepths(_near, _far, _sliceDepths);
@@ -285,17 +284,17 @@ public sealed partial class LightCullingFeature : IRenderFeature, IEngineProgram
     /// <summary>Packs the frame's lights into view space, in slot order, and finds the point and spot lights of no
     /// range. A directional light is binned too, with a range that reaches every froxel: every set holds it in its
     /// place, so a fragment walks one set.</summary>
-    private void UploadLights(PbrScene scene)
+    private void UploadLights()
     {
         var view = _ctx.View;
-        var lights = _ctx.LightCount;
-        EnsureLightCapacity(lights);
+        var lights = _ctx.Lights;
+        EnsureLightCapacity(lights.Count);
         _lightCount = 0;
         _firstListed = 0;
         _unboundedCount = 0;
-        for (var i = 0; i < lights; i++)
+        for (var i = 0; i < lights.Count; i++)
         {
-            var light = scene.Lights[i];
+            var light = lights[i];
             _lights[_lightCount++] = ClusterBinning.CullLight(light, view, i);
             if (i < _maskedSlots) _firstListed = _lightCount;
             // fogMedium.slang's own test for a light that a range bounds.

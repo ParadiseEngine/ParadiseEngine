@@ -197,7 +197,7 @@ public sealed class ProbeGiFeature : IRenderFeature, IEngineProgramUser
         if (_ctx.Trace.TakeGiStartOver()) StartOver();
         else Invalidate(Reach(_ctx.Trace.TakeJoinedGiBounds(), fit));
         ApplyInvalidations();
-        _lightHierarchy.Build(_ctx.Scene.Lights, _ctx.LightCount, gi.LightCullingEnabled);
+        _lightHierarchy.Build(_ctx.Lights.Lights, _ctx.Lights.Count, gi.LightCullingEnabled);
         // After EnsureVolume: a refit recreates the state buffers, and the scene must bind the
         // one this frame's atlases are blended against, not the handle that was just destroyed.
         ShadingStateBuffer = _stateBuffers[_current];

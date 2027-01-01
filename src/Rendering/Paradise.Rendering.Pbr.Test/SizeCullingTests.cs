@@ -58,12 +58,12 @@ public class SizeCullingTests
         var memory = new ShadowSizeMemory();
         static ShadowView View(int light, int face) => new(light, face, new ShadowAtlasTile(0, 0, 128), Matrix4x4.Identity, 0, 0, 0, default, true);
         var lights = Enumerable.Range(0, 3).Select(_ => new PbrLight()).ToList();
-        void Frame(IEnumerable<PbrInstance> present, List<ShadowView> views)
+        void Frame(IEnumerable<PbrInstance> present, List<ShadowView> views, List<ShadowView>? held = null)
         {
             sizes.Begin(scene, SizeCulling.Of(1f, scene.Lod), SizeCulling.Of(1f, scene.Lod));
             foreach (var instance in present) sizes.Add(instance, default, Matrix4x4.Identity, 1f);
             sizes.End();
-            memory.Plan(views, lights, sizes);
+            memory.Plan(views, lights, sizes, held);
         }
 
         Frame(instances, [View(0, 0), View(1, 0), View(1, 3)]);
@@ -95,6 +95,16 @@ public class SizeCullingTests
         memory.Set(4, false);
         memory.EndView(0, 129);
         await Assert.That(memory.Was(0, 4) is false && memory.Was(0, 128) is true).IsTrue();
+        memory.EndFrame(submitted: true);
+
+        // A view held through a frame that does not draw it keeps its memory, and one held that never had any gets none.
+        Frame(instances[1..], [], [View(0, 0), View(1, 2)]);
+        await Assert.That(memory.HeldRows.Length).IsEqualTo(1);
+        memory.EndFrame(submitted: true);
+        Frame(instances[1..], [View(1, 2), View(0, 0)]);
+        await Assert.That(memory.HeldRows.Length).IsEqualTo(0);
+        await Assert.That(memory.IsNew(0)).IsTrue();
+        await Assert.That(memory.Was(1, 128) is true).IsTrue();
         memory.EndFrame(submitted: true);
 
         // A view that misses a frame starts over, and so does an instance.
