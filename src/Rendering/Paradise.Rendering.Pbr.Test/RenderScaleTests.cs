@@ -271,6 +271,35 @@ public class RenderScaleTests
         await Assert.That(counts[3]).IsEqualTo(counts[1]);
     }
 
+    /// <summary>What the textures a frame writes take, of any size: a lower scale takes less, its own target included. The numbers in
+    /// RENDER_SCALE.md are this test's output.</summary>
+    [Test]
+    [Arguments(1920u, 1080u, ScaleEffects.GpuDriven | ScaleEffects.Occlusion)]
+    [Arguments(1920u, 1080u, ScaleEffects.All | ScaleEffects.GpuDriven)]
+    [Arguments(3840u, 2160u, ScaleEffects.GpuDriven | ScaleEffects.Occlusion)]
+    [Arguments(3840u, 2160u, ScaleEffects.All | ScaleEffects.GpuDriven)]
+    public async Task a_lower_scale_takes_less_memory(uint width, uint height, ScaleEffects effects)
+    {
+        double Mebibytes(float scale)
+        {
+            var backend = new ResourceTrackingRenderer { SupportsIndirectFirstInstance = true };
+            using var pbr = new PbrRenderer(backend, new FeatureSwitches(), width, height);
+            var content = new RenderScaleScene(pbr, effects);
+            content.Scene.Upscaling.Scale = scale;
+            content.Render(pbr, 4);
+            return Targets(backend).Sum(desc => (double)desc.Width * desc.Height * desc.DepthOrArrayLayers * desc.Format switch
+            {
+                TextureFormat.Rgba16Float => 8,
+                TextureFormat.Depth32Float or TextureFormat.R32Float => 4,
+                _ => throw new InvalidOperationException($"How many bytes a texel of {desc.Format} has is not listed."),
+            }) / 1048576.0;
+        }
+        var sizes = new[] { PbrUpscaling.Native, PbrUpscaling.Quality, PbrUpscaling.Balanced, PbrUpscaling.Performance }.Select(Mebibytes).ToArray();
+        TestContext.Current?.Output.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"MEMORY {width}x{height} {effects}: {string.Join(" / ", sizes.Select(size => size.ToString("0", CultureInfo.InvariantCulture)))} MiB"));
+        for (var i = 1; i < sizes.Length; i++) await Assert.That(sizes[i]).IsLessThan(sizes[i - 1]);
+    }
+
     [Test]
     [Arguments(1920u, 1080u, 1f, 1920u, 1080u)]
     [Arguments(1920u, 1080u, 1.5f, 1280u, 720u)]
