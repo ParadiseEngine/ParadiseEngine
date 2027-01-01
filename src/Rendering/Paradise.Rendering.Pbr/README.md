@@ -244,8 +244,8 @@ opaque occluders; a scene with almost no overdraw can turn it off.
 
 ## Render scale
 
-`scene.Upscaling.Scale = PbrUpscaling.Quality` draws the scene at 1/1.5 of the output's width and height and stretches it up before
-exposure and the post effects. [Render scale](RENDER_SCALE.md) has the scales, which pass and which length uses which size, and what a game
+`scene.Upscaling.Scale = PbrUpscaling.Quality` draws the scene at 1/1.5 of the output's width and height and rebuilds the output from several frames before
+exposure and the post effects, in the place of TAA; `PbrUpscalingFilter.PlainStretch` stretches each frame by itself. [Render scale](RENDER_SCALE.md) has the scales, when it saves time and what looks bad, which pass and which length uses which size, and what a game
 with features or shaders of its own has to know.
 
 ## Surface shaders

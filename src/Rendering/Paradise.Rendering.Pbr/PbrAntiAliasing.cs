@@ -4,6 +4,8 @@ using Paradise.Rendering.Graph;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Temporal accumulation of jittered HDR samples with motion and depth rejection.</summary>
+/// <remarks>At a lower render scale <see cref="PbrUpscalingFilter.Temporal"/> takes its place, enabled or not, with every setting but
+/// <see cref="JitterScale"/>.</remarks>
 public sealed record PbrTaa
 {
     public bool Enabled { get; set; }

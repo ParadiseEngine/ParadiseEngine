@@ -140,7 +140,7 @@ public static class PbrFeatures
     /// <summary>The scene drawn below the output's size and brought up to it, as the scene's <see cref="PbrUpscaling"/> asks.</summary>
     public static FeatureDefinition Upscaling { get; } = new(
         "rendering.upscaling", true,
-        "Draw the scene at its render scale and stretch it to the output. Off, the scene is drawn at the output size.");
+        "Draw the scene at its render scale and upscale it to the output. Off, the scene is drawn at the output size.");
 
     /// <summary>Spatial edge filtering after tonemapping and display effects.</summary>
     public static FeatureDefinition Fxaa { get; } = new(

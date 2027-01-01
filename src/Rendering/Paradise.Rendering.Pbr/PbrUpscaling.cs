@@ -14,7 +14,7 @@ public enum PbrUpscalingFilter
 }
 
 /// <summary>The size the scene is drawn at, below the output's, and its way back up to it.</summary>
-/// <remarks>Everything up to temporal antialiasing runs at the render size, exposure and everything after it at the output size. A
+/// <remarks>Everything before the upscaling runs at the render size, exposure and everything after it at the output size. A
 /// change reallocates the render targets and resets temporal history, as a resize does, so it is a setting to choose and not one to
 /// animate. See RENDER_SCALE.md.</remarks>
 public sealed record PbrUpscaling

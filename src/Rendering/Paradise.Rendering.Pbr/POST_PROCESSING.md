@@ -68,7 +68,7 @@ The scene setting and engine switch must both allow the effect.
 | --- | ---: | ---: |
 | Fog (froxel compute at 1148 / 1149) | 710 | 1150 |
 | Temporal antialiasing (TAA) | 720 | 1200 |
-| [Stretch to the output size](RENDER_SCALE.md), at a lower render scale only | 725 | 1205 |
+| [Upscaling to the output size](RENDER_SCALE.md), at a lower render scale only; the temporal one in TAA's place | 725 | 1205 |
 | Exposure | 730 | 1210 |
 | Depth of field | 740 | 1220 |
 | Motion blur | 750 | 1230 |
