@@ -40,6 +40,7 @@ internal static class PbrBuiltInFeatures
             .Add(new FroxelFogFeature(ctx), PbrFeatureOrder.Fog)
             .Add(new RayMarchFogFeature(ctx), PbrFeatureOrder.Fog)
             .Add(new TemporalAntiAliasingFeature(ctx, pipeline), PbrFeatureOrder.TemporalAntiAliasing)
+            .Add(new UpscalingFeature(ctx), PbrFeatureOrder.Upscaling)
             .Add(new ExposureFeature(ctx), PbrFeatureOrder.Exposure)
             .Add(new DepthOfFieldFeature(ctx), PbrFeatureOrder.DepthOfField)
             .Add(new MotionBlurFeature(ctx), PbrFeatureOrder.MotionBlur)

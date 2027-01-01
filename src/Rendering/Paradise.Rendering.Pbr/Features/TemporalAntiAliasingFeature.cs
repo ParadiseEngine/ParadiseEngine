@@ -38,7 +38,7 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
 
     /// <summary>Whether the current resolve could read a preceding rendered frame.</summary>
     public bool HistoryReady { get; private set; }
-    /// <summary>The current frame's camera offset in top-left-origin pixel units.</summary>
+    /// <summary>The current frame's camera offset in pixels of the render size, from the top left.</summary>
     public Vector2 JitterPixels { get; private set; }
 
     /// <summary>Discards accumulated color and restarts sampling on the next frame.</summary>
@@ -77,8 +77,8 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
         var scale = AntiAliasingMath.FiniteClamp(scene.Taa.JitterScale, 0f, 2f, 1f);
         JitterPixels = AntiAliasingMath.Jitter(_sample) * scale;
         _ctx.TemporalSample = _sample + 1;
-        _ctx.SetProjection(AntiAliasingMath.JitterProjection(_ctx.Projection, JitterPixels, _ctx.Width, _ctx.Height),
-            JitterPixels / new Vector2(_ctx.Width, _ctx.Height));
+        _ctx.SetProjection(AntiAliasingMath.JitterProjection(_ctx.Projection, JitterPixels, _ctx.RenderSize.Width, _ctx.RenderSize.Height),
+            JitterPixels / new Vector2(_ctx.RenderSize.Width, _ctx.RenderSize.Height));
     }
 
     public void Setup(in FrameContext frame)
@@ -94,14 +94,14 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
         for (var i = 0; i < 2; i++)
         {
             var usage = TextureUsage.TextureBinding | TextureUsage.StorageBinding;
-            _ctx.Targets.Ensure(s_historyColor[i], _ctx.FrameTarget(TextureFormat.Rgba16Float) with { Usage = usage });
-            _ctx.Targets.Ensure(s_historyDepth[i], _ctx.FrameTarget(TextureFormat.R32Float) with { Usage = usage });
+            _ctx.Targets.Ensure(s_historyColor[i], _ctx.RenderSizeTarget(TextureFormat.Rgba16Float) with { Usage = usage });
+            _ctx.Targets.Ensure(s_historyDepth[i], _ctx.RenderSizeTarget(TextureFormat.R32Float) with { Usage = usage });
         }
         var settings = _ctx.Scene.Taa;
         HistoryReady = _historyValid;
         var uniforms = new TemporalUniformsGpu
         {
-            Screen = new Vector4(1f / frame.Width, 1f / frame.Height, frame.Width, frame.Height),
+            Screen = _ctx.RenderSize.TexelAndPixels,
             Parameters = new Vector4(
                 AntiAliasingMath.FiniteClamp(settings.HistoryWeight, 0f, 0.98f, 0.9f),
                 AntiAliasingMath.FiniteClamp(settings.VarianceGamma, 0.5f, 3f, 1.25f),
@@ -147,7 +147,7 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
     {
         pass.Encoder.SetComputePipeline(self._resolvePipeline);
         pass.SetBindGroup(0);
-        pass.Encoder.Dispatch(new DispatchCommand((self._ctx.Width + 7) / 8, (self._ctx.Height + 7) / 8, 1));
+        pass.Encoder.Dispatch(new DispatchCommand((self._ctx.RenderSize.Width + 7) / 8, (self._ctx.RenderSize.Height + 7) / 8, 1));
         self._recorded = true;
     }
 

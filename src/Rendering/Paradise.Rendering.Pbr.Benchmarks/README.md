@@ -52,6 +52,7 @@ Options:
 | `--debris` | Objects 5–20 cm across over the whole field, most of them a few pixels or less on screen | `0` |
 | `--levels` | Levels of detail each of the field's meshes has, level 0 included, 1 to 6 | `3` |
 | `--lod-error` | The field's levels carry their geometric errors and are chosen by them, against this many pixels (`PbrLod.MaxErrorPixels`, [below](#levels-by-error-and-culling-by-size-646)); `0` draws level 0 everywhere | their authored screen sizes |
+| `--render-scale` | `PbrUpscaling.Scale`: 1 to 4, or `native`, `quality`, `balanced` or `performance` ([below](#render-scale-654)) | `1` |
 | `--min-pixels` | `PbrVisibility.MinScreenPixels`: the camera leaves out instances smaller than this | `0` |
 | `--min-texels` | `PbrVisibility.MinShadowTexels`: each shadow view leaves out casters smaller than this many of its texels | `0` |
 | `--sun-elevation` | The sun's height over the horizon, in degrees | the scene's own, 63 |
@@ -2239,6 +2240,49 @@ WSL2 on the same machine was not stopped.
   3840x2160). At 8 to 32 samples the branch mostly cost more than it saved, so they do without.
 - **Not built:** skipping the whole disk where nothing near a pixel is out of focus. A near blur spreads over the sharp pixels around
   it, so only the nearest depth within the radius can tell, and that takes a pass of its own.
+
+### Render scale (#654)
+
+`--render-scale` draws the scene at a fraction of `--size` and stretches it up ([render scale](../Paradise.Rendering.Pbr/RENDER_SCALE.md)).
+
+```bash
+# one sun
+dotnet run -c Release -f net11.0 -p:ParadiseProfiling=true --project src/Rendering/Paradise.Rendering.Pbr.Benchmarks -- --backend dawn-d3d12,vulkan --only "GPU-driven, occlusion, multi-draw" --instances 12500 --size 3840x2160 --frames 60 --warmup 60 --passes true --render-scale quality
+# everything: add --with all --point-lights 40 --transparent 200 --dof 8 --gi-probes-per-frame 256
+```
+
+AMD Radeon RX 6900 XT, native Windows, in ms: medians of four runs, taken in turn so that each scale came at each place in the
+round. Percentages are against native scale. Dawn gives no GPU frame time, so its column is the sum of its passes (#487), and its timer steps
+by 0.066 ms.
+
+| Scene | Output | Scale | D3D12, passes | Vulkan, GPU frame | `Main`, D3D12 | `Main`, Vulkan | Stretch, D3D12 | Stretch, Vulkan |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| One sun | 1920x1080 | `main` | 2.75 | 2.49 | 1.11 | 0.94 | – | – |
+| One sun | 1920x1080 | Native, 1x | 2.75 | 2.50 | 1.11 | 0.94 | – | – |
+| One sun | 1920x1080 | Quality, 1.5x | 2.53 (−8%) | 2.27 (−9%) | 0.95 | 0.79 | 0.066 | 0.039 |
+| One sun | 1920x1080 | Balanced, 1.7x | 2.39 (−13%) | 2.18 (−13%) | 0.89 | 0.74 | 0.066 | 0.039 |
+| One sun | 1920x1080 | Performance, 2x | 2.23 (−19%) | 2.03 (−19%) | 0.79 | 0.66 | 0.066 | 0.038 |
+| One sun | 3840x2160 | `main` | 3.80 | 3.50 | 1.64 | 1.32 | – | – |
+| One sun | 3840x2160 | Native, 1x | 3.80 | 3.51 | 1.64 | 1.33 | – | – |
+| One sun | 3840x2160 | Quality, 1.5x | 3.21 (−16%) | 2.98 (−15%) | 1.25 | 1.06 | 0.131 | 0.174 |
+| One sun | 3840x2160 | Balanced, 1.7x | 3.08 (−19%) | 2.85 (−19%) | 1.18 | 1.01 | 0.131 | 0.158 |
+| One sun | 3840x2160 | Performance, 2x | 2.95 (−22%) | 2.74 (−22%) | 1.11 | 0.96 | 0.131 | 0.153 |
+| Everything | 1920x1080 | `main` | 15.63 | 9.15 | 4.92 | 3.08 | – | – |
+| Everything | 1920x1080 | Native, 1x | 15.66 | 9.13 | 4.92 | 3.09 | – | – |
+| Everything | 1920x1080 | Quality, 1.5x | 10.88 (−31%) | 6.87 (−25%) | 3.28 | 1.99 | 0.066 | 0.039 |
+| Everything | 1920x1080 | Balanced, 1.7x | 9.96 (−36%) | 6.28 (−31%) | 2.88 | 1.69 | 0.066 | 0.039 |
+| Everything | 1920x1080 | Performance, 2x | 8.72 (−44%) | 5.68 (−38%) | 2.56 | 1.44 | 0.066 | 0.039 |
+| Everything | 3840x2160 | `main` | 40.44 | 22.36 | 10.88 | 7.48 | – | – |
+| Everything | 3840x2160 | Native, 1x | 40.37 | 22.31 | 10.85 | 7.47 | – | – |
+| Everything | 3840x2160 | Quality, 1.5x | 24.15 (−40%) | 13.79 (−38%) | 6.65 | 4.34 | 0.131 | 0.190 |
+| Everything | 3840x2160 | Balanced, 1.7x | 21.53 (−47%) | 12.45 (−44%) | 5.70 | 3.69 | 0.131 | 0.180 |
+| Everything | 3840x2160 | Performance, 2x | 18.39 (−54%) | 11.10 (−50%) | 4.92 | 3.06 | 0.131 | 0.168 |
+
+- At native scale the frame costs what it does on `main`: no difference is larger than the runs' own spread.
+- What does not follow the pixels stays. With one sun that is most of the frame (shadows, culling, vertices), so 2x saves about a fifth. With
+  everything on at 2160p, quality scale saves about 40% and performance scale half.
+- Passes after the stretch run at the output size. At 2160p bloom costs the same at every scale, and so does depth of field on D3D12 (3.28 ms). On
+  Vulkan depth of field falls from 3.39 to 2.51 ms at 1.5x: it reads the depth of its whole disk, which has fewer texels then.
 
 ### Lights of zero intensity
 

@@ -239,6 +239,64 @@ public class SceneColorCaptureTests
         }
     }
 
+    /// <summary>A lower render scale (#654) replaces the capture inside the frame that takes it: a material that follows the target and
+    /// one a host rebinds in <see cref="SceneColorCaptureFeature.ViewChanged"/> both read the new one in that frame. The scene turns
+    /// green with the scale, as the old texture still holds red.</summary>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task a_scale_change_replaces_the_capture_within_its_frame(bool follows)
+    {
+        var renderer = TryCreateHeadlessOrSkip(96, 96);
+        if (renderer is null) return;
+        using (renderer)
+        {
+            using var pbr = new PbrRenderer(renderer, new FeatureSwitches(), 96, 96);
+            SetCapture(pbr, true);
+            var capture = Capture(pbr);
+            var program = ShaderProgramLoader.Load(typeof(SceneColorCaptureTests).Assembly, "Shaders.refractionFixture");
+            var programId = pbr.RegisterMaterialProgram(program);
+            var material = BlendMaterial(48, 48);
+            var materialId = follows
+                ? pbr.Materials.AddMaterial(in material, default, programId, [], [new MaterialTarget(7, PbrTargets.SceneColor)])
+                : pbr.Materials.AddMaterial(in material, default, programId, [BindGroupEntryDesc.ForTextureView(7, capture.View)]);
+            var raised = 0;
+            capture.ViewChanged += () =>
+            {
+                raised++;
+                if (!follows) pbr.Materials.UpdateExtraEntry(materialId, BindGroupEntryDesc.ForTextureView(7, capture.View));
+            };
+            var (vertices, indices) = Procedural.UnitCube();
+            var quad = new PbrMesh([pbr.UploadPrimitive(vertices, indices, materialId)]);
+            PbrScene Scene(Vector4 color)
+            {
+                var scene = BuildScene(pbr, color);
+                scene.Instances.Add(new PbrInstance
+                {
+                    Mesh = quad,
+                    Model = Matrix4x4.CreateScale(new Vector3(1.2f, 1.2f, 0.02f)) * Matrix4x4.CreateTranslation(0f, 0.4f, 1.2f),
+                });
+                return scene;
+            }
+            var red = Scene(new Vector4(0.9f, 0.05f, 0.05f, 1f));
+            for (var i = 0; i < 2; i++) pbr.RenderFrame(red);
+            var oldView = capture.View;
+            await Assert.That(raised).IsEqualTo(0);
+
+            var green = Scene(new Vector4(0.05f, 0.9f, 0.05f, 1f));
+            green.Upscaling.Scale = PbrUpscaling.Performance;
+            TestBackend.PushValidationScope(renderer);
+            pbr.RenderFrame(green);
+            await Assert.That(TestBackend.PopValidationScope(renderer)).IsEmpty();
+            var pixels = renderer.ReadbackColor(out var w, out var h);
+            var center = (int)((h / 2) * w + (w / 2)) * 4;
+            await Assert.That(raised).IsEqualTo(1);
+            await Assert.That(capture.View).IsNotEqualTo(oldView);
+            await Assert.That((int)pixels[center + 1]).IsGreaterThan(120);
+            await Assert.That((int)pixels[center + 1]).IsGreaterThan(pixels[center + 2] + 40);
+        }
+    }
+
     /// <summary>With capture off the target does not exist; the binding is black, never
     /// dangling, and the fixture that emits the captured color emits nothing.</summary>
     [Test]

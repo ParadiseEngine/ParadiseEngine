@@ -43,8 +43,10 @@ public interface IRenderFeature : IDisposable
     FrameRequirements Requires { get; }
 
     /// <summary>Declare the targets this feature owns at this size. Called once when the feature
-    /// is added to a <see cref="RenderPipeline"/> and again whenever the frame changes size, so
-    /// a feature need not create its targets in its constructor.</summary>
+    /// is added to a <see cref="RenderPipeline"/> and again whenever either of the frame's sizes changes,
+    /// so a feature need not create its targets in its constructor.</summary>
+    /// <remarks>The size is that of <see cref="FrameContext.Width"/> and <see cref="FrameContext.Height"/>, which follows the
+    /// feature's place in the setup order. It may be the one the feature already has, where only the other size changed.</remarks>
     void Resize(uint width, uint height);
 
     /// <summary>Prepare frame-local camera or scene state before partitioning and GPU uploads.</summary>

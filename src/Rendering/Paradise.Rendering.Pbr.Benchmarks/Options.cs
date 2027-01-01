@@ -195,6 +195,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary><c>--min-pixels</c>: <c>PbrVisibility.MinScreenPixels</c> (#646).</summary>
     public float MinPixels { get; init; }
 
+    /// <summary><c>--render-scale</c>: <c>PbrUpscaling.Scale</c>, a number or native, quality, balanced or performance (#654).</summary>
+    public float RenderScale { get; init; } = PbrUpscaling.Native;
+
     /// <summary><c>--sun-elevation</c>: the sun's height over the horizon in degrees, at which small casters throw long shadows
     /// when it is low; null for the scene's own, 63.</summary>
     public float? SunElevation { get; init; }
@@ -315,6 +318,11 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (Levels != StressScene.DefaultLevels) parts.Add($"{Levels} levels a mesh");
         if (LodError is { } pixels) parts.Add(FormattableString.Invariant($"levels by error, at most {pixels} px"));
         if (SunElevation is { } degrees) parts.Add(FormattableString.Invariant($"sun {degrees} degrees high"));
+        if (RenderScale != PbrUpscaling.Native)
+        {
+            var size = PbrUpscaling.RenderSize(new Paradise.Rendering.Graph.FrameSize(Width, Height), RenderScale);
+            parts.Add(FormattableString.Invariant($"drawn at {size.Width}x{size.Height} ({RenderScale}x) and stretched"));
+        }
         if (MinPixels > 0) parts.Add(FormattableString.Invariant($"instances under {MinPixels} px left out"));
         if (MinTexels > 0) parts.Add(FormattableString.Invariant($"casters under {MinTexels} texels left out"));
         if (TraceGeometryAtLoad) parts.Add("trace geometry built at load");
@@ -382,6 +390,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--levels" => options with { Levels = int.Parse(value, CultureInfo.InvariantCulture) },
                 "--lod-error" => options with { LodError = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--sun-elevation" => options with { SunElevation = float.Parse(value, CultureInfo.InvariantCulture) },
+                "--render-scale" => options with { RenderScale = ParseScale(value) },
                 "--min-pixels" => options with { MinPixels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--min-texels" => options with { MinTexels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--materials" => options with { Materials = int.Parse(value, CultureInfo.InvariantCulture) },
@@ -468,6 +477,21 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (options.FogVolumes > PbrFogVolume.MaxPerScene)
             throw new ArgumentException($"A frame's fog holds at most {PbrFogVolume.MaxPerScene} volumes.");
         return options;
+    }
+
+    private static float ParseScale(string value)
+    {
+        var scale = value.ToLowerInvariant() switch
+        {
+            "native" => PbrUpscaling.Native,
+            "quality" => PbrUpscaling.Quality,
+            "balanced" => PbrUpscaling.Balanced,
+            "performance" => PbrUpscaling.Performance,
+            _ => float.Parse(value, CultureInfo.InvariantCulture),
+        };
+        return scale is >= PbrUpscaling.Native and <= PbrUpscaling.MaxScale
+            ? scale
+            : throw new ArgumentException($"--render-scale is {PbrUpscaling.Native} to {PbrUpscaling.MaxScale}, or native, quality, balanced or performance.");
     }
 
     private static SceneFeatures ParseFeatures(string value)

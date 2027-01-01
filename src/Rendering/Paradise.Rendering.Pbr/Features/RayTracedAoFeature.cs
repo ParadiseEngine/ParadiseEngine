@@ -61,8 +61,8 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
     {
         _scale = Math.Clamp(scale, 0.1f, 1f);
         scale = _scale;
-        _targetWidth = Math.Max(1, (uint)MathF.Ceiling(_ctx.Width * scale));
-        _targetHeight = Math.Max(1, (uint)MathF.Ceiling(_ctx.Height * scale));
+        _targetWidth = Math.Max(1, (uint)MathF.Ceiling(_ctx.RenderSize.Width * scale));
+        _targetHeight = Math.Max(1, (uint)MathF.Ceiling(_ctx.RenderSize.Height * scale));
         _ctx.Targets.Ensure(PbrTargets.RayTracedAo, new TextureDesc(
             null, _targetWidth, _targetHeight, 1, 1, 1, TextureDimension.D2, TextureFormat.Rgba16Float,
             TextureUsage.StorageBinding | TextureUsage.TextureBinding));
@@ -82,7 +82,7 @@ public sealed class RayTracedAoFeature : IRenderFeature, IEngineProgramUser
         {
             Params = new Vector4(Math.Clamp(settings.RaysPerPixel, 1, 64), MathF.Max(settings.MaxDistance, 1e-3f), _frame, settings.NormalBias),
             // xy: the AO target's size (the dispatch), zw: the pre-pass's size it reads from.
-            Screen = new Vector4(_targetWidth, _targetHeight, _ctx.Width, _ctx.Height),
+            Screen = new Vector4(_targetWidth, _targetHeight, _ctx.RenderSize.Width, _ctx.RenderSize.Height),
             InvViewProj = Matrix4x4.Invert(_ctx.ViewProjection, out var inv) ? inv : Matrix4x4.Identity,
         };
         _ctx.Renderer.UpdateBuffer<RtaoUniformsGpu>(_uniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));

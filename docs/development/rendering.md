@@ -69,6 +69,21 @@ Preserve these contracts:
   vectors' z carry reversed device depth.
 - Shadow maps keep [0, 1] depth with `Less` and comparison samplers; the SDF renderer is unchanged.
 
+### Two sizes
+
+A PBR frame has a render size and an output size ([render scale](../../src/Rendering/Paradise.Rendering.Pbr/RENDER_SCALE.md)).
+They are equal unless `scene.Upscaling.Scale` says otherwise, so a mix-up does not show at native scale. Preserve these
+contracts:
+
+- Code names the size it means, `RenderSize` or `OutputSize`. `PbrContext` has no plain width. A built-in feature does
+  not use `FrameContext.Width` or `Resize`'s arguments, which follow the feature's place and exist for games.
+- Passes and targets before `PbrFeatureOrder.Upscaling` have the render size, those from it on the output size. Only depth and motion are
+  read across, by UV.
+- A length in pixels is an output pixel where it says what the player sees, and a render pixel where it is about the samples
+  drawn. RENDER_SCALE.md lists each.
+- At a scale that keeps the size, the frame adds no pass and no target.
+- `RenderScaleTests` lists every target and every uniform buffer with a size in it. Put a new one on the list of the size it has.
+
 ### Feature data
 
 PBR features exchange frame results through `FrameBlackboard`, without references or callbacks

@@ -68,8 +68,8 @@ public class PostProcessingMathTests
         await Assert.That(effects.Layout.Groups.Length).IsEqualTo(1);
         await Assert.That(effects.Layout.Groups[0].Entries.Length).IsEqualTo(6);
         await Assert.That(effects.Layout.Groups[0].Entries[3].Type).IsEqualTo(BindingResourceType.UnfilterableFloatTexture);
-        await Assert.That(Unsafe.SizeOf<PostUniformsGpu>()).IsEqualTo(160);
-        await Assert.That(effects.Layout.Groups[0].Entries[2].MinBufferSize).IsEqualTo(160UL);
+        await Assert.That(Unsafe.SizeOf<PostUniformsGpu>()).IsEqualTo(176);
+        await Assert.That(effects.Layout.Groups[0].Entries[2].MinBufferSize).IsEqualTo(176UL);
         var exposure = ShaderPrograms.Load("Shaders.exposure");
         await Assert.That(exposure.Layout.Groups.Length).IsEqualTo(1);
         await Assert.That(exposure.Layout.Groups[0].Entries.Length).IsEqualTo(4);

@@ -2,7 +2,8 @@
 // the engine's postEffects, whose bindings and entry points it has, to compare the two.
 struct PostUniforms
 {
-    float4 screen;
+    float4 output;
+    float4 renderSize;
     float4 a;
     float4 b;
     float4 c;
@@ -41,7 +42,7 @@ float3 colorAt(float2 uv)
 
 int2 pixelAt(float2 uv)
 {
-    return clamp(int2(uv * post.screen.xy), int2(0), int2(post.screen.xy) - 1);
+    return clamp(int2(uv * post.renderSize.xy), int2(0), int2(post.renderSize.xy) - 1);
 }
 
 float depthAt(float2 uv)
@@ -68,7 +69,7 @@ float4 reference(Varyings input)
     {
         float radius = sqrt((float(i) + 0.5) / 64.0) * post.a.z;
         float angle = float(i) * 2.39996323;
-        float2 uv = input.uv + float2(cos(angle), sin(angle)) * radius * post.screen.zw;
+        float2 uv = input.uv + float2(cos(angle), sin(angle)) * radius * post.output.zw;
         if (any(uv < 0.0) || any(uv > 1.0)) continue;
         float sampleCoc = cocAt(uv);
         float cover = sampleCoc < -0.5 ? -sampleCoc : max(centerCoc, 0.0);

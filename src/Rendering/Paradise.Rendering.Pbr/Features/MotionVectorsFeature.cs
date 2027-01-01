@@ -115,8 +115,8 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
                 (uint)Unsafe.SizeOf<MotionDrawGpu>());
             _surfaceDraws.EnsureCapacity(_ctx.DrawCapacity);
         }
-        _ctx.Targets.Ensure(PbrTargets.MotionVectors, _ctx.FrameTarget(TextureFormat.Rgba16Float));
-        _ctx.Targets.Ensure(PbrTargets.MotionDepth, _ctx.FrameTarget(TextureFormat.Depth32Float));
+        _ctx.Targets.Ensure(PbrTargets.MotionVectors, _ctx.RenderSizeTarget(TextureFormat.Rgba16Float));
+        _ctx.Targets.Ensure(PbrTargets.MotionDepth, _ctx.RenderSizeTarget(TextureFormat.Depth32Float));
         // View is public, so its producer and store must survive even without an in-graph consumer.
         _ctx.Targets.Export(PbrTargets.MotionVectors);
         View = _ctx.Targets.View(PbrTargets.MotionVectors);

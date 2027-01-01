@@ -242,6 +242,12 @@ draws' own `Greater` test still decides each pixel, equal-depth ties included, a
 the one an unprimed frame draws. The cost is a second vertex pass and its draw encoding over the
 opaque occluders; a scene with almost no overdraw can turn it off.
 
+## Render scale
+
+`scene.Upscaling.Scale = PbrUpscaling.Quality` draws the scene at 1/1.5 of the output's width and height and stretches it up before
+exposure and the post effects. [Render scale](RENDER_SCALE.md) has the scales, which pass and which length uses which size, and what a game
+with features or shaders of its own has to know.
+
 ## Surface shaders
 
 A game writes a material as one Slang file and the build generates every pass's program from it:

@@ -369,7 +369,9 @@ float computeSsao(float2 fragCoord, float3 worldPos, float3 N)
 
     float rot = frac(sin(dot(fragCoord, float2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
     float cosr = cos(rot), sinr = sin(rot);
-    float pixelRadius = 26.0 * radius; // screen search extent; world-distance below enforces correctness
+    // The screen search extent, in output pixels so that it covers the same part of the screen at any render scale; the world
+    // distance below enforces correctness.
+    float pixelRadius = 26.0 * radius * frame.aaSettings.w;
 
     // PbrSsao.Samples; a zero (a uniform written by an older host) keeps the historical 12.
     int samples = ssao.rtao.w >= 1.0 ? min((int)ssao.rtao.w, 32) : 12;

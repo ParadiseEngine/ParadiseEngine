@@ -110,9 +110,9 @@ public sealed class OcclusionCullingFeature : IRenderFeature, IEngineProgramUser
 
     private void EnsureTargets()
     {
-        _ctx.Targets.Ensure(PbrTargets.OccluderDepth, _ctx.FrameTarget(TextureFormat.Depth32Float));
-        var tilesX = ((int)_ctx.Width + Visibility.TileSize - 1) / Visibility.TileSize;
-        var tilesY = ((int)_ctx.Height + Visibility.TileSize - 1) / Visibility.TileSize;
+        _ctx.Targets.Ensure(PbrTargets.OccluderDepth, _ctx.RenderSizeTarget(TextureFormat.Depth32Float));
+        var tilesX = ((int)_ctx.RenderSize.Width + Visibility.TileSize - 1) / Visibility.TileSize;
+        var tilesY = ((int)_ctx.RenderSize.Height + Visibility.TileSize - 1) / Visibility.TileSize;
         if (_depthTiles.IsValid && tilesX == _tilesX && tilesY == _tilesY) return;
         if (_depthTiles.IsValid) _ctx.Renderer.DestroyBuffer(_depthTiles);
         _tilesX = tilesX;
@@ -138,12 +138,12 @@ public sealed class OcclusionCullingFeature : IRenderFeature, IEngineProgramUser
             ref readonly var data = ref objects[draw.ObjectIndex];
             var b = new DrawBoundsGpu { IndexCount = draw.Primitive.IndexCount, Visible = _visibility.OpaqueVisible(i) ? 1u : 0u };
             if (b.Visible != 0 && DrawVisibility.TryCameraBounds(_ctx.Frame, _ctx.Materials, in draw, out var min, out var max)
-                && Visibility.TryProject(min, max, data.Mvp, _ctx.Width, _ctx.Height, out b.Rectangle, out b.Nearest)) b.Projected = 1;
+                && Visibility.TryProject(min, max, data.Mvp, _ctx.RenderSize.Width, _ctx.RenderSize.Height, out b.Rectangle, out b.Nearest)) b.Projected = 1;
             _bounds[i] = b;
         }
         var uniforms = new OcclusionUniformsGpu
         {
-            Screen = new Vector4(_ctx.Width, _ctx.Height, _tilesX, _tilesY),
+            Screen = new Vector4(_ctx.RenderSize.Width, _ctx.RenderSize.Height, _tilesX, _tilesY),
             Counts = new Vector4(DrawCount, 0f, 0f, 0f),
         };
         _ctx.Renderer.UpdateBuffer<OcclusionUniformsGpu>(_uniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));

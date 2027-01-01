@@ -54,8 +54,8 @@ public sealed partial class SceneFeature : IRenderFeature, IEngineProgramUser
     {
         // Depth is TextureBinding too, so a capture can pack the opaque depth into the scene
         // color's alpha (read as unfilterable float; never bound while also being written).
-        _ctx.Targets.Ensure(PbrTargets.Depth, _ctx.FrameTarget(TextureFormat.Depth32Float));
-        _ctx.Targets.Ensure(PbrTargets.Hdr, _ctx.FrameTarget(PbrTargets.HdrFormat));
+        _ctx.Targets.Ensure(PbrTargets.Depth, _ctx.RenderSizeTarget(TextureFormat.Depth32Float));
+        _ctx.Targets.Ensure(PbrTargets.Hdr, _ctx.RenderSizeTarget(PbrTargets.HdrFormat));
     }
 
     public void Setup(in FrameContext frame)
