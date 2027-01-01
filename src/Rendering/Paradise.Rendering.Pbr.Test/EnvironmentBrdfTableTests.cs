@@ -15,18 +15,33 @@ public class EnvironmentBrdfTableTests
     public async Task the_embedded_table_is_the_integral()
     {
         var expected = Integrate();
-        var actual = MemoryMarshal.Cast<byte, Half>(EnvironmentBrdfTable.Read()).ToArray();
-        await Assert.That(actual.Length).IsEqualTo(expected.Length);
-        // Platforms' sines and powers differ in their last bits, which can round to the next half.
-        var wrong = Enumerable.Range(0, actual.Length)
-            .Where(i => !(MathF.Abs((float)actual[i] - (float)expected[i]) <= 1e-5f + MathF.Abs((float)expected[i]) / 1024f)).ToArray();
-        if (GoldenStore.UpdateMode && wrong.Length > 0)
+        if (GoldenStore.UpdateMode)
         {
-            File.WriteAllBytes(SourcePath(), MemoryMarshal.AsBytes(expected.AsSpan()));
+            // From the source, not the embedded copy, which cannot be read while the file is missing or of another size.
+            var path = SourcePath();
+            if (!File.Exists(path) || !Matches(File.ReadAllBytes(path), expected))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllBytes(path, MemoryMarshal.AsBytes(expected.AsSpan()));
+            }
             return;
         }
 
-        await Assert.That(wrong).IsEmpty();
+        await Assert.That(Matches(EnvironmentBrdfTable.Read(), expected)).IsTrue();
+    }
+
+    /// <summary>Whether a table holds the integral but for the last bits of platforms' sines and powers, which can round
+    /// to the next half.</summary>
+    private static bool Matches(byte[] table, Half[] integral)
+    {
+        var actual = MemoryMarshal.Cast<byte, Half>(table);
+        if (actual.Length != integral.Length) return false;
+        for (var i = 0; i < integral.Length; i++)
+        {
+            var expected = (float)integral[i];
+            if (!(MathF.Abs((float)actual[i] - expected) <= 1e-5f + MathF.Abs(expected) / 1024f)) return false;
+        }
+        return true;
     }
 
     private static string SourcePath([CallerFilePath] string thisFile = "") => Path.Combine(
