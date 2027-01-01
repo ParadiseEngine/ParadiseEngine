@@ -30,7 +30,7 @@ internal sealed class LodSelection
     /// <summary>Whether <paramref name="mesh"/>'s levels are chosen by their geometric errors.</summary>
     public static bool ByError(PbrMesh mesh) => mesh.Lods.Length > 0 && mesh.Lods[0].GeometricError.HasValue;
 
-    /// <param name="viewHeight">The render height in pixels, which only levels chosen by error depend on.</param>
+    /// <param name="viewHeight">The finished frame's height in pixels, not the render size's, which only levels chosen by error depend on.</param>
     public LodLevels Select(PbrInstance instance, PbrLod settings, in Matrix4x4 viewProjection, float projectionScaleY, float viewHeight)
     {
         var mesh = instance.Mesh;

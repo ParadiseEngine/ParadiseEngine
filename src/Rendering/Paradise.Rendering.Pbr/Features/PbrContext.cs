@@ -11,14 +11,13 @@ internal sealed class PbrContext : IDisposable
 {
     private readonly DrawRing _drawRing;
 
-    public PbrContext(IRenderer renderer, ILogger log, MaterialPrograms programs, EnginePrograms shaders, uint width, uint height)
+    public PbrContext(IRenderer renderer, ILogger log, MaterialPrograms programs, EnginePrograms shaders, FrameSize outputSize)
     {
         Renderer = renderer;
         Log = log;
         Programs = programs;
         Shaders = shaders;
-        Width = Math.Max(1, width);
-        Height = Math.Max(1, height);
+        RenderSize = OutputSize = outputSize;
         Targets = new GraphTextureRegistry(renderer);
         BindGroups = new BindGroupCache(renderer);
         Fallbacks = new PbrFallbackResources(renderer, Targets);
@@ -58,8 +57,11 @@ internal sealed class PbrContext : IDisposable
     public float SpecularAaClamp { get; set; }
     public bool TraceGlobalIllumination { get; set; }
 
-    public uint Width { get; private set; }
-    public uint Height { get; private set; }
+    /// <summary>The size the scene is drawn at: every pass and target before <see cref="PbrFeatureOrder.Upscaling"/>.</summary>
+    public FrameSize RenderSize { get; private set; }
+
+    /// <summary>The size of the finished frame: every pass and target from <see cref="PbrFeatureOrder.Upscaling"/> on.</summary>
+    public FrameSize OutputSize { get; private set; }
 
     /// <summary>Byte stride of the per-draw uniform ring in the final frame draw order.</summary>
     public uint DrawStride { get; }
@@ -201,13 +203,15 @@ internal sealed class PbrContext : IDisposable
         ViewProjection = PbrMath.ViewProjection(View, DeviceProjection);
     }
 
-    public void Resize(uint width, uint height)
+    public void Resize(FrameSize renderSize, FrameSize outputSize)
     {
-        Width = width;
-        Height = height;
+        RenderSize = renderSize;
+        OutputSize = outputSize;
     }
 
-    public TextureDesc FrameTarget(TextureFormat format) => PbrTargets.RenderTarget(Width, Height, format);
+    public TextureDesc RenderSizeTarget(TextureFormat format) => PbrTargets.RenderTarget(RenderSize.Width, RenderSize.Height, format);
+
+    public TextureDesc OutputSizeTarget(TextureFormat format) => PbrTargets.RenderTarget(OutputSize.Width, OutputSize.Height, format);
 
     /// <summary>Group 1 of surface shaders' depth programs (<see cref="MaterialPrograms.SurfaceFrameGroup"/>), over the
     /// frame uniforms and the current joint palette, as the prepass and the shadow casters bind it.</summary>

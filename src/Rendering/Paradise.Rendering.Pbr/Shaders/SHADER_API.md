@@ -290,6 +290,10 @@ names another version, or when the changelog has no entry for the current versio
 
 ### Version 6
 
+Since #654, with no new version: a scene may be drawn below the output's size ([render scale](../RENDER_SCALE.md)). No declaration changed.
+A material shader runs at the render size, which `SV_Position` counts in, and `frame.aaSettings.w`, unused until now, is render pixels per
+output pixel: 1 at native scale. A shader that means a length in pixels of the screen multiplies it by that.
+
 Since the lights of zero intensity or color are left out of the frame, with no new version: no declaration changed, but `sceneLight(i)` is
 the i-th light that can add light, not `scene.Lights[i]`. The two differ where a light before it is dark. A shader that reads a light by a number
 the host gave it should get what it needs in its own parameters instead. `frame.lightSets.sun` may name an element past

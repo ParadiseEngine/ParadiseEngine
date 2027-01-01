@@ -16,7 +16,8 @@ so enabling both is a quality choice rather than a requirement.
 
 TAA applies an eight-sample Halton offset to the frame-local projection, leaving `scene.Camera`
 unchanged. Raster passes, motion vectors and local-light binning use that effective projection.
-It resolves linear HDR color before bloom and tone mapping. Saved depth rejects disoccluded
+It resolves linear HDR color before bloom and tone mapping. At a lower [render scale](RENDER_SCALE.md) it
+jitters, resolves and keeps its history at the render size, and its result is stretched to the output. Saved depth rejects disoccluded
 history; luminance-compressed YCoCg neighborhood and variance bounds limit ghosting. Background
 taps can contribute silhouette coverage only when neighboring history also matches the surface.
 
@@ -43,8 +44,9 @@ applies the sRGB transfer once, or lets an sRGB target encode it in hardware. UI
 after presentation and are not filtered. With both scene effects disabled, the original direct
 composite path remains in use.
 
-TAA retains two RGBA16F color textures and two R32F depth textures (24 bytes per pixel), in addition
-to motion-vector resources. FXAA uses an RGBA16F intermediate after the display-color target.
+TAA retains two RGBA16F color textures and two R32F depth textures (24 bytes per pixel of the render size), in addition
+to motion-vector resources. FXAA runs at the output size, on the stretched picture where the scene has a lower render scale: the
+steps it finds there are wider than one pixel, so it smooths them less. It uses an RGBA16F intermediate after the display-color target.
 These effect resources are created on first use; disabling skips their passes and invalidates
 temporal state, while allocated resources remain available for reuse.
 

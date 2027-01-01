@@ -82,7 +82,7 @@ public sealed class SceneColorCaptureFeature : IRenderFeature, IEngineProgramUse
 
     private void EnsureTarget()
     {
-        _ctx.Targets.Ensure(PbrTargets.SceneColor, _ctx.FrameTarget(PbrTargets.HdrFormat));
+        _ctx.Targets.Ensure(PbrTargets.SceneColor, _ctx.RenderSizeTarget(PbrTargets.HdrFormat));
         // Public surface: a game's blend material samples it, so the graph must never cull its
         // producer on the grounds that no pass of its own reads it.
         _ctx.Targets.Export(PbrTargets.SceneColor);

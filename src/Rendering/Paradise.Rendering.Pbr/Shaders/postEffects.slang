@@ -1,6 +1,7 @@
 struct PostUniforms
 {
-    float4 screen;
+    float4 output;     // xy: size of the source color and the target in pixels, zw: one pixel of it in UVs
+    float4 renderSize; // xy: size of the depth and motion, which stay at the scene's render size
     float4 a;
     float4 b;
     float4 c;
@@ -37,9 +38,10 @@ float3 colorAt(float2 uv)
     return sourceColor.SampleLevel(linearSampler, uv, 0.0).rgb;
 }
 
+/// The pixel of the depth and motion that holds uv.
 int2 pixelAt(float2 uv)
 {
-    return clamp(int2(uv * post.screen.xy), int2(0), int2(post.screen.xy) - 1);
+    return clamp(int2(uv * post.renderSize.xy), int2(0), int2(post.renderSize.xy) - 1);
 }
 
 float depthAt(float2 uv)
@@ -69,7 +71,7 @@ float4 depthOfField(Varyings input, int samples, bool skipsColor)
     {
         float radius = sqrt((float(i) + 0.5) / float(samples)) * post.a.z;
         float angle = float(i) * 2.39996323;
-        float2 uv = input.uv + float2(cos(angle), sin(angle)) * radius * post.screen.zw;
+        float2 uv = input.uv + float2(cos(angle), sin(angle)) * radius * post.output.zw;
         if (any(uv < 0.0) || any(uv > 1.0)) continue;
         float sampleCoc = cocAt(uv);
         float cover = sampleCoc < -0.5 ? -sampleCoc : max(centerCoc, 0.0);
@@ -104,7 +106,7 @@ float4 motionBlurFragment(Varyings input) : SV_Target
     float3 center = colorAt(input.uv);
     if (motion.w < 0.5 || post.a.x == 0.0) return float4(center, 1.0);
     float2 velocity = (motion.xy - post.b.xy) * post.a.x;
-    float pixels = length(velocity * post.screen.xy);
+    float pixels = length(velocity * post.output.xy);
     velocity *= min(1.0, post.a.y / max(pixels, 1e-5));
     if (pixels < 0.25) return float4(center, 1.0);
     float centerDepth = depthAt(input.uv);
@@ -174,7 +176,7 @@ float4 lensDistortionFragment(Varyings input) : SV_Target
 float4 chromaticAberrationFragment(Varyings input) : SV_Target
 {
     float2 p = (input.uv - 0.5) * 2.0;
-    float2 delta = p * dot(p, p) * post.a.x * post.screen.zw;
+    float2 delta = p * dot(p, p) * post.a.x * post.output.zw;
     return float4(colorAt(input.uv + delta).r, colorAt(input.uv).g, colorAt(input.uv - delta).b, 1.0);
 }
 
@@ -199,7 +201,7 @@ uint hash(uint value)
 float4 filmGrainFragment(Varyings input) : SV_Target
 {
     uint2 p = uint2(input.position.xy);
-    uint seed = hash(p.x + p.y * uint(post.screen.x) + uint(post.a.z) * 374761393u + asuint(post.a.w));
+    uint seed = hash(p.x + p.y * uint(post.output.x) + uint(post.a.z) * 374761393u + asuint(post.a.w));
     float noise = float(seed & 0x00ffffffu) / 16777215.0 - 0.5;
     float3 color = colorAt(input.uv);
     float luma = saturate(dot(color, float3(0.2126, 0.7152, 0.0722)));
@@ -211,10 +213,10 @@ float4 filmGrainFragment(Varyings input) : SV_Target
 float4 sharpeningFragment(Varyings input) : SV_Target
 {
     float3 center = colorAt(input.uv);
-    float3 north = colorAt(input.uv - float2(0.0, post.screen.w));
-    float3 south = colorAt(input.uv + float2(0.0, post.screen.w));
-    float3 east = colorAt(input.uv + float2(post.screen.z, 0.0));
-    float3 west = colorAt(input.uv - float2(post.screen.z, 0.0));
+    float3 north = colorAt(input.uv - float2(0.0, post.output.w));
+    float3 south = colorAt(input.uv + float2(0.0, post.output.w));
+    float3 east = colorAt(input.uv + float2(post.output.z, 0.0));
+    float3 west = colorAt(input.uv - float2(post.output.z, 0.0));
     float3 low = min(center, min(min(north, south), min(east, west)));
     float3 high = max(center, max(max(north, south), max(east, west)));
     float3 color = center + (center - (north + south + east + west) * 0.25) * post.a.x;

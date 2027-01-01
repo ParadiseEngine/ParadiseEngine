@@ -68,6 +68,7 @@ The scene setting and engine switch must both allow the effect.
 | --- | ---: | ---: |
 | Fog (froxel compute at 1148 / 1149) | 710 | 1150 |
 | Temporal antialiasing (TAA) | 720 | 1200 |
+| [Stretch to the output size](RENDER_SCALE.md), at a lower render scale only | 725 | 1205 |
 | Exposure | 730 | 1210 |
 | Depth of field | 740 | 1220 |
 | Motion blur | 750 | 1230 |
@@ -160,7 +161,8 @@ black, and `Scale` adjusts cropping. Chromatic aberration separates red and blue
 pixel units. Vignette blends toward the authored linear color. Grain is deterministic for a
 fixed `ElapsedSeconds` and seed, changing at 24 Hz with a luminance-dependent amplitude.
 Sharpening uses a five-sample cross, clamped to its local min/max to limit ringing. All passes
-run at full resolution; disable or budget them for constrained platforms.
+run at the output size, whatever the [render scale](RENDER_SCALE.md), and lengths in pixels are output pixels; disable or budget
+them for constrained platforms.
 
 ## Validation
 

@@ -66,12 +66,12 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
     private void EnsureTargets(float scale)
     {
         _scale = Math.Clamp(scale, 0.1f, 1f);
-        _targetWidth = Math.Max(1, (uint)MathF.Ceiling(_ctx.Width * _scale));
-        _targetHeight = Math.Max(1, (uint)MathF.Ceiling(_ctx.Height * _scale));
+        _targetWidth = Math.Max(1, (uint)MathF.Ceiling(_ctx.RenderSize.Width * _scale));
+        _targetHeight = Math.Max(1, (uint)MathF.Ceiling(_ctx.RenderSize.Height * _scale));
         _ctx.Targets.Ensure(PbrTargets.SsrReflection, new TextureDesc(
             null, _targetWidth, _targetHeight, 1, 1, 1, TextureDimension.D2, TextureFormat.Rgba16Float,
             TextureUsage.StorageBinding | TextureUsage.TextureBinding));
-        _ctx.Targets.Ensure(PbrTargets.SsrHistory, _ctx.FrameTarget(PbrTargets.HdrFormat));
+        _ctx.Targets.Ensure(PbrTargets.SsrHistory, _ctx.RenderSizeTarget(PbrTargets.HdrFormat));
     }
 
     public void Setup(in FrameContext frame)
@@ -111,7 +111,7 @@ public sealed class ScreenSpaceReflectionFeature : IRenderFeature, IEngineProgra
             {
                 Params = new Vector4(Math.Clamp(settings.MaxSteps, 1, 256), MathF.Max(settings.MaxDistance, 1e-3f),
                     MathF.Max(settings.Thickness, 1e-3f), MathF.Max(settings.Intensity, 0f)),
-                Screen = new Vector4(_targetWidth, _targetHeight, _ctx.Width, _ctx.Height),
+                Screen = new Vector4(_targetWidth, _targetHeight, _ctx.RenderSize.Width, _ctx.RenderSize.Height),
                 Camera = new Vector4(_ctx.Scene.Camera.Position, _frame),
                 ViewProj = viewProjection,
                 InvViewProj = Matrix4x4.Invert(viewProjection, out var inv) ? inv : Matrix4x4.Identity,

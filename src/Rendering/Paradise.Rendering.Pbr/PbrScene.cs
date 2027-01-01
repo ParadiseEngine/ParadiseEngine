@@ -136,7 +136,7 @@ public sealed record PbrRayTracedAo
     public float MaxDistance { get; set; } = 1f;
     public float NormalBias { get; set; } = 0.01f;
 
-    /// <summary>Fraction of the frame's resolution the occlusion is traced at, (0, 1]. Half
+    /// <summary>Fraction of the render size (<see cref="PbrUpscaling"/>) the occlusion is traced at, (0, 1]. Half
     /// resolution traces a quarter of the rays and upsamples bilinearly, which ambient occlusion
     /// — a low-frequency term — tolerates well.</summary>
     public float ResolutionScale { get; set; } = 0.5f;
@@ -165,7 +165,7 @@ public sealed record PbrScreenSpaceReflection
     /// <summary>Scales the reflected color.</summary>
     public float Intensity { get; set; } = 1f;
 
-    /// <summary>Fraction of the frame's resolution the reflection is traced at, (0, 1].</summary>
+    /// <summary>Fraction of the render size (<see cref="PbrUpscaling"/>) the reflection is traced at, (0, 1].</summary>
     public float ResolutionScale { get; set; } = 1f;
 }
 
@@ -360,9 +360,9 @@ public sealed class PbrInstance
 public sealed class PbrLod
 {
     /// <summary>The most pixels a level's <see cref="PbrMeshLod.GeometricError"/> may cover on screen for the level to be drawn.</summary>
-    /// <remarks>The error is projected at the nearest depth of level 0's bounding sphere, on the frame's render height, and
-    /// multiplied by the biases as a projected size is. An instance whose sphere reaches the camera draws level 0. Meshes
-    /// without errors do not read it. A value that is not finite counts as 1.</remarks>
+    /// <remarks>The error is projected at the nearest depth of level 0's bounding sphere, on the finished frame's height whatever
+    /// the scale the scene is drawn at (<see cref="PbrUpscaling"/>), and multiplied by the biases as a projected size is. An
+    /// instance whose sphere reaches the camera draws level 0. Meshes without errors do not read it. A value that is not finite counts as 1.</remarks>
     public float MaxErrorPixels = 1f;
 
     /// <summary>Multiplies every instance's projected size; below one picks coarser levels sooner.</summary>
@@ -440,6 +440,7 @@ public sealed class PbrScene
     public PbrFilmGrain FilmGrain = new();
     public PbrSharpening Sharpening = new();
     public PbrTaa Taa = new();
+    public PbrUpscaling Upscaling = new();
     public PbrFxaa Fxaa = new();
     /// <summary>Simulation seconds since the previous frame, clamped by temporal post effects.</summary>
     public float DeltaSeconds = 1f / 60f;
@@ -494,8 +495,8 @@ public sealed class PbrVisibility
     public bool FrustumEnabled = true;
     public bool OcclusionEnabled;
 
-    /// <summary>The camera leaves out an instance whose projected diameter is below this many pixels of the render height; zero,
-    /// the default, leaves out none.</summary>
+    /// <summary>The camera leaves out an instance whose projected diameter is below this many pixels of the finished frame, whatever
+    /// the scale the scene is drawn at (<see cref="PbrUpscaling"/>); zero, the default, leaves out none.</summary>
     /// <remarks>The diameter is that of level 0's bounding sphere, or of a skinned instance's box of its pose. Every camera pass
     /// leaves the instance out: prepass, depth priming, main and motion vectors. Its shadow, probe GI and ray-traced AO are not
     /// affected, and its motion history goes on. Instances without bounds to trust, and those that clear

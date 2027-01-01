@@ -82,7 +82,7 @@ public sealed class BloomFeature : IRenderFeature, IEngineProgramUser
     private void EnsureChain()
     {
         var sizes = new List<(uint W, uint H)>();
-        uint w = Math.Max(1, _ctx.Width / 2), h = Math.Max(1, _ctx.Height / 2);
+        uint w = Math.Max(1, _ctx.OutputSize.Width / 2), h = Math.Max(1, _ctx.OutputSize.Height / 2);
         for (var i = 0; i < MaxLevels; i++)
         {
             sizes.Add((w, h));

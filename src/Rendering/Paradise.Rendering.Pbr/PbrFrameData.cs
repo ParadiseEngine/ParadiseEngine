@@ -70,7 +70,7 @@ internal sealed class PbrFrameData
         draw.Primitive.Skinned && CollectionsMarshal.AsSpan(Objects)[draw.ObjectIndex].Highlight.Y >= 0;
 
     /// <param name="jointPalettes">The whole joint palette, as the frame uploads it, which poses the skinned draws' boxes.</param>
-    /// <param name="viewHeight">The render height in pixels, which projected errors are measured on.</param>
+    /// <param name="viewHeight">The finished frame's height in pixels, not the render size's, which projected errors are measured on.</param>
     /// <param name="gpuPath"><see cref="PbrPathReason.None"/> where the scene asks for the GPU-driven path and the
     /// backend can draw it, or why not: <see cref="PbrPathReason.PathOff"/> or <see cref="PbrPathReason.NoIndirectFirstInstance"/>.</param>
     public void Extract(PbrScene scene, MaterialResourceCache materials, in Matrix4x4 view, in Matrix4x4 viewProjection,

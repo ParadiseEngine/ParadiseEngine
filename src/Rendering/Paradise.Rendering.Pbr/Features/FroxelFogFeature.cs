@@ -61,7 +61,7 @@ public sealed class FroxelFogFeature : IRenderFeature, IEngineProgramUser
 
     public void Resize(uint width, uint height)
     {
-        if (_applyPipeline.IsValid) _ctx.Targets.Ensure(PbrTargets.FogColor, _ctx.FrameTarget(PbrTargets.HdrFormat));
+        if (_applyPipeline.IsValid) _ctx.Targets.Ensure(PbrTargets.FogColor, _ctx.RenderSizeTarget(PbrTargets.HdrFormat));
     }
 
     public void OnEnabledChanged(bool enabled)
@@ -111,7 +111,7 @@ public sealed class FroxelFogFeature : IRenderFeature, IEngineProgramUser
         var jitter = blend > 0f ? Jitter(_jitterIndex) : new Vector3(0.5f);
         uniforms.Froxels = new Vector4(grid.Width, grid.Height, grid.Depth, HistoryReady ? blend : 0f);
         uniforms.Jitter = new Vector4(jitter, 0f);
-        uniforms.Screen = new Vector4(_ctx.Width, _ctx.Height, _history.Perspective ? 1f : 0f, 0f);
+        uniforms.Screen = new Vector4(_ctx.RenderSize.Width, _ctx.RenderSize.Height, _history.Perspective ? 1f : 0f, 0f);
         uniforms.CameraPos = new Vector4(_current.Eye, 0f);
         uniforms.PreviousCameraPos = new Vector4(_history.Eye, 0f);
         uniforms.InvViewProj = _current.InverseViewProjection;

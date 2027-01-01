@@ -31,7 +31,7 @@ public sealed class RayMarchFogFeature : IRenderFeature, IEngineProgramUser
 
     public void Resize(uint width, uint height)
     {
-        if (_pipeline.IsValid) _ctx.Targets.Ensure(PbrTargets.FogColor, _ctx.FrameTarget(PbrTargets.HdrFormat));
+        if (_pipeline.IsValid) _ctx.Targets.Ensure(PbrTargets.FogColor, _ctx.RenderSizeTarget(PbrTargets.HdrFormat));
     }
 
     public void OnEnabledChanged(bool enabled) => _medium.Reset();

@@ -23,9 +23,15 @@ public class RenderPipelineTests
         public string? Publishes { get; init; }
         public string? Consumes { get; init; }
         public int Resized { get; private set; }
+        public FrameSize Size { get; private set; }
+        public (FrameSize Own, FrameSize Render, FrameSize Output) SeenSizes { get; private set; }
         public List<bool> EnabledChanges { get; } = [];
 
-        public void Resize(uint width, uint height) => Resized++;
+        public void Resize(uint width, uint height)
+        {
+            Resized++;
+            Size = new FrameSize(width, height);
+        }
 
         public void PrepareFrame() => Log.Add("prepare " + Definition.Name);
 
@@ -45,6 +51,7 @@ public class RenderPipelineTests
         {
             Log.Add(Definition.Name);
             SeenRequirements = frame.Requirements;
+            SeenSizes = (new FrameSize(frame.Width, frame.Height), frame.RenderSize, frame.OutputSize);
             DuringSetup?.Invoke();
             if (Publishes is not null)
             {
@@ -98,6 +105,28 @@ public class RenderPipelineTests
         await Assert.That(log).IsEquivalentTo(
             ["off test.a", "on test.c", "prepare test.b", "prepare test.c", "test.b", "test.c"],
             CollectionOrdering.Matching);
+    }
+
+    /// <summary>A pipeline of two sizes tells a feature the one of its place; every feature hears of a change of either.</summary>
+    [Test]
+    public async Task a_feature_is_told_the_size_of_its_side_of_the_output_order()
+    {
+        FrameSize render = new(6, 4), output = new(9, 7);
+        Probe before = new("before"), at = new("at"), last = new("last"), late = new("late");
+        using var pipeline = new RenderPipeline(9, 7, new FeatureSwitches()) { OutputSizeOrder = 100 }
+            .Add(last).Add(before, 99).Add(at, 100);
+        pipeline.Resize(render, output);
+        pipeline.Add(late, 50);
+        pipeline.Setup(GraphWithTextures());
+        foreach (var probe in new[] { before, late })
+            await Assert.That((probe.Size, probe.SeenSizes)).IsEqualTo((render, (render, render, output)));
+        foreach (var probe in new[] { at, last })
+            await Assert.That((probe.Size, probe.SeenSizes)).IsEqualTo((output, (output, render, output)));
+        foreach (var probe in new[] { before, at, last }) await Assert.That(probe.Resized).IsEqualTo(2);
+        await Assert.That((pipeline.Width, pipeline.Height)).IsEqualTo((9u, 7u));
+
+        pipeline.Resize(5, 3);
+        foreach (var probe in new[] { before, late, at, last }) await Assert.That(probe.Size).IsEqualTo(new FrameSize(5, 3));
     }
 
     [Test]
