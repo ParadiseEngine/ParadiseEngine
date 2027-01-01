@@ -82,6 +82,7 @@ internal static class StressScene
         pbr.DecalBudget = Math.Max(pbr.DecalBudget, options.Decals);
         pbr.FogVolumeBudget = Math.Max(pbr.FogVolumeBudget, options.FogVolumes);
         AddDebris(pbr, scene, options, materials[3 % materials.Length]);
+        AddHighlights(pbr, scene, options);
         AddTransparent(pbr, scene, options, random);
         var characters = AddCharacters(pbr, scene, options, materials[5 % materials.Length]);
         ApplyFeatures(pbr, scene, options);
@@ -108,8 +109,11 @@ internal static class StressScene
     /// renderer, so <see cref="LightGrid"/> places the same lights without drawing anything.</summary>
     public static void AddLights(PbrScene scene, Options options)
     {
+        var first = scene.Lights.Count;
         AddPointLights(scene, options);
         AddSpotLights(scene, options);
+        for (var i = 0; i < scene.Lights.Count - first; i++)
+            if ((i + 1) * options.DarkLights / 100 > i * options.DarkLights / 100) scene.Lights[first + i].Intensity = 0f;
     }
 
     /// <summary>A light grid's coordinate with the grid grown about <paramref name="centre"/> by
@@ -163,6 +167,31 @@ internal static class StressScene
                 Mesh = mesh,
                 Model = Matrix4x4.CreateScale(size)
                     * Matrix4x4.CreateTranslation((float)random.NextDouble() * 400f - 200f, GroundTop + size, (float)random.NextDouble() * 400f - 200f),
+            });
+        }
+    }
+
+    /// <summary>Small bright spheres between 20 and 130 m ahead of the camera, from the ground to 8 m above it.</summary>
+    private static void AddHighlights(PbrRenderer pbr, PbrScene scene, Options options)
+    {
+        if (options.Highlights == 0) return;
+        // The sunlit ground is over white at the default exposure, and hides what falls on it.
+        scene.Tonemap.Exposure = 0.3f;
+        var random = new Random(655);
+        var (vertices, indices) = Sphere(6, 12, default);
+        var meshes = Enumerable.Range(0, 3).Select(i => new PbrMesh([pbr.UploadPrimitive(vertices, indices, pbr.Materials.AddMaterial(new PbrMaterialDesc
+        {
+            Name = $"highlight{i}",
+            EmissiveFactor = new Vector3(40f, 30f - 10f * i, 10f + 12f * i),
+        }))])).ToArray();
+        for (var i = 0; i < options.Highlights; i++)
+        {
+            var size = 0.025f + (float)random.NextDouble() * 0.075f;
+            scene.Instances.Add(new PbrInstance
+            {
+                Mesh = meshes[i % meshes.Length],
+                Model = Matrix4x4.CreateScale(size) * Matrix4x4.CreateTranslation((float)random.NextDouble() * 100f - 50f,
+                    GroundTop + size + (float)random.NextDouble() * 8f, 140f - (float)random.NextDouble() * 110f),
             });
         }
     }
@@ -503,6 +532,13 @@ internal static class StressScene
             scene.Fog.Density = 0.004f;
             scene.Fog.MaxDistance = 300f;
             if (options.FogMarch) scene.Fog.Integration = PbrFogIntegration.RayMarch;
+        }
+        if (options.DofRadius is { } radius)
+        {
+            scene.DepthOfField.Enabled = true;
+            scene.DepthOfField.FocusDistance = 60f;
+            (scene.DepthOfField.FocalLengthMm, scene.DepthOfField.FNumber) = options.DofNormalLens ? (50f, 2.8f) : (300f, 0.5f);
+            scene.DepthOfField.MaxRadiusPixels = radius;
         }
         if ((with & SceneFeatures.Gi) != 0)
         {

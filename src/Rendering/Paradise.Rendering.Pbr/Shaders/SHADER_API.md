@@ -290,6 +290,11 @@ names another version, or when the changelog has no entry for the current versio
 
 ### Version 6
 
+Since the lights of zero intensity or color are left out of the frame, with no new version: no declaration changed, but `sceneLight(i)` is
+the i-th light that can add light, not `scene.Lights[i]`. The two differ where a light before it is dark. A shader that reads a light by a number
+the host gave it should get what it needs in its own parameters instead. `frame.lightSets.sun` may name an element past
+`sceneLightCount()`, a dark sun's; `sceneLight` reads it as any other.
+
 #604, step 4: a program's own parameters ride in its materials' records. Nothing a bound program names changed or moved:
 a program compiled against version 6 without `PARADISE_PBR_BINDLESS_MATERIAL` is, in its WGSL and SPIR-V, the program
 version 5 compiled. Programs compiled against version 5 are refused at registration, as any other version is: a record

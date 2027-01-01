@@ -23,6 +23,8 @@ public sealed record PbrDepthOfField
     public float FocalLengthMm { get; set; } = 50f;
     public float FNumber { get; set; } = 2.8f;
     public float SensorHeightMm { get; set; } = 24f;
+    /// <summary>The most the blur reaches, in pixels, at most 32. The pass's cost follows it up to 4 pixels: 8 samples a pixel at 1,
+    /// 16 at 2, 32 at 4 and 64 above.</summary>
     public float MaxRadiusPixels { get; set; } = 16f;
 }
 

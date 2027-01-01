@@ -151,6 +151,7 @@ public class OnDemandPipelineTests
         {
             foreach (var feature in pbr.Pipeline.Features) pbr.WarmUp(feature.Definition.Id);
             await Assert.That(s_postEffects.Except(FragmentEntries(backend))).IsEmpty();
+            await Assert.That(FragmentEntries(backend).Count(entry => entry.StartsWith("depthOfField", StringComparison.Ordinal))).IsEqualTo(4);
             await Assert.That(fixedPrograms.Except(Programs(backend))).IsEmpty();
             pbr.RenderFrame(Scene(pbr));
         }

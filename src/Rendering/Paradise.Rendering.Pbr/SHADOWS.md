@@ -271,6 +271,24 @@ move with the camera and are drawn every frame.
   recorded. Each submitted frame's casters become the baseline; a submitted frame that looked at a
   sample alone leaves none, so the next frame keeps nothing.
 
+### Dark lights
+
+A light of zero intensity or color is left out of the frame (`FrameLights`), and so asks for no shadow view. But one that was lit
+keeps its place in the atlas for 240 frames (`ShadowFeature.HeldFrames`, four seconds at 60 a second), so that a flicker or a
+blink costs no more than a light that stays on:
+
+- **Its tiles are held.** They are compared with the frame's changed casters as kept views are, and never drawn. When the light
+  comes back, a view no changed caster reached is kept; the others are drawn once. `CacheStatistics.HeldViews` counts
+  them. While any is held the atlas pass loads the atlas. Tiles GPU-driven casters reach are not held: they
+  are drawn every frame anyway.
+- **The other lights keep theirs.** In an atlas with no room to spare, a place given up at once would raise the others'
+  resolution and take it back a frame later, a redraw of all of them each time.
+- **Its views remember which casters were too small** (`MinShadowTexels`) on the CPU path. GPU-driven casters start over.
+
+Dark for longer, it gives its place up; the lights that gain by it are redrawn once, and the light is when it returns. A light that was
+never lit holds nothing. `ShadowView.LightIndex`, the atlas, the kept views and the size memory all go by the
+light's index in `scene.Lights`, which another light going dark does not move, unlike its slot in the shaders.
+
 `ShadowFeature.ForceRedraw` draws every view every frame, as before: it is the reference. With it the
 atlas holds the same depth, texel for texel, and the frame is the same image. `ShadowCacheTests`
 compares both, after every frame, over a still room and every cause above, and also with fog and probe
@@ -345,7 +363,7 @@ masks had (group 1, binding 3, `froxelLights`), so no program's storage buffers 
 reaches a froxel, directional ones included, its slots below 64 as two mask words and the rest as a list of
 16-bit slots in ascending order, read through `froxelAt(pixel, viewDepth)`, `froxelLightCount(f)` and
 `froxelLight(f, n)` (`Shaders/Common/froxelLights.slang`). The scene pass walks its froxel's set lowest slot
-first, so it sums in the order the masks' bits gave, and finds the sun (the lowest directional slot) in
+first, so it sums in the order the masks' bits gave, and finds the sun (the scene's first directional light) in
 `frame.lightSets.sun`. A
 custom shader that calls `shadePbrCore` is unaffected; one that read `clusterMasks` or `frame.lightMasks`
 itself built with shader API 4's deprecation warnings and no longer compiles against shader API 5, which

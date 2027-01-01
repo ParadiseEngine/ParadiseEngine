@@ -26,7 +26,7 @@ struct SceneLight
 // What the frame's light sets (froxelLights.slang) hold beyond the lights.
 struct FrameLightSets
 {
-    uint sun;        // the lowest directional slot, whose direction the sky's reflection takes; 0xffffffff without a directional light
+    uint sun;        // the scene's first directional light, whose direction the sky's reflection takes: a slot, or an element past the shadow views where that light is dark; 0xffffffff without a directional light
     uint lists;      // nonzero where a froxel's set may hold a list, zero where every set is its masks: it spares a fragment the list's two words
     uint everyFirst; // the list positions of the live slots past the masks, which shade without clustering: the first,
     uint everyEnd;   // and one past the last, both zero for 64 lights or fewer
@@ -77,7 +77,8 @@ struct FrameLight
 [[vk::binding(9, 1)]]
 StructuredBuffer<FrameLight> frameLights;
 
-/// The frame's live light slots: sceneLight(i) is a light for i from 0 to this count - 1.
+/// The frame's live light slots: sceneLight(i) is a light for i from 0 to this count - 1. The scene's lights of zero
+/// intensity or color have none, so a slot is not an index in the host's list.
 int sceneLightCount()
 {
     return (int)frame.ambientEquator.w;

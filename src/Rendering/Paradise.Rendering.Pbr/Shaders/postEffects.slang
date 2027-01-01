@@ -54,17 +54,20 @@ float cocAt(float2 uv)
     return clamp(post.a.y * (1.0 - post.a.x / max(depthAt(uv), 0.001)), -post.a.z, post.a.z);
 }
 
-[shader("fragment")]
-float4 depthOfFieldFragment(Varyings input) : SV_Target
+// samples is a constant of each entry point below, not a uniform: on D3D12 a run-time loop bound measured up to 16% slower
+// at the same count (RX 6900 XT). skipsColor leaves the color of a tap of no weight unread, which draws the same: at 64
+// taps that pays, most where the frame is in focus, and at the smaller counts the branch costs more than the reads.
+[ForceInline]
+float4 depthOfField(Varyings input, int samples, bool skipsColor)
 {
     float centerCoc = cocAt(input.uv);
     float3 sum = colorAt(input.uv);
     float total = 1.0;
     // A fixed aperture disk allows near CoCs to spread over in-focus backgrounds as well as
     // gathering the center's far blur. It cannot reconstruct color hidden behind an occluder.
-    for (int i = 0; i < 64; i++)
+    for (int i = 0; i < samples; i++)
     {
-        float radius = sqrt((float(i) + 0.5) / 64.0) * post.a.z;
+        float radius = sqrt((float(i) + 0.5) / float(samples)) * post.a.z;
         float angle = float(i) * 2.39996323;
         float2 uv = input.uv + float2(cos(angle), sin(angle)) * radius * post.screen.zw;
         if (any(uv < 0.0) || any(uv > 1.0)) continue;
@@ -74,11 +77,25 @@ float4 depthOfFieldFragment(Varyings input) : SV_Target
         float weight = cover > 0.0001 ? saturate(cover - radius + 1.0) : 0.0;
         // A sharply focused foreground must not be pulled across a defocused background.
         if (sampleCoc >= -0.5 && sampleCoc < centerCoc - 1.0) weight = 0.0;
+        if (skipsColor && weight <= 0.0) continue;
         sum += colorAt(uv) * weight;
         total += weight;
     }
     return float4(sum / total, 1.0);
 }
+
+// DepthOfFieldFeature.Samples picks one by the maximum radius.
+[shader("fragment")]
+float4 depthOfFieldFragment(Varyings input) : SV_Target { return depthOfField(input, 64, true); }
+
+[shader("fragment")]
+float4 depthOfField32Fragment(Varyings input) : SV_Target { return depthOfField(input, 32, false); }
+
+[shader("fragment")]
+float4 depthOfField16Fragment(Varyings input) : SV_Target { return depthOfField(input, 16, false); }
+
+[shader("fragment")]
+float4 depthOfField8Fragment(Varyings input) : SV_Target { return depthOfField(input, 8, false); }
 
 [shader("fragment")]
 float4 motionBlurFragment(Varyings input) : SV_Target

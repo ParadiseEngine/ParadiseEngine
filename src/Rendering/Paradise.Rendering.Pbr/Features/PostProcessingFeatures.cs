@@ -6,9 +6,30 @@ using static Paradise.Rendering.Pbr.PbrPostMath;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Thin-lens disk gathering with signed foreground and background circles of confusion.</summary>
+/// <remarks>The disk takes 8 samples a pixel of maximum radius, rounded up to 8, 16, 32 or 64: at no radius is it further from a
+/// disk of 1,024 than 64 samples are at 8 pixels. Above 4 pixels it is the 64 it always was. The measurements are in
+/// the benchmark README.</remarks>
 public sealed class DepthOfFieldFeature : PostEffectFeature
 {
-    internal DepthOfFieldFeature(PbrContext ctx) : base(ctx, "DepthOfField", "depthOfFieldFragment", false, 1220) { }
+    private const float SamplesPerRadiusPixel = 8f;
+    // The shader's entry points, fewest samples first.
+    private static readonly int[] s_samples = [8, 16, 32, 64];
+    private static readonly string[] s_fragments = ["depthOfField8Fragment", "depthOfField16Fragment", "depthOfField32Fragment", "depthOfFieldFragment"];
+
+    internal DepthOfFieldFeature(PbrContext ctx) : base(ctx, "DepthOfField", s_fragments, false, 1220) { }
+
+    /// <summary>The disk samples a frame takes of a pixel where the blur's radius is at most <paramref name="maxRadiusPixels"/>.</summary>
+    internal static int Samples(float maxRadiusPixels) => s_samples[VariantFor(maxRadiusPixels)];
+
+    private static int VariantFor(float maxRadiusPixels)
+    {
+        var variant = 0;
+        while (variant < s_samples.Length - 1 && s_samples[variant] < maxRadiusPixels * SamplesPerRadiusPixel) variant++;
+        return variant;
+    }
+
+    private float MaxRadius => Finite(Context.Scene.DepthOfField.MaxRadiusPixels, 16f, 0f, 32f);
+    private protected override int Variant => VariantFor(MaxRadius);
     public override FeatureDefinition Definition => PbrFeatures.DepthOfField;
     private protected override bool SceneEnabled => Context.Scene.DepthOfField.Enabled;
     private protected override FrameRequirements Inputs => FrameRequirements.DepthNormalPrepass;
@@ -22,7 +43,7 @@ public sealed class DepthOfFieldFeature : PostEffectFeature
         return new PostUniformsGpu
         {
             A = new Vector4(focus, f * f / (2f * aperture * (focus - f) * sensor) * Context.Height,
-                Finite(s.MaxRadiusPixels, 16f, 0f, 32f), 0f),
+                MaxRadius, 0f),
         };
     }
 }
