@@ -1,0 +1,170 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Paradise.Rendering.Graph;
+
+namespace Paradise.Rendering.Pbr;
+
+/// <summary>Gathers the jittered samples of several frames at the output size.</summary>
+/// <remarks>Built from temporal antialiasing (taa.slang): the same motion, depth rejection and variance bounds, over a history that
+/// has the output's size and no jitter. See RENDER_SCALE.md.</remarks>
+internal sealed class TemporalUpscaler(PbrContext ctx) : IUpscaler
+{
+    private const string PrepareProgram = "Shaders.upscalePrepare";
+    private const string ResolveProgram = "Shaders.upscale";
+    private const string Motion = "PbrUpscaleMotion";
+    private static readonly string[] s_color = ["PbrUpscaleColor0", "PbrUpscaleColor1"];
+    private static readonly string[] s_depth = ["PbrUpscaleDepth0", "PbrUpscaleDepth1"];
+
+    internal static Vector4 Tuning = new(2.5f, 1f, 0.5f, 0.5f);
+
+    private ComputePipelineHandle _prepare;
+    private ComputePipelineHandle _resolve;
+    private BindGroupLayoutDesc _prepareLayout = null!;
+    private BindGroupLayoutDesc _resolveLayout = null!;
+    private BufferHandle _prepareUniforms;
+    private BufferHandle _resolveUniforms;
+    private int _writeIndex;
+    private FrameSize _render;
+    private FrameSize _output;
+    private Matrix4x4 _previousInverseProjection;
+    private Matrix4x4 _previousViewProjection;
+    private Matrix4x4 _previousSkyProjection;
+
+    public GraphTexture AddPasses(in FrameContext frame, in UpscalingInputs inputs)
+    {
+        WarmUp();
+        (_render, _output) = (inputs.RenderSize, inputs.OutputSize);
+        const TextureUsage Usage = TextureUsage.TextureBinding | TextureUsage.StorageBinding;
+        ctx.Targets.Ensure(Motion, ctx.RenderSizeTarget(TextureFormat.Rgba16Float) with { Usage = Usage });
+        for (var i = 0; i < 2; i++)
+        {
+            ctx.Targets.Ensure(s_color[i], ctx.OutputSizeTarget(TextureFormat.Rgba16Float) with { Usage = Usage });
+            ctx.Targets.Ensure(s_depth[i], ctx.RenderSizeTarget(TextureFormat.R32Float) with { Usage = Usage });
+        }
+        UploadUniforms(inputs);
+
+        var graph = frame.Graph;
+        var motion = graph.Texture(Motion);
+        var output = graph.Texture(s_color[_writeIndex]);
+        graph.AddComputePass("Upscaling.Prepare", RenderPassEvent.BeforePost, 5)
+            // Its depth is the next frame's history, and the color below is too, whether or not anything shows it.
+            .NeverCull()
+            .BindGroup(0, "PbrUpscalePrepare", _prepareLayout,
+            [
+                GraphBinding.Buffer(0, _prepareUniforms, 0, (ulong)Unsafe.SizeOf<UpscalePrepareUniformsGpu>()),
+                GraphBinding.Texture(1, inputs.Motion),
+                GraphBinding.Texture(2, inputs.MotionDepth),
+                GraphBinding.Texture(3, inputs.Depth),
+                GraphBinding.Texture(4, graph.Texture(s_depth[1 - _writeIndex])),
+                GraphBinding.StorageTexture(5, motion),
+                GraphBinding.StorageTexture(6, graph.Texture(s_depth[_writeIndex])),
+            ])
+            .Record(this, static (TemporalUpscaler self, ref PassRecording pass, int _) => Dispatch(ref pass, self._prepare, self._render));
+        graph.AddComputePass("Upscaling.Resolve", RenderPassEvent.BeforePost, 5)
+            .NeverCull()
+            .BindGroup(0, "PbrUpscaleResolve", _resolveLayout,
+            [
+                GraphBinding.Buffer(0, _resolveUniforms, 0, (ulong)Unsafe.SizeOf<UpscaleUniformsGpu>()),
+                GraphBinding.Texture(1, inputs.Color),
+                GraphBinding.Texture(2, motion),
+                GraphBinding.Texture(3, graph.Texture(s_color[1 - _writeIndex])),
+                GraphBinding.Sampler(4, ctx.LinearClampSampler),
+                GraphBinding.StorageTexture(5, output),
+            ])
+            .Record(this, static (TemporalUpscaler self, ref PassRecording pass, int _) => Dispatch(ref pass, self._resolve, self._output));
+        return output;
+    }
+
+    private static void Dispatch(ref PassRecording pass, ComputePipelineHandle pipeline, FrameSize size)
+    {
+        pass.Encoder.SetComputePipeline(pipeline);
+        pass.SetBindGroup(0);
+        pass.Encoder.Dispatch(new DispatchCommand((size.Width + 7) / 8, (size.Height + 7) / 8, 1));
+    }
+
+    private Matrix4x4 SkyProjection()
+    {
+        var rotation = ctx.View;
+        rotation.Translation = Vector3.Zero;
+        return PbrMath.ViewProjection(rotation, ctx.DeviceProjection);
+    }
+
+    private static Matrix4x4 ToPrevious(in Matrix4x4 current, in Matrix4x4 previous) =>
+        Matrix4x4.Invert(current, out var inverse) ? inverse * previous : Matrix4x4.Identity;
+
+    private void UploadUniforms(in UpscalingInputs inputs)
+    {
+        var settings = ctx.Scene.Taa;
+        var prepare = new UpscalePrepareUniformsGpu
+        {
+            Screen = inputs.RenderSize.TexelAndPixels,
+            Parameters = new Vector4(ctx.MotionJitterDelta,
+                AntiAliasingMath.FiniteClamp(settings.DepthThreshold, 0.0001f, 0.2f, 0.02f), inputs.HistoryValid ? 1f : 0f),
+            PreviousInverseProjection = _previousInverseProjection,
+            WorldToPrevious = ToPrevious(ctx.ViewProjection, _previousViewProjection),
+            SkyToPrevious = ToPrevious(SkyProjection(), _previousSkyProjection),
+        };
+        ctx.Renderer.UpdateBuffer<UpscalePrepareUniformsGpu>(_prepareUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref prepare, 1));
+        var weight = AntiAliasingMath.FiniteClamp(settings.HistoryWeight, 0f, 0.98f, 0.9f);
+        var resolve = new UpscaleUniformsGpu
+        {
+            Render = inputs.RenderSize.TexelAndPixels,
+            Output = inputs.OutputSize.TexelAndPixels,
+            Parameters = new Vector4(weight / (1f - weight), AntiAliasingMath.FiniteClamp(settings.VarianceGamma, 0.5f, 3f, 1.25f),
+                inputs.HistoryValid ? 1f : 0f, 0f),
+            Tuning = Tuning,
+            Jitter = inputs.JitterPixels,
+        };
+        ctx.Renderer.UpdateBuffer<UpscaleUniformsGpu>(_resolveUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref resolve, 1));
+    }
+
+    public void FrameSubmitted()
+    {
+        _previousInverseProjection = Matrix4x4.Invert(ctx.DeviceProjection, out var inverse) ? inverse : Matrix4x4.Identity;
+        _previousViewProjection = ctx.ViewProjection;
+        _previousSkyProjection = SkyProjection();
+        _writeIndex = 1 - _writeIndex;
+    }
+
+    public void WarmUp()
+    {
+        if (_resolve.IsValid) return;
+        var prepare = ctx.Shaders.Load(PrepareProgram);
+        var resolve = ctx.Shaders.Load(ResolveProgram);
+        ShaderStruct.VerifyUniform<UpscalePrepareUniformsGpu>(prepare, "prepare");
+        ShaderStruct.VerifyUniform<UpscaleUniformsGpu>(resolve, "upscale");
+        _prepareLayout = ShaderPrograms.FindGroup(prepare, 0);
+        _resolveLayout = ShaderPrograms.FindGroup(resolve, 0);
+        _prepareUniforms = ctx.Renderer.CreateBuffer(new BufferDesc("PbrUpscalePrepareUniforms",
+            (ulong)Unsafe.SizeOf<UpscalePrepareUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+        _resolveUniforms = ctx.Renderer.CreateBuffer(new BufferDesc("PbrUpscaleUniforms",
+            (ulong)Unsafe.SizeOf<UpscaleUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+        _prepare = ctx.Renderer.CreateComputePipeline(prepare);
+        _resolve = ctx.Renderer.CreateComputePipeline(resolve);
+    }
+
+    public void ProgramReplaced(string name, ShaderProgramDesc program)
+    {
+        if (!_resolve.IsValid) return;
+        if (name == PrepareProgram) EnginePrograms.Swap(ctx.Renderer, ref _prepare, ctx.Renderer.CreateComputePipeline(program));
+        else if (name == ResolveProgram) EnginePrograms.Swap(ctx.Renderer, ref _resolve, ctx.Renderer.CreateComputePipeline(program));
+    }
+
+    public void Release()
+    {
+        ctx.Targets.Release(Motion);
+        foreach (var name in s_color) ctx.Targets.Release(name);
+        foreach (var name in s_depth) ctx.Targets.Release(name);
+    }
+
+    public void Dispose()
+    {
+        Release();
+        if (!_resolve.IsValid) return;
+        ctx.Renderer.DestroyComputePipeline(_prepare);
+        ctx.Renderer.DestroyComputePipeline(_resolve);
+        ctx.Renderer.DestroyBuffer(_prepareUniforms);
+        ctx.Renderer.DestroyBuffer(_resolveUniforms);
+    }
+}

@@ -61,7 +61,7 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
     public void PrepareFrame()
     {
         var scene = _ctx.Scene;
-        _active = scene.Taa.Enabled && _features.IsEnabled(PbrFeatures.MotionVectors.Id)
+        _active = scene.Taa.Enabled && !_ctx.TemporalUpscaling && _features.IsEnabled(PbrFeatures.MotionVectors.Id)
             && _features.IsEnabled(PbrFeatures.Scene.Id);
         if (!_active)
         {
