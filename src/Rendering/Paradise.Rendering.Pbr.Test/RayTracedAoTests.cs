@@ -106,6 +106,48 @@ public class RayTracedAoTests
         await Assert.That(Math.Abs(openOff - openOn)).IsLessThan(0.5);
     }
 
+    /// <summary>A floor and a ceiling too far apart to occlude each other, seen at a grazing angle, stay as they are at every ratio of the
+    /// occlusion's size to the prepass's.</summary>
+    /// <remarks>Where the centre of an occlusion pixel falls between prepass pixels, as at half an even size, a position put there with a
+    /// neighbour's depth lies inside one of them, and its rays hit the surface they start from. Which one follows from which neighbour is
+    /// read: always the lower at 128, and by rounding either at 360.</remarks>
+    [Test]
+    [Arguments(128u, 0.5f)]
+    [Arguments(360u, 0.5f)]
+    [Arguments(360u, 0.25f)]
+    [Arguments(128u, 0.7f)]
+    [Arguments(127u, 0.5f)]
+    [Arguments(128u, 1f)]
+    public async Task an_open_surface_does_not_occlude_itself_at_a_grazing_angle(uint size, float scale)
+    {
+        var backend = TryCreateHeadlessOrSkip(size);
+        if (backend is null) return;
+        using var _ = backend;
+        byte[] Surfaces(bool rtao)
+        {
+            using var pbr = new PbrRenderer(backend, new FeatureSwitches(), size, size);
+            var scene = BuildScene(pbr, wall: false, rtao);
+            scene.RayTracedAo.ResolutionScale = scale;
+            var slab = Matrix4x4.CreateScale(new Vector3(40f, 0.1f, 40f));
+            scene.Instances[0].Model = slab * Matrix4x4.CreateTranslation(0f, -0.05f, 0f);
+            scene.Instances.Add(new PbrInstance { Mesh = scene.Instances[0].Mesh, Model = slab * Matrix4x4.CreateTranslation(0f, 3.05f, 0f) });
+            var eye = new Vector3(0f, 1.5f, 15f);
+            scene.Camera.Position = eye;
+            scene.Camera.View = PbrMath.LookAt(eye, new Vector3(0f, 1.5f, 0f), Vector3.UnitY);
+            return Render(backend, pbr, scene);
+        }
+
+        var (off, on) = (Surfaces(rtao: false), Surfaces(rtao: true));
+        int darker = 0, most = 0;
+        for (var i = 0; i < off.Length; i++)
+        {
+            most = Math.Max(most, off[i] - on[i]);
+            if (off[i] - on[i] > 2) darker++;
+        }
+        TestContext.Current?.Output.WriteLine($"{size} at {scale}: {darker} samples darker, by {most} at most");
+        await Assert.That(darker).IsEqualTo(0);
+    }
+
     [Test]
     public async Task ray_queries_occlude_what_the_compute_tracer_occludes()
     {
