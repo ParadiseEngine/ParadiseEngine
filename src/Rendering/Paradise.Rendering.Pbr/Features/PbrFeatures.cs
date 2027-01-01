@@ -137,6 +137,11 @@ public static class PbrFeatures
         "rendering.temporalAntiAliasing", true,
         "Temporal antialiasing. Off, the camera is unjittered and no color history accumulates.");
 
+    /// <summary>The scene drawn below the output's size and brought up to it, as the scene's <see cref="PbrUpscaling"/> asks.</summary>
+    public static FeatureDefinition Upscaling { get; } = new(
+        "rendering.upscaling", true,
+        "Draw the scene at its render scale and stretch it to the output. Off, the scene is drawn at the output size.");
+
     /// <summary>Spatial edge filtering after tonemapping and display effects.</summary>
     public static FeatureDefinition Fxaa { get; } = new(
         "rendering.fxaa", true,
@@ -164,7 +169,7 @@ public static class PbrFeatures
     public static IReadOnlyList<FeatureDefinition> All { get; } =
     [
         DrawPreparation, FrustumCulling, GpuDriven, Shadows, Prepass, OcclusionCulling, MotionVectors, ContactShadows, RayTracedAo, ScreenSpaceReflection, LightCulling, FrameLighting, GlobalIllumination,
-        Decals, Instancing, Scene, SceneColorCapture, GiProbes, Fog, TemporalAntiAliasing, Exposure, DepthOfField, MotionBlur, Bloom, Composite,
+        Decals, Instancing, Scene, SceneColorCapture, GiProbes, Fog, TemporalAntiAliasing, Upscaling, Exposure, DepthOfField, MotionBlur, Bloom, Composite,
         ColorGrading, LensDistortion, ChromaticAberration, Vignette, FilmGrain, Sharpening, Fxaa, Presentation,
     ];
 
@@ -211,6 +216,10 @@ public static class PbrFeatureOrder
     public const int GiProbes = 705;
     public const int Fog = 710;
     public const int TemporalAntiAliasing = 720;
+
+    /// <summary>Where the scene's color goes from the render size to the output size. A feature added before it works at the
+    /// render size, one added here or after it at the output size.</summary>
+    public const int Upscaling = 725;
     public const int Exposure = 730;
     public const int DepthOfField = 740;
     public const int MotionBlur = 750;

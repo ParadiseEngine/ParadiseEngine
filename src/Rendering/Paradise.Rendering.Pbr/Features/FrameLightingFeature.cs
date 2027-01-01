@@ -94,7 +94,7 @@ public sealed class FrameLightingFeature : IRenderFeature
         // x: sky-reflection specular enabled (Godot reflected_light_source = Sky).
         frame.AaSettings = new Vector4(
             scene.HasSkyBackground && scene.SkyReflections ? 1f : 0f,
-            _ctx.SpecularAaVariance, _ctx.SpecularAaClamp, 0f);
+            _ctx.SpecularAaVariance, _ctx.SpecularAaClamp, _ctx.RenderSize.Height / (float)_ctx.OutputSize.Height);
         // The froxel grid, as the fragment shader's cluster lookup needs it. Retracted to zero
         // while light culling is switched off: clusterParams.x < 1 is the shader's "test every
         // light" fallback, and without it a stale mask buffer would keep culling lights that

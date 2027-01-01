@@ -62,14 +62,27 @@ public sealed class RenderPipeline : IDisposable
     public RenderPipeline(uint width, uint height, FeatureSwitches switches)
     {
         ArgumentNullException.ThrowIfNull(switches);
-        Width = Math.Max(1, width);
-        Height = Math.Max(1, height);
+        RenderSize = OutputSize = FrameSize.AtLeastOne(width, height);
         Switches = switches;
         Features = new FeatureView(_entries);
     }
 
-    public uint Width { get; private set; }
-    public uint Height { get; private set; }
+    /// <summary>The width of the finished frame: <see cref="OutputSize"/>'s.</summary>
+    public uint Width => OutputSize.Width;
+
+    /// <summary>The height of the finished frame: <see cref="OutputSize"/>'s.</summary>
+    public uint Height => OutputSize.Height;
+
+    /// <summary>The size the scene is drawn at.</summary>
+    public FrameSize RenderSize { get; private set; }
+
+    /// <summary>The size of the finished frame.</summary>
+    public FrameSize OutputSize { get; private set; }
+
+    /// <summary>The setup order from which features work at <see cref="OutputSize"/>; those before it work at <see cref="RenderSize"/>.</summary>
+    /// <remarks>It decides what <see cref="IRenderFeature.Resize"/>, <see cref="FrameContext.Width"/> and <see cref="FrameContext.Height"/>
+    /// tell a feature, and matters only to a renderer that gives the pipeline two sizes.</remarks>
+    public int OutputSizeOrder { get; init; } = int.MinValue;
 
     /// <summary>The engine's feature configuration, which this pipeline's features are declared
     /// into and read from. Flip a switch here and the next frame is different.</summary>
@@ -78,7 +91,7 @@ public sealed class RenderPipeline : IDisposable
     /// <summary>Every feature, in setup order, including the ones currently switched off.</summary>
     public IReadOnlyList<IRenderFeature> Features { get; }
 
-    /// <summary>Adds a feature at <paramref name="order"/> and tells it the current frame size.
+    /// <summary>Adds a feature at <paramref name="order"/> and tells it the current frame size there.
     /// Its declaration is registered with <see cref="Switches"/>, so it is listable and
     /// switchable from that moment — including by a config layer that was applied before the
     /// feature existed.</summary>
@@ -93,7 +106,7 @@ public sealed class RenderPipeline : IDisposable
         while (index > 0 && _entries[index - 1].Order > order) index--;
         _entries.Insert(index, entry);
 
-        feature.Resize(Width, Height);
+        Resize(entry);
         // Apply preexisting configuration immediately when it differs from the feature's default;
         // later notifications are driven by transitions in BeginFrame.
         var enabled = Switches.IsEnabled(definition.Id);
@@ -168,11 +181,27 @@ public sealed class RenderPipeline : IDisposable
 
     public void Resize(uint width, uint height)
     {
-        Width = Math.Max(1, width);
-        Height = Math.Max(1, height);
+        var size = FrameSize.AtLeastOne(width, height);
+        Resize(size, size);
+    }
+
+    /// <summary>Changes the size the scene is drawn at and the size of the finished frame together.</summary>
+    public void Resize(FrameSize renderSize, FrameSize outputSize)
+    {
+        RenderSize = FrameSize.AtLeastOne(renderSize.Width, renderSize.Height);
+        OutputSize = FrameSize.AtLeastOne(outputSize.Width, outputSize.Height);
         // Every feature, switched off ones included: a feature that skipped the resize would
-        // hand out a stale target the frame it is switched back on.
-        foreach (var entry in _entries) entry.Feature.Resize(Width, Height);
+        // hand out a stale target the frame it is switched back on. And those whose own size stays: what they keep
+        // from earlier frames, a history or a depth they read, may be of the other.
+        foreach (var entry in _entries) Resize(entry);
+    }
+
+    private FrameSize SizeAt(int order) => order < OutputSizeOrder ? RenderSize : OutputSize;
+
+    private void Resize(Entry entry)
+    {
+        var size = SizeAt(entry.Order);
+        entry.Feature.Resize(size.Width, size.Height);
     }
 
     /// <summary>Run every enabled feature's setup in order against <paramref name="graph"/>,
@@ -188,9 +217,13 @@ public sealed class RenderPipeline : IDisposable
         _snapshotFresh = false;
 
         _blackboard.Clear();
-        var frame = new FrameContext(graph, Width, Height, Requirements(), _blackboard);
+        var requirements = Requirements();
         foreach (var entry in _entries)
-            if (entry.EnabledThisFrame) entry.Feature.Setup(in frame);
+        {
+            if (!entry.EnabledThisFrame) continue;
+            var frame = new FrameContext(graph, SizeAt(entry.Order), RenderSize, OutputSize, requirements, _blackboard);
+            entry.Feature.Setup(in frame);
+        }
     }
 
     /// <summary>Tell every enabled feature the frame is compiled and about to be submitted, in

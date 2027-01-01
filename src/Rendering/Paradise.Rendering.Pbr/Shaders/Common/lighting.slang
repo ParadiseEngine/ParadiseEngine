@@ -38,7 +38,7 @@ struct FrameUniforms
     float4   ambient;        // Ambient sky color (rgb) + exposure multiplier (a)
     float4   ambientEquator; // Ambient equator color (rgb), w: scene light count
     float4   ambientGround;  // Ambient ground color (rgb), w: flat ambient flag
-    float4   aaSettings;     // x: sky specular enabled, y: specularAA variance, z: specularAA clamp, w: unused
+    float4   aaSettings;     // x: sky specular enabled, y: specularAA variance, z: specularAA clamp, w: render pixels per output pixel, along an axis (1 at native scale)
     // L2 spherical-harmonic sky irradiance (E/π), 9 RGB coefficients in Ramamoorthi order
     // (Y00, Y1-1, Y10, Y11, Y2-2, Y2-1, Y20, Y21, Y22) with the band factors Â=(1, 2/3, 1/4)
     // premultiplied at export — the per-normal ambient Godot's sky-SH produces, replacing the

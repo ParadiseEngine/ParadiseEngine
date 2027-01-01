@@ -8,7 +8,7 @@ public sealed record PbrTaa
     public bool Enabled { get; set; }
     /// <summary>Fraction of the reprojected history retained, limited to 0.98.</summary>
     public float HistoryWeight { get; set; } = 0.9f;
-    /// <summary>Scale of the eight-sample Halton jitter in pixels; zero disables camera jitter.</summary>
+    /// <summary>Scale of the eight-sample Halton jitter in pixels of the render size; zero disables camera jitter.</summary>
     public float JitterScale { get; set; } = 1f;
     /// <summary>Relative view-depth tolerance for accepting a reprojected history sample.</summary>
     public float DepthThreshold { get; set; } = 0.02f;

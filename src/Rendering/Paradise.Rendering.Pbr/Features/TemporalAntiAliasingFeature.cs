@@ -38,7 +38,7 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
 
     /// <summary>Whether the current resolve could read a preceding rendered frame.</summary>
     public bool HistoryReady { get; private set; }
-    /// <summary>The current frame's camera offset in top-left-origin pixel units.</summary>
+    /// <summary>The current frame's camera offset in pixels of the render size, from the top left.</summary>
     public Vector2 JitterPixels { get; private set; }
 
     /// <summary>Discards accumulated color and restarts sampling on the next frame.</summary>

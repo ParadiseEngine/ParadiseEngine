@@ -57,10 +57,10 @@ internal sealed class PbrContext : IDisposable
     public float SpecularAaClamp { get; set; }
     public bool TraceGlobalIllumination { get; set; }
 
-    /// <summary>The size the scene is drawn at: every pass and target before <see cref="PbrFeatureOrder.Exposure"/>.</summary>
+    /// <summary>The size the scene is drawn at: every pass and target before <see cref="PbrFeatureOrder.Upscaling"/>.</summary>
     public FrameSize RenderSize { get; private set; }
 
-    /// <summary>The size of the finished frame: every pass and target from <see cref="PbrFeatureOrder.Exposure"/> on.</summary>
+    /// <summary>The size of the finished frame: every pass and target from <see cref="PbrFeatureOrder.Upscaling"/> on.</summary>
     public FrameSize OutputSize { get; private set; }
 
     /// <summary>Byte stride of the per-draw uniform ring in the final frame draw order.</summary>

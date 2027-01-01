@@ -107,7 +107,8 @@ public abstract class PostEffectFeature : IRenderFeature, IEngineProgramUser
         Context.Targets.Ensure(_target, Context.OutputSizeTarget(PbrTargets.HdrFormat));
         var target = frame.Graph.Texture(_target);
         var uniforms = Parameters();
-        uniforms.Screen = Context.OutputSize.PixelsAndTexel;
+        uniforms.Output = Context.OutputSize.PixelsAndTexel;
+        uniforms.RenderSize = Context.RenderSize.PixelsAndTexel;
         uniforms.InverseProjection = Matrix4x4.Invert(Context.DeviceProjection, out var inverse)
             ? inverse : Matrix4x4.Identity;
         Context.Renderer.UpdateBuffer<PostUniformsGpu>(_uniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
