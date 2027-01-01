@@ -158,7 +158,7 @@ render pixel each frame, over `8 x output pixels / render pixels` positions of a
 Blending is in linear HDR, as in TAA, and the clamp in luminance-compressed YCoCg.
 
 `scene.Taa`'s `HistoryWeight`, `DepthThreshold` and `VarianceGamma` apply to it too, also where `Enabled` is false. `JitterScale` does not: it needs all its positions. It starts over at
-a camera cut (`TemporalHistoryVersion`), a resize, a change of scale, filter, scene or those settings, and a switched feature. A dropped frame changes nothing.
+a camera cut (`TemporalHistoryVersion`), a resize, a change of scale, filter, scene or those settings, a switched feature, and where the motion vectors were reset. A dropped frame changes nothing.
 `UpscalingFeature` has `HistoryReady`, `JitterPixels` and `ResetHistory()`.
 
 ### How good it is

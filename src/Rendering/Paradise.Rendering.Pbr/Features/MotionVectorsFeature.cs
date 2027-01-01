@@ -6,6 +6,14 @@ using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
 
+/// <summary>What the motion vectors of a frame say beside their texture, published with it.</summary>
+/// <param name="HistoryReady">Whether they reproject into the frame before. A consumer that works out motion of its own, for the sky or for
+/// blended surfaces, drops its history with theirs where they do not.</param>
+internal readonly record struct MotionFrameData(bool HistoryReady)
+{
+    public static FrameDataKey<MotionFrameData> Key { get; } = new("Pbr.MotionVectors.Frame");
+}
+
 /// <summary>Rasterizes camera, object and skinned motion for the opaque scene.</summary>
 /// <remarks>XY is current UV minus previous UV, with a top-left origin and projection jitter
 /// included. A temporal consumer samples at current UV minus XY, compares its saved depth with
@@ -132,6 +140,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         if (_gpu.Active) DeclareGpuGroup(pass);
         pass.Record(this, Record);
         frame.Blackboard.Publish(PbrResults.MotionVectors, output);
+        frame.Blackboard.Publish(MotionFrameData.Key, new MotionFrameData(HistoryReady));
     }
 
     /// <summary>Group 0 of the GPU-driven motion program, over this frame's instance store and camera view.</summary>

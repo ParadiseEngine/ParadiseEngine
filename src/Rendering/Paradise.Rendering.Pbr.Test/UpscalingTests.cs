@@ -145,6 +145,32 @@ public class UpscalingTests
         await Assert.That(rig.Upscaling.HistoryReady).IsTrue();
     }
 
+    /// <summary>The sky and blended surfaces move by the camera's matrices, which the upscaler keeps itself: a reset of the motion
+    /// vectors alone must reach them too.</summary>
+    [Test]
+    public async Task resetting_the_motion_vectors_alone_drops_the_history()
+    {
+        using var rig = new Rig();
+        rig.Draw(5);
+        rig.Pbr.Pipeline.Find<MotionVectorsFeature>()!.ResetHistory();
+        rig.Draw();
+        await Assert.That(rig.Upscaling.HistoryReady).IsFalse();
+        rig.Draw();
+        await Assert.That(rig.Upscaling.HistoryReady).IsTrue();
+    }
+
+    [Test]
+    public async Task settings_it_does_not_read_do_not_start_it_over()
+    {
+        using var rig = new Rig();
+        rig.Draw(3);
+        rig.Scene.Taa.JitterScale = 0.5f;
+        rig.Scene.Taa.Enabled = true;
+        rig.Draw();
+        await Assert.That(rig.Upscaling.HistoryReady).IsTrue();
+        await Assert.That(rig.Upscaling.JitterPixels).IsEqualTo(AntiAliasingMath.Jitter(3, 18));
+    }
+
     [Test]
     public async Task a_dropped_frame_uses_no_sample_and_leaves_no_history()
     {

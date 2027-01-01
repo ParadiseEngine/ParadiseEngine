@@ -64,8 +64,8 @@ public sealed class UpscalingFeature : IRenderFeature, IEngineProgramUser
             return;
         }
         var scene = _ctx.Scene;
-        // Enabled is not read: the upscaler takes temporal antialiasing's place whether the scene turned that on or not.
-        var settings = TaaSettings.Of(scene.Taa) with { Enabled = true };
+        // The upscaler reads neither: it takes temporal antialiasing's place on or off, and needs every position of its jitter.
+        var settings = TaaSettings.Of(scene.Taa) with { Enabled = true, JitterScale = 1f };
         if (!ReferenceEquals(_scene, scene) || _version != scene.TemporalHistoryVersion || _settings != settings) ResetHistory();
         _scene = scene;
         _version = scene.TemporalHistoryVersion;
@@ -88,6 +88,8 @@ public sealed class UpscalingFeature : IRenderFeature, IEngineProgramUser
         var moves = frame.Blackboard.TryGet(PbrResults.MotionVectors, out var motion);
         var temporal = moves && _ctx.TemporalUpscaling;
         if (!temporal) ResetHistory();
+        // The motion producer can be reset by itself, for a cut that the scene's version does not tell. The jitter goes on.
+        _historyValid &= frame.Blackboard.GetOrDefault(MotionFrameData.Key, default).HistoryReady;
         HistoryReady = _historyValid;
         var jitter = _ctx.ProjectionJitterUv * new Vector2(_ctx.RenderSize.Width, _ctx.RenderSize.Height);
         var inputs = new UpscalingInputs(source, frame.Graph.Texture(PbrTargets.Depth), motion,
