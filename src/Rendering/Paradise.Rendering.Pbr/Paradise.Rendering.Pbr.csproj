@@ -42,6 +42,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Tables/*.rg16f" LogicalName="Tables.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Hosts explicitly reference and provide an IRenderer backend; PBR has no concrete backend
          dependency. -->
     <ProjectReference Include="..\Paradise.Rendering\Paradise.Rendering.csproj" />

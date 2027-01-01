@@ -146,7 +146,7 @@ internal static class MaterialModels
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(float Roughness, float NdotV), Vector2> s_environmentBrdf = new();
 
-    /// <summary>The environment BRDF's scale and bias, by the integral <c>SceneFeature.BakeDfgLut</c> tabulates.</summary>
+    /// <summary>The environment BRDF's scale and bias, by the integral <see cref="EnvironmentBrdfTable"/> ships tabulated.</summary>
     public static Vector2 EnvironmentBrdf(float roughness, float ndv) =>
         s_environmentBrdf.GetOrAdd((roughness, ndv), static key => IntegrateEnvironmentBrdf(key.Roughness, key.NdotV));
 
