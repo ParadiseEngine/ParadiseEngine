@@ -39,12 +39,15 @@ float3 fromClipSpace(float3 color)
 
 // Rounds to what a half float holds, up or down by chance and right on average. A store cuts the rest off, and a history that is read
 // back every frame would add up what was cut: a picture half a level of 255 too dark.
+// An eighth of a step is added to the multiple. Not every GPU's exp2 is exact for whole numbers, so a step can be a hair short, and
+// a multiple a hair under a half float is cut down to the one below: the darkening again, on GitHub's macOS runners as much as
+// without any rounding. An eighth more lands on the same half float however the store rounds.
 float3 roundToHalf(float3 color, int2 pixel)
 {
     float2 place = float2(pixel) + upscale.jitter * 97.0;
     float chance = frac(52.9829189 * frac(dot(place, float2(0.06711056, 0.00583715))));
     float3 step = exp2(floor(log2(max(color, 6.103515625e-5))) - 10.0);
-    return floor(color / step + chance) * step;
+    return (floor(color / step + chance) + 0.125) * step;
 }
 
 float3 loadScene(int2 pixel)
