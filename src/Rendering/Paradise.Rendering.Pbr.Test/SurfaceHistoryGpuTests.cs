@@ -168,4 +168,83 @@ public class SurfaceHistoryGpuTests
         await Assert.That(worst).IsLessThan(0.05f);
         await Assert.That(worstDepth).IsLessThan(0.002f);
     }
+
+    /// <summary>What each kind of material writes, and what it leaves in the motion vectors, at the middle of a quad that fills the view.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task each_kind_of_material_says_its_own(bool gpuDriven)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        var blended = new PbrMaterialDesc { AlphaMode = PbrAlphaMode.Blend, BaseColorFactor = new Vector4(1f, 1f, 1f, 0.05f) };
+        var opacity = new PbrHistory();
+        // The quads from the nearest on, before a wall that says nothing; then the reactivity, whether the history is placed, and whether the motion is valid.
+        (string Name, (PbrMaterialDesc Description, string? Program)[] Quads, float Reactivity, bool Placed, bool Moves)[] cases =
+        [
+            ("nothing said", [(new PbrMaterialDesc(), null)], 0f, false, true),
+            ("opaque", [(new PbrMaterialDesc { History = new PbrHistory { Reactivity = 0.4f } }, null)], 0.4f, false, true),
+            ("opaque, behind another", [(new PbrMaterialDesc(), null), (new PbrMaterialDesc { History = new PbrHistory { Reactivity = 0.4f } }, null)], 0f, false, true),
+            ("blended, nothing said", [(blended, null)], 0f, false, false),
+            ("blended, its opacity", [(blended with { History = opacity }, null)], 0.3f, false, true),
+            ("blended twice", [(blended with { History = opacity }, null), (blended with { History = opacity }, null)], 0.6f, false, true),
+            ("blended, told", [(blended with { History = new PbrHistory { Reactivity = 0f } }, null)], 0f, false, true),
+            ("blended, followed", [(blended with { History = new PbrHistory { FollowsSurface = true } }, null)], 0f, true, true),
+            ("blended over followed", [(blended with { History = opacity }, null), (blended with { History = new PbrHistory { FollowsSurface = true } }, null)], 0.3f, true, true),
+            ("cut out here", [(blended with { AlphaMode = PbrAlphaMode.Mask, History = new PbrHistory { Reactivity = 1f } }, null)], 0f, false, true),
+            ("masked and there", [(new PbrMaterialDesc { AlphaMode = PbrAlphaMode.Mask, History = new PbrHistory { Reactivity = 1f } }, null)], 1f, false, true),
+            ("extended", [(new PbrMaterialDesc { Detail = new PbrDetail(), History = new PbrHistory { Reactivity = 0.4f } }, null)], 0.4f, false, true),
+            ("whole program", [(new PbrMaterialDesc { History = new PbrHistory { Reactivity = 0.7f } }, "visibilityFixture")], 0.7f, false, true),
+            ("surface without the hook", [(new PbrMaterialDesc { History = new PbrHistory { Reactivity = 0.7f } }, "plainSurface")], 0.7f, false, true),
+            ("surface that displaces", [(new PbrMaterialDesc { History = new PbrHistory { Reactivity = 0.7f } }, "slideSurface")], 0.7f, false, true),
+            ("surface with the hook", [(new PbrMaterialDesc(), "signSurface")], 0f, true, true),
+        ];
+        foreach (var (name, quads, reactivity, placed, moves) in cases)
+        {
+            using var world = new World(backend, gpuDriven);
+            world.Add(world.Quad(world.Pbr.Materials.AddDefaultMaterial(Vector4.One)), Matrix4x4.CreateScale(20f) * Matrix4x4.CreateTranslation(0f, 0f, -8f));
+            for (var i = 0; i < quads.Length; i++)
+            {
+                var program = quads[i].Program is not { } file ? 0
+                    : file == "visibilityFixture" ? world.Pbr.RegisterMaterialProgram(ShaderProgramLoader.Load(typeof(SurfaceHistoryGpuTests).Assembly, "Shaders." + file), new MaterialProgramOptions { PreservesMeshBounds = true })
+                    : world.Pbr.RegisterSurfaceShader(Surface(file));
+                world.Add(world.Quad(world.Pbr.Materials.AddMaterial(quads[i].Description, default, program)),
+                    Matrix4x4.CreateScale(12f) * Matrix4x4.CreateTranslation(0f, 0f, -4f - i));
+            }
+            for (var frame = 0; frame < 3; frame++) world.Render();
+            var middle = (int)(Size / 2 * Size + Size / 2);
+            var drawn = world.Pbr.Pipeline.Find<MotionVectorsFeature>()!.SurfaceHistoryDrawn;
+            await Assert.That(drawn).IsEqualTo(!name.EndsWith("nothing said", StringComparison.Ordinal) && name != "nothing said").Because(name);
+            await Assert.That(Texels(world.Motion)[middle].W).IsEqualTo(moves ? 1f : 0f).Because(name);
+            if (!drawn) continue;
+            var said = Texels(world.History)[middle];
+            await Assert.That(MathF.Abs(said.W - reactivity)).IsLessThan(0.002f).Because($"{name} says {said}");
+            await Assert.That(said.Z > 0f).IsEqualTo(placed).Because($"{name} says {said}");
+        }
+    }
+
+    /// <summary>A blended surface that is followed has a motion of its own from the second frame on, and none of what is behind it.</summary>
+    [Test]
+    public async Task a_followed_pane_moves_with_itself()
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        using var world = new World(backend);
+        world.Scene.Taa.JitterScale = 0f;
+        world.Add(world.Quad(world.Pbr.Materials.AddDefaultMaterial(Vector4.One)), Matrix4x4.CreateScale(20f) * Matrix4x4.CreateTranslation(0f, 0f, -8f));
+        var pane = world.Add(world.Quad(world.Pbr.Materials.AddMaterial(new PbrMaterialDesc
+        {
+            AlphaMode = PbrAlphaMode.Blend, BaseColorFactor = new Vector4(1f, 1f, 1f, 0.8f), History = new PbrHistory { FollowsSurface = true },
+        })), Matrix4x4.Identity);
+        for (var frame = 0; frame < 3; frame++)
+        {
+            pane.Model = Matrix4x4.CreateScale(6f) * Matrix4x4.CreateTranslation(0.1f * frame, 0f, -4f);
+            world.Render();
+        }
+        var middle = (int)(Size / 2 * Size + Size / 2);
+        // A tenth of a metre, four metres away, in a view as wide as it is high.
+        var expected = 0.1f / (2f * 4f * MathF.Tan(MathF.PI / 6f));
+        await Assert.That(MathF.Abs(Texels(world.History)[middle].X - expected)).IsLessThan(1e-3f);
+        await Assert.That(Texels(world.Motion)[middle].X).IsEqualTo(0f);
+    }
 }

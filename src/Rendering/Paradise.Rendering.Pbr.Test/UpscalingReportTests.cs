@@ -76,26 +76,55 @@ public class UpscalingReportTests
         if (Directory is not { } directory) return;
         if (Environment.GetEnvironmentVariable("PARADISE_UPSCALING_HEIGHT") is { Length: > 0 } only && only != height.ToString(CultureInfo.InvariantCulture)) return;
         const int First = 36, Judged = 4;
-        using var backend = TestBackend.CreateHeadless(width, height);
-        var lines = new List<string> { TestBackend.Describe(backend) };
+        var lines = new List<string>();
+        UpscalingImage Buffer() => new(width, height, new float[width * height * 3]);
+        // A picture is a hundred megabytes at 3840x2160 and the process may hold few: two are read into in turn, and the references are kept
+        // in sixteen bits a channel. Each mode has a device of its own, whose textures go with it.
+        var (image, before, reference, referenceBefore) = (Buffer(), Buffer(), Buffer(), Buffer());
+        var references = new ushort[Judged][];
         foreach (var subject in Subjects)
         {
-            var references = new UpscalingImage[Judged];
+            using (var backend = TestBackend.CreateHeadless(width, height))
             using (var rig = new UpscalingRig(backend, subject, UpscalingMode.Native, width, height))
-                for (var f = 0; f < Judged; f++) references[f] = f > 0 && subject == UpscalingSubject.Still ? references[0] : rig.Reference(First + f, 5);
-            references[^1].Save(Path.Combine(directory, $"{subject}-{height}p-reference.png"));
+            {
+                if (lines.Count == 0) lines.Add(TestBackend.Describe(backend));
+                for (var f = 0; f < Judged; f++)
+                {
+                    references[f] = f > 0 && subject == UpscalingSubject.Still ? references[0] : Array.ConvertAll(rig.Reference(First + f, 5).Rgb, static v => (ushort)(v * 256f + 0.5f));
+                    GC.Collect();
+                }
+            }
+            Unpack(references[^1], reference);
+            reference.Save(Path.Combine(directory, $"{subject}-{height}p-reference.png"));
+            var sharpness = Detail([reference]);
             foreach (var mode in Modes(subject))
             {
+                using var backend = TestBackend.CreateHeadless(width, height);
                 using var rig = new UpscalingRig(backend, subject, mode, width, height);
                 for (var f = 0; f < First; f++) rig.Advance(f);
-                var images = Enumerable.Range(First, Judged).Select(rig.Draw).ToArray();
-                images[^1].Save(Path.Combine(directory, $"{subject}-{height}p-{mode.Name}.png"));
-                lines.Add($"{subject,-10} {height}p {mode.Name,-24} error {Number(images.Zip(references, (image, reference) => image.Error(reference)).Average())}"
-                    + $" | flicker {Number(Flicker(images, references))} | detail {Number(Detail(images[^1..]) / Detail(references[^1..]))}");
+                double error = 0, changes = 0;
+                for (var f = 0; f < Judged; f++)
+                {
+                    (image, before, reference, referenceBefore) = (before, image, referenceBefore, reference);
+                    rig.Draw(First + f, image);
+                    Unpack(references[f], reference);
+                    error += image.Error(reference) / Judged;
+                    if (f == 0) continue;
+                    var change = Flicker([before, image], [referenceBefore, reference]);
+                    changes += change * change / (Judged - 1);
+                }
+                image.Save(Path.Combine(directory, $"{subject}-{height}p-{mode.Name}.png"));
+                lines.Add($"{subject,-10} {height}p {mode.Name,-24} error {Number(error)} | flicker {Number(Math.Sqrt(changes))} | detail {Number(Detail([image]) / sharpness)}");
+                GC.Collect();
             }
         }
         File.WriteAllLines(Path.Combine(directory, $"stills-{height}p.txt"), lines);
         await Assert.That(lines.Count).IsGreaterThan(1);
+    }
+
+    private static void Unpack(ushort[] from, UpscalingImage into)
+    {
+        for (var i = 0; i < from.Length; i++) into.Rgb[i] = from[i] / 256f;
     }
 
     private static void Save(string directory, UpscalingSubject subject, string name, UpscalingImage[] images, bool every)

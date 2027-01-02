@@ -24,6 +24,7 @@ struct TemporalHistoryUniforms
 };
 [[vk::binding(11, 0)]] ConstantBuffer<TemporalHistoryUniforms> temporalHistory;
 #include "Common/surfaceHistoryRead.slang"
+static const float MovedReactivity = 0.8;
 #endif
 
 float3 saneColor(float3 color)
@@ -80,8 +81,11 @@ void resolve(uint3 dispatchId : SV_DispatchThreadID)
     float3 current = saneColor(currentColor.Load(int3(pixel, 0)).rgb);
     float currentDepth = captureDepthTexture.Load(int3(pixel, 0)).r;
 #ifdef PARADISE_SURFACE_HISTORY
-    current = lerp(current, unjittered(pixel, size), historyReactivity(pixel));
     float4 motion = historyMotion(pixel);
+    // A picture that moves over its surface is filtered again in every frame it is followed, and has all its samples in this one.
+    float moved = length((motion.xy - motionTexture.Load(int3(pixel, 0)).xy) * temporal.screen.zw);
+    float reactivity = max(historyReactivity(pixel), MovedReactivity * saturate(moved * 3.5));
+    current = lerp(current, unjittered(pixel, size), reactivity);
     // A blended surface whose own history is followed is what the next frame must find here.
     if (historyPlaced(pixel)) currentDepth = max(currentDepth, motionDepthTexture.Load(int3(pixel, 0)).r);
     resolvedDepth.Store(pixel, currentDepth);
@@ -154,7 +158,7 @@ void resolve(uint3 dispatchId : SV_DispatchThreadID)
     float speed = length(motion.xy * temporal.screen.zw);
     float weight = temporal.parameters.x * lerp(1.0, 0.5, saturate(speed / 16.0));
 #ifdef PARADISE_SURFACE_HISTORY
-    weight *= (1.0 - historyReactivity(pixel)) * historyShare(pixel, int2(previousUv * temporal.screen.zw), size - 1).x;
+    weight *= (1.0 - reactivity) * historyShare(pixel, int2(previousUv * temporal.screen.zw), size - 1).x;
 #endif
     resolvedColor.Store(pixel, float4(saneColor(lerp(current, history, weight)), 1.0));
 }

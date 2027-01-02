@@ -65,6 +65,12 @@ internal sealed class UpscalingRig : IDisposable
         return Read();
     }
 
+    public void Draw(int frame, UpscalingImage into)
+    {
+        Advance(frame);
+        Read(into);
+    }
+
     public void Advance(int frame)
     {
         _content.Pose(frame);
