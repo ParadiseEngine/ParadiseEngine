@@ -20,7 +20,7 @@ struct SurfaceHistoryMaterial
     float2 texcoordMotion;     // what takes a texture coordinate to where its pattern was in the previous frame
     float reactivity;          // negative: the opacity
     float previousSeconds;
-    uint follows;              // 1: the history moves with this surface; 0: with what is behind it
+    uint places;               // 1: the surface says where its history is; 0: only how far to trust it
     uint gpuFrame;             // the current frame of the GPU-driven instances
     uint gpuHistoryReady;
     uint padding;
@@ -34,10 +34,15 @@ struct SurfaceHistoryMaterial
 // Group 3 is the lighting's in the main pass; this pass binds this block alone.
 [[vk::binding(20, 3)]] ConstantBuffer<SurfaceHistoryMaterial> surfaceHistoryMaterial;
 
+// How reactive a blended surface is for its opacity. More than one to one: a veil of a few percent that drifts is seen as soon as some
+// frames of it are averaged. From a sixth on nothing of the frames before is kept.
+static const float OpacityReactivity = 6.0;
+
 // Nearer by this much, so that the depth these draws' own motion left does not hide them where two programs round differently.
 static const float SurfaceHistorySlack = 1e-6;
 
-// VertexOutput's fields written out: slangc crashes on a struct inside a vertex entry's output for WGSL.
+// VertexOutput's fields written out: for WGSL slangc crashes on a struct inside a vertex entry's output, and gives the fields of a
+// VertexOutput that no entry returns locations that collide.
 struct SurfaceHistoryVertex
 {
     float4 position : SV_Position;
@@ -53,10 +58,9 @@ struct SurfaceHistoryVertex
     nointerpolation float valid : TEXCOORD3;
 };
 
-struct SurfaceHistoryFragment
+// What a fragment gets beside its FragmentInput, which is a parameter of its own: a struct around both is not valid WGSL.
+struct SurfaceHistoryClips
 {
-    FragmentInput surface;
-    nointerpolation uint instanceDrawIndex : INSTANCEDRAWINDEX;
     float4 currentClip : TEXCOORD1;
     float4 previousClip : TEXCOORD2;
     nointerpolation float valid : TEXCOORD3;
@@ -64,18 +68,19 @@ struct SurfaceHistoryFragment
 
 SurfaceHistoryVertex surfaceHistoryVertex(SurfaceVertex vertex, DrawUniforms instance, float4 previousClip, float valid)
 {
-    VertexOutput transformed = surfaceTransform(vertex, instance);
+    // As pbrTransformVertex.
+    float3x3 modelLinear = (float3x3)instance.model;
     SurfaceHistoryVertex output;
-    output.position = transformed.position;
-    output.position.z += SurfaceHistorySlack * transformed.position.w;
-    output.worldPos = transformed.worldPos;
-    output.worldNormal = transformed.worldNormal;
-    output.texcoord = transformed.texcoord;
-    output.worldTangent = transformed.worldTangent;
-    output.instanceHighlight = transformed.instanceHighlight;
-    output.objectPos = transformed.objectPos;
-    output.instanceDrawIndex = transformed.instanceDrawIndex;
-    output.currentClip = transformed.position;
+    output.currentClip = mul(instance.mvp, float4(vertex.position, 1.0));
+    output.position = output.currentClip;
+    output.position.z += SurfaceHistorySlack * output.currentClip.w;
+    output.worldPos = mul(instance.model, float4(vertex.position, 1.0)).xyz;
+    output.worldNormal = mul((float3x3)instance.normalMatrix, vertex.normal);
+    output.texcoord = vertex.texcoord;
+    output.worldTangent = float4(mul(modelLinear, vertex.tangent.xyz), determinant(modelLinear) < 0.0 ? -vertex.tangent.w : vertex.tangent.w);
+    output.instanceHighlight = instance.highlight;
+    output.objectPos = vertex.position;
+    output.instanceDrawIndex = 0;
     output.previousClip = previousClip;
     output.valid = valid;
     return output;
@@ -134,26 +139,26 @@ float2 surfacePixelsTo(float3 from, float3 to, float q, inout bool known)
     return float2(right.x * yy - right.y * xy, right.y * xx - right.x * xy) / determinant;
 }
 
-float4 surfaceHistoryOf(SurfaceHistoryFragment input, float opacity)
+float4 surfaceHistoryOf(FragmentInput input, float4 currentClip, float4 previousClip, float valid, float opacity)
 {
     SurfaceHistory history;
-    history.reactivity = surfaceHistoryMaterial.reactivity < 0.0 ? saturate(opacity) : surfaceHistoryMaterial.reactivity;
-    history.previousTexcoord = input.surface.texcoord + surfaceHistoryMaterial.texcoordMotion;
-    history.previousWorldPos = input.surface.worldPos;
+    history.reactivity = surfaceHistoryMaterial.reactivity < 0.0 ? saturate(opacity * OpacityReactivity) : surfaceHistoryMaterial.reactivity;
+    history.previousTexcoord = input.texcoord + surfaceHistoryMaterial.texcoordMotion;
+    history.previousWorldPos = input.worldPos;
     history.previousTime = surfaceHistoryMaterial.previousSeconds;
 #ifdef PARADISE_SURFACE_REPROJECTS
-    reproject(input.surface, history);
+    reproject(input, history);
 #endif
     bool known = true;
-    float q = 1.0 / max(input.currentClip.w, 1e-5);
-    float2 pixels = surfacePixelsTo(float3(input.surface.texcoord, 0.0), float3(history.previousTexcoord, 0.0), q, known)
-        + surfacePixelsTo(input.surface.worldPos, history.previousWorldPos, q, known);
+    float q = 1.0 / max(currentClip.w, 1e-5);
+    float2 pixels = surfacePixelsTo(float3(input.texcoord, 0.0), float3(history.previousTexcoord, 0.0), q, known)
+        + surfacePixelsTo(input.worldPos, history.previousWorldPos, q, known);
     // Divide after interpolation, as surfaceMotion.slang's fragment. What was there is as far along the previous frame's own surface.
-    float3 currentNdc = input.currentClip.xyz / input.currentClip.w;
-    float3 previousNdc = input.previousClip.xyz / input.previousClip.w;
+    float3 currentNdc = currentClip.xyz / currentClip.w;
+    float3 previousNdc = previousClip.xyz / previousClip.w;
     previousNdc += ddx(previousNdc) * pixels.x + ddy(previousNdc) * pixels.y;
     float reactivity = known ? saturate(history.reactivity) : 1.0;
-    if (surfaceHistoryMaterial.follows == 0 || input.valid < 0.5 || input.previousClip.w <= 0.00001 || input.currentClip.w <= 0.00001
+    if (surfaceHistoryMaterial.places == 0 || valid < 0.5 || previousClip.w <= 0.00001 || currentClip.w <= 0.00001
         || !(previousNdc.z >= 0.0 && previousNdc.z <= 1.0))
         return float4(0.0, 0.0, 0.0, reactivity);
     // A depth of 0 says that nothing is known here, so the far plane is a little nearer.
@@ -161,23 +166,24 @@ float4 surfaceHistoryOf(SurfaceHistoryFragment input, float opacity)
 }
 
 [shader("fragment")]
-float4 historyFragment(SurfaceHistoryFragment input) : SV_Target
+float4 historyFragment(FragmentInput input, SurfaceHistoryClips clips) : SV_Target
 {
-    return surfaceHistoryOf(input, 1.0);
+    return surfaceHistoryOf(input, clips.currentClip, clips.previousClip, clips.valid, 1.0);
 }
 
 /// For a material that is cut out or takes its opacity: the surface is worked out for its alpha.
 [shader("fragment")]
-float4 historyFragmentCovered(SurfaceHistoryFragment input) : SV_Target
+float4 historyFragmentCovered(FragmentInput input, SurfaceHistoryClips clips) : SV_Target
 {
 #ifdef SURFACE_HISTORY_OPACITY
-    float opacity = SURFACE_HISTORY_OPACITY(input.surface);
+    float opacity = SURFACE_HISTORY_OPACITY(input);
 #else
-    float opacity = surfaceOf(input.surface).baseColor.a;
+    float opacity = surfaceOf(input).baseColor.a;
 #endif
     if (!materialCovers(opacity)) discard;
     // As the shading leaves a transmissive surface's alpha.
-    return surfaceHistoryOf(input, opacity * lerp(1.0, 0.12, saturate(materialUniforms().transmissionFactor)));
+    return surfaceHistoryOf(input, clips.currentClip, clips.previousClip, clips.valid,
+        opacity * lerp(1.0, 0.12, saturate(materialUniforms().transmissionFactor)));
 }
 
 #endif // PARADISE_SURFACE_HISTORY_SLANG

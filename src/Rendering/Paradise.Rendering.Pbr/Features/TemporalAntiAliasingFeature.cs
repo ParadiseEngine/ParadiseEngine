@@ -21,7 +21,8 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
     private ComputePipelineHandle _historyPipeline;
     private BindGroupLayoutDesc _historyLayout = null!;
     private bool _surfaces;
-    private readonly GraphBinding[] _bindings = new GraphBinding[11];
+    private BufferHandle _historyUniforms;
+    private readonly GraphBinding[] _bindings = new GraphBinding[12];
     private PbrScene? _scene;
     private TaaSettings? _settings;
     private ulong _version;
@@ -145,6 +146,9 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
         _bindings[8] = GraphBinding.Texture(8, surfaces.Current);
         _bindings[9] = GraphBinding.Texture(9, surfaces.Previous);
         _bindings[10] = GraphBinding.Texture(10, graph.Texture(PbrTargets.MotionDepth));
+        var uniforms = new TemporalHistoryUniformsGpu { Jitter = JitterPixels };
+        _ctx.Renderer.UpdateBuffer<TemporalHistoryUniformsGpu>(_historyUniforms, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
+        _bindings[11] = GraphBinding.Buffer(11, _historyUniforms, 0, (ulong)Unsafe.SizeOf<TemporalHistoryUniformsGpu>());
         return _bindings;
     }
 
@@ -153,7 +157,10 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
         if (_historyPipeline.IsValid) return;
         var program = _ctx.Shaders.Load(HistoryProgram);
         ShaderStruct.VerifyUniform<TemporalUniformsGpu>(program, "temporal");
+        ShaderStruct.VerifyUniform<TemporalHistoryUniformsGpu>(program, "temporalHistory");
         _historyLayout = ShaderPrograms.FindGroup(program, 0);
+        _historyUniforms = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrTaaHistoryUniforms",
+            (ulong)Unsafe.SizeOf<TemporalHistoryUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
         _historyPipeline = _ctx.Renderer.CreateComputePipeline(program);
     }
 
@@ -213,7 +220,11 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
     {
         if (_program is null) return;
         _ctx.Renderer.DestroyComputePipeline(_resolvePipeline);
-        if (_historyPipeline.IsValid) _ctx.Renderer.DestroyComputePipeline(_historyPipeline);
+        if (_historyPipeline.IsValid)
+        {
+            _ctx.Renderer.DestroyComputePipeline(_historyPipeline);
+            _ctx.Renderer.DestroyBuffer(_historyUniforms);
+        }
         _ctx.Renderer.DestroyBuffer(_uniformBuffer);
     }
 }

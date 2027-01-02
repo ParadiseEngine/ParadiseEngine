@@ -188,7 +188,11 @@ void prepareMotion(uint3 dispatchId : SV_DispatchThreadID)
         doubt = smoothstep(0.06, 0.2, abs(off.x));
         keep *= 1.0 - 0.95 * smoothstep(0.4, 0.5, off.y);
 #ifdef PARADISE_SURFACE_HISTORY
-        keep *= historyShare(pixel, previousPixel, last);
+        // What is at all reactive is held to what this frame shows around it, and so is what such a surface has just left: a thin veil
+        // of smoke that goes changes too little from frame to frame to count as gone. Clear glass can say 0.
+        float2 share = historyShare(pixel, previousPixel, last);
+        keep *= share.x;
+        doubt = max(doubt, smoothstep(0.0, 0.04, max(historyReactivity(pixel), share.y)));
 #endif
     }
     float ownDepth = captureDepthTexture.Load(int3(pixel, 0)).r;

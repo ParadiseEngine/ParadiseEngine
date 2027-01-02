@@ -168,7 +168,7 @@ public sealed partial class MotionVectorsFeature
             TexcoordMotion = history.TexcoordMotion,
             Reactivity = history.Reactivity,
             PreviousSeconds = HistoryReady ? _historyTime : _ctx.Scene.ElapsedSeconds,
-            Follows = history.Follows ? 1u : 0u,
+            Places = history.Places ? 1u : 0u,
             GpuFrame = _gpu.Frame,
             GpuHistoryReady = HistoryReady ? 1u : 0u,
         };

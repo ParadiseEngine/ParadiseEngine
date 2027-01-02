@@ -4,7 +4,8 @@ using System.Runtime.InteropServices;
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>What a live material says of its past (<see cref="PbrHistory"/>), and how far its textures were moved.</summary>
-internal sealed class MaterialHistory(PbrMaterialDesc description, bool blend)
+/// <param name="reprojects">Whether its surface shader has a reproject hook, which may say where its picture was.</param>
+internal sealed class MaterialHistory(PbrMaterialDesc description, bool blend, bool reprojects)
 {
     /// <summary>The reactivity the surface history starts from; negative for the opacity.</summary>
     public float Reactivity { get; } = description.History?.Reactivity is { } given ? float.IsNaN(given) ? 0f : Math.Clamp(given, 0f, 1f)
@@ -15,7 +16,21 @@ internal sealed class MaterialHistory(PbrMaterialDesc description, bool blend)
 
     public bool Blend { get; } = blend;
 
-    public Vector2 Shift;
+    /// <summary>Whether the surface says where its history is, and not only how far to trust it: a picture that moves over it, or a blended
+    /// surface that is followed. Any other leaves that to the motion vectors.</summary>
+    public bool Places => Follows && (Blend || reprojects || _moved);
+
+    private bool _moved;
+
+    public Vector2 Shift
+    {
+        get;
+        set
+        {
+            field = value;
+            _moved = true;
+        }
+    }
 
     /// <summary><see cref="Shift"/> in the last frame that was submitted.</summary>
     public Vector2 PreviousShift;
@@ -68,7 +83,7 @@ public sealed partial class MaterialResourceCache
         if (material.History is not { } history)
         {
             if (shift == Vector2.Zero) return;
-            history = new MaterialHistory(material.Description, material.Blend);
+            history = new MaterialHistory(material.Description, material.Blend, reprojects: false);
             material = material with { History = history };
             _materials[materialId] = material;
             _histories++;

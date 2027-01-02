@@ -14,11 +14,18 @@ public class UpscalingReportTests
     private static UpscalingSubject[] Subjects => Environment.GetEnvironmentVariable("PARADISE_UPSCALING_SUBJECTS") is { Length: > 0 } names
         ? [.. names.Split(',').Select(Enum.Parse<UpscalingSubject>)] : Enum.GetValues<UpscalingSubject>();
 
-    private static UpscalingMode[] Modes =>
-    [
-        UpscalingMode.Native, UpscalingMode.NativeTaa, UpscalingMode.Stretch(PbrUpscaling.Quality), UpscalingMode.Temporal(PbrUpscaling.Quality),
-        UpscalingMode.Stretch(PbrUpscaling.Performance), UpscalingMode.Temporal(PbrUpscaling.Performance),
-    ];
+    private static UpscalingMode[] Modes(UpscalingSubject subject)
+    {
+        UpscalingMode[] modes =
+        [
+            UpscalingMode.Native, UpscalingMode.NativeTaa, UpscalingMode.Stretch(PbrUpscaling.Quality), UpscalingMode.Temporal(PbrUpscaling.Quality),
+            UpscalingMode.Stretch(PbrUpscaling.Performance), UpscalingMode.Temporal(PbrUpscaling.Performance),
+        ];
+        if (!UpscalingScene.HasSay(subject)) return modes;
+        UpscalingSays[] says = subject is not (UpscalingSubject.Screen or UpscalingSubject.Smoke or UpscalingSubject.Flicker)
+            ? [UpscalingSays.Reactivity, UpscalingSays.Motion] : [UpscalingSays.Reactivity];
+        return [.. modes.SelectMany(mode => mode.Filter == PbrUpscalingFilter.Temporal && (mode.Taa || mode.Scale > 1f) ? [mode, .. says.Select(mode.Saying)] : new[] { mode })];
+    }
 
     private static string Number(double value) => value.ToString("0.00", CultureInfo.InvariantCulture);
 
@@ -40,7 +47,7 @@ public class UpscalingReportTests
                 for (var f = 0; f < Frames; f++) references[f] = still && f > 0 ? references[0] : rig.Reference(f, still ? 12 : 5);
             Save(directory, subject, "reference", references, every);
             UpscalingImage? settled = null;
-            foreach (var mode in Modes)
+            foreach (var mode in Modes(subject))
             {
                 using var rig = new UpscalingRig(backend, subject, mode, Width, Height);
                 var images = Enumerable.Range(0, Frames).Select(rig.Draw).ToArray();
@@ -59,28 +66,32 @@ public class UpscalingReportTests
         await Assert.That(lines.Count).IsGreaterThan(1);
     }
 
-    /// <summary>The 40th frame of each subject at a display's sizes, and its error.</summary>
+    /// <summary>The 37th to 40th frames of each subject at a display's sizes: their mean error and how it changes from one to the next, and
+    /// the last one's picture. <c>PARADISE_UPSCALING_HEIGHT</c> chooses one size.</summary>
     [Test]
     [Arguments(1920u, 1080u)]
     [Arguments(3840u, 2160u)]
     public async Task stills(uint width, uint height)
     {
         if (Directory is not { } directory) return;
-        const int Frame = 39;
+        if (Environment.GetEnvironmentVariable("PARADISE_UPSCALING_HEIGHT") is { Length: > 0 } only && only != height.ToString(CultureInfo.InvariantCulture)) return;
+        const int First = 36, Judged = 4;
         using var backend = TestBackend.CreateHeadless(width, height);
         var lines = new List<string> { TestBackend.Describe(backend) };
         foreach (var subject in Subjects)
         {
-            UpscalingImage reference;
-            using (var rig = new UpscalingRig(backend, subject, UpscalingMode.Native, width, height)) reference = rig.Reference(Frame, 5);
-            reference.Save(Path.Combine(directory, $"{subject}-{height}p-reference.png"));
-            foreach (var mode in Modes)
+            var references = new UpscalingImage[Judged];
+            using (var rig = new UpscalingRig(backend, subject, UpscalingMode.Native, width, height))
+                for (var f = 0; f < Judged; f++) references[f] = f > 0 && subject == UpscalingSubject.Still ? references[0] : rig.Reference(First + f, 5);
+            references[^1].Save(Path.Combine(directory, $"{subject}-{height}p-reference.png"));
+            foreach (var mode in Modes(subject))
             {
                 using var rig = new UpscalingRig(backend, subject, mode, width, height);
-                for (var f = 0; f < Frame; f++) rig.Advance(f);
-                var image = rig.Draw(Frame);
-                image.Save(Path.Combine(directory, $"{subject}-{height}p-{mode.Name}.png"));
-                lines.Add($"{subject,-10} {height}p {mode.Name,-13} error {Number(image.Error(reference))}, detail {Number(Detail([image]) / Detail([reference]))}");
+                for (var f = 0; f < First; f++) rig.Advance(f);
+                var images = Enumerable.Range(First, Judged).Select(rig.Draw).ToArray();
+                images[^1].Save(Path.Combine(directory, $"{subject}-{height}p-{mode.Name}.png"));
+                lines.Add($"{subject,-10} {height}p {mode.Name,-24} error {Number(images.Zip(references, (image, reference) => image.Error(reference)).Average())}"
+                    + $" | flicker {Number(Flicker(images, references))} | detail {Number(Detail(images[^1..]) / Detail(references[^1..]))}");
             }
         }
         File.WriteAllLines(Path.Combine(directory, $"stills-{height}p.txt"), lines);
@@ -101,13 +112,13 @@ public class UpscalingReportTests
         return images[0] with { Rgb = sum };
     }
 
-    /// <summary>How much a pixel's error changes from one frame to the next, root mean square, over the last 32 frames: what the picture
+    /// <summary>How much a pixel's error changes from one frame to the next, root mean square, over the last 32 frames or those there are: what the picture
     /// does beyond what the scene does.</summary>
     private static double Flicker(UpscalingImage[] images, UpscalingImage[] references)
     {
         double squares = 0;
         long count = 0;
-        for (var f = images.Length - 32; f < images.Length; f++)
+        for (var f = Math.Max(images.Length - 32, 1); f < images.Length; f++)
             for (var i = 0; i < images[f].Rgb.Length; i++, count++)
             {
                 var change = images[f].Rgb[i] - references[f].Rgb[i] - (images[f - 1].Rgb[i] - references[f - 1].Rgb[i]);

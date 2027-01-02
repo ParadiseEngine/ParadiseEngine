@@ -486,7 +486,7 @@ public sealed partial class MaterialResourceCache : IDisposable
             {
                 Description = material,
                 ExtendedTextures = isExtended ? ExtendedUniforms(material, textures).Textures : 0,
-                History = material.History is not null || _surfaceReprojects.Contains(programId) ? new MaterialHistory(material, blend) : null,
+                History = material.History is not null || _surfaceReprojects.Contains(programId) ? new MaterialHistory(material, blend, _surfaceReprojects.Contains(programId)) : null,
             };
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
