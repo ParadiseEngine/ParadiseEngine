@@ -137,7 +137,11 @@ public class PbrCompositionTests
         var builder = new PbrSceneBuilder();
 
         Churn(builder, mesh, frames: 50, startFrame: 0);
-        var allocated = Churn(builder, mesh, frames: 200, startFrame: 50);
+        // The fewest bytes of a few windows, as the shadow view cache's test takes them: churn that allocates does so in each,
+        // while a one-off charge to the thread (6872 B once on a Windows runner) does not fail a builder that allocates nothing.
+        var allocated = long.MaxValue;
+        for (var window = 0; window < 3 && allocated != 0; window++)
+            allocated = Math.Min(allocated, Churn(builder, mesh, frames: 200, startFrame: 50 + window * 200));
 
         await Assert.That(allocated).IsEqualTo(0L);
         await Assert.That(builder.Count).IsEqualTo(64);
