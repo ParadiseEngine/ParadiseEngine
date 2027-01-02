@@ -21,7 +21,7 @@ internal readonly record struct MotionFrameData(bool HistoryReady)
 /// history. Blended geometry conservatively rejects history over its full visible triangles.
 /// CPU-deformed vertices and custom vertex displacement need their own motion pass. CPU-path draws the
 /// camera's frustum culled are not drawn: they cover no texel. History is still kept for every opaque draw.</remarks>
-public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
+public sealed partial class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
 {
     private readonly PbrContext _ctx;
     private readonly MotionHistory _history = new();
@@ -60,6 +60,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
     {
         _ctx = ctx;
         _instances = new DepthInstanceBuffer<MotionDrawGpu>(ctx.Renderer, "PbrMotionInstances");
+        _historyDraws = new DepthInstanceBuffer<SurfaceHistoryDrawGpu>(ctx.Renderer, "PbrSurfaceHistoryDraws");
     }
 
     public FeatureDefinition Definition => PbrFeatures.MotionVectors;
@@ -103,6 +104,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
     public void Setup(in FrameContext frame)
     {
         _recorded = false;
+        _historyDrawn = false;
         _drawCount = 0;
         _surfaceDrawCount = 0;
         _instances.Count = 0;
@@ -110,6 +112,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         if (!_ctx.Scene.MotionVectors.Enabled && (frame.Requirements & FrameRequirements.MotionVectors) == 0)
         {
             ResetHistory();
+            _historyKept = false;
             View = default;
             return;
         }
@@ -139,6 +142,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         _visibility = frame.Blackboard.GetOrDefault(VisibilityFrameData.Key, default);
         if (_gpu.Active) DeclareGpuGroup(pass);
         pass.Record(this, Record);
+        DeclareHistory(frame);
         frame.Blackboard.Publish(PbrResults.MotionVectors, output);
         frame.Blackboard.Publish(MotionFrameData.Key, new MotionFrameData(HistoryReady));
     }
@@ -277,6 +281,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         {
             if (!Visible(visible, i)) continue;
             var item = bucket[i];
+            if (!includeHistory && KeepsBehind(item)) continue;
             var primitive = item.Primitive;
             var surface = SurfaceOf(primitive);
             var pipeline = surface != 0
@@ -319,6 +324,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         {
             if (!Visible(visible, i)) continue;
             var draw = bucket[i];
+            if (!includeHistory && KeepsBehind(draw)) continue;
             // The pass reads no SV_IsFrontFace, so the facing only splits batches where it culls. A displacing surface's
             // draws batch only with its material's, which they bind.
             var surface = SurfaceOf(draw.Primitive);
@@ -440,6 +446,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         if (_surfaceDrawCount > 0)
             _ctx.Renderer.UpdateBuffer<byte>(_surfaceDraws!.Buffer, 0, _surfaceDraws.Staging.AsSpan(0, _surfaceDrawCount * (int)_ctx.DrawStride));
         _instances.Upload();
+        UploadHistory();
         // Upload the old CPU snapshot before overwriting it. Copying JointBuffer at frame start
         // would copy the newly staged pose and erase all deformation velocity.
         if (_jointCount > 0)
@@ -460,6 +467,7 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         _pendingJointCount = 0;
         _ctx.JointPalettes.AsSpan(0, _jointCount).CopyTo(_jointSnapshot);
         _history.Capture(_ctx.Scene, _ctx.ViewProjection, _ctx.Opaque, _ctx.Frame.Objects);
+        HistorySubmitted();
         _historyTime = _ctx.Scene.ElapsedSeconds;
     }
 
@@ -507,6 +515,8 @@ public sealed class MotionVectorsFeature : IRenderFeature, IEngineProgramUser
         if (_gpuView.IsValid) _ctx.Renderer.DestroyBuffer(_gpuView);
         DestroyPipelines(_instancedPipelines);
         _instances.Dispose();
+        _historyDraws.Dispose();
+        _historyMaterials?.Dispose();
         if (_program is null) return;
         DestroyPipelines(_pipelines);
         _drawRing?.Dispose();
@@ -555,6 +565,13 @@ internal sealed class MotionHistory
             ref readonly var data = ref captured[draw.ObjectIndex];
             _instances[draw.Instance] = new InstanceState(data.Model, (int)data.Highlight.Y);
         }
+    }
+
+    /// <summary>Keeps one draw more, a blended one whose history follows it.</summary>
+    public void Capture(in FrameDraw draw, List<DrawUniformsGpu> objects)
+    {
+        ref readonly var data = ref CollectionsMarshal.AsSpan(objects)[draw.ObjectIndex];
+        _instances[draw.Instance] = new InstanceState(data.Model, (int)data.Highlight.Y);
     }
 
     public void Reset()

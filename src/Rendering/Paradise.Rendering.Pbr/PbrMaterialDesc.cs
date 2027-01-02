@@ -164,6 +164,26 @@ public sealed record PbrTriplanar
     public float Sharpness { get; init; } = 4f;
 }
 
+/// <summary>What a material says of its own past, for temporal antialiasing and the temporal upscaler: how far to trust what earlier
+/// frames gathered of it. See MOTION_VECTORS.md, "The surface history".</summary>
+/// <remarks>A material without one is judged by its motion and brightness alone, and a frame that shows none that has one runs no
+/// pass for it. A surface shader says the same for each pixel in a <c>reproject</c> hook, which starts from these values, and can
+/// say where its pattern was too; a stock material's moves with <see cref="MaterialResourceCache.SetTextureShift"/>.</remarks>
+public sealed record PbrHistory
+{
+    /// <summary>How little of earlier frames belongs to what the material shows: 0 keeps them, 1 shows each frame alone, as
+    /// a screen that changes its whole picture needs. Limited to 0 to 1.</summary>
+    /// <remarks>Null takes a blended material's opacity, and is 0 for any other and for one that
+    /// <see cref="FollowsSurface"/>. Blended surfaces over each other add up.</remarks>
+    public float? Reactivity { get; init; }
+
+    /// <summary>For a blended material: whether the history moves with the surface itself, as flowing water's or a dense sheet's should,
+    /// and not with what is seen through it.</summary>
+    /// <remarks>An opaque material's always moves with its surface. A blended one that has a <see cref="PbrHistory"/> and does not follow
+    /// its surface leaves the motion of what is behind it in the motion vectors, where one without writes none.</remarks>
+    public bool FollowsSurface { get; init; }
+}
+
 /// <summary>Renderer-owned material parameters, independent of source containers and asset documents.</summary>
 /// <remarks>Loaders map cooked material documents to this description and resolve texture dependencies
 /// separately through PbrMaterialTextures.</remarks>
@@ -229,6 +249,9 @@ public sealed record PbrMaterialDesc
         | (Ior is null ? 0 : PbrMaterialExtensions.Ior)
         | (Iridescence is null ? 0 : PbrMaterialExtensions.Iridescence)
         | (DiffuseTransmission is null ? 0 : PbrMaterialExtensions.DiffuseTransmission);
+
+    /// <summary>What temporal effects should know of the material's past; null where there is nothing to say.</summary>
+    public PbrHistory? History { get; init; }
 
     public int ProcKind { get; init; }
     public float ProcNoiseScale { get; init; } = 1f;

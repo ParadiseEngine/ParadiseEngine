@@ -21,7 +21,7 @@ public readonly record struct TraceSurface(Vector4 BaseColor, Vector3 Emissive, 
 /// and its texture where its program is extended as well: the translucent variants' reserved bindings.
 /// Texture format and content form the sharing key: color, data and normal slots arrive in
 /// different formats, and two payloads that agree on both are one GPU texture.</remarks>
-public sealed class MaterialResourceCache : IDisposable
+public sealed partial class MaterialResourceCache : IDisposable
 {
     private readonly IRenderer _renderer;
     private readonly BindGroupLayoutDesc _materialGroupLayout;
@@ -42,6 +42,8 @@ public sealed class MaterialResourceCache : IDisposable
     private readonly Dictionary<int, MaterialProgramOptions> _programOptions = new();
     // Surface shaders among them (PbrRenderer.RegisterSurfaceShader), and whether each has a vertex hook.
     private readonly Dictionary<int, bool> _surfaceDisplaces = new();
+    // Those with a reproject hook, whose every material says something of its past.
+    private readonly HashSet<int> _surfaceReprojects = [];
     // Each surface shader's depth and motion programs, which bind its materials' group too and so check their parameters.
     private readonly Dictionary<int, ShaderProgramDesc[]> _surfacePasses = new();
     // Each registered program's reflected uniform blocks, which material parameters are checked against.
@@ -81,6 +83,15 @@ public sealed class MaterialResourceCache : IDisposable
         PbrMaterialVariant Variant = PbrMaterialVariant.Base, int Record = -1, PbrRecordReason NoRecord = PbrRecordReason.None,
         RecordParameterLayout? RecordParameters = null, BufferHandle DiffuseTransmissionUbo = default)
     {
+        /// <summary>What the material was made from, which a moved texture's uniforms are worked out from again.</summary>
+        public required PbrMaterialDesc Description { get; init; }
+
+        /// <summary><c>ExtendedMaterialUniforms.textures</c> as it was made with.</summary>
+        public uint ExtendedTextures { get; init; }
+
+        /// <summary>What it says of its past, or null.</summary>
+        public MaterialHistory? History { get; init; }
+
         /// <summary>Whether <see cref="Group"/> holds reserved bindings, so that the passes without a variant bind another.</summary>
         public bool BindsReserved => ExtendedUbo.IsValid || DiffuseTransmissionUbo.IsValid;
 
@@ -471,10 +482,16 @@ public sealed class MaterialResourceCache : IDisposable
                 // The extended variants share one depth program.
                 movesCoverage ? MaterialPrograms.VariantId(programId, PbrMaterialVariant.Extended) : surface && (cutout || displaces) ? programId : 0,
                 featured, movesCoverage && parallax, displaces, parameters, parameterBuffers, extendedUbo, variant, record, noRecord,
-                record >= 0 ? own : null, diffuseTransmissionUbo);
+                record >= 0 ? own : null, diffuseTransmissionUbo)
+            {
+                Description = material,
+                ExtendedTextures = isExtended ? ExtendedUniforms(material, textures).Textures : 0,
+                History = material.History is not null || _surfaceReprojects.Contains(programId) ? new MaterialHistory(material, blend, _surfaceReprojects.Contains(programId)) : null,
+            };
             if (bound.Length > 0) _targets.Add(materialId, new TargetSet(bound));
             _materials.Add(entry);
             _materialCount++;
+            if (entry.History is not null) _histories++;
             return materialId;
         }
         catch (Exception error)
@@ -744,6 +761,12 @@ public sealed class MaterialResourceCache : IDisposable
         if (material.DiffuseTransmissionUbo.IsValid) cleanup.Release(material.DiffuseTransmissionUbo, _renderer.DestroyBuffer);
         foreach (var buffer in material.ParameterBuffers ?? []) cleanup.Release(buffer, _renderer.DestroyBuffer);
         material.Parameters?.Detach();
+        if (material.History is { } history)
+        {
+            _histories--;
+            _shifted.Remove(history);
+            if (history.StandardGroup.IsValid) cleanup.Release(history.StandardGroup, _renderer.DestroyBindGroup);
+        }
         if (material.Record >= 0) Records!.Remove(material.Record);
         ReleaseTextures(material.Textures, ref cleanup);
     }
@@ -1004,6 +1027,7 @@ public sealed class MaterialResourceCache : IDisposable
         _programGroup2Layouts.Remove(programId);
         _programOptions.Remove(programId);
         _surfaceDisplaces.Remove(programId);
+        _surfaceReprojects.Remove(programId);
         _surfacePasses.Remove(programId);
         _programUniformBlocks.Remove(programId);
         return true;
@@ -1015,12 +1039,14 @@ public sealed class MaterialResourceCache : IDisposable
     /// <summary>Marks a registered program as a surface shader, whose materials the depth passes draw with its own
     /// programs where it displaces or cuts them out.</summary>
     /// <param name="passes">Its depth and motion programs, which material parameters are checked against as well.</param>
-    internal void RegisterSurfaceProgram(int programId, bool displaces, ShaderProgramDesc[] passes)
+    /// <param name="reprojects">Whether it has the reproject hook, by which each of its materials says something of its past.</param>
+    internal void RegisterSurfaceProgram(int programId, bool displaces, bool reprojects, ShaderProgramDesc[] passes)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_programGroup2Layouts.ContainsKey(programId))
             throw new ArgumentException($"Material program {programId} has no registered layout.", nameof(programId));
         _surfaceDisplaces.Add(programId, displaces);
+        if (reprojects) _surfaceReprojects.Add(programId);
         _surfacePasses.Add(programId, passes);
     }
 
@@ -1235,6 +1261,7 @@ public sealed class MaterialResourceCache : IDisposable
         _programGroup2Layouts.Clear();
         _programOptions.Clear();
         _surfaceDisplaces.Clear();
+        _surfaceReprojects.Clear();
         _surfacePasses.Clear();
         _programUniformBlocks.Clear();
         _changedParameters.Clear();

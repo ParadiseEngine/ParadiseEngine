@@ -13,6 +13,19 @@ struct TemporalUniforms
 [[vk::binding(5, 0)]] Texture2D<float4> historyDepthTexture;
 [[vk::binding(6, 0)]] [format("rgba16f")] WTexture2D<float4> resolvedColor;
 [[vk::binding(7, 0)]] [format("r32f")] WTexture2D<float> resolvedDepth;
+#ifdef PARADISE_SURFACE_HISTORY
+[[vk::binding(8, 0)]] Texture2D<float4> surfaceHistory;
+[[vk::binding(9, 0)]] Texture2D<float4> previousSurfaceHistory;
+[[vk::binding(10, 0)]] Texture2D<float4> motionDepthTexture;
+struct TemporalHistoryUniforms
+{
+    float2 jitter; // the camera's offset in pixels
+    float2 padding;
+};
+[[vk::binding(11, 0)]] ConstantBuffer<TemporalHistoryUniforms> temporalHistory;
+#include "Common/surfaceHistoryRead.slang"
+static const float MovedReactivity = 0.8;
+#endif
 
 float3 saneColor(float3 color)
 {
@@ -40,6 +53,24 @@ float previousViewDepth(float2 uv, float depth)
     return view.z / view.w;
 }
 
+#ifdef PARADISE_SURFACE_HISTORY
+/// The frame's color where the pixel lies without the jitter. A picture that is not averaged over frames would shake with it.
+float3 unjittered(int2 pixel, int2 size)
+{
+    float2 position = float2(pixel) + temporalHistory.jitter;
+    int2 base = int2(floor(position));
+    float2 f = position - float2(base);
+    float3 color = float3(0.0);
+    for (int i = 0; i < 4; i++)
+    {
+        int2 offset = int2(i % 2, i / 2);
+        float weight = (offset.x == 0 ? 1.0 - f.x : f.x) * (offset.y == 0 ? 1.0 - f.y : f.y);
+        color += saneColor(currentColor.Load(int3(clamp(base + offset, int2(0), size - 1), 0)).rgb) * weight;
+    }
+    return color;
+}
+#endif
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void resolve(uint3 dispatchId : SV_DispatchThreadID)
@@ -49,8 +80,19 @@ void resolve(uint3 dispatchId : SV_DispatchThreadID)
     if (any(pixel >= size)) return;
     float3 current = saneColor(currentColor.Load(int3(pixel, 0)).rgb);
     float currentDepth = captureDepthTexture.Load(int3(pixel, 0)).r;
+#ifdef PARADISE_SURFACE_HISTORY
+    float4 motion = historyMotion(pixel);
+    // A picture that moves over its surface is filtered again in every frame it is followed, and has all its samples in this one.
+    float moved = length((motion.xy - motionTexture.Load(int3(pixel, 0)).xy) * temporal.screen.zw);
+    float reactivity = max(historyReactivity(pixel), MovedReactivity * saturate(moved * 3.5));
+    current = lerp(current, unjittered(pixel, size), reactivity);
+    // A blended surface whose own history is followed is what the next frame must find here.
+    if (historyPlaced(pixel)) currentDepth = max(currentDepth, motionDepthTexture.Load(int3(pixel, 0)).r);
+    resolvedDepth.Store(pixel, currentDepth);
+#else
     resolvedDepth.Store(pixel, currentDepth);
     float4 motion = motionTexture.Load(int3(pixel, 0));
+#endif
     float2 uv = (float2(pixel) + 0.5) * temporal.screen.xy;
     float2 previousUv = uv - motion.xy;
     if (temporal.parameters.w < 0.5 || motion.w < 0.5 || !all(abs(motion) <= 65504.0)
@@ -115,5 +157,8 @@ void resolve(uint3 dispatchId : SV_DispatchThreadID)
     history = fromClipSpace(clamp(toClipSpace(history), minimum, maximum));
     float speed = length(motion.xy * temporal.screen.zw);
     float weight = temporal.parameters.x * lerp(1.0, 0.5, saturate(speed / 16.0));
+#ifdef PARADISE_SURFACE_HISTORY
+    weight *= (1.0 - reactivity) * historyShare(pixel, int2(previousUv * temporal.screen.zw), size - 1).x;
+#endif
     resolvedColor.Store(pixel, float4(saneColor(lerp(current, history, weight)), 1.0));
 }

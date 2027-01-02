@@ -789,6 +789,7 @@ public sealed partial class PbrRenderer : IDisposable
         {
             submitted = RenderFrameCore(scene);
             if (submitted) Materials.Records?.FrameSubmitted();
+            if (submitted) Materials.FrameSubmitted();
         }
         finally
         {

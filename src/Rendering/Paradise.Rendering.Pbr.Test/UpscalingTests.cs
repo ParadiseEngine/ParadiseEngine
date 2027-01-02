@@ -191,7 +191,7 @@ public class UpscalingTests
     [Test]
     public async Task it_stays_within_what_a_browser_offers()
     {
-        foreach (var name in new[] { "Shaders.upscalePrepare", "Shaders.upscale" })
+        foreach (var name in new[] { "Shaders.upscalePrepare", "Shaders.upscale", "Shaders.upscalePrepareHistory", "Shaders.upscaleHistory" })
         {
             var entries = ShaderPrograms.FindGroup(ShaderPrograms.Load(name), 0).Entries;
             var storage = entries.Where(entry => entry.Type == BindingResourceType.StorageTexture).ToArray();

@@ -135,6 +135,7 @@ pbrInstancing.slang: struct RecordFragmentInput { FragmentInput surface; nointer
 pbrInstancing.slang: RecordVertexOutput pbrTransformVertexRecord(VertexInput, uint, uint)
 surfaceShader.slang: typealias SurfaceInput
 surfaceShader.slang: struct SurfaceVertex { float3 position; float3 normal; float4 tangent; float2 texcoord; float time; }
+surfaceShader.slang: struct SurfaceHistory { float reactivity; float2 previousTexcoord; float3 previousWorldPos; float previousTime; }
 materialParameters.slang: struct RangeAttribute { float minimum; float maximum; }
 materialParameters.slang: struct DefaultAttribute { float x; }
 materialParameters.slang: struct Default2Attribute { float x; float y; }

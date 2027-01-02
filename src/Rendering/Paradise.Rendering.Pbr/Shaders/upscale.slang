@@ -15,6 +15,14 @@ struct UpscaleUniforms
 [[vk::binding(3, 0)]] Texture2D<float4> historyColor;
 [[vk::binding(4, 0)]] SamplerState linearSampler;
 [[vk::binding(5, 0)]] [format("rgba16f")] WTexture2D<float4> upscaledColor;
+#ifdef PARADISE_SURFACE_HISTORY
+[[vk::binding(6, 0)]] Texture2D<float4> surfaceHistory;
+#endif
+
+// How much of the most samples a pixel keeps that moves by more than a part of a pixel a frame: each such frame filters the history again.
+static const float MovingShare = 0.07;
+// The same where the surface says where its picture was, which is read with a sharper filter and held to looser bounds.
+static const float PlacedShare = 0.3;
 
 // How fast a sample's weight falls with its distance from the pixel's centre, in output pixels squared.
 static const float Sharpness = 4.0;
@@ -107,6 +115,46 @@ float4 sampleHistory(float2 uv)
     return float4(saneColor(max(color.rgb / total, 0.0)), middle.a);
 }
 
+#ifdef PARADISE_SURFACE_HISTORY
+float lanczos(float x)
+{
+    x = abs(x) * 3.14159265;
+    return x < 1e-4 ? 1.0 : x >= 9.42477796 ? 0.0 : 3.0 * sin(x) * sin(x / 3.0) / (x * x);
+}
+
+// Lanczos over 6x6 texels, for a picture whose motion is known exactly: Catmull-Rom blurs fine lettering away within some frames.
+// Limited to a little more than the range of the nearest four, as the stretch is, so that it does not ring around a highlight.
+float4 samplePlacedHistory(float2 uv)
+{
+    float2 position = uv * upscale.output.zw - 0.5;
+    int2 base = int2(floor(position));
+    float2 f = position - float2(base);
+    float columns[6], rows[6];
+    for (int i = 0; i < 6; i++)
+    {
+        columns[i] = lanczos(float(i - 2) - f.x);
+        rows[i] = lanczos(float(i - 2) - f.y);
+    }
+    float3 color = 0.0, low = 65504.0, high = 0.0;
+    float total = 0.0, samples = 0.0;
+    for (int y = 0; y < 6; y++)
+    {
+        for (int x = 0; x < 6; x++)
+        {
+            float4 texel = historyColor.Load(int3(clamp(base + int2(x, y) - 2, int2(0), int2(upscale.output.zw) - 1), 0));
+            color += texel.rgb * (columns[x] * rows[y]);
+            total += columns[x] * rows[y];
+            if (x < 2 || x > 3 || y < 2 || y > 3) continue;
+            low = min(low, texel.rgb);
+            high = max(high, texel.rgb);
+            samples += texel.a * (x == 2 ? 1.0 - f.x : f.x) * (y == 2 ? 1.0 - f.y : f.y);
+        }
+    }
+    float3 spread = (high - low) * 0.5;
+    return float4(saneColor(clamp(color / total, low - spread, high + spread)), samples);
+}
+#endif
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void resolveUpscaled(uint3 dispatchId : SV_DispatchThreadID)
@@ -146,14 +194,28 @@ void resolveUpscaled(uint3 dispatchId : SV_DispatchThreadID)
     float doubt = filtered.x;
     float keep = saturate(filtered.y * 2.0 - 1.0);
     float2 previousUv = uv - motion.xy;
+#ifdef PARADISE_SURFACE_HISTORY
+    float reactivity = saturate(surfaceHistory.SampleLevel(linearSampler, position * upscale.render.xy, 0.0).w);
+#endif
     float samples = 0.0;
     float3 history = float3(0.0);
     if (upscale.historyValid > 0.5 && keep > 0.0 && all(previousUv >= 0.0) && all(previousUv < 1.0))
     {
+#ifdef PARADISE_SURFACE_HISTORY
+        bool placed = surfaceHistory.Load(int3(base, 0)).z > 0.0;
+        float4 previous;
+        if (placed) previous = samplePlacedHistory(previousUv);
+        else previous = sampleHistory(previousUv);
+#else
         float4 previous = sampleHistory(previousUv);
+#endif
         float speed = length(motion.xy * upscale.output.zw);
         // A pixel that gathered much, of something that neither moves fast nor changes.
         float settled = smoothstep(0.15, 0.4, previous.a / max(upscale.mostSamples, 1e-3)) * (1.0 - saturate(speed / 4.0)) * (1.0 - doubt);
+#ifdef PARADISE_SURFACE_HISTORY
+        // What is known to be the same picture is let out of the bounds at once, and however fast it moves.
+        if (placed) settled = smoothstep(0.02, 0.1, previous.a / max(upscale.mostSamples, 1e-3)) * (1.0 - doubt);
+#endif
         float3 sigma = sqrt(max(secondMoment - mean * mean, 0.0)) * upscale.varianceGamma;
         float3 value = toClipSpace(previous.rgb);
         // Towards the mean, and not each channel by itself: a corner of the bounds can have a hue that no sample has, which would
@@ -166,12 +228,28 @@ void resolveUpscaled(uint3 dispatchId : SV_DispatchThreadID)
         // A feature thinner than the samples' spacing is missed by most frames, and bounds from one frame would erase it.
         history = fromClipSpace(lerp(value, bounded, 1.0 - settled));
         // Every frame of motion filters the history once more, so a moving pixel keeps less of it.
-        float limit = upscale.mostSamples * lerp(1.0, 0.07, saturate(speed * 3.5)) * lerp(1.0, 0.3, doubt);
+#ifdef PARADISE_SURFACE_HISTORY
+        float limit = upscale.mostSamples * lerp(1.0, placed ? PlacedShare : MovingShare, saturate(speed * 3.5)) * lerp(1.0, 0.3, doubt);
+#else
+        float limit = upscale.mostSamples * lerp(1.0, MovingShare, saturate(speed * 3.5)) * lerp(1.0, 0.3, doubt);
+#endif
+#ifdef PARADISE_SURFACE_HISTORY
+        // Reactivity takes its part of the history's share in the pixel, as in taa.slang, and not of the samples: half of nine is still nine tenths.
+        float share = (1.0 - reactivity) * upscale.mostSamples / (1.0 + upscale.mostSamples);
+        limit = min(limit, share / (1.0 - share));
+#endif
         samples = min(previous.a, limit) * keep * lerp(1.0, inside, doubt);
     }
 
     // A pixel that gathered little starts from a smooth picture of this frame, never from the nearest render pixel.
+#ifdef PARADISE_SURFACE_HISTORY
+    // Where this frame stands alone it is the stretch, whose filter is wider than the nearest samples'.
+    gathered *= 1.0 - reactivity;
+    weight *= 1.0 - reactivity;
+    float seed = max(max(0.5 - samples, 0.0), reactivity);
+#else
     float seed = max(0.5 - samples, 0.0);
+#endif
     float3 color = history * samples + gathered;
     if (seed > 0.0) color += stretch(position) * seed;
     float total = samples + seed + weight;

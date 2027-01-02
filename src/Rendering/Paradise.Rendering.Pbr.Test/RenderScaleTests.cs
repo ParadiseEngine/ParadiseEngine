@@ -19,7 +19,7 @@ public class RenderScaleTests
     private static readonly string[] s_renderSized =
     [
         PbrTargets.Depth, PbrTargets.Hdr, PbrTargets.SceneColor, PbrTargets.PrepassNormal, PbrTargets.PrepassDepth, PbrTargets.OccluderDepth,
-        PbrTargets.MotionVectors, PbrTargets.MotionDepth, PbrTargets.SsrHistory, PbrTargets.FogColor,
+        PbrTargets.MotionVectors, PbrTargets.MotionDepth, .. PbrTargets.SurfaceHistory, PbrTargets.SsrHistory, PbrTargets.FogColor,
         "PbrTaaColor0", "PbrTaaColor1", "PbrTaaDepth0", "PbrTaaDepth1", "PbrUpscaleMotion", "PbrUpscaleSurface0", "PbrUpscaleSurface1",
     ];
 

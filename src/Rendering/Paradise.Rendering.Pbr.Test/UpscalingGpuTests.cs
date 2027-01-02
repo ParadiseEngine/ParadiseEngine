@@ -142,6 +142,52 @@ public class UpscalingGpuTests
         await Assert.That(temporal).IsLessThan(taa);
     }
 
+    /// <summary>What materials say of their past makes their pictures better than the stretch's and than those of materials that say
+    /// nothing (RENDER_SCALE.md, "What materials say").</summary>
+    /// <param name="stretch">The most of the plain stretch's error that is left.</param>
+    /// <param name="silent">The same of what there is without a word from the material.</param>
+    [Test]
+    [Arguments(UpscalingSubject.Scroll, UpscalingSays.Reactivity, 1.02, 0.95)]
+    [Arguments(UpscalingSubject.Scroll, UpscalingSays.Motion, 0.93, 0.9)]
+    [Arguments(UpscalingSubject.Text, UpscalingSays.Reactivity, 1.0, 1.0)]
+    [Arguments(UpscalingSubject.Text, UpscalingSays.Motion, 0.97, 0.95)]
+    [Arguments(UpscalingSubject.Screen, UpscalingSays.Reactivity, 0.9, 0.95)]
+    [Arguments(UpscalingSubject.Water, UpscalingSays.Motion, 0.95, 0.95)]
+    [Arguments(UpscalingSubject.Smoke, UpscalingSays.Reactivity, 1.0, 0.95)]
+    [Arguments(UpscalingSubject.GlassFence, UpscalingSays.Motion, 1.0, 1.0)]
+    public async Task what_a_material_says_helps(UpscalingSubject subject, UpscalingSays says, double stretch, double silent)
+    {
+        const uint Wide = 960, High = 540;
+        using var backend = Backend(Wide, High);
+        if (backend is null) return;
+        var references = References(backend, subject, 36, 4, Wide, High);
+        foreach (var scale in new[] { PbrUpscaling.Quality, PbrUpscaling.Performance })
+        {
+            double At(UpscalingMode mode) => Error(Draw(backend, subject, mode, 36, 4, Wide, High), references);
+            var (stretched, silently, said) = (At(UpscalingMode.Stretch(scale)), At(UpscalingMode.Temporal(scale)), At(UpscalingMode.Temporal(scale).Saying(says)));
+            Report($"{subject} saying {says} {scale}x: {said:0.00}, nothing {silently:0.00}, stretch {stretched:0.00}");
+            await Assert.That(said).IsLessThan(stretched * stretch);
+            await Assert.That(said).IsLessThan(silently * silent);
+        }
+    }
+
+    /// <summary>The same for temporal antialiasing at native scale.</summary>
+    [Test]
+    [Arguments(UpscalingSubject.Scroll, UpscalingSays.Reactivity)]
+    [Arguments(UpscalingSubject.Scroll, UpscalingSays.Motion)]
+    [Arguments(UpscalingSubject.Text, UpscalingSays.Motion)]
+    public async Task what_a_material_says_helps_taa(UpscalingSubject subject, UpscalingSays says)
+    {
+        const uint Wide = 960, High = 540;
+        using var backend = Backend(Wide, High);
+        if (backend is null) return;
+        var references = References(backend, subject, 36, 4, Wide, High);
+        var silent = Error(Draw(backend, subject, UpscalingMode.NativeTaa, 36, 4, Wide, High), references);
+        var said = Error(Draw(backend, subject, UpscalingMode.NativeTaa.Saying(says), 36, 4, Wide, High), references);
+        Report($"{subject} saying {says}, native TAA: {said:0.00}, nothing {silent:0.00}");
+        await Assert.That(said).IsLessThan(silent * 0.75);
+    }
+
     [Test]
     public async Task a_cut_shows_nothing_of_the_view_before()
     {
@@ -163,12 +209,14 @@ public class UpscalingGpuTests
     [Arguments(UpscalingSubject.Still)]
     [Arguments(UpscalingSubject.Fence)]
     [Arguments(UpscalingSubject.Silhouette)]
-    public async Task both_paths_upscale_to_one_picture(UpscalingSubject subject)
+    [Arguments(UpscalingSubject.Scroll, UpscalingSays.Motion)]
+    [Arguments(UpscalingSubject.Screen, UpscalingSays.Reactivity)]
+    public async Task both_paths_upscale_to_one_picture(UpscalingSubject subject, UpscalingSays says = UpscalingSays.Nothing)
     {
         using var backend = Backend();
         if (backend is null) return;
-        var cpu = Draw(backend, subject, UpscalingMode.Temporal(PbrUpscaling.Quality), 20, 1)[0];
-        var gpu = Draw(backend, subject, UpscalingMode.Temporal(PbrUpscaling.Quality), 20, 1, change: scene => scene.Visibility.GpuDriven = true)[0];
+        var cpu = Draw(backend, subject, UpscalingMode.Temporal(PbrUpscaling.Quality).Saying(says), 20, 1)[0];
+        var gpu = Draw(backend, subject, UpscalingMode.Temporal(PbrUpscaling.Quality).Saying(says), 20, 1, change: scene => scene.Visibility.GpuDriven = true)[0];
         var worst = cpu.Rgb.Zip(gpu.Rgb, (a, b) => Math.Abs(a - b)).Max();
         Report($"{subject}: the paths differ by {worst} at most, {cpu.Error(gpu):0.000} root mean square");
         await Assert.That(cpu.Error(gpu)).IsLessThan(0.5);

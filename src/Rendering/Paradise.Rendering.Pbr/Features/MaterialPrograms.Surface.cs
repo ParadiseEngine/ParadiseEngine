@@ -9,6 +9,10 @@ internal enum SurfacePass
     Shadow,
     Motion,
     DepthPrime,
+    /// <summary>The surface history, of opaque draws and of blended ones that keep the motion of what is behind them.</summary>
+    History,
+    /// <summary>The surface history of blended draws whose own surface it follows: written over what is there, with their depth.</summary>
+    HistoryFollowed,
 }
 
 /// <summary>A registered surface shader's programs for the passes it generates, laid out for the groups those
@@ -16,8 +20,11 @@ internal enum SurfacePass
 /// <see cref="MaterialPrograms.SurfaceMotionFrameGroup"/>), group 2 the material's own.</summary>
 /// <param name="Displaces">Whether the surface has a vertex hook; one that does not draws its motion, and its depth
 /// where it is not cut out, with the stock programs.</param>
+/// <param name="Reprojects">Whether the surface has a reproject hook.</param>
+/// <param name="History">The surface history's entries of its motion program; null for one built before it had them, which the stock
+/// program draws instead.</param>
 internal sealed record SurfacePrograms(ShaderProgramDesc Depth, ShaderProgramDesc DepthInstanced,
-    ShaderProgramDesc Motion, ShaderProgramDesc MotionInstanced, bool Displaces)
+    ShaderProgramDesc Motion, ShaderProgramDesc MotionInstanced, bool Displaces, bool Reprojects, HistoryPrograms? History)
 {
     public const string UnmaskedEntry = "fragmentMainUnmasked";
 
@@ -32,6 +39,9 @@ internal sealed record SurfacePrograms(ShaderProgramDesc Depth, ShaderProgramDes
         ? InstancedVertexEntry(skinned)
         : skinned ? "vertexMainSkinned" : "vertexMain";
 }
+
+/// <summary>A program of <c>Surface/surfaceHistory.slang</c> laid out for instanced batches and for GPU-driven groups.</summary>
+internal sealed record HistoryPrograms(ShaderProgramDesc Instanced, ShaderProgramDesc Gpu);
 
 internal sealed partial class MaterialPrograms
 {
@@ -52,6 +62,24 @@ internal sealed partial class MaterialPrograms
     /// <summary>Group 0 of a surface's instanced motion draws, at binding 4.</summary>
     internal static BindGroupLayoutDesc SurfaceMotionInstancesGroup { get; } =
         new(0, [new BindGroupLayoutEntryDesc(4, RasterStages, BindingResourceType.ReadonlyStorageBuffer)]);
+
+    /// <summary>Group 0 of the surface history's batches: their draws, at binding 5.</summary>
+    internal static BindGroupLayoutDesc SurfaceHistoryInstancesGroup { get; } =
+        new(0, [new BindGroupLayoutEntryDesc(5, RasterStages, BindingResourceType.ReadonlyStorageBuffer)]);
+
+    /// <summary>Group 0 of the surface history's GPU-driven groups: the instance store's draws (6), the view's visible list (7), the
+    /// previous models (8) and the instances (9).</summary>
+    internal static BindGroupLayoutDesc SurfaceHistoryGpuGroup { get; } =
+        new(0, [.. Enumerable.Range(6, 4).Select(static binding => new BindGroupLayoutEntryDesc((uint)binding, RasterStages, BindingResourceType.ReadonlyStorageBuffer))]);
+
+    /// <summary>Group 3 of the surface history's program: what the material says, in a ring at a dynamic offset.</summary>
+    internal static BindGroupLayoutDesc SurfaceHistoryMaterialGroup { get; } =
+        new(3, [new BindGroupLayoutEntryDesc(20, RasterStages, BindingResourceType.UniformBuffer,
+            MinBufferSize: (ulong)System.Runtime.CompilerServices.Unsafe.SizeOf<SurfaceHistoryMaterialGpu>(), HasDynamicOffset: true)]);
+
+    /// <summary>The stock material's surface history, which draws whole programs' materials too.</summary>
+    internal const string HistoryProgram = "Shaders.surfaceHistory";
+    private HistoryPrograms? _history;
 
     /// <summary>Group 1 of a surface's depth programs: the frame uniforms (0) and the joint palette (4), as the
     /// main program binds them.</summary>
@@ -87,7 +115,7 @@ internal sealed partial class MaterialPrograms
             custom = custom with { Surface = SurfaceProgramsOf(surface, material) };
             custom = custom with { Variants = PrepareVariants(programId, surface, custom, materials.ProgramOptions(programId)) };
             _customPrograms[programId - 1] = WithRecords(surface, custom);
-            materials.RegisterSurfaceProgram(programId, surface.Displaces, [surface.Depth, surface.Motion]);
+            materials.RegisterSurfaceProgram(programId, surface.Displaces, surface.Reprojects, [surface.Depth, surface.Motion]);
         }
         catch
         {
@@ -115,6 +143,12 @@ internal sealed partial class MaterialPrograms
             throw new InvalidOperationException(
                 $"Surface shader '{surface.Main.Name}' (material program {programId}) cannot be replaced: the edit " +
                 $"{(surface.Displaces ? "adds" : "removes")} its vertex hook (displace), which changes how every pass draws " +
+                "its materials, as they were made. Restart to apply it.");
+        // The same holds of what its materials say of their past.
+        if (surface.Reprojects != registered.Reprojects)
+            throw new InvalidOperationException(
+                $"Surface shader '{surface.Main.Name}' (material program {programId}) cannot be replaced: the edit " +
+                $"{(surface.Reprojects ? "adds" : "removes")} its reproject hook, which decides what temporal effects know of " +
                 "its materials, as they were made. Restart to apply it.");
         foreach (var (entry, stage) in SurfaceMainEntries)
             ValidateEntry(surface.Main, entry, stage);
@@ -154,6 +188,59 @@ internal sealed partial class MaterialPrograms
         ("fragmentMain", ShaderStage.Fragment),
     ];
 
+    private static readonly (string Entry, ShaderStage Stage)[] SurfaceHistoryEntries =
+    [
+        ("historyVertex", ShaderStage.Vertex), ("historyVertexSkinned", ShaderStage.Vertex), ("historyVertexGpu", ShaderStage.Vertex),
+        ("historyFragment", ShaderStage.Fragment), ("historyFragmentCovered", ShaderStage.Fragment),
+    ];
+
+    private HistoryPrograms LaidOutHistory(ShaderProgramDesc program, BindGroupLayoutDesc material)
+    {
+        foreach (var (entry, stage) in SurfaceHistoryEntries) ValidateEntry(program, entry, stage);
+        ShaderStruct.VerifyStorage<SurfaceHistoryDrawGpu>(program, "surfaceHistoryDraws");
+        ShaderStruct.VerifyUniform<SurfaceHistoryMaterialGpu>(program, "surfaceHistoryMaterial");
+        Expect(program, SurfaceHistoryInstancesGroup);
+        Expect(program, SurfaceHistoryGpuGroup);
+        Expect(program, SurfaceHistoryMaterialGroup);
+        Expect(program, SurfaceMotionFrameGroup);
+        return new HistoryPrograms(WithGroups(program, SurfaceHistoryInstancesGroup, SurfaceMotionFrameGroup, material, SurfaceHistoryMaterialGroup),
+            WithGroups(program, SurfaceHistoryGpuGroup, SurfaceMotionFrameGroup, material, SurfaceHistoryMaterialGroup));
+    }
+
+    /// <summary>The program whose surface history draws a material of <paramref name="programId"/>: a surface shader's own, or 0 for the
+    /// stock one.</summary>
+    public int HistoryProgramOf(int programId) => SurfaceOf(programId)?.History is null ? 0 : programId;
+
+    /// <summary>A pipeline of the surface history.</summary>
+    /// <param name="programId">As <see cref="HistoryProgramOf"/> has it.</param>
+    /// <param name="gpu">Whether it draws a GPU-driven group, or a batch.</param>
+    /// <param name="covered">Whether it works out the opacity, to cut the material out or to take it for its reactivity.</param>
+    /// <param name="behind">Whether the draw is blended and only adds its reactivity to what is there.</param>
+    /// <param name="followed">Whether the draw is blended and replaces what is there, with its own depth.</param>
+    public PipelineHandle GetHistory(int programId, bool gpu, bool skinned, Facing facing, bool covered, bool behind, bool followed)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var blend = behind ? BlendMode.Additive : BlendMode.Opaque;
+        var key = (programId, followed ? SurfacePass.HistoryFollowed : SurfacePass.History, !gpu, skinned, facing, blend, covered);
+        if (_surfacePipelines.TryGetValue(key, out var pipeline)) return pipeline;
+        var programs = programId == 0 ? _history ??= LaidOutHistory(_shaders.Load(HistoryProgram), Group(2)) : RequireSurface(programId).History!;
+        pipeline = _renderer.CreatePipeline(gpu ? programs.Gpu : programs.Instanced, TextureFormat.Rgba16Float,
+            depthStencilFormat: TextureFormat.Depth32Float, blend: blend, depthWriteEnabled: followed, depthCompare: PbrTargets.NearerOrEqualDepth,
+            fragmentEntryPoint: covered ? "historyFragmentCovered" : "historyFragment",
+            vertexEntryPoint: gpu ? "historyVertexGpu" : skinned ? "historyVertexSkinned" : "historyVertex",
+            cullMode: facing.Cull, frontFace: facing.FrontFace);
+        _surfacePipelines.Add(key, pipeline);
+        return pipeline;
+    }
+
+    /// <summary>Lays the stock surface history out again from a replaced program, whose pipelines rebuild on their next use.</summary>
+    private void HistoryReplaced(string name, ShaderProgramDesc program)
+    {
+        if (name != HistoryProgram || _history is null) return;
+        _history = LaidOutHistory(program, Group(2));
+        ReleaseSurfacePipelines(0);
+    }
+
     /// <summary>The depth and motion programs laid out for the groups their passes bind, after checking that what
     /// they reflect there is what those groups hold.</summary>
     private SurfacePrograms SurfaceProgramsOf(PbrSurfaceShader surface, BindGroupLayoutDesc material)
@@ -174,7 +261,8 @@ internal sealed partial class MaterialPrograms
             depth, depthInstanced,
             WithGroups(surface.Motion, SurfaceMotionDrawGroup, motionFrame, material),
             WithGroups(surface.Motion, SurfaceMotionInstancesGroup, motionFrame, material),
-            surface.Displaces);
+            surface.Displaces, surface.Reprojects,
+            surface.Motion.Modules.Any(static module => module.EntryPoint == "historyFragment") ? LaidOutHistory(surface.Motion, material) : null);
     }
 
     /// <summary>A program of <c>Surface/surfaceDepth.slang</c> laid out for single draws and for batches, after checking that
@@ -346,6 +434,9 @@ internal sealed partial class MaterialPrograms
         yield return ("prepass and shadow, instanced", surface.DepthInstanced);
         yield return ("motion", surface.Motion);
         yield return ("motion, instanced", surface.MotionInstanced);
+        if (surface.History is not { } history) yield break;
+        yield return ("surface history", history.Instanced);
+        yield return ("surface history, GPU-driven", history.Gpu);
     }
 
     /// <summary>The layouts the pipelines of a surface shader's <paramref name="variant"/> are built under, as <see cref="SurfaceLayouts"/>.</summary>

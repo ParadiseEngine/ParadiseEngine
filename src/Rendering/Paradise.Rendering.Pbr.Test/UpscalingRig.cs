@@ -4,8 +4,12 @@ using Paradise.Rendering.WebGPU;
 namespace Paradise.Rendering.Pbr.Test;
 
 /// <summary>How a frame of an <see cref="UpscalingScene"/> is drawn.</summary>
-internal readonly record struct UpscalingMode(string Name, float Scale, PbrUpscalingFilter Filter = PbrUpscalingFilter.Temporal, bool Taa = false)
+internal readonly record struct UpscalingMode(string Name, float Scale, PbrUpscalingFilter Filter = PbrUpscalingFilter.Temporal, bool Taa = false,
+    UpscalingSays Says = UpscalingSays.Nothing)
 {
+    /// <summary>The same with materials that say something of their past.</summary>
+    public UpscalingMode Saying(UpscalingSays says) => this with { Name = $"{Name}-{says.ToString().ToLowerInvariant()}", Says = says };
+
     public static readonly UpscalingMode NativeTaa = new("native-taa", 1f, Taa: true);
     public static readonly UpscalingMode Native = new("native", 1f);
     public static UpscalingMode Stretch(float scale) => new(FormattableString.Invariant($"stretch-{scale}x"), scale, PbrUpscalingFilter.PlainStretch);
@@ -50,7 +54,7 @@ internal sealed class UpscalingRig : IDisposable
     {
         _backend = backend;
         Pbr = new PbrRenderer(backend, new FeatureSwitches(), width, height);
-        _content = new UpscalingScene(Pbr, subject);
+        _content = new UpscalingScene(Pbr, subject, mode.Says);
         Scene.Upscaling = new PbrUpscaling { Scale = mode.Scale, Filter = mode.Filter };
         Scene.Taa.Enabled = mode.Taa;
     }
@@ -59,6 +63,12 @@ internal sealed class UpscalingRig : IDisposable
     {
         Advance(frame);
         return Read();
+    }
+
+    public void Draw(int frame, UpscalingImage into)
+    {
+        Advance(frame);
+        Read(into);
     }
 
     public void Advance(int frame)
