@@ -40,12 +40,14 @@ internal sealed class RecordingBackend : IRenderer
         IndexFormat stripIndexFormat = IndexFormat.Uint16, TextureFormat? depthStencilFormat = null, BlendMode blend = BlendMode.Opaque,
         bool depthWriteEnabled = true, CompareFunction depthCompare = CompareFunction.Less, string? fragmentEntryPoint = null,
         string? vertexEntryPoint = null, CullMode cullMode = CullMode.None,
-        FrontFace frontFace = FrontFace.CounterClockwise, ReadOnlyMemory<TextureFormat> additionalColorFormats = default) => new(Next(), 1);
+        FrontFace frontFace = FrontFace.CounterClockwise, ReadOnlyMemory<TextureFormat> additionalColorFormats = default,
+        uint sampleCount = 1) => new(Next(), 1);
 
     public PipelineHandle CreateDepthOnlyPipeline(
         in ShaderProgramDesc program, TextureFormat depthStencilFormat, ReadOnlyMemory<VertexBufferLayoutDesc> vertexLayouts,
         CompareFunction depthCompare = CompareFunction.Less, string? vertexEntryPoint = null, CullMode cullMode = CullMode.None,
-        string? fragmentEntryPoint = null, FrontFace frontFace = FrontFace.CounterClockwise) => new(Next(), 1);
+        string? fragmentEntryPoint = null, FrontFace frontFace = FrontFace.CounterClockwise,
+        uint sampleCount = 1) => new(Next(), 1);
 
     public void DestroyPipeline(PipelineHandle handle) { }
     public ComputePipelineHandle CreateComputePipeline(in ShaderProgramDesc program, string? entryPoint = null) => new(Next(), 1);

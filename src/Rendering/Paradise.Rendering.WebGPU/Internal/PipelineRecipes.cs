@@ -32,6 +32,7 @@ internal sealed class RenderPipelineRecipe
 
     public byte[] FragmentEntryPoint { get; init; } = [];
     public WgColorTargetState[] ColorTargets { get; init; } = [];
+    public uint SampleCount { get; init; } = 1;
 
     public WgRenderPipeline CreateNow() => Device.CreateRenderPipeline(Describe());
 
@@ -47,6 +48,7 @@ internal sealed class RenderPipelineRecipe
             Vertex = new VertexState { Module = VertexModule, EntryPoint = VertexEntryPoint, Buffers = VertexBuffers },
             Primitive = Primitive,
             DepthStencil = DepthStencil,
+            Multisample = new MultisampleState { Count = SampleCount, Mask = uint.MaxValue },
         };
         return FragmentModule is { } fragment
             ? descriptor with { Fragment = new FragmentState { Module = fragment, EntryPoint = FragmentEntryPoint, Targets = ColorTargets } }

@@ -161,7 +161,8 @@ internal sealed class ResourceTrackingRenderer : IRenderer
         TextureFormat? depthStencilFormat = null, BlendMode blend = BlendMode.Opaque, bool depthWriteEnabled = true,
         CompareFunction depthCompare = CompareFunction.Less, string? fragmentEntryPoint = null, string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None, FrontFace frontFace = FrontFace.CounterClockwise,
-        ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
+        ReadOnlyMemory<TextureFormat> additionalColorFormats = default,
+        uint sampleCount = 1)
     {
         if (FailNextPipeline)
         {
@@ -184,7 +185,8 @@ internal sealed class ResourceTrackingRenderer : IRenderer
     public PipelineHandle CreateDepthOnlyPipeline(in ShaderProgramDesc program, TextureFormat depthStencilFormat,
         ReadOnlyMemory<VertexBufferLayoutDesc> vertexLayouts, CompareFunction depthCompare = CompareFunction.Less,
         string? vertexEntryPoint = null, CullMode cullMode = CullMode.None, string? fragmentEntryPoint = null,
-        FrontFace frontFace = FrontFace.CounterClockwise) =>
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        uint sampleCount = 1) =>
         CreatePipeline(program, ColorFormat, cullMode: cullMode, frontFace: frontFace);
 
     public void DestroyPipeline(PipelineHandle handle)

@@ -29,9 +29,11 @@ public sealed partial class BrowserRenderer
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
         FrontFace frontFace = FrontFace.CounterClockwise,
-        ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
+        ReadOnlyMemory<TextureFormat> additionalColorFormats = default,
+        uint sampleCount = 1)
     {
         ThrowIfDisposed();
+        PipelineDesc.RequireSampleCount(sampleCount, SupportsMultisampling);
         if (additionalColorFormats.Length >= RenderPassDesc.MaxColorAttachments)
             throw new ArgumentException(
                 $"At most {RenderPassDesc.MaxColorAttachments} color targets per pipeline (got {additionalColorFormats.Length + 1}).",
@@ -67,7 +69,7 @@ public sealed partial class BrowserRenderer
             json.Append(",\"colorFormats\":[\"").Append(FormatName(colorFormat)).Append('"');
             foreach (var format in additionalColorFormats.Span)
                 json.Append(",\"").Append(FormatName(format)).Append('"');
-            json.Append("],\"blend\":").Append((int)blend);
+            json.Append("],\"blend\":").Append((int)blend).Append(",\"samples\":").Append(sampleCount);
             AppendPrimitive(json, topology, stripIndexFormat, cullMode, frontFace);
             AppendDepthState(json, depthStencilFormat, depthWriteEnabled, depthCompare);
             AppendVertexLayouts(json, vertexLayouts);
@@ -92,9 +94,11 @@ public sealed partial class BrowserRenderer
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
         string? fragmentEntryPoint = null,
-        FrontFace frontFace = FrontFace.CounterClockwise)
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        uint sampleCount = 1)
     {
         ThrowIfDisposed();
+        PipelineDesc.RequireSampleCount(sampleCount, SupportsMultisampling);
 
         var vsModule = SelectModule(program, ShaderStage.Vertex, vertexEntryPoint);
         if (vsModule is null)
@@ -122,7 +126,7 @@ public sealed partial class BrowserRenderer
                 json.Append(",\"fs\":").Append(AcquireShaderModule(fsModule, shaders)).Append(",\"fsEntry\":");
                 AppendJsonString(json, fsModule.EntryPoint);
             }
-            json.Append(",\"colorFormats\":[],\"blend\":0");
+            json.Append(",\"colorFormats\":[],\"blend\":0,\"samples\":").Append(sampleCount);
             AppendPrimitive(json, PrimitiveTopology.TriangleList, IndexFormat.Uint16, cullMode, frontFace);
             AppendDepthState(json, depthStencilFormat, depthWriteEnabled: true, depthCompare);
             AppendVertexLayouts(json, vertexLayouts.Span);

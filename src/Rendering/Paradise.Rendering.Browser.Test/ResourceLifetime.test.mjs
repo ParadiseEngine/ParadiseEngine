@@ -162,6 +162,23 @@ test('a depth-only fragment stage writes no colour target, and a colour pipeline
     } finally { shim.dispose(); }
 });
 
+test('a pipeline has the samples a pixel it was asked for, and one without', async () => {
+    const { shim } = await createFixture();
+    try {
+        shim.createPipeline(0, renderDescriptor);
+        shim.createPipeline(1, JSON.stringify({ ...JSON.parse(renderDescriptor), samples: 4 }));
+        // A depth-only one, as for the depth prepass of a multisampled pass.
+        shim.createPipeline(2, JSON.stringify({ ...JSON.parse(renderDescriptor), fs: -1, fsEntry: '', colorFormats: [], samples: 4 }));
+        await settled();
+        const samples = (slot) => shim.state.pipelines[slot].pipeline.descriptor.multisample.count;
+
+        assert.equal(samples(0), 1);
+        assert.equal(samples(1), 4);
+        assert.equal(samples(2), 4);
+        assert.equal(shim.state.pipelines[2].pipeline.descriptor.fragment, undefined);
+    } finally { shim.dispose(); }
+});
+
 test('a pass record begins a pass with every colour attachment it holds, then its depth', async () => {
     const { shim } = await createFixture();
     try {
@@ -175,10 +192,11 @@ test('a pass record begins a pass with every colour attachment it holds, then it
         shim.state.textureViews[3] = 'gbuffer0';
         shim.state.textureViews[5] = 'gbuffer1';
         shim.state.textureViews[7] = 'depthLayer';
+        shim.state.textureViews[9] = 'resolved';
 
         // Mirrors BrowserRenderer.EncodePass: the colour count, the depth attachment from byte 4,
-        // then a 28-byte slot per colour attachment from byte 28.
-        const passStride = 256;
+        // then a 32-byte slot per colour attachment from byte 28, which ends with the view it resolves into.
+        const passStride = 288;
         const frame = new Uint8Array(passStride + 2 * 48);
         const dv = new DataView(frame.buffer);
         dv.setUint32(0, 3, true);
@@ -189,12 +207,14 @@ test('a pass record begins a pass with every colour attachment it holds, then it
         dv.setUint32(20, 0, true);
         dv.setFloat32(24, 1, true);
         const views = [-1, 3, 5];
+        const resolves = [-1, -1, 9];
         for (let slot = 0; slot < 3; slot++) {
-            const c = 28 + slot * 28;
+            const c = 28 + slot * 32;
             dv.setUint32(c, slot === 0 ? 1 : 0, true);
             dv.setUint32(c + 4, 0, true);
             dv.setInt32(c + 8, views[slot], true);
             dv.setFloat32(c + 12, slot / 4, true);
+            dv.setInt32(c + 28, resolves[slot], true);
         }
         // BeginPass 0, then EndPass.
         dv.setUint8(passStride, 0);
@@ -207,6 +227,8 @@ test('a pass record begins a pass with every colour attachment it holds, then it
         assert.deepEqual(pass.colorAttachments.map(attachment => attachment.view), ['backbuffer', 'gbuffer0', 'gbuffer1']);
         assert.deepEqual(pass.colorAttachments.map(attachment => attachment.loadOp), ['clear', 'load', 'load']);
         assert.deepEqual(pass.colorAttachments.map(attachment => attachment.clearValue.r), [0, 0.25, 0.5]);
+        // Only a multisampled attachment names a view to be averaged into.
+        assert.deepEqual(pass.colorAttachments.map(attachment => attachment.resolveTarget), [undefined, undefined, 'resolved']);
         assert.equal(pass.depthStencilAttachment.view, 'depthLayer');
         assert.equal(pass.depthStencilAttachment.depthLoadOp, 'clear');
         assert.equal(pass.depthStencilAttachment.depthClearValue, 1);

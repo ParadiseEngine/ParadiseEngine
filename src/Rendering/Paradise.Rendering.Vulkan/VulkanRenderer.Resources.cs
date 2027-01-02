@@ -175,6 +175,10 @@ public sealed unsafe partial class VulkanRenderer
                 $"Texture format '{desc.Format}' requires {required} texture compression, which this device did not grant. " +
                 "Check SupportedTextureCompression and upload a supported format instead.");
 
+        if (desc.SampleCount > 1)
+            throw new NotSupportedException(
+                $"This backend's textures have one sample per pixel (asked for {desc.SampleCount}); check IRenderer.SupportsMultisampling.");
+
         var depth = VulkanFormats.IsDepth(desc.Format);
         var format = VulkanFormats.ToVk(desc.Format, _device.DepthStencilFormat);
         var is3D = desc.Dimension == TextureDimension.D3;

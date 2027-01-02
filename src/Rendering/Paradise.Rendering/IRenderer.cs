@@ -89,6 +89,11 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// <summary>True when <see cref="CreateMeshPipeline"/> and <see cref="RenderCommandKind.DrawMeshTasks"/> work.</summary>
     bool SupportsMeshShaders => false;
 
+    /// <summary>True when a pipeline and the attachments it draws into may have four samples per pixel, which
+    /// <see cref="ColorAttachmentDesc.ResolveView"/> averages into a single-sampled texture.</summary>
+    /// <remarks>WebGPU guarantees one and four samples for every format a pass can render to, and no other count.</remarks>
+    bool SupportsMultisampling => false;
+
     /// <summary>True when compute shaders may use subgroup (wave) operations: ballot, broadcast, arithmetic and
     /// shuffle within <see cref="SubgroupSize"/> invocations.</summary>
     bool SupportsSubgroupOperations => false;
@@ -145,6 +150,9 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// fragment stage writes as <c>SV_Target1</c> onward, for a pass with as many attachments; every
     /// target takes <paramref name="blend"/>. At most
     /// <see cref="RenderPassDesc.MaxColorAttachments"/> targets in all.</param>
+    /// <param name="sampleCount">Samples per pixel of every attachment of the passes it draws in, the depth
+    /// attachment included: 1, or 4 where <see cref="SupportsMultisampling"/>. A fragment stage chooses which of
+    /// them a fragment covers with <c>SV_Coverage</c>.</param>
     PipelineHandle CreatePipeline(
         in ShaderProgramDesc program,
         TextureFormat colorFormat,
@@ -158,7 +166,8 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
         FrontFace frontFace = FrontFace.CounterClockwise,
-        ReadOnlyMemory<TextureFormat> additionalColorFormats = default);
+        ReadOnlyMemory<TextureFormat> additionalColorFormats = default,
+        uint sampleCount = 1);
 
     /// <summary>Build a depth-only pipeline, with no color target, such as a shadow caster's.</summary>
     /// <param name="vertexLayouts">Overrides the program's reflected vertex layout, so a caster whose
@@ -166,6 +175,8 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// <param name="fragmentEntryPoint">A fragment stage that only discards, for alpha-tested casters;
     /// null builds the pipeline without one.</param>
     /// <param name="frontFace">The winding of a front face; clockwise for a mirrored draw.</param>
+    /// <param name="sampleCount">Samples per pixel of the depth attachment it draws into: 1, or 4 where
+    /// <see cref="SupportsMultisampling"/>, as for a depth prepass of a multisampled pass.</param>
     PipelineHandle CreateDepthOnlyPipeline(
         in ShaderProgramDesc program,
         TextureFormat depthStencilFormat,
@@ -174,7 +185,8 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
         string? fragmentEntryPoint = null,
-        FrontFace frontFace = FrontFace.CounterClockwise);
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        uint sampleCount = 1);
 
     /// <summary>Destroy a pipeline.</summary>
     void DestroyPipeline(PipelineHandle handle);
@@ -192,7 +204,7 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
 
     /// <summary>Build a mesh-shading pipeline: an optional task stage, a mesh stage and a fragment stage.</summary>
     /// <remarks>Requires <see cref="SupportsMeshShaders"/>. Entry points select among modules as in
-    /// <see cref="CreatePipeline(in ShaderProgramDesc, TextureFormat, PrimitiveTopology, IndexFormat, TextureFormat?, BlendMode, bool, CompareFunction, string?, string?, CullMode, FrontFace, ReadOnlyMemory{TextureFormat})"/>;
+    /// <see cref="CreatePipeline(in ShaderProgramDesc, TextureFormat, PrimitiveTopology, IndexFormat, TextureFormat?, BlendMode, bool, CompareFunction, string?, string?, CullMode, FrontFace, ReadOnlyMemory{TextureFormat}, uint)"/>;
     /// a null <paramref name="taskEntryPoint"/> builds no task stage.</remarks>
     PipelineHandle CreateMeshPipeline(
         in ShaderProgramDesc program,

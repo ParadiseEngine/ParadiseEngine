@@ -62,7 +62,8 @@ internal sealed class RecordingRenderer : IRenderer
         IndexFormat stripIndexFormat = IndexFormat.Uint16, TextureFormat? depthStencilFormat = null, BlendMode blend = BlendMode.Opaque,
         bool depthWriteEnabled = true, CompareFunction depthCompare = CompareFunction.Less, string? fragmentEntryPoint = null,
         string? vertexEntryPoint = null, CullMode cullMode = CullMode.None,
-        FrontFace frontFace = FrontFace.CounterClockwise, ReadOnlyMemory<TextureFormat> additionalColorFormats = default)
+        FrontFace frontFace = FrontFace.CounterClockwise, ReadOnlyMemory<TextureFormat> additionalColorFormats = default,
+        uint sampleCount = 1)
     {
         var handle = new PipelineHandle(Next(), 1);
         LivePipelines.Add(handle);
@@ -73,7 +74,8 @@ internal sealed class RecordingRenderer : IRenderer
     public PipelineHandle CreateDepthOnlyPipeline(
         in ShaderProgramDesc program, TextureFormat depthStencilFormat, ReadOnlyMemory<VertexBufferLayoutDesc> vertexLayouts,
         CompareFunction depthCompare = CompareFunction.Less, string? vertexEntryPoint = null, CullMode cullMode = CullMode.None,
-        string? fragmentEntryPoint = null, FrontFace frontFace = FrontFace.CounterClockwise) => throw new NotSupportedException();
+        string? fragmentEntryPoint = null, FrontFace frontFace = FrontFace.CounterClockwise,
+        uint sampleCount = 1) => throw new NotSupportedException();
 
     public void DestroyPipeline(PipelineHandle handle) => LivePipelines.Remove(handle);
 

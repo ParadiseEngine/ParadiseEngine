@@ -134,6 +134,9 @@ public sealed partial class BrowserRenderer : IRenderer, IDisposable
     /// the backbuffer must use.</summary>
     public TextureFormat ColorFormat { get; }
 
+    /// <inheritdoc/>
+    public bool SupportsMultisampling => true;
+
     /// <summary>The <c>texture-compression-bc</c>, <c>-etc2</c> and <c>-astc</c> features the
     /// adapter offered, all of which the device requests. Desktop adapters, Apple silicon Macs
     /// included, typically offer BC; mobile adapters typically offer ETC2 and ASTC.</summary>

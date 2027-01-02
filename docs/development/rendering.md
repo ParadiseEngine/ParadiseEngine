@@ -1613,6 +1613,16 @@ Preserve these contracts:
   backends; a pipeline names the formats of attachments 1 and up with
   `CreatePipeline(additionalColorFormats:)`, and every target takes its blend. Mind WebGPU's
   `maxColorAttachmentBytesPerSample` (32 by default): HDR plus two `Rgba32Float` targets exceed it.
+- A pass may have four samples a pixel where `IRenderer.SupportsMultisampling`: the WebGPU backends, not Vulkan,
+  which refuses a texture, a pipeline or a resolve of more than one. Its attachments are textures of `SampleCount` 4,
+  the depth attachment included, its pipelines come from `CreatePipeline(sampleCount: 4)` and, for a depth prepass,
+  `CreateDepthOnlyPipeline(sampleCount: 4)`, and
+  `PassBuilder.Resolve(slot, target)` (`ColorAttachmentDesc.ResolveView`) averages a color attachment into a
+  single-sampled texture of its size and format as the pass ends. The pass is that texture's producer; the samples
+  themselves are discarded unless a later pass loads or reads them, so on a tiled GPU they never leave the tile. A
+  pass resolves into a texture it writes in no other way, and the graph refuses anything else by name.
+  There is no alpha-to-coverage, which would write the alpha it reads: a fragment stage that returns `SV_Coverage`
+  picks its samples itself and writes what it likes.
 - A probe stores the mean of the radiance around it and three times the mean of radiance times
   direction; a surface reads irradiance over π as `m + ⅔ v·n`. The factors 3 and ⅔ belong
   together and assume ray directions that average to zero with outer products averaging to a
