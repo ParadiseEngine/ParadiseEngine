@@ -225,6 +225,16 @@ internal sealed class MaterialTable : IDisposable
         if (_buffer.IsValid) _renderer.UpdateBuffer<byte>(_buffer, RecordOffset(record) + ParametersOffset, bytes);
     }
 
+    /// <summary>Writes a record's two blocks of the engine's again, in place, as <see cref="SetParameters"/> does the program's own.</summary>
+    public void SetUniforms(int record, in MaterialUniformsGpu uniforms, in ExtendedMaterialUniformsGpu extended)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ref var stored = ref _records[record];
+        stored.Uniforms = uniforms;
+        stored.Extended = extended;
+        if (_buffer.IsValid) _renderer.UpdateBuffer<MaterialRecordGpu>(_buffer, RecordOffset(record), MemoryMarshal.CreateReadOnlySpan(ref stored, 1));
+    }
+
     /// <summary>Has slot <paramref name="slot"/> of a record name another texture; false, changing nothing, when the
     /// table has no place for it.</summary>
     /// <remarks>The slot the record leaves holds white from here on, and waits like any freed one.</remarks>

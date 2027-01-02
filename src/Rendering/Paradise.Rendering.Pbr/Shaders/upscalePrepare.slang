@@ -22,6 +22,11 @@ struct UpscalePrepareUniforms
 [[vk::binding(7, 0)]] [format("rgba16f")] WTexture2D<float4> preparedMotion; // xy motion in UV, z how far its history is in doubt, w the share of it to keep
 [[vk::binding(8, 0)]] [format("rgba16f")] WTexture2D<float4> savedSurface; // view distance (0 for the sky), how far the history's brightness and its pattern are off, speed
 [[vk::binding(9, 0)]] Texture2D<float4> historyColor; // the output-size history the resolve is about to read
+#ifdef PARADISE_SURFACE_HISTORY
+[[vk::binding(10, 0)]] Texture2D<float4> surfaceHistory;
+[[vk::binding(11, 0)]] Texture2D<float4> previousSurfaceHistory;
+#include "Common/surfaceHistoryRead.slang"
+#endif
 
 // Speeds are in output pixels a frame. A blended surface does not say how it moves, so what it leaves starts anew.
 static const float BlendedSpeed = 63.0;
@@ -118,7 +123,13 @@ void prepareMotion(uint3 dispatchId : SV_DispatchThreadID)
     }
 
     float2 uv = (float2(nearest) + 0.5) * prepare.screen.xy;
+#ifdef PARADISE_SURFACE_HISTORY
+    // A pattern that moves over a surface uncovers nothing: speeds are compared without it.
+    float2 surfaceMotion = motionTexture.Load(int3(nearest, 0)).xy;
+    float4 motion = historyMotion(nearest);
+#else
     float4 motion = motionTexture.Load(int3(nearest, 0));
+#endif
     bool sky = depth <= 0.0;
     bool blended = !sky && isBlended(nearest, depth, motion.w);
     if (sky) motion = cameraMotion(prepare.skyToPrevious, uv, 0.5);
@@ -135,7 +146,13 @@ void prepareMotion(uint3 dispatchId : SV_DispatchThreadID)
     }
 
     motion.xy -= prepare.parameters.xy;
+#ifdef PARADISE_SURFACE_HISTORY
+    if (sky || blended) surfaceMotion = motion.xy;
+    else surfaceMotion -= prepare.parameters.xy;
+    float speed = blended ? BlendedSpeed : min(length(surfaceMotion * prepare.outputPixels), BlendedSpeed - 1.0);
+#else
     float speed = blended ? BlendedSpeed : min(length(motion.xy * prepare.outputPixels), BlendedSpeed - 1.0);
+#endif
     float2 off = float2(0.0);
     float keep = 0.0;
     float doubt = 0.0;
@@ -170,6 +187,9 @@ void prepareMotion(uint3 dispatchId : SV_DispatchThreadID)
         off = lerp(previousSurface.SampleLevel(linearSampler, previousUv, 0.0).yz, now, float2(0.15, 0.1));
         doubt = smoothstep(0.06, 0.2, abs(off.x));
         keep *= 1.0 - 0.95 * smoothstep(0.4, 0.5, off.y);
+#ifdef PARADISE_SURFACE_HISTORY
+        keep *= historyShare(pixel, previousPixel, last);
+#endif
     }
     float ownDepth = captureDepthTexture.Load(int3(pixel, 0)).r;
     float ownDistance = ownDepth > 0.0 ? viewDistance(prepare.inverseProjection, (float2(pixel) + 0.5) * prepare.screen.xy, ownDepth) : 0.0;

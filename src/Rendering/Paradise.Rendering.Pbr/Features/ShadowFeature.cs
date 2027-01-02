@@ -554,7 +554,8 @@ public sealed partial class ShadowFeature : IRenderFeature, IEngineProgramUser
             if (!draw.CastsShadow) continue;
             _cache.AddCaster(draw.Instance, draw.Primitive, in objects[draw.ObjectIndex].Model,
                 _ctx.Materials.Displaces(draw.Primitive.MaterialId),
-                recut: cameraMoved && _ctx.Materials.CoverageFollowsCamera(draw.Primitive.MaterialId),
+                recut: (cameraMoved && _ctx.Materials.CoverageFollowsCamera(draw.Primitive.MaterialId))
+                    || (_ctx.Materials.HasHistories && _ctx.Materials.CoverageShifted(draw.Primitive.MaterialId)),
                 anySize: _size.Active && !draw.Instance.CullWhenSmall);
         }
         _cache.EndCasters();

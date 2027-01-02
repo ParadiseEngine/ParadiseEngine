@@ -13,6 +13,12 @@ struct TemporalUniforms
 [[vk::binding(5, 0)]] Texture2D<float4> historyDepthTexture;
 [[vk::binding(6, 0)]] [format("rgba16f")] WTexture2D<float4> resolvedColor;
 [[vk::binding(7, 0)]] [format("r32f")] WTexture2D<float> resolvedDepth;
+#ifdef PARADISE_SURFACE_HISTORY
+[[vk::binding(8, 0)]] Texture2D<float4> surfaceHistory;
+[[vk::binding(9, 0)]] Texture2D<float4> previousSurfaceHistory;
+[[vk::binding(10, 0)]] Texture2D<float4> motionDepthTexture;
+#include "Common/surfaceHistoryRead.slang"
+#endif
 
 float3 saneColor(float3 color)
 {
@@ -49,8 +55,15 @@ void resolve(uint3 dispatchId : SV_DispatchThreadID)
     if (any(pixel >= size)) return;
     float3 current = saneColor(currentColor.Load(int3(pixel, 0)).rgb);
     float currentDepth = captureDepthTexture.Load(int3(pixel, 0)).r;
+#ifdef PARADISE_SURFACE_HISTORY
+    float4 motion = historyMotion(pixel);
+    // A blended surface whose own history is followed is what the next frame must find here.
+    if (historyFollowed(pixel)) currentDepth = max(currentDepth, motionDepthTexture.Load(int3(pixel, 0)).r);
+    resolvedDepth.Store(pixel, currentDepth);
+#else
     resolvedDepth.Store(pixel, currentDepth);
     float4 motion = motionTexture.Load(int3(pixel, 0));
+#endif
     float2 uv = (float2(pixel) + 0.5) * temporal.screen.xy;
     float2 previousUv = uv - motion.xy;
     if (temporal.parameters.w < 0.5 || motion.w < 0.5 || !all(abs(motion) <= 65504.0)
@@ -115,5 +128,8 @@ void resolve(uint3 dispatchId : SV_DispatchThreadID)
     history = fromClipSpace(clamp(toClipSpace(history), minimum, maximum));
     float speed = length(motion.xy * temporal.screen.zw);
     float weight = temporal.parameters.x * lerp(1.0, 0.5, saturate(speed / 16.0));
+#ifdef PARADISE_SURFACE_HISTORY
+    weight *= (1.0 - historyReactivity(pixel)) * historyShare(pixel, int2(previousUv * temporal.screen.zw), size - 1);
+#endif
     resolvedColor.Store(pixel, float4(saneColor(lerp(current, history, weight)), 1.0));
 }

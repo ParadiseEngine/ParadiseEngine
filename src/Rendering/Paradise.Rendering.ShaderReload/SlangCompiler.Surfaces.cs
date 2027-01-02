@@ -10,6 +10,9 @@ public sealed partial class SlangCompiler
     /// looks for the same text.</summary>
     private const string NoVertexHook = "undefined identifier 'displace'";
 
+    /// <summary>The same for a file with no reproject hook.</summary>
+    private const string NoReprojectHook = "undefined identifier 'reproject'";
+
     /// <summary>What slangc reports for the probe of a file that names a field of the glTF material extensions, which
     /// <c>PbrSurface</c> has only in a layered program; <c>SlangSurfaceShaders.targets</c> looks for the same text.</summary>
     private const string NamesLayers = "is not a member of 'PbrSurface'";
@@ -41,6 +44,8 @@ public sealed partial class SlangCompiler
         var (exitCode, output) = Run(ProbeArguments(probe), cancellationToken);
         var displaces = exitCode == 0 || !output.Contains(NoVertexHook, StringComparison.Ordinal);
         var hook = displaces ? "#define PARADISE_SURFACE_DISPLACES" : "// No vertex hook.";
+        var reprojects = exitCode == 0 || !output.Contains(NoReprojectHook, StringComparison.Ordinal);
+        var history = reprojects ? "#define PARADISE_SURFACE_REPROJECTS" : "// No reproject hook.";
         // Every variant defines it itself, and slangc warns of a macro defined twice.
         string[] layered = output.Contains(NamesLayers, StringComparison.Ordinal) ? ["#define PARADISE_PBR_LAYERED_MATERIAL"] : [];
 
@@ -61,7 +66,7 @@ public sealed partial class SlangCompiler
         var depthVariants = PbrMaterialVariants.OfSurfaces.Where(static info => info.HasDepthProgram).ToDictionary(static info => info.Variant,
             info => Program(info.SurfaceDepthSuffix, "surfaceDepth.slang", [.. info.Defines.Select(static define => "#define " + define)]));
         var depth = Program(".depth", "surfaceDepth.slang", layered);
-        var motion = Program(".motion", "surfaceMotion.slang", layered);
+        var motion = Program(".motion", "surfaceMotion.slang", [.. layered, history]);
         var records = new Dictionary<PbrMaterialVariant, SlangShaderSource>();
         if (surface.Bindless && Manifest.EmitSpirv)
         {
@@ -70,13 +75,14 @@ public sealed partial class SlangCompiler
                 records.Add(info.Variant, Record(info.SurfaceSuffix, [.. info.Defines.Select(static define => "#define " + define)]));
         }
         var description = Path.Combine(root, surface.Name + ".surface.json");
-        WriteLines(description, $"{{ \"displaces\": {Flag(displaces)} }}");
+        WriteLines(description, $"{{ \"displaces\": {Flag(displaces)}, \"reprojects\": {Flag(reprojects)} }}");
         return new SlangSurfaceGeneration(surface, displaces, main, variants, depth, motion,
             [options, probe, main.Path, .. variants.Values.Concat(depthVariants.Values).Concat(records.Values).Select(static variant => variant.Path),
                 depth.Path, motion.Path, description])
         {
             DepthVariants = depthVariants,
             Records = records,
+            Reprojects = reprojects,
         };
     }
 
@@ -193,6 +199,9 @@ public sealed partial class SlangCompiler
 public sealed record SlangSurfaceGeneration(SlangSurfaceSource Surface, bool Displaces, SlangShaderSource Main,
     IReadOnlyDictionary<PbrMaterialVariant, SlangShaderSource> Variants, SlangShaderSource Depth, SlangShaderSource Motion, IReadOnlyList<string> Files)
 {
+    /// <summary>Whether the file defines the <c>reproject</c> hook, as its probe found.</summary>
+    public bool Reprojects { get; init; }
+
     /// <summary>The depth program as each variant that <see cref="PbrMaterialVariantInfo.HasDepthProgram"/>,
     /// <c>Shaders.&lt;name&gt;.extended.depth</c> say.</summary>
     public IReadOnlyDictionary<PbrMaterialVariant, SlangShaderSource> DepthVariants { get; init; } =
@@ -216,6 +225,7 @@ public sealed class SlangSurfaceCompilation
     {
         Surface = generation.Surface;
         Displaces = generation.Displaces;
+        Reprojects = generation.Reprojects;
         Main = main;
         Variants = variants;
         DepthVariants = depthVariants;
@@ -258,6 +268,9 @@ public sealed class SlangSurfaceCompilation
     /// <summary>Whether the file defines the vertex hook, as its probe found.</summary>
     public bool Displaces { get; }
 
+    /// <summary>Whether the file defines the <c>reproject</c> hook, as its probe found.</summary>
+    public bool Reprojects { get; }
+
     public SlangCompilation Main { get; }
 
     /// <summary>The main program's variants.</summary>
@@ -289,6 +302,7 @@ public sealed class SlangSurfaceCompilation
     public PbrSurfaceShader? Shader => Succeeded
         ? new PbrSurfaceShader(Main.Program!, Depth.Program!, Motion.Program!, Displaces) 
         {
+            Reprojects = Reprojects,
             Variants = Variants.ToDictionary(static variant => variant.Key, static variant => variant.Value.Program!),
             DepthVariants = DepthVariants.ToDictionary(static variant => variant.Key, static variant => variant.Value.Program!),
             Records = Records.ToDictionary(static variant => variant.Key, static variant => variant.Value.Program!),

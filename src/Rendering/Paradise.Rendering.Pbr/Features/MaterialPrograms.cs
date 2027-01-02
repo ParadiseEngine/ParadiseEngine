@@ -77,6 +77,7 @@ internal sealed partial class MaterialPrograms : IDisposable
     public void ProgramReplaced(string name, ShaderProgramDesc program)
     {
         if (_disposed) return;
+        HistoryReplaced(name, program);
         if (name == BuiltInProgram)
         {
             BuiltIn = ShaderPrograms.WithDynamicDrawRing(program);

@@ -93,7 +93,8 @@ public sealed class UpscalingFeature : IRenderFeature, IEngineProgramUser
         HistoryReady = _historyValid;
         var jitter = _ctx.ProjectionJitterUv * new Vector2(_ctx.RenderSize.Width, _ctx.RenderSize.Height);
         var inputs = new UpscalingInputs(source, frame.Graph.Texture(PbrTargets.Depth), motion,
-            moves ? frame.Graph.Texture(PbrTargets.MotionDepth) : default, jitter, _historyValid, _ctx.RenderSize, _ctx.OutputSize);
+            moves ? frame.Graph.Texture(PbrTargets.MotionDepth) : default, jitter, _historyValid, _ctx.RenderSize, _ctx.OutputSize,
+            frame.Blackboard.TryGet(SurfaceHistoryFrameData.Key, out var surfaces) ? surfaces : null);
         (_recorded, var other) = temporal ? (_temporal, _stretch) : (_stretch, _temporal);
         other.Release();
         frame.Blackboard.Advance(PbrResults.SceneColor, source, _recorded.AddPasses(frame, inputs));

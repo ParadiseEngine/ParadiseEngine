@@ -15,6 +15,9 @@ struct UpscaleUniforms
 [[vk::binding(3, 0)]] Texture2D<float4> historyColor;
 [[vk::binding(4, 0)]] SamplerState linearSampler;
 [[vk::binding(5, 0)]] [format("rgba16f")] WTexture2D<float4> upscaledColor;
+#ifdef PARADISE_SURFACE_HISTORY
+[[vk::binding(6, 0)]] Texture2D<float4> surfaceHistory;
+#endif
 
 // How fast a sample's weight falls with its distance from the pixel's centre, in output pixels squared.
 static const float Sharpness = 4.0;
@@ -163,6 +166,9 @@ void resolveUpscaled(uint3 dispatchId : SV_DispatchThreadID)
         history = fromClipSpace(lerp(value, bounded, 1.0 - settled));
         // Every frame of motion filters the history once more, so a moving pixel keeps less of it.
         float limit = upscale.mostSamples * lerp(1.0, 0.07, saturate(speed * 3.5)) * lerp(1.0, 0.3, doubt);
+#ifdef PARADISE_SURFACE_HISTORY
+        limit *= 1.0 - saturate(surfaceHistory.SampleLevel(linearSampler, position * upscale.render.xy, 0.0).w);
+#endif
         samples = min(previous.a, limit) * keep * lerp(1.0, inside, doubt);
     }
 

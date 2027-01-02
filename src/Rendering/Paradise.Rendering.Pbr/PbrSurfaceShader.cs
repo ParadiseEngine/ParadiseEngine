@@ -13,6 +13,10 @@ namespace Paradise.Rendering.Pbr;
 /// <param name="Displaces">Whether the file defines the vertex hook, as the build found.</param>
 public sealed record PbrSurfaceShader(ShaderProgramDesc Main, ShaderProgramDesc Depth, ShaderProgramDesc Motion, bool Displaces)
 {
+    /// <summary>Whether the file defines the <c>reproject</c> hook, as the build found: every material of the surface then says something
+    /// of its past (<see cref="PbrHistory"/>).</summary>
+    public bool Reprojects { get; init; }
+
     /// <summary><see cref="Main"/> compiled as each of <see cref="PbrMaterialVariants.OfSurfaces"/>, which draws the surface's materials
     /// that need it.</summary>
     /// <remarks>A variant the surface was built without is absent, and its materials draw through another or <see cref="Main"/>.</remarks>
@@ -45,9 +49,12 @@ public sealed record PbrSurfaceShader(ShaderProgramDesc Main, ShaderProgramDesc 
             ?? throw new InvalidOperationException(
                 $"'{assembly.GetName().Name}' embeds no surface shader '{logicalNamePrefix}' ({manifestName}); " +
                 "list the file as a SlangSurfaceShader item.");
-        bool displaces;
+        bool displaces, reprojects;
         using (var document = JsonDocument.Parse(manifest))
+        {
             displaces = document.RootElement.GetProperty("displaces").GetBoolean();
+            reprojects = document.RootElement.TryGetProperty("reprojects", out var hook) && hook.GetBoolean();
+        }
         bool Embeds(string suffix) => assembly.GetManifestResourceInfo(logicalNamePrefix + suffix + ".reflection.json") is not null;
         var records = PbrMaterialVariants.OfSurfaces
             .Where(info => Embeds(info.SurfaceRecordSuffix))
@@ -60,6 +67,7 @@ public sealed record PbrSurfaceShader(ShaderProgramDesc Main, ShaderProgramDesc 
             ShaderProgramLoader.Load(assembly, logicalNamePrefix + ".motion"),
             displaces)
         {
+            Reprojects = reprojects,
             Variants = PbrMaterialVariants.OfSurfaces
                 .Where(info => Embeds(info.SurfaceSuffix))
                 .ToDictionary(static info => info.Variant, info => ShaderProgramLoader.Load(assembly, logicalNamePrefix + info.SurfaceSuffix)),

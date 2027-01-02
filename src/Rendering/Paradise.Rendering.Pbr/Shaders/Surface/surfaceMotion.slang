@@ -1,6 +1,6 @@
 // The motion-vector program of a displacing surface: motionVectors.slang over the game's vertex
 // hook, run twice a vertex, once where it is and once where it was, at the previous frame's time.
-// A surface that does not displace draws its motion with the stock program.
+// A surface that does not displace draws its motion with the stock program. The surface history's entries come with it.
 #include "Surface/surfaceCommon.slang"
 
 struct SurfaceMotionDraw
@@ -105,3 +105,5 @@ float4 fragmentMain(SurfaceMotionVaryings input) : SV_Target
     if (previousNdc.z < 0.0 || previousNdc.z > 1.0) return float4(0.0);
     return float4((currentNdc.xy - previousNdc.xy) * float2(0.5, -0.5), previousNdc.z, 1.0);
 }
+
+#include "Surface/surfaceHistory.slang"

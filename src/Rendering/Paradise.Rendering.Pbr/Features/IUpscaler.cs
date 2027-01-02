@@ -10,8 +10,9 @@ namespace Paradise.Rendering.Pbr;
 /// <param name="MotionDepth">The depth of what wrote <paramref name="Motion"/>, blended surfaces included; valid with it.</param>
 /// <param name="JitterPixels">The camera's offset this frame in render pixels, from the top left.</param>
 /// <param name="HistoryValid">Whether the frame before this one left a history that may be read.</param>
+/// <param name="Surfaces">What materials say of their past, this frame and the one before (<see cref="PbrHistory"/>); null in a frame where none does.</param>
 internal readonly record struct UpscalingInputs(GraphTexture Color, GraphTexture Depth, GraphTexture Motion, GraphTexture MotionDepth,
-    Vector2 JitterPixels, bool HistoryValid, FrameSize RenderSize, FrameSize OutputSize);
+    Vector2 JitterPixels, bool HistoryValid, FrameSize RenderSize, FrameSize OutputSize, SurfaceHistoryFrameData? Surfaces = null);
 
 /// <summary>Rebuilds the scene's color at the output size: what <see cref="UpscalingFeature"/> runs between the two sizes.</summary>
 internal interface IUpscaler : IEngineProgramUser, IDisposable

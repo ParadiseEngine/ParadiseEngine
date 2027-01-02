@@ -12,17 +12,19 @@
       Shaders.<Name>.depth         the depth + normal prepass and the shadow casters (surfaceDepth.slang)
       Shaders.<Name>.<variant>.depth  the depth program under the defines of a variant marked Depth, whose textures may be
                                    read elsewhere than the base's, and with them the opacity that cuts a material out
-      Shaders.<Name>.motion        the motion vectors of a displacing surface (surfaceMotion.slang)
+      Shaders.<Name>.motion        the motion vectors of a displacing surface, and the surface history of every one that says
+                                   something of its past (surfaceMotion.slang, surfaceHistory.slang)
       Shaders.<Name>.bindless and Shaders.<Name>.<variant>.bindless
                                    for an item marked Bindless="true", where SlangEmitSpirv is on: the main pass and its
                                    variants once more under PARADISE_PBR_BINDLESS_MATERIAL (surfaceBindless.slang), SPIR-V
                                    alone, which read a material from its record where the backend has bindless tables. The
                                    file must read the material through the accessors of Common/material.slang.
-      Shaders.<Name>.surface.json  what the file defines: {"displaces": true|false}
+      Shaders.<Name>.surface.json  what the file defines: {"displaces": true|false, "reprojects": true|false}
 
     PbrSurfaceShader.Load reads them. Whether the file defines the vertex hook is learnt by compiling
     it before Surface/surfaceProbe.slang; where it does, every program is compiled with
-    PARADISE_SURFACE_DISPLACES. The same compile finds a file that names one of PbrSurface's fields of
+    PARADISE_SURFACE_DISPLACES. It tells of the reproject hook too, for which the motion program alone is compiled with
+    PARADISE_SURFACE_REPROJECTS. The same compile finds a file that names one of PbrSurface's fields of
     the glTF material extensions, which exist only under PARADISE_PBR_LAYERED_MATERIAL
     (Common/surface.slang): its programs are compiled with that too, as every variant is. Names share the
     SlangShader outputs' namespace, so a surface's file name must differ from every other shader's of the
@@ -143,6 +145,11 @@
       <_SlangSurfaceDisplaces Condition="'$(_SlangSurfaceProbeExit)' != '0' And '$(_SlangSurfaceNoHook)' == 'True'">false</_SlangSurfaceDisplaces>
       <_SlangSurfaceHook Condition="'$(_SlangSurfaceDisplaces)' == 'true'">#define PARADISE_SURFACE_DISPLACES</_SlangSurfaceHook>
       <_SlangSurfaceHook Condition="'$(_SlangSurfaceDisplaces)' != 'true'">// No vertex hook.</_SlangSurfaceHook>
+      <_SlangSurfaceNoHistory>$(_SlangSurfaceProbeOutput.Contains("undefined identifier 'reproject'"))</_SlangSurfaceNoHistory>
+      <_SlangSurfaceReprojects>true</_SlangSurfaceReprojects>
+      <_SlangSurfaceReprojects Condition="'$(_SlangSurfaceProbeExit)' != '0' And '$(_SlangSurfaceNoHistory)' == 'True'">false</_SlangSurfaceReprojects>
+      <_SlangSurfaceHistory Condition="'$(_SlangSurfaceReprojects)' == 'true'">#define PARADISE_SURFACE_REPROJECTS</_SlangSurfaceHistory>
+      <_SlangSurfaceHistory Condition="'$(_SlangSurfaceReprojects)' != 'true'">// No reproject hook.</_SlangSurfaceHistory>
       <!-- A misspelt field reads the same, and the programs' compiles report it. -->
       <_SlangSurfaceLayered>$(_SlangSurfaceProbeOutput.Contains("is not a member of 'PbrSurface'"))</_SlangSurfaceLayered>
       <!-- The variants take the hook alone: each defines the layers itself, and slangc warns of a macro defined twice. -->
@@ -160,7 +167,7 @@
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).depth.slang" Overwrite="true" WriteOnlyWhenDifferent="true"
                       Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceDepth.slang&quot;" />
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).motion.slang" Overwrite="true" WriteOnlyWhenDifferent="true"
-                      Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceMotion.slang&quot;" />
+                      Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);$(_SlangSurfaceHistory);#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceMotion.slang&quot;" />
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).bindless.slang" Overwrite="true" WriteOnlyWhenDifferent="true"
                       Condition="'$(_SlangSurfaceBindless)' == 'true'"
                       Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceDefine);#define PARADISE_PBR_BINDLESS_MATERIAL;#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceBindless.slang&quot;" />
@@ -168,7 +175,7 @@
                       Condition="'$(_SlangSurfaceBindless)' == 'true'"
                       Lines="$(_SlangSurfaceHeader);$(_SlangSurfaceHook);%(SlangSurfaceVariant.Lines);#define PARADISE_PBR_BINDLESS_MATERIAL;#include &quot;$(_SlangSurfaceSource)&quot;;#include &quot;Surface/surfaceBindless.slang&quot;" />
     <WriteLinesToFile File="$(_SlangSurfaceDir)/$(_SlangSurfaceName).surface.json" Overwrite="true"
-                      Lines="{ &quot;displaces&quot;: $(_SlangSurfaceDisplaces) }" />
+                      Lines="{ &quot;displaces&quot;: $(_SlangSurfaceDisplaces), &quot;reprojects&quot;: $(_SlangSurfaceReprojects) }" />
   </Target>
 
   <Target Name="_AddSlangSurfaceManifests"

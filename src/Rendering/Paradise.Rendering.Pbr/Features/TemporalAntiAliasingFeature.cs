@@ -17,6 +17,11 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
     private ComputePipelineHandle _resolvePipeline;
     private BufferHandle _uniformBuffer;
     private BindGroupLayoutDesc _layout = null!;
+    // The resolve of a frame in which a material says something of its past (SurfaceHistoryFrameData).
+    private ComputePipelineHandle _historyPipeline;
+    private BindGroupLayoutDesc _historyLayout = null!;
+    private bool _surfaces;
+    private readonly GraphBinding[] _bindings = new GraphBinding[11];
     private PbrScene? _scene;
     private TaaSettings? _settings;
     private ulong _version;
@@ -111,12 +116,14 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
         };
         _ctx.Renderer.UpdateBuffer<TemporalUniformsGpu>(_uniformBuffer, 0, MemoryMarshal.CreateReadOnlySpan(ref uniforms, 1));
         var graph = frame.Graph;
+        _surfaces = frame.Blackboard.TryGet(SurfaceHistoryFrameData.Key, out var surfaces);
+        if (_surfaces) EnsureHistoryPipeline();
         var output = graph.Texture(s_historyColor[_writeIndex]);
         var outputDepth = graph.Texture(s_historyDepth[_writeIndex]);
         graph.AddComputePass("Taa.Resolve", RenderPassEvent.BeforePost)
             // Both outputs are next frame's history, including when Composite is switched off.
             .NeverCull()
-            .BindGroup(0, "PbrTaaResolve", _layout,
+            .BindGroup(0, "PbrTaaResolve", _surfaces ? _historyLayout : _layout, With(graph, surfaces,
             [
                 GraphBinding.Buffer(0, _uniformBuffer, 0, (ulong)Unsafe.SizeOf<TemporalUniformsGpu>()),
                 GraphBinding.Texture(1, source),
@@ -126,9 +133,28 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
                 GraphBinding.Texture(5, graph.Texture(s_historyDepth[1 - _writeIndex])),
                 GraphBinding.StorageTexture(6, output),
                 GraphBinding.StorageTexture(7, outputDepth),
-            ])
+            ]))
             .Record(this, Record);
         frame.Blackboard.Advance(PbrResults.SceneColor, source, output);
+    }
+
+    private ReadOnlySpan<GraphBinding> With(FrameGraph graph, in SurfaceHistoryFrameData surfaces, ReadOnlySpan<GraphBinding> bindings)
+    {
+        bindings.CopyTo(_bindings);
+        if (!_surfaces) return _bindings.AsSpan(0, bindings.Length);
+        _bindings[8] = GraphBinding.Texture(8, surfaces.Current);
+        _bindings[9] = GraphBinding.Texture(9, surfaces.Previous);
+        _bindings[10] = GraphBinding.Texture(10, graph.Texture(PbrTargets.MotionDepth));
+        return _bindings;
+    }
+
+    private void EnsureHistoryPipeline()
+    {
+        if (_historyPipeline.IsValid) return;
+        var program = _ctx.Shaders.Load(HistoryProgram);
+        ShaderStruct.VerifyUniform<TemporalUniformsGpu>(program, "temporal");
+        _historyLayout = ShaderPrograms.FindGroup(program, 0);
+        _historyPipeline = _ctx.Renderer.CreateComputePipeline(program);
     }
 
     void IEngineProgramUser.WarmUp() => EnsureResources();
@@ -155,7 +181,7 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
 
     private static void Record(TemporalAntiAliasingFeature self, ref PassRecording pass, int _)
     {
-        pass.Encoder.SetComputePipeline(self._resolvePipeline);
+        pass.Encoder.SetComputePipeline(self._surfaces ? self._historyPipeline : self._resolvePipeline);
         pass.SetBindGroup(0);
         pass.Encoder.Dispatch(new DispatchCommand((self._ctx.RenderSize.Width + 7) / 8, (self._ctx.RenderSize.Height + 7) / 8, 1));
         self._recorded = true;
@@ -172,9 +198,12 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
     }
 
     private const string Program = "Shaders.taa";
+    private const string HistoryProgram = "Shaders.taaHistory";
 
     void IEngineProgramUser.ProgramReplaced(string name, ShaderProgramDesc program)
     {
+        if (name == HistoryProgram && _historyPipeline.IsValid)
+            EnginePrograms.Swap(_ctx.Renderer, ref _historyPipeline, _ctx.Renderer.CreateComputePipeline(program));
         if (name != Program || _program is null) return;
         EnginePrograms.Swap(_ctx.Renderer, ref _resolvePipeline, _ctx.Renderer.CreateComputePipeline(program));
         _program = program;
@@ -184,6 +213,7 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
     {
         if (_program is null) return;
         _ctx.Renderer.DestroyComputePipeline(_resolvePipeline);
+        if (_historyPipeline.IsValid) _ctx.Renderer.DestroyComputePipeline(_historyPipeline);
         _ctx.Renderer.DestroyBuffer(_uniformBuffer);
     }
 }

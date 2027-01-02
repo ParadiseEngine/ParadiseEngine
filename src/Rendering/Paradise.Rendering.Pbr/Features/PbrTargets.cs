@@ -58,6 +58,9 @@ public static class PbrTargets
 
     internal const string MotionDepth = "PbrMotionDepth";
 
+    /// <summary>The surface history of this frame and of the one before, which change places every frame.</summary>
+    internal static readonly string[] SurfaceHistory = ["PbrSurfaceHistory0", "PbrSurfaceHistory1"];
+
     /// <summary>The two probe irradiance atlases (Rgba16Float octahedral tiles with a 1-texel
     /// border), alternating roles each frame: one is read, the other written.</summary>
     internal static readonly string[] GiIrradiance = ["PbrGiIrradiance0", "PbrGiIrradiance1"];
@@ -94,6 +97,10 @@ public static class PbrResults
 
     /// <summary>Opaque motion in top-left-origin UVs, including projection jitter: reproject with uv − xy.</summary>
     public const string MotionVectors = "Pbr.MotionVectors";
+
+    /// <summary>What materials say of their past, published in frames that show one that does (Rgba16Float: xy and z as
+    /// <see cref="MotionVectors"/> has them, to be used in their place where z is above 0; w reactivity, which can pass 1).</summary>
+    public const string SurfaceHistory = "Pbr.SurfaceHistory";
 
     /// <summary>Bloom mip 0, published only in frames the chain runs.</summary>
     public const string Bloom = "Pbr.Bloom";
