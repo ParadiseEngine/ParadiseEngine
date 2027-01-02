@@ -59,9 +59,11 @@ public sealed partial class VulkanRenderer
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
         string? fragmentEntryPoint = null,
-        FrontFace frontFace = FrontFace.CounterClockwise)
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        uint sampleCount = 1)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        PipelineDesc.RequireSampleCount(sampleCount, supportsMultisampling: false);
         var started = Stopwatch.GetTimestamp();
         var built = _pipelines.Built;
         var vertex = SelectModule(program, ShaderStage.Vertex, vertexEntryPoint, "vertex")!;

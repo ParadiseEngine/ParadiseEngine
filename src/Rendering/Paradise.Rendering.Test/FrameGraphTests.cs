@@ -197,6 +197,48 @@ public class FrameGraphTests
             .ThrowsExactly<InvalidOperationException>();
     }
 
+    /// <summary>Whatever order a pass was declared in, its resolve target is a texture it writes in no other way.</summary>
+    [Test]
+    public async Task a_resolve_target_the_pass_also_renders_or_resolves_into_is_rejected_by_name()
+    {
+        static FrameGraph Declare(Action<FrameGraph, GraphTexture, GraphTexture, GraphTexture> pass)
+        {
+            var graph = new FrameGraph();
+            pass(graph, graph.ImportColor(new TextureViewHandle(3, 1)), graph.ImportColor(new TextureViewHandle(4, 1)),
+                graph.ImportColor(new TextureViewHandle(5, 1)));
+            return graph;
+        }
+
+        var laterAttachment = Declare((graph, samples, more, resolved) => graph.AddRasterPass("later", RenderPassEvent.Opaque)
+            .Color(0, samples, LoadOp.Clear).Resolve(0, resolved).Color(1, resolved, LoadOp.Clear).Record(graph, Nothing));
+        var earlierAttachment = Declare((graph, samples, more, resolved) => graph.AddRasterPass("earlier", RenderPassEvent.Opaque)
+            .Color(0, samples, LoadOp.Clear).Color(1, resolved, LoadOp.Clear).Resolve(0, resolved).Record(graph, Nothing));
+        var twoSlots = Declare((graph, samples, more, resolved) => graph.AddRasterPass("twice", RenderPassEvent.Opaque)
+            .Color(0, samples, LoadOp.Clear).Color(1, more, LoadOp.Clear).Resolve(0, resolved).Resolve(1, resolved).Record(graph, Nothing));
+        var depth = new FrameGraph();
+        var depthTarget = depth.ImportDepth(new TextureHandle(6, 1));
+        depth.AddRasterPass("depth", RenderPassEvent.Opaque)
+            .Color(0, depth.ImportColor(new TextureViewHandle(3, 1)), LoadOp.Clear).Resolve(0, depthTarget).Depth(depthTarget, LoadOp.Clear).Record(depth, Nothing);
+
+        foreach (var (graph, name) in new[] { (laterAttachment, "later"), (earlierAttachment, "earlier"), (twoSlots, "twice"), (depth, "depth") })
+        {
+            await Assert.That(() => graph.Compile(new ArrayBufferWriter<RenderCommand>(32)))
+                .ThrowsExactly<InvalidOperationException>().WithMessageContaining($"'{name}'");
+        }
+    }
+
+    /// <summary>Binding a resolved slot again would drop its resolve and keep the pass as the target's producer.</summary>
+    [Test]
+    public async Task a_resolved_color_slot_cannot_be_bound_again()
+    {
+        var graph = GraphWithOneColorTarget(out var target);
+        var resolved = graph.ImportColor(new TextureViewHandle(8, 1));
+
+        await Assert.That(() => graph.AddRasterPass("rebound", RenderPassEvent.Opaque)
+                .Color(0, target, LoadOp.Clear).Resolve(0, resolved).Color(0, target, LoadOp.Load))
+            .ThrowsExactly<InvalidOperationException>().WithMessageContaining("'rebound'");
+    }
+
     /// <summary>A depth attachment carries the texture AND the slice view, because one shadow-map
     /// layer is a view into an array the pass must still name as a whole.</summary>
     [Test]

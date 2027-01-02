@@ -15,6 +15,11 @@ public class MultisampleGpuTests
             return vec4<f32>(corner * 2.0 - 1.0, 0.5, 1.0);
         }
 
+        @vertex fn vsNear(@builtin(vertex_index) i : u32) -> @builtin(position) vec4<f32> {
+            let corner = vec2<f32>(f32(i & 1u), f32((i >> 1u) & 1u));
+            return vec4<f32>(corner * 2.0 - 1.0, 0.25, 1.0);
+        }
+
         @vertex fn vsFull(@builtin(vertex_index) i : u32) -> @builtin(position) vec4<f32> {
             let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
             return vec4<f32>(uv * 2.0 - 1.0, 0.5, 1.0);
@@ -168,6 +173,69 @@ public class MultisampleGpuTests
         }
     }
 
+    /// <summary>A depth prepass of a multisampled pass: what it wrote hides the color drawn behind it afterwards.</summary>
+    [Test]
+    public async Task a_depth_only_pipeline_of_four_samples_fills_the_depth_a_multisampled_pass_tests()
+    {
+        var renderer = TryCreateHeadlessOrSkip();
+        if (renderer is null) return;
+        const TextureFormat format = TextureFormat.Rgba8Unorm, depthFormat = TextureFormat.Depth32Float;
+        var prepass = renderer.CreateDepthOnlyPipeline(
+            new ShaderProgramDesc([new ShaderModuleDesc(Wgsl, "vsNear", ShaderStage.Vertex)], new PipelineLayoutDesc([], []), []),
+            depthFormat, ReadOnlyMemory<VertexBufferLayoutDesc>.Empty, sampleCount: 4);
+        var color = renderer.CreatePipeline(Program("vsFull", "fsWhite"), format, depthStencilFormat: depthFormat, depthWriteEnabled: false, sampleCount: 4);
+        var samples = renderer.CreateTexture(new TextureDesc("samples", Size, Size, 1, 1, 4, TextureDimension.D2, format, TextureUsage.RenderAttachment));
+        var samplesView = renderer.CreateTextureView(new TextureViewDesc("samples-view", samples, TextureViewDimension.D2, 0, 1));
+        var depth = renderer.CreateTexture(new TextureDesc("depth", Size, Size, 1, 1, 4, TextureDimension.D2, depthFormat, TextureUsage.RenderAttachment));
+        var resolved = renderer.CreateTexture(new TextureDesc("resolved", Size, Size, 1, 1, 1, TextureDimension.D2, format,
+            TextureUsage.RenderAttachment | TextureUsage.TextureBinding));
+        var resolvedView = renderer.CreateTextureView(new TextureViewDesc("resolved-view", resolved, TextureViewDimension.D2, 0, 1));
+        try
+        {
+            var passes = new RenderPassDesc[2];
+            passes[0] = new RenderPassDesc(colorAttachmentCount: 0, new DepthAttachmentDesc(depth, LoadOp.Clear, StoreOp.Store, 1f));
+            passes[1] = new RenderPassDesc(colorAttachmentCount: 1, new DepthAttachmentDesc(depth, LoadOp.Load, StoreOp.Discard, 1f));
+            passes[1][0] = new ColorAttachmentDesc(RenderViewHandle.Invalid, LoadOp.Clear, StoreOp.Discard, ColorRgba.Black, samplesView, resolvedView);
+
+            var writer = new ArrayBufferWriter<RenderCommand>(16);
+            var encoder = new RenderCommandEncoder(writer);
+            encoder.BeginPass(0);
+            encoder.SetPipeline(prepass);
+            encoder.Draw(new DrawCommand(3, 1, 0, 0));
+            encoder.EndPass();
+            encoder.BeginPass(1);
+            encoder.SetPipeline(color);
+            encoder.Draw(new DrawCommand(3, 1, 0, 0));
+            encoder.EndPass();
+            renderer.SubmitOffscreen(new RenderCommandStream(writer.WrittenMemory, passes));
+
+            var pixels = BlitAndReadback(renderer, resolvedView);
+            var bgra = renderer.ColorFormat is TextureFormat.Bgra8Unorm or TextureFormat.Bgra8UnormSrgb;
+            var hidden = 0;
+            var shown = 0;
+            for (var i = 0; i < pixels.Length; i += 4)
+            {
+                var red = pixels[i + (bgra ? 2 : 0)];
+                if (red < 26) hidden++;
+                else if (red > 229) shown++;
+            }
+
+            await Assert.That(hidden).IsGreaterThan((int)(Size * Size) / 3);
+            await Assert.That(shown).IsGreaterThan((int)(Size * Size) / 3);
+        }
+        finally
+        {
+            renderer.DestroyPipeline(color);
+            renderer.DestroyPipeline(prepass);
+            renderer.DestroyTextureView(resolvedView);
+            renderer.DestroyTexture(resolved);
+            renderer.DestroyTexture(depth);
+            renderer.DestroyTextureView(samplesView);
+            renderer.DestroyTexture(samples);
+            renderer.Dispose();
+        }
+    }
+
     [Test]
     public async Task a_pipeline_has_one_sample_or_four()
     {
@@ -177,6 +245,9 @@ public class MultisampleGpuTests
         {
             await Assert.That(renderer.SupportsMultisampling).IsTrue();
             await Assert.That(() => renderer.CreatePipeline(Program("vsFull", "fsWhite"), TextureFormat.Rgba8Unorm, sampleCount: 2))
+                .ThrowsExactly<ArgumentOutOfRangeException>();
+            await Assert.That(() => renderer.CreateDepthOnlyPipeline(Program("vsFull", "fsWhite"), TextureFormat.Depth32Float,
+                    ReadOnlyMemory<VertexBufferLayoutDesc>.Empty, sampleCount: 8))
                 .ThrowsExactly<ArgumentOutOfRangeException>();
         }
         finally

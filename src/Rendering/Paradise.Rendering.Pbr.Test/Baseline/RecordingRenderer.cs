@@ -207,10 +207,11 @@ internal sealed class RecordingRenderer : IRenderer
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
         string? fragmentEntryPoint = null,
-        FrontFace frontFace = FrontFace.CounterClockwise)
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        uint sampleCount = 1)
     {
         RefuseIfAsked(program);
-        var handle = _inner.CreateDepthOnlyPipeline(in program, depthStencilFormat, vertexLayouts, depthCompare, vertexEntryPoint, cullMode, fragmentEntryPoint, frontFace);
+        var handle = _inner.CreateDepthOnlyPipeline(in program, depthStencilFormat, vertexLayouts, depthCompare, vertexEntryPoint, cullMode, fragmentEntryPoint, frontFace, sampleCount);
         Programs[handle] = program;
         return handle;
     }

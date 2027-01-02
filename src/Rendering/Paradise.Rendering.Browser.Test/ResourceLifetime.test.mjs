@@ -167,11 +167,15 @@ test('a pipeline has the samples a pixel it was asked for, and one without', asy
     try {
         shim.createPipeline(0, renderDescriptor);
         shim.createPipeline(1, JSON.stringify({ ...JSON.parse(renderDescriptor), samples: 4 }));
+        // A depth-only one, as for the depth prepass of a multisampled pass.
+        shim.createPipeline(2, JSON.stringify({ ...JSON.parse(renderDescriptor), fs: -1, fsEntry: '', colorFormats: [], samples: 4 }));
         await settled();
         const samples = (slot) => shim.state.pipelines[slot].pipeline.descriptor.multisample.count;
 
         assert.equal(samples(0), 1);
         assert.equal(samples(1), 4);
+        assert.equal(samples(2), 4);
+        assert.equal(shim.state.pipelines[2].pipeline.descriptor.fragment, undefined);
     } finally { shim.dispose(); }
 });
 

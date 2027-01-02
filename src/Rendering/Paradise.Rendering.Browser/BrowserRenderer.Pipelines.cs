@@ -94,9 +94,11 @@ public sealed partial class BrowserRenderer
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
         string? fragmentEntryPoint = null,
-        FrontFace frontFace = FrontFace.CounterClockwise)
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        uint sampleCount = 1)
     {
         ThrowIfDisposed();
+        PipelineDesc.RequireSampleCount(sampleCount, SupportsMultisampling);
 
         var vsModule = SelectModule(program, ShaderStage.Vertex, vertexEntryPoint);
         if (vsModule is null)
@@ -124,7 +126,7 @@ public sealed partial class BrowserRenderer
                 json.Append(",\"fs\":").Append(AcquireShaderModule(fsModule, shaders)).Append(",\"fsEntry\":");
                 AppendJsonString(json, fsModule.EntryPoint);
             }
-            json.Append(",\"colorFormats\":[],\"blend\":0");
+            json.Append(",\"colorFormats\":[],\"blend\":0,\"samples\":").Append(sampleCount);
             AppendPrimitive(json, PrimitiveTopology.TriangleList, IndexFormat.Uint16, cullMode, frontFace);
             AppendDepthState(json, depthStencilFormat, depthWriteEnabled: true, depthCompare);
             AppendVertexLayouts(json, vertexLayouts.Span);

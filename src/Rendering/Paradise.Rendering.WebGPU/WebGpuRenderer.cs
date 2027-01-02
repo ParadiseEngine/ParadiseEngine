@@ -697,9 +697,11 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
         string? fragmentEntryPoint = null,
-        FrontFace frontFace = FrontFace.CounterClockwise)
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        uint sampleCount = 1)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        PipelineDesc.RequireSampleCount(sampleCount, SupportsMultisampling);
         var started = Stopwatch.GetTimestamp();
         var lookups = _device.CacheLookups;
 
@@ -746,6 +748,7 @@ public sealed partial class WebGpuRenderer : IReadbackRenderer
                 Blend = BlendMode.Opaque,
                 Cull = cullMode,
                 FrontFace = frontFace,
+                SampleCount = sampleCount,
                 Layout = program.Layout,
             };
             var handle = CreatePipelineCore(in pipelineDesc, out var built);

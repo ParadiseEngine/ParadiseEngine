@@ -175,6 +175,8 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
     /// <param name="fragmentEntryPoint">A fragment stage that only discards, for alpha-tested casters;
     /// null builds the pipeline without one.</param>
     /// <param name="frontFace">The winding of a front face; clockwise for a mirrored draw.</param>
+    /// <param name="sampleCount">Samples per pixel of the depth attachment it draws into: 1, or 4 where
+    /// <see cref="SupportsMultisampling"/>, as for a depth prepass of a multisampled pass.</param>
     PipelineHandle CreateDepthOnlyPipeline(
         in ShaderProgramDesc program,
         TextureFormat depthStencilFormat,
@@ -183,7 +185,8 @@ public interface IRenderer : ITextureFactory, IBindGroupFactory
         string? vertexEntryPoint = null,
         CullMode cullMode = CullMode.None,
         string? fragmentEntryPoint = null,
-        FrontFace frontFace = FrontFace.CounterClockwise);
+        FrontFace frontFace = FrontFace.CounterClockwise,
+        uint sampleCount = 1);
 
     /// <summary>Destroy a pipeline.</summary>
     void DestroyPipeline(PipelineHandle handle);

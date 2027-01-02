@@ -378,6 +378,7 @@ public sealed partial class FrameGraph
             if (pass.Kind != PassKind.Host && pass.Recorder is null)
                 throw new InvalidOperationException(
                     $"Pass '{pass.Name}' was declared but never given a recorder.");
+            RequireResolvesApart(in pass);
         }
 
         // Reject graph-declared feedback with the pass and resource names. This graph models
@@ -388,6 +389,25 @@ public sealed partial class FrameGraph
             if (WritesResource(passes, edge.Pass, edge.Resource))
                 throw new InvalidOperationException(
                     $"Pass '{passes[edge.Pass].Name}' reads '{NameOf(edge.Resource)}' while writing it.");
+        }
+    }
+
+    /// <summary>Rejects a resolve target that the same pass also renders into or resolves another slot into.</summary>
+    /// <remarks>Checked here, over the finished pass, so the order of its declarations does not matter. A backend
+    /// would refuse it too, without the pass's and the texture's names.</remarks>
+    private void RequireResolvesApart(in Pass pass)
+    {
+        for (var c = 0; c < pass.ColorCount; c++)
+        {
+            var target = pass.Colors[c].Resolve;
+            if (!target.IsValid) continue;
+            var taken = pass.HasDepth && pass.Depth.Target.Index == target.Index;
+            for (var other = 0; other < pass.ColorCount && !taken; other++)
+                taken = pass.Colors[other].Target.Index == target.Index
+                    || (other != c && pass.Colors[other].Resolve.Index == target.Index);
+            if (taken)
+                throw new InvalidOperationException(
+                    $"Pass '{pass.Name}' resolves color attachment {c} into '{NameOf(target.Index)}', which it also renders or resolves into.");
         }
     }
 
@@ -712,6 +732,10 @@ public sealed partial class FrameGraph
             if (slot > pass.ColorCount)
                 throw new ArgumentOutOfRangeException(nameof(slot),
                     $"Color slot {slot} skips slot {pass.ColorCount}; attachments must be bound in order.");
+            // Binding it anew would drop the resolve and leave the pass the producer of a texture it never writes.
+            if (slot < pass.ColorCount && pass.Colors[slot].Resolve.IsValid)
+                throw new InvalidOperationException(
+                    $"Pass '{pass.Name}' already resolves color attachment {slot}; it cannot be bound again.");
             pass.Colors[slot] = new Attachment { Target = target, Load = load, Store = store, Clear = clear, Resolve = GraphTexture.Invalid };
             if (slot == pass.ColorCount) pass.ColorCount++;
             return this;
