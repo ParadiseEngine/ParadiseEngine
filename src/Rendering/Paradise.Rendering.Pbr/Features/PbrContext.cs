@@ -173,6 +173,10 @@ internal sealed class PbrContext : IDisposable
     /// <remarks>Screen-space noise varies with it, so TAA averages a pattern that would otherwise stay fixed.</remarks>
     public uint TemporalSample { get; set; }
 
+    /// <summary>Whether this frame's scene is upscaled from several frames, which then does what temporal antialiasing would.</summary>
+    /// <remarks>Decided once a frame, before any feature prepares, so that only one of the two jitters the camera.</remarks>
+    public bool TemporalUpscaling { get; set; }
+
     public void BeginFrame(PbrScene scene)
     {
         Scene = scene;

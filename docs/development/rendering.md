@@ -82,6 +82,13 @@ contracts:
 - A length in pixels is an output pixel where it says what the player sees, and a render pixel where it is about the samples
   drawn. RENDER_SCALE.md lists each.
 - At a scale that keeps the size, the frame adds no pass and no target.
+- One feature a frame jitters the camera. `PbrContext.TemporalUpscaling` is decided before any feature prepares: with it TAA stands back, and `UpscalingFeature` jitters, over
+  positions that follow the true ratio of the sizes.
+- The upscaler's color history has the output size and no jitter. Motion vectors hold the jitter's change, so it is taken out of them before they reach that history.
+  TAA's history is in the jittered frame, and its motion is not corrected.
+- A history in half floats that gains a few percent a frame must be rounded without a bias before it is stored: what a store cuts off adds up.
+- Reflection takes a texture's sample type from known names. A depth texture a shader loads needs one of them (`ShaderProgramLoader`, and the
+  table of `ShaderParameterReader`), `motionDepthTexture` for what the motion pass draws into; otherwise Dawn refuses the frame, and the last one stays in view.
 - `RenderScaleTests` lists every target and every uniform buffer with a size in it. Put a new one on the list of the size it has.
 
 ### Feature data

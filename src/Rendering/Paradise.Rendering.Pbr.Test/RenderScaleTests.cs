@@ -20,12 +20,12 @@ public class RenderScaleTests
     [
         PbrTargets.Depth, PbrTargets.Hdr, PbrTargets.SceneColor, PbrTargets.PrepassNormal, PbrTargets.PrepassDepth, PbrTargets.OccluderDepth,
         PbrTargets.MotionVectors, PbrTargets.MotionDepth, PbrTargets.SsrHistory, PbrTargets.FogColor,
-        "PbrTaaColor0", "PbrTaaColor1", "PbrTaaDepth0", "PbrTaaDepth1",
+        "PbrTaaColor0", "PbrTaaColor1", "PbrTaaDepth0", "PbrTaaDepth1", "PbrUpscaleMotion", "PbrUpscaleSurface0", "PbrUpscaleSurface1",
     ];
 
     private static readonly string[] s_outputSized =
     [
-        "PbrUpscaledColor", "PbrExposedColor", "PbrPostDepthOfField", "PbrPostMotionBlur", PbrTargets.DisplayColor, "PbrPostColorGrading",
+        "PbrUpscaledColor", "PbrUpscaleColor0", "PbrUpscaleColor1", "PbrExposedColor", "PbrPostDepthOfField", "PbrPostMotionBlur", PbrTargets.DisplayColor, "PbrPostColorGrading",
         "PbrPostLensDistortion", "PbrPostChromaticAberration", "PbrPostVignette", "PbrPostFilmGrain", "PbrPostSharpening", "PbrFxaaColor",
     ];
 
@@ -51,6 +51,8 @@ public class RenderScaleTests
         ["PbrLightCullUniforms"] = [Side.Render],
         ["PbrFogUniforms"] = [Side.Render],
         ["PbrTaaUniforms"] = [Side.Render],
+        ["PbrUpscalePrepareUniforms"] = [Side.Render, Side.Output],
+        ["PbrUpscaleUniforms"] = [Side.Render, Side.Output],
         ["PbrFxaaUniforms"] = [Side.Output],
     };
 
@@ -88,16 +90,19 @@ public class RenderScaleTests
         .Where(desc => (desc.Usage & (TextureUsage.RenderAttachment | TextureUsage.StorageBinding)) != 0);
 
     [Test]
-    [Arguments(ScaleEffects.All)]
-    [Arguments(ScaleEffects.All | ScaleEffects.GpuDriven)]
-    [Arguments((ScaleEffects.All | ScaleEffects.FogMarch) & ~(ScaleEffects.Fog | ScaleEffects.Taa))]
-    public async Task every_target_pass_and_uniform_has_the_size_of_its_side(ScaleEffects effects)
+    [Arguments(ScaleEffects.All, PbrUpscalingFilter.Temporal)]
+    [Arguments(ScaleEffects.All, PbrUpscalingFilter.PlainStretch)]
+    [Arguments(ScaleEffects.All | ScaleEffects.GpuDriven, PbrUpscalingFilter.Temporal)]
+    [Arguments(ScaleEffects.All | ScaleEffects.GpuDriven, PbrUpscalingFilter.PlainStretch)]
+    [Arguments((ScaleEffects.All | ScaleEffects.FogMarch) & ~(ScaleEffects.Fog | ScaleEffects.Taa), PbrUpscalingFilter.Temporal)]
+    [Arguments((ScaleEffects.All | ScaleEffects.FogMarch) & ~(ScaleEffects.Fog | ScaleEffects.Taa), PbrUpscalingFilter.PlainStretch)]
+    public async Task every_target_pass_and_uniform_has_the_size_of_its_side(ScaleEffects effects, PbrUpscalingFilter filter)
     {
         var backend = new ResourceTrackingRenderer { SupportsIndirectFirstInstance = true };
         var recorder = new RecordingRenderer(backend);
         using var pbr = Renderer(backend, recorder, s_output);
         var content = new RenderScaleScene(pbr, effects);
-        content.Scene.Upscaling.Scale = PbrUpscaling.Quality;
+        content.Scene.Upscaling = new PbrUpscaling { Scale = PbrUpscaling.Quality, Filter = filter };
         content.Render(pbr, 4);
         pbr.BuildTraceGeometry();
         content.Render(pbr, 4);
@@ -111,7 +116,7 @@ public class RenderScaleTests
                 wrong.Add($"target {target.Name} is {target.Width}x{target.Height}, not {expected.Size.Width}x{expected.Size.Height}");
 
         var names = pbr.LastPassNames;
-        var stretch = names.ToList().IndexOf("Upscaling.Stretch");
+        var stretch = names.ToList().IndexOf(filter == PbrUpscalingFilter.Temporal ? "Upscaling.Resolve" : "Upscaling.Stretch");
         await Assert.That(stretch).IsGreaterThan(0);
         CheckPasses(backend, recorder.Frames[^1], names, stretch, render, wrong);
         CheckUniforms(backend, render, wrong);
@@ -157,7 +162,8 @@ public class RenderScaleTests
                         else if (pass > stretch && Expected(desc.Name!, render, s_output) is { Side: Side.Render }
                             && !(names[pass].StartsWith("Post.", StringComparison.Ordinal) && s_readAcross.Contains(desc.Name)))
                             wrong.Add($"pass {names[pass]}, on the output side, reads {desc.Name}");
-                        else if (pass < stretch && Expected(desc.Name!, render, s_output) is { Side: Side.Output })
+                        // The upscaler's first pass works at the render size and holds the frame against the output-size history.
+                        else if (pass < stretch && names[pass] != "Upscaling.Prepare" && Expected(desc.Name!, render, s_output) is { Side: Side.Output })
                             wrong.Add($"pass {names[pass]}, on the render side, reads {desc.Name}");
                     }
                     break;
@@ -203,7 +209,7 @@ public class RenderScaleTests
         string Resources() => string.Join(' ', Targets(backend).Select(desc => $"{desc.Name}:{desc.Width}x{desc.Height}").Order(StringComparer.Ordinal));
         var (passes, resources) = (Passes(), Resources());
         await Assert.That(passes).DoesNotContain("Upscaling");
-        await Assert.That(resources).DoesNotContain("Upscaled");
+        await Assert.That(resources).DoesNotContain("Upscale");
         var destroyed = backend.DestroyedTextures.Count;
 
         content.Render(pbr, 1);
@@ -217,7 +223,14 @@ public class RenderScaleTests
 
         content.Scene.Upscaling.Scale = 2f;
         content.Render(pbr, 3);
+        await Assert.That(Passes()).Contains("Upscaling.Resolve");
+        await Assert.That(Passes()).DoesNotContain("Upscaling.Stretch");
+        await Assert.That(Passes()).DoesNotContain("Taa.Resolve");
+        content.Scene.Upscaling.Filter = PbrUpscalingFilter.PlainStretch;
+        content.Render(pbr, 3);
         await Assert.That(Passes()).Contains("Upscaling.Stretch");
+        await Assert.That(Passes()).Contains("Taa.Resolve");
+        await Assert.That(Resources()).DoesNotContain("PbrUpscaleColor");
         content.Scene.Upscaling.Scale = float.NaN;
         content.Render(pbr, 6);
         await Assert.That(Passes()).IsEqualTo(passes);
@@ -280,12 +293,13 @@ public class RenderScaleTests
     [Arguments(3840u, 2160u, ScaleEffects.All | ScaleEffects.GpuDriven)]
     public async Task a_lower_scale_takes_less_memory(uint width, uint height, ScaleEffects effects)
     {
-        double Mebibytes(float scale)
+        double Mebibytes(float scale, PbrUpscalingFilter filter, bool taa)
         {
             var backend = new ResourceTrackingRenderer { SupportsIndirectFirstInstance = true };
             using var pbr = new PbrRenderer(backend, new FeatureSwitches(), width, height);
             var content = new RenderScaleScene(pbr, effects);
-            content.Scene.Upscaling.Scale = scale;
+            content.Scene.Upscaling = new PbrUpscaling { Scale = scale, Filter = filter };
+            content.Scene.Taa.Enabled = taa;
             content.Render(pbr, 4);
             return Targets(backend).Sum(desc => (double)desc.Width * desc.Height * desc.DepthOrArrayLayers * desc.Format switch
             {
@@ -294,10 +308,14 @@ public class RenderScaleTests
                 _ => throw new InvalidOperationException($"How many bytes a texel of {desc.Format} has is not listed."),
             }) / 1048576.0;
         }
-        var sizes = new[] { PbrUpscaling.Native, PbrUpscaling.Quality, PbrUpscaling.Balanced, PbrUpscaling.Performance }.Select(Mebibytes).ToArray();
-        TestContext.Current?.Output.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"MEMORY {width}x{height} {effects}: {string.Join(" / ", sizes.Select(size => size.ToString("0", CultureInfo.InvariantCulture)))} MiB"));
-        for (var i = 1; i < sizes.Length; i++) await Assert.That(sizes[i]).IsLessThan(sizes[i - 1]);
+        // Each filter against the native frame a game would have without it: with TAA for the one that takes its place.
+        foreach (var (filter, taa) in new[] { (PbrUpscalingFilter.PlainStretch, false), (PbrUpscalingFilter.Temporal, true) })
+        {
+            var sizes = new[] { PbrUpscaling.Native, PbrUpscaling.Quality, PbrUpscaling.Balanced, PbrUpscaling.Performance }.Select(scale => Mebibytes(scale, filter, taa)).ToArray();
+            TestContext.Current?.Output.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"MEMORY {width}x{height} {effects} {filter}: {string.Join(" / ", sizes.Select(size => size.ToString("0", CultureInfo.InvariantCulture)))} MiB"));
+            for (var i = 1; i < sizes.Length; i++) await Assert.That(sizes[i]).IsLessThan(sizes[i - 1]);
+        }
     }
 
     [Test]
@@ -409,7 +427,13 @@ public class RenderScaleTests
         scene.Visibility.MinScreenPixels = 0f;
         await Assert.That(Drawn(1f).Length).IsGreaterThan(native.Length);
         scene.Visibility.MinScreenPixels = 12f;
+        scene.Upscaling.Filter = PbrUpscalingFilter.PlainStretch;
         await Assert.That(Drawn(2f).SequenceEqual(native)).IsTrue();
+        // The temporal upscaler draws motion vectors, as temporal antialiasing does at native scale.
+        scene.Upscaling.Filter = PbrUpscalingFilter.Temporal;
+        scene.Taa.Enabled = true;
+        await Assert.That(Drawn(2f).SequenceEqual(Drawn(1f))).IsTrue();
+        scene.Taa.Enabled = false;
 
         scene.Visibility.GpuDriven = true;
         scene.Instancing.Enabled = true;

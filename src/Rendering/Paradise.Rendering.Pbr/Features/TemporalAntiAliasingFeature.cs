@@ -61,7 +61,7 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
     public void PrepareFrame()
     {
         var scene = _ctx.Scene;
-        _active = scene.Taa.Enabled && _features.IsEnabled(PbrFeatures.MotionVectors.Id)
+        _active = scene.Taa.Enabled && !_ctx.TemporalUpscaling && _features.IsEnabled(PbrFeatures.MotionVectors.Id)
             && _features.IsEnabled(PbrFeatures.Scene.Id);
         if (!_active)
         {
@@ -88,6 +88,7 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
             || !frame.Blackboard.TryGet(PbrResults.MotionVectors, out var motion))
         {
             ResetHistory();
+            if (_ctx.TemporalUpscaling) ReleaseTargets();
             return;
         }
         EnsureResources();
@@ -141,6 +142,15 @@ public sealed class TemporalAntiAliasingFeature : IRenderFeature, IEngineProgram
         _resolvePipeline = _ctx.Renderer.CreateComputePipeline(_program);
         _uniformBuffer = _ctx.Renderer.CreateBuffer(new BufferDesc("PbrTaaUniforms",
             (ulong)Unsafe.SizeOf<TemporalUniformsGpu>(), BufferUsage.Uniform | BufferUsage.CopyDst));
+    }
+
+    private void ReleaseTargets()
+    {
+        for (var i = 0; i < 2; i++)
+        {
+            _ctx.Targets.Release(s_historyColor[i]);
+            _ctx.Targets.Release(s_historyDepth[i]);
+        }
     }
 
     private static void Record(TemporalAntiAliasingFeature self, ref PassRecording pass, int _)

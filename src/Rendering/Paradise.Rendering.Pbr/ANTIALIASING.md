@@ -16,8 +16,9 @@ so enabling both is a quality choice rather than a requirement.
 
 TAA applies an eight-sample Halton offset to the frame-local projection, leaving `scene.Camera`
 unchanged. Raster passes, motion vectors and local-light binning use that effective projection.
-It resolves linear HDR color before bloom and tone mapping. At a lower [render scale](RENDER_SCALE.md) it
-jitters, resolves and keeps its history at the render size, and its result is stretched to the output. Saved depth rejects disoccluded
+It resolves linear HDR color before bloom and tone mapping. At a lower [render scale](RENDER_SCALE.md) the
+temporal upscaler takes its place, with a history of the output's size, more jitter positions and `HistoryWeight`, `DepthThreshold` and `VarianceGamma` from here. Only where the scene
+asks for the plain stretch does TAA resolve at the render size, and its result is stretched. Saved depth rejects disoccluded
 history; luminance-compressed YCoCg neighborhood and variance bounds limit ghosting. Background
 taps can contribute silhouette coverage only when neighboring history also matches the surface.
 
@@ -35,7 +36,8 @@ available through `renderer.Pipeline.Find<TemporalAntiAliasingFeature>()`.
 TAA requires the `rendering.motionVectors` and `rendering.scene` switches. If either is off,
 TAA stops and leaves the camera unjittered. Built-in rigid and GPU-skinned motion is supported;
 CPU vertex deformation and custom displacement require a matching previous-geometry motion path.
-Background and transparent geometry reject temporal history conservatively. There is no reactive
+Background and transparent geometry reject temporal history conservatively. The history is kept in the jittered frame, so a still picture moves with the jitter
+by up to half a pixel; the temporal upscaler's is not. There is no reactive
 material mask or special reconstruction for fast-changing shading, so these remain quality limits.
 
 FXAA runs after tone mapping in display-linear color, using perceptual luminance to find edges.
@@ -45,8 +47,8 @@ after presentation and are not filtered. With both scene effects disabled, the o
 composite path remains in use.
 
 TAA retains two RGBA16F color textures and two R32F depth textures (24 bytes per pixel of the render size), in addition
-to motion-vector resources. FXAA runs at the output size, on the stretched picture where the scene has a lower render scale: the
-steps it finds there are wider than one pixel, so it smooths them less. It uses an RGBA16F intermediate after the display-color target.
+to motion-vector resources. FXAA runs at the output size. On a picture that was plainly stretched
+the steps it finds are wider than one pixel, so it smooths them less. It uses an RGBA16F intermediate after the display-color target.
 These effect resources are created on first use; disabling skips their passes and invalidates
 temporal state, while allocated resources remain available for reuse.
 

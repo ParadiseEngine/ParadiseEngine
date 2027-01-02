@@ -198,6 +198,9 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
     /// <summary><c>--render-scale</c>: <c>PbrUpscaling.Scale</c>, a number or native, quality, balanced or performance (#654).</summary>
     public float RenderScale { get; init; } = PbrUpscaling.Native;
 
+    /// <summary><c>--upscaling temporal</c> or <c>stretch</c>: <c>PbrUpscaling.Filter</c>, which a render scale below native uses (#654).</summary>
+    public PbrUpscalingFilter Upscaling { get; init; } = PbrUpscalingFilter.Temporal;
+
     /// <summary><c>--sun-elevation</c>: the sun's height over the horizon in degrees, at which small casters throw long shadows
     /// when it is low; null for the scene's own, 63.</summary>
     public float? SunElevation { get; init; }
@@ -321,7 +324,7 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
         if (RenderScale != PbrUpscaling.Native)
         {
             var size = PbrUpscaling.RenderSize(new Paradise.Rendering.Graph.FrameSize(Width, Height), RenderScale);
-            parts.Add(FormattableString.Invariant($"drawn at {size.Width}x{size.Height} ({RenderScale}x) and stretched"));
+            parts.Add(FormattableString.Invariant($"drawn at {size.Width}x{size.Height} ({RenderScale}x) and {(Upscaling == PbrUpscalingFilter.Temporal ? "upscaled from several frames" : "stretched")}"));
         }
         if (MinPixels > 0) parts.Add(FormattableString.Invariant($"instances under {MinPixels} px left out"));
         if (MinTexels > 0) parts.Add(FormattableString.Invariant($"casters under {MinTexels} texels left out"));
@@ -391,6 +394,15 @@ internal sealed record Options(int[] InstanceCounts, int Meshes, uint Width, uin
                 "--lod-error" => options with { LodError = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--sun-elevation" => options with { SunElevation = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--render-scale" => options with { RenderScale = ParseScale(value) },
+                "--upscaling" => options with
+                {
+                    Upscaling = value.ToLowerInvariant() switch
+                    {
+                        "temporal" => PbrUpscalingFilter.Temporal,
+                        "stretch" => PbrUpscalingFilter.PlainStretch,
+                        _ => throw new ArgumentException($"--upscaling is temporal or stretch, not '{value}'."),
+                    },
+                },
                 "--min-pixels" => options with { MinPixels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--min-texels" => options with { MinTexels = float.Parse(value, CultureInfo.InvariantCulture) },
                 "--materials" => options with { Materials = int.Parse(value, CultureInfo.InvariantCulture) },

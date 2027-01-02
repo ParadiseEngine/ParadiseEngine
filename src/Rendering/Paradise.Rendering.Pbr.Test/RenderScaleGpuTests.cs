@@ -21,11 +21,11 @@ public class RenderScaleGpuTests
         }
     }
 
-    private static byte[] Render(IReadbackRenderer backend, ScaleEffects effects, float scale)
+    private static byte[] Render(IReadbackRenderer backend, ScaleEffects effects, float scale, PbrUpscalingFilter filter = PbrUpscalingFilter.Temporal)
     {
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Width, Height);
         var content = new RenderScaleScene(pbr, effects);
-        content.Scene.Upscaling.Scale = scale;
+        content.Scene.Upscaling = new PbrUpscaling { Scale = scale, Filter = filter };
         if ((effects & (ScaleEffects.ProbeGi | ScaleEffects.RayTracedAo)) != 0) pbr.BuildTraceGeometry();
         TestBackend.PushValidationScope(backend);
         content.Render(pbr, Frames);
@@ -101,13 +101,17 @@ public class RenderScaleGpuTests
         // The effect is in the picture, or a scale could not break it.
         if (effects is not (ScaleEffects.None or ScaleEffects.Occlusion or ScaleEffects.GpuDriven or (ScaleEffects.GpuDriven | ScaleEffects.Occlusion)))
             await Assert.That(native.AsSpan().SequenceEqual(Render(backend, ScaleEffects.None, PbrUpscaling.Native))).IsFalse();
-        foreach (var scale in new[] { PbrUpscaling.Quality, PbrUpscaling.Performance })
+        foreach (var (scale, filter) in new[]
         {
-            var scaled = Render(backend, effects, scale);
-            Save(backend, FormattableString.Invariant($"{name}-{scale}x"), scaled);
+            (PbrUpscaling.Quality, PbrUpscalingFilter.Temporal), (PbrUpscaling.Performance, PbrUpscalingFilter.Temporal),
+            (PbrUpscaling.Performance, PbrUpscalingFilter.PlainStretch),
+        })
+        {
+            var scaled = Render(backend, effects, scale, filter);
+            Save(backend, FormattableString.Invariant($"{name}-{filter}-{scale}x"), scaled);
             var (mean, worst) = BlockDifference(native, scaled);
             TestContext.Current?.Output.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"SCALE {name} {scale}x: blocks differ by {mean:0.000} on average and {worst:0.00} at worst, {Psnr(native, scaled):0.0} dB"));
+                $"SCALE {name} {filter} {scale}x: blocks differ by {mean:0.000} on average and {worst:0.00} at worst, {Psnr(native, scaled):0.0} dB"));
             await Assert.That(mean).IsLessThan(0.5);
             await Assert.That(worst).IsLessThan(16.0);
         }

@@ -250,6 +250,8 @@ public sealed partial class PbrRenderer : IDisposable
         _renderScale = Pipeline.IsEnabled(PbrFeatures.Upscaling.Id) ? scene.Upscaling.Scale : PbrUpscaling.Native;
         var renderSize = PbrUpscaling.RenderSize(_ctx.OutputSize, _renderScale);
         if (renderSize != _ctx.RenderSize) Resize(renderSize, _ctx.OutputSize);
+        _ctx.TemporalUpscaling = renderSize != _ctx.OutputSize && scene.Upscaling.Filter == PbrUpscalingFilter.Temporal
+            && Pipeline.IsEnabled(PbrFeatures.MotionVectors.Id) && Pipeline.IsEnabled(PbrFeatures.Scene.Id);
     }
 
     private void Resize(FrameSize renderSize, FrameSize outputSize)

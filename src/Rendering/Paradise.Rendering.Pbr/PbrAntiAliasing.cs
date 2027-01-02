@@ -1,8 +1,11 @@
 using System.Numerics;
+using Paradise.Rendering.Graph;
 
 namespace Paradise.Rendering.Pbr;
 
 /// <summary>Temporal accumulation of jittered HDR samples with motion and depth rejection.</summary>
+/// <remarks>At a lower render scale <see cref="PbrUpscalingFilter.Temporal"/> takes its place, enabled or not, with every setting but
+/// <see cref="JitterScale"/>.</remarks>
 public sealed record PbrTaa
 {
     public bool Enabled { get; set; }
@@ -37,8 +40,12 @@ internal static class AntiAliasingMath
 {
     public const uint SampleCount = 8;
 
-    public static Vector2 Jitter(uint index) => new(Halton(index % SampleCount + 1, 2) - 0.5f,
-        Halton(index % SampleCount + 1, 3) - 0.5f);
+    public static Vector2 Jitter(uint index, uint count = SampleCount) => new(Halton(index % count + 1, 2) - 0.5f,
+        Halton(index % count + 1, 3) - 0.5f);
+
+    /// <summary>The jitter positions that give an output pixel as many samples as <see cref="SampleCount"/> does at native scale.</summary>
+    public static uint SampleCountFor(FrameSize render, FrameSize output) => Math.Max(SampleCount,
+        (uint)MathF.Round(SampleCount * ((float)output.Width / render.Width) * ((float)output.Height / render.Height)));
 
     internal static float Halton(uint index, uint radix)
     {
