@@ -21,11 +21,13 @@ public class RenderScaleGpuTests
         }
     }
 
-    private static byte[] Render(IReadbackRenderer backend, ScaleEffects effects, float scale, PbrUpscalingFilter filter = PbrUpscalingFilter.Temporal)
+    private static byte[] Render(IReadbackRenderer backend, ScaleEffects effects, float scale, PbrUpscalingFilter filter = PbrUpscalingFilter.Temporal,
+        Action<PbrScene>? change = null)
     {
         using var pbr = new PbrRenderer(backend, new FeatureSwitches(), Width, Height);
         var content = new RenderScaleScene(pbr, effects);
         content.Scene.Upscaling = new PbrUpscaling { Scale = scale, Filter = filter };
+        change?.Invoke(content.Scene);
         if ((effects & (ScaleEffects.ProbeGi | ScaleEffects.RayTracedAo)) != 0) pbr.BuildTraceGeometry();
         TestBackend.PushValidationScope(backend);
         content.Render(pbr, Frames);
@@ -115,6 +117,33 @@ public class RenderScaleGpuTests
             await Assert.That(mean).IsLessThan(0.5);
             await Assert.That(worst).IsLessThan(16.0);
         }
+    }
+
+    /// <summary>The most a half float holds is stored as it is. A step more is no half float: the upscaler takes it for a broken
+    /// pixel and stores black, in every channel and for the frames that read it back.</summary>
+    [Test]
+    [Arguments(PbrUpscaling.Quality)]
+    [Arguments(PbrUpscaling.Performance)]
+    public async Task a_background_as_bright_as_a_half_float_holds_stays_bright(float scale)
+    {
+        using var backend = Backend();
+        if (backend is null) return;
+        const float most = 65504f;
+        static void Brightest(PbrScene scene) => scene.ClearColor = new ColorRgba(most, most, most, 1f);
+        static int Bright(byte[] pixels)
+        {
+            var count = 0;
+            for (var i = 0; i < pixels.Length; i += 4)
+                if (pixels[i] >= 250 && pixels[i + 1] >= 250 && pixels[i + 2] >= 250) count++;
+            return count;
+        }
+
+        var native = Bright(Render(backend, ScaleEffects.None, PbrUpscaling.Native, change: Brightest));
+        var scaled = Bright(Render(backend, ScaleEffects.None, scale, PbrUpscalingFilter.Temporal, Brightest));
+        TestContext.Current?.Output.WriteLine(FormattableString.Invariant($"SCALE brightest Temporal {scale}x: {scaled} bright pixels, {native} at the native size"));
+
+        await Assert.That(native).IsGreaterThan((int)(Width * Height) / 10);
+        await Assert.That(scaled).IsGreaterThan(native * 97 / 100);
     }
 
     private static void Save(IReadbackRenderer backend, string name, byte[] pixels)

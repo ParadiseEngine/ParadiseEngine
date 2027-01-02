@@ -154,6 +154,10 @@ render pixel each frame, over `8 x output pixels / render pixels` positions of a
 - Where there is less than half a sample of history it fills up with the plain stretch's filter, at the jittered place. So an uncovered surface starts as
   smooth as the stretch.
 - Rounds to half floats by chance and right on average. A store cuts the rest off, which the history would add up: 0.6 of 255 too dark.
+  What is stored is a whole multiple of the half float's step and an eighth of a step more: where `exp2` is a hair short, as on
+  GitHub's macOS runners, the bare multiple lies under its half float and is cut down to the one below, and the picture is as dark
+  as without the rounding. The macOS GPU lane, which only a release or a run by hand has, is where that shows. The sum stops
+  at the most a half float holds, as anything above it counts as a broken pixel and is stored as black.
 
 Blending is in linear HDR, as in TAA, and the clamp in luminance-compressed YCoCg.
 
